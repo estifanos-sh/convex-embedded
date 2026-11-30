@@ -1,4 +1,4 @@
-import type { Behind, Prepared, Raw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Behind, Prepared, Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Turn, Verdicts, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
@@ -24,9 +24,10 @@ export type View = "current" | "stale";
 export type Prep = "again" | "over" | "fresh";
 
 /** How preparing finds one held field: its kind is not held, its pair is restored
- * ({@link Versioned}), or its ops checked. */
+ * ({@link Versioned}), its pair's seed is not the field's first state ({@link Unlanded}), or its
+ * ops checked. */
 export type Fielded =
-  | { readonly kind: "unheld" | "restored" }
+  | { readonly kind: "unheld" | "restored" | "moved" }
   | { readonly kind: "checked"; readonly check: Check; readonly view: View };
 
 /** What the record's run left of one held field: nothing apart from `render(S + ops)`, what it
@@ -54,7 +55,7 @@ export type State =
   | { readonly kind: "refused" | "rejected"; readonly code: string; readonly cause: Cause };
 
 export type Effect =
-  | { readonly kind: "behind" | "pend" | "ready" | "reuse" }
+  | { readonly kind: "behind" | "pend" | "ready" | "reuse" | "unkeyed" }
   | { readonly kind: "refuse" | "reject"; readonly code: string; readonly cause: Cause }
   | { readonly kind: "log"; readonly verdict: Verdict }
   | { readonly kind: "correct" }
@@ -102,6 +103,12 @@ export class Admit {
       default:
         return Admit.#never(check);
     }
+  }
+
+  /** What the run left of a field whose ops were dropped ({@link Unlanded}): `render(S + ops)` is
+   * `render(S)`, so a handler that wrote nothing apart from it kept what it read. */
+  static unkeyed(this: void, wrote: Wrote): Wrote {
+    return wrote === "none" ? "kept" : wrote;
   }
 
   /** {@link Verdicts}: `verdicts` up to the last that is not applied. */
@@ -218,6 +225,8 @@ export class Admit {
         return Admit.#refusing(INVARIANT, { kind: "unheld" });
       case "restored":
         return Admit.#refusing(REJECTED, { kind: "restored" });
+      case "moved":
+        return Admit.#to({ kind: "preparing" }, { kind: "unkeyed" });
       case "checked": {
         const code = Admit.refusal(fielded.check);
         return code === undefined

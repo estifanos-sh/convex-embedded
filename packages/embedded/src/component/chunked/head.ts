@@ -109,18 +109,25 @@ export class Head {
 
   /** The restored pair (build5.md §2.5): a call keyed against a row version other than the one
    * the control last wrote into the row, by a device whose control version is not the control's
-   * either ({@link Versioned}); or one keyed against its seed of a value the field's first state
-   * is not the seed of, a plain write having replaced it before the field started
-   * ({@link Unlanded}). */
+   * either ({@link Versioned}). */
   restored(pair: Pair | undefined, entry: Version | undefined): boolean {
-    const { version, row, seed } = this.field.control;
-    if (pair === undefined) return false;
-    if (pair.control === undefined && pair.seed !== undefined && pair.seed !== seed) return true;
-    if (!this.started) return false;
+    const { version, row } = this.field.control;
+    if (pair === undefined || !this.started) return false;
     return (
       sameVersion(pair.row, entry) &&
       !sameVersion(entry, row) &&
       !sameVersion(pair.control, version)
+    );
+  }
+
+  /** A call keyed against its seed of a value the field's first state is not the seed of, a plain
+   * write having replaced it before the field started: its ops are dropped and it runs at head
+   * ({@link Unlanded}). */
+  moved(pair: Pair | undefined): boolean {
+    return (
+      pair?.control === undefined &&
+      pair?.seed !== undefined &&
+      pair.seed !== this.field.control.seed
     );
   }
 

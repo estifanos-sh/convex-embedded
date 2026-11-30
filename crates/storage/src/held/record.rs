@@ -103,8 +103,9 @@ pub struct Version {
 
 /// What a row keyed against: its chunk answer's control version and the row's version that
 /// answer read (build5.md §2.5), and, where that answer named the field unstarted, the page
-/// digest of the row's value the device's seed of it stands on, which the deployment's first
-/// state must be the seed of (docs/spec/fields/log.yaml, Unlanded).
+/// digest of the row's value the device's seed of it stands on: a record keyed on a seed the
+/// deployment's first state is not runs at head, its ops dropped (docs/spec/fields/log.yaml,
+/// Unlanded).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pair {
     pub control: Option<Version>,

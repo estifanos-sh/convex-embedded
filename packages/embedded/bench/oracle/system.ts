@@ -95,9 +95,6 @@ interface Kept {
   /** The digest of the row value it was keyed on while the field was unstarted: its push waits
    * for the chunk answer while the row holds another (docs/spec/fields/log.yaml, Unlanded). */
   seeded?: string;
-  /** Refused as its push commits on a row a plain write moved off the value it was seeded on
-   * after the device found it keyed: its pair's seed is not the field's first state. */
-  reseeded?: true;
 }
 
 /** The outside writes since the field's last fold, which its next fold adopts: each with the
@@ -151,6 +148,8 @@ type Outcome =
       readonly effect: readonly Intent[];
       readonly correction?: Edited[];
       readonly retracted?: true;
+      /** Keyed on a seed the field moved off: run at head, its ops dropped. */
+      readonly moved?: true;
     };
 
 export interface Ran {
@@ -452,7 +451,7 @@ export class System {
             "invariant",
             `record ${device.writer.slice(0, 2)}#${record.counter} refused ${record.code}`,
           );
-        if (!record.refused && record.flipped !== true && record.reseeded !== true)
+        if (!record.refused && record.flipped !== true)
           this.#fail(
             "refused",
             `record ${device.writer.slice(0, 2)}#${record.counter} refused ${record.code}, which the model applies`,
@@ -564,7 +563,7 @@ export class System {
    * an unstarted field's value the row no longer holds wait for the chunk answer: the device lands
    * the field as it stands and keys them again there (docs/spec/fields/log.yaml, Unlanded). A
    * `raced` plain write commits once the device found its records keyed and before its push does,
-   * so a record seeded on the value it replaced on a field still unstarted is refused. */
+   * so a record seeded on the value it replaced runs at head, its ops dropped. */
   async #push(
     d: number,
     stale: number,
@@ -588,12 +587,13 @@ export class System {
     );
     if (sending.length === 0) return;
     if (raced !== undefined) await this.#plain(raced.pick, raced.at);
-    const unstarted = await this.#store.read(
+    const before = this.#row;
+    const seed = await this.#store.read(
       this.#store.now,
-      async (ctx) => (await Field.open(queried(ctx), FIELD, this.#shape)) === undefined,
+      async (ctx) =>
+        (await Field.open(queried(ctx), FIELD, this.#shape))?.control.seed ?? digest(before.value),
     );
     const checked = Math.max(this.#born, this.#store.now - stale);
-    const before = this.#row;
     let whole = false;
     let outcomes: readonly Outcome[] = [];
     let view = checked;
@@ -601,7 +601,7 @@ export class System {
       try {
         const now = this.#store.now;
         outcomes = await this.#store.write(
-          async (ctx) => await this.#call(ctx, device, sending, checked, now, whole),
+          async (ctx) => await this.#call(ctx, device, sending, checked, now, whole, seed),
         );
         view = this.#deployment.stale ? checked : now;
         break;
@@ -616,13 +616,6 @@ export class System {
       const { record } = outcome;
       if ("code" in outcome) {
         record.code = outcome.code;
-        if (
-          unstarted &&
-          outcome.code === "EMBEDDED_REJECTED" &&
-          record.seeded !== undefined &&
-          record.seeded !== digest(before.value)
-        )
-          record.reseeded = true;
         continue;
       }
       logged = true;
@@ -630,6 +623,14 @@ export class System {
       record.effect = outcome.effect;
       if (outcome.correction !== undefined) record.correction = outcome.correction;
       if (outcome.retracted === true) record.retracted = true;
+      if (outcome.moved === true) {
+        record.ops = [];
+        if (outcome.retracted !== true && outcome.correction === undefined)
+          this.#fail(
+            "lost",
+            `record ${device.writer.slice(0, 2)}#${record.counter} keyed on a moved seed answered applied, its ops dropped`,
+          );
+      }
       const effect = outcome.effect;
       this.#change((model) => model.ahead(effect, ahead), record);
     }
@@ -712,6 +713,7 @@ export class System {
     stale: number,
     now: number,
     whole: boolean,
+    seed: string,
   ): Promise<Outcome[]> {
     const tie = writerTie(device.writer);
     const call: HeldCall = {
@@ -750,8 +752,12 @@ export class System {
         continue;
       }
       const expected = preparing.held[0]?.expected;
+      const moved =
+        record.pair.control === undefined &&
+        record.pair.seed !== undefined &&
+        record.pair.seed !== seed;
       let wrote: Wrote | undefined;
-      let effect: Intent[] = [record.intent];
+      let effect: Intent[] = moved ? [] : [record.intent];
       if (record.handler.kind === "kept") {
         wrote = { ...PLACE, kept: true };
         effect = [];
@@ -763,8 +769,8 @@ export class System {
           record.handler.at,
         );
         const resolving = model.copy();
-        resolving.apply(record.intent);
-        effect = [record.intent, resolving.ids(intent)];
+        if (!moved) resolving.apply(record.intent);
+        effect = [...effect, resolving.ids(intent)];
         wrote = { ...PLACE, written: next };
       }
       for (const intent of effect) model.apply(intent);
@@ -783,6 +789,7 @@ export class System {
         effect,
         ...(correction === undefined ? {} : { correction }),
         ...(retracted ? { retracted: true as const } : {}),
+        ...(moved ? { moved: true as const } : {}),
       });
     }
     const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, device.writer]);

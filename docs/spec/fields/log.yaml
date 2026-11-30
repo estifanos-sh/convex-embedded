@@ -1289,7 +1289,8 @@ Behind:
     of the value the device seeded its records on, which a plain write may replace after the
     snapshot (Unlanded), so the push reads it again in its transaction, which reads the row its
     records' replay reads, the field's absent control, and the writer's own rows, none of which
-    another device's push writes, and judges that seed there.
+    another device's push writes, and judges that seed there, running a record keyed on a seed the
+    field moved off at head (Unlanded).
     The counters suffice because every call that changes `S`
     for its writer logs a row, and so raises `logged` past every counter that writer logged before:
     a change that writes `S` for a writer without logging breaks this rule. A reset clears the
@@ -1742,9 +1743,15 @@ Unlanded:
     record, takes that value's seed as the head, its digest the one later records carry, for a
     seed's keys and ids are its value's positions. The push judges it in its transaction: a
     field whose first state is not the seed of that value (a plain write replaced it after the
-    answer and before the push commits, or another push started the field from another value)
-    refuses the record `EMBEDDED_REJECTED` as a restored pair (fields/merge.yaml, Versioned), kept as
-    a `rejected` revision of what it showed, never applied to a value it was not keyed on. A started
+    answer and before the push commits, or another push started the field from another value) runs
+    the record at head, as Convex runs a mutation on whatever the row holds (fields/merge.yaml,
+    Head): its ops, keyed on a seed the field is not on, are dropped, never applied to a value they
+    were not keyed on, so `render(S + ops)` is `render(S)`; a handler that leaves the field, or
+    writes it as it read it, writes nothing of it and is retracted (Prepared), one that writes
+    another value is answered `replaced` by the correction to what it wrote (fields/merge.yaml,
+    Turn), and its other writes, a row it seated among them (mutations/nested.yaml, Seated), land
+    as Convex lands them. No record is refused for a moved seed alone
+    (`lean/Embedded/Admit.lean`, `moved_unrefused`). A started
     answer names the 16 B digest of the value the field was born from (its control's seed). One
     naming another digest than the seed's, landing on a seed, stood or not, of a value that named
     none of its items by the `_id`s the log placed, whose keys and ids are that value's positions
@@ -1800,8 +1807,10 @@ Unlanded:
       Seeded,
       Written,
       Whole,
+      Prepared,
       fields/merge.Head,
       fields/merge.Born,
+      fields/merge.Turn,
       fields/kinds.Commands,
       principles.NoLoss,
       principles.Deterministic,

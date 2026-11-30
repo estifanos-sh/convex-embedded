@@ -90,11 +90,13 @@ interface Held {
   shown?: Value;
   readonly started: boolean;
   readonly logged: Logged[];
-  /** Records prepared and not judged yet, in the call's order, each with what it was prepared. */
+  /** Records prepared and not judged yet, in the call's order, each with what it was prepared;
+   * `unkeyed`, one whose ops were dropped, keyed on a seed the field moved off ({@link Unlanded}). */
   readonly pending: {
     readonly counter: number;
     readonly ops: readonly Edited[];
     readonly prepared: Prepared;
+    readonly unkeyed?: true;
   }[];
   /** The last of `pending` that did not run: `S` holds their ops, and the call prepares each again
    * from what it was prepared while the records before it are the call's records before it. */
@@ -370,14 +372,17 @@ export class Heads {
       if (holding.pending.length === 0) Heads.#base(holding);
       const read = holding.shown ?? (await holding.head.render());
       touched.push(holding);
-      const fielded: Fielded = {
-        kind: "checked",
-        check: await holding.head.admit(edits),
-        view: this.#trusted === undefined ? "current" : "stale",
-      };
+      const fielded: Fielded = holding.head.moved(held.pair)
+        ? { kind: "moved" }
+        : {
+            kind: "checked",
+            check: await holding.head.admit(edits),
+            view: this.#trusted === undefined ? "current" : "stale",
+          };
       const checked = this.#step(record, { kind: "field", fielded });
       const ended = await this.#prepared(record, checked, touched, holding);
       if (ended !== undefined) return ended;
+      const unkeyed = checked.effects.some((effect) => effect.kind === "unkeyed");
       const expected = await holding.head.render();
       holding.shown = expected;
       if (held.edit !== undefined)
@@ -394,7 +399,12 @@ export class Heads {
         digest: digest(expected),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
       };
-      pending.push([holding, { counter: held.counter, ops: edits, prepared: values }]);
+      pending.push([
+        holding,
+        unkeyed
+          ? { counter: held.counter, ops: [], prepared: values, unkeyed }
+          : { counter: held.counter, ops: edits, prepared: values },
+      ]);
       out.push(values);
     }
     const ready = this.#step(record, { kind: "ready" });
@@ -432,6 +442,7 @@ export class Heads {
           );
           break;
         case "pend":
+        case "unkeyed":
           break;
         default:
           throw hostedError("EMBEDDED_INVARIANT", `a held record prepared to ${effect.kind}`);
@@ -529,7 +540,8 @@ export class Heads {
   /** The record ran and left `written` of each held field it names where that is not the record's
    * `expected`: applied; retracted where it kept what it read, `S` standing as the record found it
    * and its answer `replaced` with no correction ({@link Carried}); or replaced and the call goes on
-   * ({@link Turn}). A correction whose chunks no snapshot at `S`'s control version answered
+   * ({@link Turn}). A field whose ops were dropped is never applied: a handler that left it kept
+   * what it read ({@link Unlanded}). A correction whose chunks no snapshot at `S`'s control version answered
    * rolls the call back whole, for the device to send it again reading every chunk. Answers the
    * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
    * record's receipt. */
@@ -559,7 +571,7 @@ export class Heads {
               stamp: held.stamp,
               ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
             };
-      const wrote = Heads.#left(left);
+      const wrote = prepared.unkeyed ? Admit.unkeyed(Heads.#left(left)) : Heads.#left(left);
       const effects = [...this.#step(record, { kind: "wrote", wrote }).effects];
       let minted: Edited[] | undefined;
       while (effects.length > 0) {

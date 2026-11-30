@@ -11,13 +11,16 @@ Unlanded) and takes up the verdicts it is answered.
 A record is prepared before its handler runs (`docs/spec/fields/log.yaml`: Prepared; past
 the command bound, `docs/spec/fields/kinds.yaml, Commands`), one held field at a time: a field
 whose kind is not held is an invariant, a restored pair is rejected
-(`docs/spec/fields/merge.yaml, Versioned`), and its ops are checked on `S` (`Head.admit`): a raw row rejects
+(`docs/spec/fields/merge.yaml, Versioned`), a field whose seed moved off the one the record was
+keyed on drops its ops and runs at head (`docs/spec/fields/log.yaml, Unlanded`), and its ops are
+checked on `S` (`Head.admit`): a raw row rejects
 (`docs/spec/fields/log.yaml, Raw`), a char, item or node another author minted, a tie its writer's
 does not spell, two writers under one tie, an index no writer holds, or a key `S` holds is an
 invariant, and the fold's own refusal keeps its code (`docs/spec/runtime/limits/fields.yaml,
 Depth`). Once it ran it is judged one field at a time: applied when it wrote `render(S + ops)`,
 retracted when it kept what it read (`docs/spec/fields/log.yaml, Prepared`; `Embedded/Kept.lean`),
-replaced by a correction otherwise (`docs/spec/fields/merge.yaml, Turn`); its answer names its
+replaced by a correction otherwise (`docs/spec/fields/merge.yaml, Turn`), and a field whose ops
+were dropped is never applied: a handler that left it is retracted; its answer names its
 verdicts up to the last that is not applied (`docs/spec/fields/merge.yaml, Verdicts`). A record prepared ahead in a shared
 run that did not run is prepared again from what it was prepared, and a refusal of a record
 prepared ahead of its run is dropped: it is prepared again in its turn, on `S` as the records
@@ -26,8 +29,10 @@ before it left it.
 An event a state does not take changes nothing and does nothing.
 
 The theorems are what those rules ask of it: a raw row rejects and every authorship, tie or key
-case is an invariant (`raw_rejected`, `foreign_invariant`); a record is refused only through the effect
-that says so (`refused_by_refuse`); a refusal is
+case is an invariant (`raw_rejected`, `foreign_invariant`); no record is refused for a moved seed
+alone (`moved_unrefused`), and a field whose ops it dropped is never logged applied
+(`unkeyed_unapplied`); a record is refused only through the effect that says so
+(`refused_by_refuse`); a refusal is
 answered or dropped, never left (`refused_resolves`); an answer omits only trailing applied
 verdicts and ends at one that is not (`trim_applied`, `trim_last`); every field of a judged
 record is logged (`judged_logged`), and one its handler kept is logged retracted, with no
@@ -83,10 +88,12 @@ inductive Prep where
 deriving DecidableEq, Repr
 
 /-- How preparing finds one held field of the record: its kind is not held, its pair is restored,
-or its ops checked on `S`. -/
+its pair's seed is not the field's first state (a plain write moved the row before the field
+started), or its ops checked on `S`. -/
 inductive Fielded where
   | unheld
   | restored
+  | moved
   | checked (c : Check) (v : View)
 deriving DecidableEq, Repr
 
@@ -97,6 +104,12 @@ inductive Wrote where
   | kept
   | other
 deriving DecidableEq, Repr
+
+/-- What the run left of a field whose ops were dropped: `render(S + ops)` is `render(S)`, so a
+handler that wrote nothing apart from it kept what it read. -/
+def Wrote.unkeyed : Wrote → Wrote
+  | .none => .kept
+  | w => w
 
 /-- Which check a refusal names, as its receipt's reason does. -/
 inductive Cause where
@@ -163,6 +176,9 @@ inductive Effect where
   | behind
   /-- `S` stands as it did before the record; the call has refused a held record. -/
   | refuse (c : Code) (k : Cause)
+  /-- The field's ops, keyed on a seed it is not on, are dropped: `S` stands as it is, and the
+  field's judge takes what its run left `unkeyed`. -/
+  | unkeyed
   /-- The field's prepared values are held for its judge. -/
   | pend
   /-- The record's prepared values go to its run. -/
@@ -189,6 +205,7 @@ def refusing (c : Code) (k : Cause) : State × List Effect := (.refused c k, [.r
 def fielded : Fielded → State × List Effect
   | .unheld => refusing .invariant .unheld
   | .restored => refusing .rejected .restored
+  | .moved => (.preparing, [.unkeyed])
   | .checked c v =>
     match c.refusal with
     | some code => refusing code (.admit c v)
@@ -240,6 +257,17 @@ theorem refused_by_refuse (s : State) (e : Event) (c : Code) (k : Cause)
     | (simp_all [step]; done)
     | exact fielded_refused _ c k h'
     | simp_all [step, fielded, refusing]
+
+/-- docs/spec/fields/log.yaml, Unlanded: no record is refused for a moved seed alone. -/
+theorem moved_unrefused (s : State) (c : Code) (k : Cause) (h : ∀ c' k', s ≠ .refused c' k') :
+    (step s (.field .moved)).1 ≠ .refused c k := by
+  cases s <;> simp_all [step, fielded]
+
+/-- A field whose ops were dropped is never logged applied: a handler that left it is retracted,
+one that wrote it is corrected. -/
+theorem unkeyed_unapplied (vs : List Verdict) (w : Wrote) :
+    Effect.log .applied ∉ (step (.judging vs) (.wrote w.unkeyed)).2 := by
+  cases w <;> simp [step, Wrote.unkeyed]
 
 /-- A refusal is answered by its receipt or dropped to be prepared again; nothing else moves it. -/
 theorem refused_resolves (c : Code) (k : Cause) (e : Event) :
