@@ -23,6 +23,7 @@ import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
+import { Values } from "../sequence/values";
 import {
   Envelopes,
   type Forwarded,
@@ -318,6 +319,8 @@ export class Replays {
         head.name,
         head.read === undefined ? await this.#stored(ctx, run.capture, head) : head.read,
       );
+    for (const { table, rowId, name, read } of replay.stood ?? [])
+      run.capture.head(table, rowId, name, read);
     const handed = this.handed(authored, replay.heads, pushed.fields);
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     await Tagged.run(pushed.randomSeed, async () => {
@@ -346,8 +349,17 @@ export class Replays {
     const holding = new Set(
       (replay.heads ?? []).map(({ table, rowId, name }) => Lineage.ref(table, rowId, name)),
     );
+    const stood = new Map(
+      (replay.stood ?? []).map(({ table, rowId, name, read }) => [
+        Lineage.ref(table, rowId, name),
+        read,
+      ]),
+    );
     const unheld = (await author.entries()).filter(
-      ({ ref, kind }) => HeldKind.decode(kind) !== undefined && !holding.has(ref),
+      ({ ref, kind, value }) =>
+        HeldKind.decode(kind) !== undefined &&
+        !holding.has(ref) &&
+        !(stood.has(ref) && Values.equal(value ?? null, stood.get(ref) ?? null)),
     );
     const joined = run.joined;
     await run.close();

@@ -33,7 +33,7 @@ import type { Kind } from "../sequence/schema";
 import { hostedError, inadmissible } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import type { Refused } from "../component/sequenced/answers";
-import type { HeldAnswer, HeldCall, HeldField, Pushed, Wrote } from "./batch";
+import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "./batch";
 import type { Landed } from "./batch";
 import { type Checked, Folds, type Place, type Wake } from "./folds";
 import { Settles } from "./settles";
@@ -322,6 +322,22 @@ export class Heads {
       for (const edited of edits.get(Heads.#key(held.field, held.counter)) ?? [])
         commands += edited.ops.length;
     return commands;
+  }
+
+  /** {@link Carried}: each held field the call's records before the next one moved, but those it
+   * names, as they left it, `render(S)`, where that is not the row's value as the call's check
+   * read it, which the record reads from its row. */
+  async stood(named: ReadonlySet<string>): Promise<Stood[]> {
+    const out: Stood[] = [];
+    for (const holding of this.#fields.values()) {
+      const { table, rowId, name, field } = holding.place;
+      if (named.has(field) || (holding.logged.length === 0 && holding.pending.length === 0))
+        continue;
+      const read = holding.shown ?? (await holding.head.render());
+      if (holding.stored !== true || !Values.equal(read, holding.checked.value))
+        out.push({ table, rowId, name, read });
+    }
+    return out;
   }
 
   /** A record before its handler runs. `value`: a row's field as the call's earlier records left

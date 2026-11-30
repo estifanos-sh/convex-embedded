@@ -12,6 +12,8 @@
  * After every step the reads are held to the {@link Model}: a device's own view after each of its
  * writes, offline included (its last synced state and its unsent writes); the row after every
  * settle, and the head's render beside it; a device's view after a sync at a settled version.
+ * Each record of a push past one that applied reads the field unnamed as a record naming it reads
+ * it (docs/spec/fields/log.yaml, Prepared).
  * At the end every device comes online and pushes, the field settles and each device syncs: no
  * write lost, each in the final state or refused with a typed code, and no
  * `EMBEDDED_INVARIANT` at any step.
@@ -31,6 +33,7 @@ import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
 import type { Tie } from "../../src/sequence/chunk/tie";
+import { Values } from "../../src/sequence/values";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import type { HeldCall, HeldField, Pushed, Wrote } from "../../src/server/batch";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
@@ -738,7 +741,16 @@ export class System {
       const held = fields[at];
       if (held === undefined) continue;
       const pushed = System.#pushed(record, held);
+      const stood = (await heads.stood(new Set())).find(({ name }) => name === PLACE.name);
+      const unnamed = stood === undefined ? this.#row.value : stood.read;
       const preparing = await heads.prepare(pushed, async () => undefined);
+      const named = preparing.kind === "ready" ? preparing.held[0] : undefined;
+      const after = outcomes.some((outcome) => !("code" in outcome));
+      if (after && named !== undefined && !Values.equal(unnamed, named.read ?? this.#row.value))
+        this.#fail(
+          "read",
+          `record ${at + 1} of d's push: a record not naming the field reads ${JSON.stringify(unnamed)}, one naming it ${JSON.stringify(named.read ?? this.#row.value)}`,
+        );
       if (!viewed) model.adopt(this.#deployment.stale ? stale : now);
       viewed = true;
       if (preparing.kind === "refused") {

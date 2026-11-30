@@ -29,6 +29,7 @@ import {
   type RecordAnswer,
   type Replayed,
   type RunRequest,
+  type Stood,
 } from "./batch";
 import { Chain } from "./chain";
 import { Heads, type Preparing } from "./heads";
@@ -322,7 +323,7 @@ export class Call {
         return await this.#shared(at, pushed, { fields, rows, authored, limits, began, room });
       shared = false;
       plan.prepared.delete(at);
-      const { record: holdingRecord, preparing } = await this.#holding(pushed);
+      const { record: holdingRecord, preparing, stood } = await this.#holding(pushed);
       if (preparing?.kind === "refused") {
         const { error, held } = this.#rejected(holdingRecord);
         await this.#refuse(pushed, error, [], true, held);
@@ -361,6 +362,7 @@ export class Call {
                 unmetered: this.#unmetered,
                 ...(at === 0 ? {} : { room }),
                 ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
+                ...(stood === undefined || stood.length === 0 ? {} : { stood }),
                 admission: this.#admission,
               },
             },
@@ -390,7 +392,7 @@ export class Call {
       const record = request.records[next];
       const seen = plan.prepared.get(next)?.seen;
       if (record === undefined || seen === undefined || (next > at && plan.stale(next, at))) break;
-      const { record: holdingRecord, preparing } = await this.#holding(record);
+      const { record: holdingRecord, preparing, stood } = await this.#holding(record);
       if (preparing?.kind === "refused") {
         if (next === at) unheld = holdingRecord;
         else this.#heads?.drop(holdingRecord);
@@ -412,6 +414,7 @@ export class Call {
         rows,
         seen: [...seen],
         ...(heads === undefined ? {} : { heads: [...heads] }),
+        ...(stood === undefined || stood.length === 0 ? {} : { stood }),
       };
       records.push(entry);
       const refs = Call.#refs(fields);
@@ -778,11 +781,21 @@ export class Call {
     return value;
   }
 
-  async #holding(pushed: Entry): Promise<{ record: Entry; preparing?: Preparing }> {
+  /** The record prepared, and what it reads of each held field the call's records before it moved
+   * and it does not name ({@link Heads.stood}). */
+  async #holding(
+    pushed: Entry,
+  ): Promise<{ record: Entry; preparing?: Preparing; stood?: Stood[] }> {
     const heads = this.#heads;
-    if (heads === undefined || pushed.held === undefined) return { record: pushed };
+    if (heads === undefined) return { record: pushed };
+    if (pushed.held === undefined) return { record: pushed, stood: await heads.stood(new Set()) };
     const record = { ...pushed, held: await this.#lineages.bindFields(pushed.held) };
-    return { record, preparing: await heads.prepare(record, (place) => this.#before(place)) };
+    const stood = await heads.stood(new Set(record.held.map(({ field }) => field)));
+    return {
+      record,
+      stood,
+      preparing: await heads.prepare(record, (place) => this.#before(place)),
+    };
   }
 
   async #judged(record: Entry, replayed: Replayed): Promise<HeldAnswer[] | undefined> {

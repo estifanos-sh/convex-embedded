@@ -1345,7 +1345,12 @@ Prepared:
     reverted, and a later record that names what it minted applies with that part no work
     (fields/conflicts.yaml, Retracted); `S` stands as the record found it for the call's later
     records, and its answer is `replaced` with no correction, on which its device takes the record
-    out of its view (`lean/Embedded/Kept.lean`).
+    out of its view (`lean/Embedded/Kept.lean`). A record that reads a held field it does not name,
+    after a record before it in the call moved it, is carried the field's `render(S)` at its turn
+    under the same rule, for the row holds the call's held writes only once the call logs them
+    (Holding): its handler reads the field as the device's records before it left it, as Convex's
+    queued mutations each read what the one before wrote, and a write it makes of that same value
+    authors nothing.
   from: [Behind, fields/merge.Turn, fields/conflicts.Retracted, principles.Convex, principles.Cost]
 
 Applied:

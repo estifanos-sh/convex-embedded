@@ -197,6 +197,7 @@ export class Runs {
             seq: record.seq,
             pushed: record.pushed,
             ...(record.heads === undefined ? {} : { heads: record.heads }),
+            ...(record.stood === undefined ? {} : { stood: record.stood }),
             tails: refs.flatMap((field) => {
               const tail = handed.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];

@@ -92,6 +92,12 @@ export const headValidator = () =>
     moved: v.optional(v.literal(true)),
   });
 
+/** A held field a record does not name, as the call's records before it left it, which the
+ * record's reads of it answer (`heads.ts`, Prepared). */
+export const stoodValidator = () =>
+  v.object({ table: v.string(), rowId: v.string(), name: v.string(), read: v.any() });
+export type Stood = Infer<ReturnType<typeof stoodValidator>>;
+
 /** What a record's handler left of a field held as chunks, absent when that is its `expected`:
  * `kept` where it left the value it read. */
 export const wroteValidator = () =>
@@ -462,6 +468,7 @@ export const replayValidator = () =>
     room: v.optional(v.number()),
     run: v.optional(preparedValidator()),
     heads: v.optional(v.array(headValidator())),
+    stood: v.optional(v.array(stoodValidator())),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
     admission: heldValidator(),
@@ -496,7 +503,7 @@ const usageValidator = () =>
 /** {@link Runs}; `first`, a run that begins its call, runs its first record past the room ({@link Room}). */
 const runValidator = () =>
   v.object({
-    ...replayValidator().omit("seq", "pushed", "run", "heads").fields,
+    ...replayValidator().omit("seq", "pushed", "run", "heads", "stood").fields,
     first: v.optional(v.literal(true)),
     bytes: v.number(),
     rows: preparedValidator().fields.rows,
@@ -511,6 +518,7 @@ const runValidator = () =>
         rows: usageValidator(),
         seen: preparedValidator().fields.seen,
         heads: v.optional(v.array(headValidator())),
+        stood: v.optional(v.array(stoodValidator())),
       }),
     ),
   });
