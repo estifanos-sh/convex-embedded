@@ -13,6 +13,7 @@ mod containers;
 mod field;
 mod fine;
 mod flush;
+mod image;
 pub(crate) mod paged;
 mod readers;
 mod record;
@@ -22,7 +23,7 @@ mod session;
 mod undo;
 mod view;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -97,6 +98,15 @@ pub struct Landed {
     pub inserted: Vec<(Handle, u32)>,
 }
 
+/// What one landing changed in the view while a record stood pending, kept until no pending
+/// record precedes it: the first handle it could place (handles rise with every placement), and
+/// the cells it took out of the head.
+#[derive(Clone, Debug, Default)]
+pub struct Arrived {
+    pub first: Handle,
+    pub hid: Vec<(Handle, u32)>,
+}
+
 pub struct Chars {
     pub view: View,
     pub maps: Maps,
@@ -124,6 +134,12 @@ pub struct Chars {
     pub dead: FxHashMap<Handle, Vec<(u64, Option<u32>)>>,
     /// Each live client's acknowledged transition; the floor is their least, the head with none.
     pub acks: BTreeMap<u32, u64>,
+    /// docs/spec/mutations/revisions.yaml, Shown: the landings after the first pending record's
+    /// commit, by the sequence each took.
+    pub arrived: BTreeMap<u64, Arrived>,
+    /// docs/spec/mutations/revisions.yaml, Shown: each pending record's image, kept when a record
+    /// before it left the view.
+    pub images: BTreeMap<i64, String>,
     pub unsaved: Unsaved,
     /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
     pub raw: Option<Box<value::Value>>,
@@ -197,6 +213,8 @@ impl Chars {
             retained: BTreeMap::new(),
             dead: FxHashMap::default(),
             acks: BTreeMap::new(),
+            arrived: BTreeMap::new(),
+            images: BTreeMap::new(),
             unsaved: Unsaved::default(),
             raw: None,
             origin: None,
@@ -216,42 +234,6 @@ impl Chars {
     #[must_use]
     pub fn render(&self) -> String {
         self.view.render()
-    }
-
-    /// The view as it showed once the record `counter` was written: every later record taken off,
-    /// its chars and its deletes' hides. Landings since stay, for no image is kept at commit.
-    // docs/spec/mutations/revisions.yaml, AfterImage
-    #[must_use]
-    pub fn image(&self, counter: i64) -> String {
-        let mut chars: BTreeSet<Handle> = BTreeSet::new();
-        let mut hides: BTreeMap<Handle, u32> = BTreeMap::new();
-        for record in self.records.range(counter + 1..).map(|(_, record)| record) {
-            for insert in &record.inserts {
-                chars.extend(insert.handle..insert.handle + insert.len);
-            }
-            for delete in &record.deletes {
-                for handle in delete.handle..delete.handle + delete.len {
-                    *hides.entry(handle).or_default() += 1;
-                }
-            }
-        }
-        let mut out = String::new();
-        for piece in self.view.tree.spans() {
-            let cells = piece.first..piece.first + piece.len;
-            if chars.range(cells.clone()).next().is_none() && hides.range(cells).next().is_none() {
-                if piece.hidden == 0 {
-                    out.push_str(&piece.text);
-                }
-                continue;
-            }
-            for (handle, c) in (piece.first..).zip(piece.text.chars()) {
-                let later = hides.get(&handle).copied().unwrap_or(0);
-                if !chars.contains(&handle) && piece.hidden.saturating_sub(later) == 0 {
-                    out.push(c);
-                }
-            }
-        }
-        out
     }
 
     /// A record for a local commit of `client`'s call in `mutation`: the next counter, and the
@@ -378,6 +360,10 @@ impl Chars {
         mine: &dyn Fn(u32) -> bool,
     ) -> Result<(), StorageError> {
         self.sequence += 1;
+        let mut arrived = Arrived {
+            first: self.view.handles(),
+            hid: Vec::new(),
+        };
         let mut read = FxHashSet::default();
         let mut landings: BTreeMap<u64, Landed> = BTreeMap::new();
         for (own, counter, ops) in records {
@@ -415,7 +401,7 @@ impl Chars {
                         for span in spans {
                             for piece in self.current(span, *own, &mut read)? {
                                 self.unsaved.changed(inc_of(&piece.run)?);
-                                self.unhead(&piece, sequence, client)?;
+                                self.unhead(&piece, (sequence, client), &mut arrived.hid)?;
                             }
                         }
                     }
@@ -437,6 +423,11 @@ impl Chars {
             let held = self.retained.entry(sequence).or_default();
             held.client = landing.client;
             held.inserted.extend(landing.inserted);
+        }
+        if !self.records.is_empty()
+            && (self.view.handles() > arrived.first || !arrived.hid.is_empty())
+        {
+            self.arrived.insert(self.sequence, arrived);
         }
         self.adopt(made, router)?;
         self.collect()
@@ -592,10 +583,19 @@ impl Chars {
     fn collect(&mut self) -> Result<(), StorageError> {
         let floor = self.floor();
         self.retained = self.retained.split_off(&(floor + 1));
+        self.unarrive();
+        let pinned: FxHashSet<Handle> = self
+            .arrived
+            .values()
+            .flat_map(|arrived| arrived.hid.iter())
+            .flat_map(|(handle, len)| *handle..handle + len)
+            .collect();
         let passed: Vec<Handle> = self
             .dead
             .iter()
-            .filter(|(_, removals)| removals.iter().any(|(sequence, _)| *sequence <= floor))
+            .filter(|(handle, removals)| {
+                !pinned.contains(handle) && removals.iter().any(|(sequence, _)| *sequence <= floor)
+            })
             .map(|(handle, _)| *handle)
             .collect();
         for handle in passed {
@@ -609,6 +609,14 @@ impl Chars {
             }
         }
         Ok(())
+    }
+
+    /// Drops the landings no pending record was written before.
+    fn unarrive(&mut self) {
+        match self.records.values().next().map(|record| record.sequence) {
+            Some(first) => self.arrived = self.arrived.split_off(&(first + 1)),
+            None => self.arrived.clear(),
+        }
     }
 
     fn current(
@@ -637,8 +645,8 @@ impl Chars {
     fn unhead(
         &mut self,
         span: &Span,
-        sequence: u64,
-        client: Option<u32>,
+        (sequence, client): (u64, Option<u32>),
+        hid: &mut Vec<(Handle, u32)>,
     ) -> Result<(), StorageError> {
         let mut off = span.off;
         let end = span.off + i64::try_from(span.len).map_err(|_| lost("length"))?;
@@ -667,6 +675,7 @@ impl Chars {
                     piece.state = State::Gap;
                     piece.hidden += 1;
                 })?;
+                hid.push((keyed.handle, n32));
                 for handle in keyed.handle..keyed.handle + n32 {
                     self.dead.insert(handle, vec![(sequence, client)]);
                 }
@@ -746,6 +755,7 @@ impl Chars {
             .records
             .remove(&counter)
             .ok_or_else(|| lost("record"))?;
+        self.images.remove(&counter);
         self.unsaved.left(counter);
         let mut landing = Landed::default();
         for insert in &record.inserts {
@@ -815,6 +825,7 @@ impl Chars {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
         };
+        self.images.remove(&counter);
         self.unsaved.left(counter);
         for delete in &record.deletes {
             for handle in delete.handle..delete.handle + delete.len {
@@ -884,9 +895,15 @@ impl Chars {
     /// deletes show their targets again, and its chars go, each kept as a gap's key while a local
     /// follows it. Its revision is the caller's to keep (docs/spec/mutations/revisions.yaml).
     pub fn refuse(&mut self, counter: i64) -> Result<Option<Record>, StorageError> {
+        if self.records.get(&counter).is_none() {
+            return Ok(None);
+        }
+        self.freeze(counter);
+        self.images.remove(&counter);
         let Some(record) = self.records.remove(&counter) else {
             return Ok(None);
         };
+        self.unarrive();
         self.unsaved.left(counter);
         self.unhide(&record)?;
         for insert in &record.inserts {

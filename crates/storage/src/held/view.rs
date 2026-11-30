@@ -335,6 +335,12 @@ impl View {
         out
     }
 
+    /// The handle the next placed cell takes: every cell placed since holds one at or past it.
+    #[must_use]
+    pub const fn handles(&self) -> Handle {
+        self.next
+    }
+
     fn alloc(&mut self, len: u32) -> Handle {
         let first = self.next;
         self.next += len;

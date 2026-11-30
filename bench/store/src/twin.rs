@@ -1,7 +1,8 @@
 //! `bench-store twin [count] [from] [all]`, `twin seed <n> [size]`, `twin replay '<json>'`, `twin
 //! cases` (the replays a seed once failed on, by name, `twin/cases.rs`): the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
-//! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
+//! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin archived`: a refused
+//! text record's archive, `twin/archived.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
@@ -32,6 +33,7 @@
 //! Prepared). A failure is shrunk as the TypeScript shrinker does: devices, the seed's size, each
 //! write's handler drawn plain, then steps by halves.
 
+mod archived;
 mod cases;
 mod deployment;
 mod drain;
@@ -1290,6 +1292,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 println!("spread: {error}");
                 ExitCode::FAILURE
             }
+        };
+    }
+    if args.first().map(String::as_str) == Some("archived") {
+        return if archived::archived() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         };
     }
     if args.first().map(String::as_str) == Some("removed") {

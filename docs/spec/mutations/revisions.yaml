@@ -30,7 +30,11 @@ Shown:
     kept for it of each row it names, and every other row as the device holds it. A rotation first
     keeps the value each record such a version reaches renders, moved with its row
     (sync/reclaim.yaml, Rotate). Building a record's archive replays the field's log once, so its
-    cost is the field's log, not the changed row.
+    cost is the field's log, not the changed row. A held field keeps, while a record is pending,
+    the first cell each landing since could place and the cells it took out, a copy's rows under
+    the same writer among them, and a record leaving its view, or a foreign start's realign taking
+    the seed's cells out, first keeps the image of each record after it, one walk down them: a record's archive is the view without what landed since and
+    without the records after it, never the head it is refused at.
   from: [AfterImage, Named, fields/merge.Replaced, sync/reclaim.Rotate, principles.Cost]
 
 When:

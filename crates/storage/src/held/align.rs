@@ -287,6 +287,8 @@ impl Chars {
             self.unsaved.changed(chunk.inc);
         }
         if !gone.is_empty() {
+            // docs/spec/mutations/revisions.yaml, Shown
+            self.freeze(i64::MIN);
             cells.extend(gaps);
             self.unhold(&cells, &gone)?;
         }
