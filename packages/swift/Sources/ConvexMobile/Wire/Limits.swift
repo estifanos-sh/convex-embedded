@@ -59,6 +59,17 @@ extension Wire {
     static let mintPage: Int = 32
     static let stepArgumentBytes: Int = 256
     static let uploadBytesRead: Int = 512
+    static let insertDocumentsWritten: Int = 1
+    static let heldIndexRanges: Int = 23
+    static let heldDocumentsRead: Int = 5
+    static let heldBytesRead: Int = 1280
+    static let heldDocumentsWritten: Int = 2
+    static let heldBytesWritten: Int = 512
+    static let heldFieldIndexRanges: Int = 70
+    static let heldFieldDocumentsRead: Int = 13
+    static let heldFieldBytesRead: Int = 4096
+    static let heldFieldDocumentsWritten: Int = 7
+    static let heldFieldBytesWritten: Int = 2048
     static let recordCommands: Int = 256
     static let pushContexts: Int = 64
     static let settleContexts: Int = 2
