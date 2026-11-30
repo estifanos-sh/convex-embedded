@@ -72,6 +72,8 @@
  * - `checkread` runs a push's and a hosted run's `S` over their checks' stale snapshots where the
  *   write reaches a document the check never read (`walker/checkread.ts`).
  * - `heads` counts the `chunkHeads` documents a holding push reads and writes (`walker/heads.ts`).
+ * - `keyrings [members]` runs the keyrings check's forged and honest appends, and a `Reset`'s
+ *   call, over the component's `append` (`walker/keyrings.ts`).
  * - `pulls` counts what an open of a query collecting `n` and `10n` rows spends a row beside the
  *   same handler run plain (`walker/pulls.ts`).
  */
@@ -118,6 +120,7 @@ import { PagesTrace } from "./walker/pages";
 import { CheckRead } from "./walker/checkread";
 import { HeadsCost } from "./walker/heads";
 import { PullCost } from "./walker/pulls";
+import { KeyringAppends } from "./walker/keyrings";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "scale") {
@@ -130,6 +133,9 @@ if (command === "scale") {
   PagesTrace.run(rest[0], rest[1] === "plain");
 } else if (command === "checkread") {
   if (!(await CheckRead.run())) process.exitCode = 1;
+} else if (command === "keyrings") {
+  if (!(await KeyringAppends.run(rest[0] === undefined ? undefined : Number(rest[0]))))
+    process.exitCode = 1;
 } else if (command === "heads") {
   if (!(await HeadsCost.run())) process.exitCode = 1;
 } else if (command === "chunk") {

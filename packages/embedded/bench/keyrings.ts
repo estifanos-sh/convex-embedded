@@ -6,14 +6,14 @@ import { env } from "node:process";
 import { ConvexHttpClient } from "convex/browser";
 import { type FunctionReference, makeFunctionReference } from "convex/server";
 
-import { Hasher, Hex } from "../src/lib/digest";
-import { Domain } from "../src/lib/domain";
+import { Hex } from "../src/lib/digest";
 import { LIMITS } from "../src/lib/limits";
 import { record, text } from "../src/lib/record";
-import { type Anchor, type Kind, type Member, type Op, writeEntry } from "../src/lib/sealed";
-import { Writer } from "../src/lib/writer";
+import type { Member, Op } from "../src/lib/sealed";
 import { Calls } from "./linear/convex/calls";
 import { Marks } from "./marks";
+import { Ring, WRAPPED, type Wrapped } from "./ring";
+import { Signer } from "./signer";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type {
@@ -23,7 +23,6 @@ import type {
   Paged,
   Retained,
   Staged,
-  Strict,
 } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
@@ -49,21 +48,9 @@ const PADDING = 100;
 /** The ratio of a per-member cost at 10N over N past which an op is not linear in members. */
 const LINEAR = 1.5;
 const ZERO = new Uint8Array(32);
-const SIGNATURE = 64;
-/** What an entry's signature covers before its body: `SIGNED_ENTRY` of `crates/seal/src/log.rs`. */
-const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
-const ED25519 = { name: "Ed25519" } as const;
-/** A wrap's and a sender record's layouts: HPKE's encapsulated key and sealed key, and a signer and signature beside one. */
-const WRAPPED = 80;
+/** A sender record's layout: a signer and signature beside a wrap. */
 const SENDER = 32 + 16 + WRAPPED + 64;
 
-type Wrapped = {
-  key: string;
-  kind: Kind;
-  member: string;
-  recipient: ArrayBuffer;
-  bytes: ArrayBuffer;
-};
 type Usage = {
   calls: number;
   /** The most queries one call's transaction made, as Convex counts them. */
@@ -77,92 +64,6 @@ type Usage = {
 const random = (length: number): Uint8Array<ArrayBuffer> =>
   crypto.getRandomValues(new Uint8Array(length));
 const buffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
-
-/** A device's Ed25519 key pair, which signs its entries as the deployment verifies them ({@link Strict}). */
-class Signer {
-  private constructor(
-    readonly key: Uint8Array,
-    private readonly secret: CryptoKey,
-  ) {}
-
-  static async open(): Promise<Signer> {
-    const pair = await crypto.subtle.generateKey(ED25519, true, ["sign", "verify"]);
-    const key = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-    return new Signer(key, pair.privateKey);
-  }
-
-  /** `op` as an entry signed at `prev`, anchored at `anchor` when one is given. */
-  async entry(prev: Uint8Array, op: Op, anchor?: Anchor): Promise<Uint8Array<ArrayBuffer>> {
-    const out = new Writer();
-    writeEntry(out, {
-      body: { prev, signer: this.key, ...(anchor === undefined ? {} : { anchor }), op },
-      signature: new Uint8Array(SIGNATURE),
-    });
-    const bytes = out.finish().slice();
-    const body = bytes.subarray(0, bytes.length - SIGNATURE);
-    const message = new Uint8Array(SIGNED_ENTRY.length + body.length);
-    message.set(SIGNED_ENTRY);
-    message.set(body, SIGNED_ENTRY.length);
-    const signature = await crypto.subtle.sign(ED25519, this.secret, message);
-    bytes.set(new Uint8Array(signature), bytes.length - SIGNATURE);
-    return bytes;
-  }
-}
-
-/**
- * A keyring as its member's device builds it: its root, its tip and the newest generation, its
- * entries signed by the device the deployment attributes them to ({@link Attributed}), a fresh
- * one apiece while none is named.
- */
-class Ring {
-  root = "";
-  tip: Uint8Array = ZERO;
-  length = 0;
-  key: Uint8Array | undefined;
-  /** The device that signs the entries chained next, a fresh one apiece while none is named. */
-  signer: Signer | undefined;
-  /** Where in its account's log an audience's entries are anchored ({@link Attributed}). */
-  anchor: Anchor | undefined;
-
-  /** `ops` as entries chained from the tip, which they advance. */
-  async chain(...ops: Op[]): Promise<ArrayBuffer[]> {
-    const chained: ArrayBuffer[] = [];
-    for (const op of ops) {
-      const signer = this.signer ?? (await Signer.open());
-      const bytes = await signer.entry(this.tip, op, this.anchor);
-      this.tip = new Hasher(Domain.SEAL_ENTRY).fixed(bytes).finish();
-      if (this.length === 0) this.root = Hex.encode(this.tip);
-      this.length += 1;
-      chained.push(buffer(bytes));
-    }
-    return chained;
-  }
-
-  /** A new generation's `Key`, its `prev` linked past the first. */
-  rekey(): Op {
-    const first = this.key === undefined;
-    this.key = random(16);
-    return {
-      op: "key",
-      id: this.key,
-      recipient: random(32),
-      members: random(32),
-      ...(first ? {} : { prev: { nonce: random(12), sealed: random(48) } }),
-    };
-  }
-
-  /** The newest generation's wrap to `member`. */
-  wrap(kind: Kind, member: string, recipient: Uint8Array): Wrapped {
-    if (this.key === undefined) throw new Error("a wrap before the first key");
-    return {
-      key: Hex.encode(this.key),
-      kind,
-      member,
-      recipient: buffer(recipient),
-      bytes: buffer(random(WRAPPED)),
-    };
-  }
-}
 
 /**
  * A Convex Auth session's calls: each carries the token its fetcher answers, fetched again with
@@ -242,8 +143,8 @@ class Account {
  * ({@link Added}), a removed member reads no wrap, any user reads an account's log, and each op's documents per
  * member at 10N stay within {@link LINEAR} of N's. A member's `Remove` of the joined member signed
  * by no device of its own leaves that member reading the entries and its wrap, so does its `Key`
- * signed so, which moves no current generation, and a `Reset` in an audience is refused
- * ({@link Attributed}).
+ * signed so, which moves no current generation, a `Reset` in an audience is refused, and so is an
+ * account's entry a device its `Reset` dismissed signs ({@link Attributed}).
  */
 export class KeyringsCheck {
   constructor(private readonly setting: Setting) {}
@@ -979,7 +880,7 @@ export class KeyringsCheck {
           return await ring.chain(...ops);
         };
         await send(await signedBy(owner.signer, device(dropped), device(rec)));
-        const call = [
+        await send([
           ...(await signedBy(
             rec,
             { op: "reset", keep: keep?.key ?? ZERO },
@@ -988,22 +889,26 @@ export class KeyringsCheck {
             device(mid),
           )),
           ...(await signedBy(keep, device(later))),
-          ...(await signedBy(owner.signer, device(last))),
-        ];
-        await send(call);
+        ]);
+        const { tip, length } = ring;
+        for (const [signer, op] of [
+          [owner.signer, device(last)],
+          [dropped, ring.rekey()],
+        ] as const) {
+          const chained = await signedBy(signer, op);
+          await refused("an entry a device the Reset dismissed signs", () => send(chained));
+          ring.tip = tip;
+          ring.length = length;
+        }
         const gave = ring.rekey();
         await send(await signedBy(mid, gave), [
           ring.wrap("device", Hex.encode(mid?.key ?? ZERO), random(32)),
         ]);
         const first = ring.key === undefined ? undefined : Hex.encode(ring.key);
-        const ignored = [];
-        for (const signer of [dropped, last]) ignored.push(await signedBy(signer, ring.rekey()));
-        ring.key = first === undefined ? undefined : Hex.decode(first);
-        for (const chained of ignored) await send(chained);
         const held = await joinedAs(mid);
         if (first === undefined || held !== first)
           failures.push(
-            `${members}: a Reset, a Remove and an Add of one device in one call left it ${held === undefined ? "holding no wrap" : "not the signer of the generation it keyed"}, or a device the Reset dismissed or an Add signed by one keyed a generation: ${held ?? "no wrap"} for ${first ?? "none"}`,
+            `${members}: a Reset, a Remove and an Add of one device in one call left it ${held === undefined ? "holding no wrap" : "not the signer of the generation it keyed"}: ${held ?? "no wrap"} for ${first ?? "none"}`,
           );
         await send(await signedBy(later, ring.rekey()), [
           ring.wrap("device", Hex.encode(later?.key ?? ZERO), random(32)),
