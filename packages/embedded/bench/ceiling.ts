@@ -80,12 +80,31 @@ const PARITY: { op: "inserts" | "patches" | "collect" | "join"; n: number; m: nu
 ];
 /**
  * What the replicated run of an op may fall short of plain Convex's, in that op's own unit: the
- * documents written of exactly-once (its admission row and its receipt), the ranges of the loads
- * a push's calls make past the one a plain mutation's module makes and the admission's read (12
- * for the transport and 5 for the component on a cloud deployment, 2026-11-25), and none for a
- * read whose rows stay under Convex's.
+ * ranges of the loads a push's calls make past the one a plain mutation's module makes and the
+ * admission's read (12 for the transport and 5 for the component on a cloud deployment,
+ * 2026-11-25), and none for a read whose rows stay under Convex's. Inserts are {@link inserted}.
  */
-const PARITY_EPSILON = { inserts: 2, patches: 32, collect: 0, join: 32 } as const;
+const PARITY_EPSILON = { patches: 32, collect: 0, join: 32 } as const;
+
+/**
+ * {@link Predicted}: the most of `at` inserts of minted ids one replicated record lands, each
+ * filing its `insertions` row beside it and its `mints` page once a page, in the push's
+ * transaction, with the replica's `minters` row the record holds back and exactly-once's
+ * admission row and receipt: what plain Convex's `at` documents written leaves them.
+ */
+const inserted = (at: number): number => {
+  const once = LIMITS.replayDocumentsWritten + 1;
+  let rows = Math.min(
+    at,
+    Math.floor((LIMITS.documentsWritten - once) / (1 + LIMITS.insertDocumentsWritten)),
+  );
+  while (
+    rows * (1 + LIMITS.insertDocumentsWritten) + Math.ceil(rows / LIMITS.mintPage) + once >
+    LIMITS.documentsWritten
+  )
+    rows -= 1;
+  return rows;
+};
 const SEEDED_ROWS = 1000;
 /** `mixes` of the `deep` field: an item holding `width` items, or `width` holding `width` each. */
 const DEEP: [string, number][] = [
@@ -597,9 +616,10 @@ export class CeilingCheck {
 /**
  * The `parity` stage ({@link Predicted} against plain Convex): each op of {@link PARITY} as plain
  * Convex runs it (`controls:*`) and as a replicated function a device runs (`ceilings:*`), at `n`
- * and `m`, the replicated one at `m` less {@link PARITY_EPSILON}. A write the device commits must
- * be applied; a query must answer whole online, from the deployment's page, and offline, from the
- * device's store. Red where plain Convex completes and the replicated op does not.
+ * and `m`, the replicated one at `m` less {@link PARITY_EPSILON}, inserts at {@link inserted}. A
+ * write the device commits must be applied; a query must answer whole online, from the
+ * deployment's page, and offline, from the device's store. Red where plain Convex completes and
+ * the replicated op does not.
  */
 class Parity {
   constructor(private readonly setting: Setting) {}
@@ -675,7 +695,7 @@ class Parity {
       ] as const) {
         stage = `${op} ${size}`;
         if (op === "collect") await seeded(`${run}-${size}`, at);
-        const ours = size === "n" ? at : at - PARITY_EPSILON[op];
+        const ours = op === "inserts" ? inserted(at) : size === "n" ? at : at - PARITY_EPSILON[op];
         const row: Record<string, unknown> = { op, size, plainAt: at, oursAt: ours };
         if (op === "inserts") {
           row.plain = await caught(

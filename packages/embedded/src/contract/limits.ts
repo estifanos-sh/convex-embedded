@@ -129,9 +129,12 @@ export const LIMITS_DECLARATION = {
    * the 2 rows it writes, its receipt and the replica's admission row with its acknowledgement,
    * and a new replica's ancestry besides, one row while no record of the replica was answered,
    * within the bytes, and the one job it schedules to retire the receipts that acknowledgement
-   * passed (`stepArgumentBytes`); `insertBytesWritten`, the two rows each
-   * insert files (`insertions` and its `rendered` lineage), besides four copies of its table's
-   * name; `mintBytes`, one whole `mints` page of 32 ids, read and written once for each page a
+   * passed (`stepArgumentBytes`); `insertDocumentsWritten` and `insertBytesWritten`, the row each
+   * insert of a minted id files beyond the row itself, its `insertions` row
+   * (`component/sequenced/insertions.ts`), which the record's `fields/push` writes in the push's
+   * transaction, besides four copies of its table's name, and, once a record for each id prefix
+   * its inserts name, the prefix's `minters` row, read, and written where no record filed it
+   * before, a component row; `mintBytes`, one whole `mints` page of 32 ids, read and written once for each page a
    * record's inserts reach, besides two copies of the table's name; `field*`, each collaborative
    * field a record writes: its `B` read in the run beyond the value the device counts, and its
    * record and queue rows beyond the changes, and the record's first besides the secret's `keys`
@@ -161,6 +164,19 @@ export const LIMITS_DECLARATION = {
    * `stepArgumentBytes`: the arguments of a step the component schedules itself (a sequencer wake,
    * a field's reap, a pass's run), a `fieldRef` or a marker's id at most. `uploadBytesRead`: the upload row read for each file a record's run stores, which the
    * replay answers that file by (`component/uploads.ts`).
+   * `held*`, once a record writing fields the device holds as chunks (`server/heads.ts`): the
+   * push's stale `_settle:rows` and `_settle:checking` reads, the call's `chunks/log` and
+   * `chunks/hold`, the `_settle` module's load and the chunks component's (`callIndexRanges`), and
+   * what they read and write of the writer's once (its markers and admission row, the state's
+   * stamp, the receipt its verdicts are kept on, the capability secret the hold opens);
+   * `heldField*`, each held field the record writes: its `S` read by the check and again by the
+   * hold's fold, its logged and applied rows, its fold's documents, the patch of its value into its
+   * row, and the wake that settles it (`stepArgumentBytes`). A record writing one held field spent
+   * 93 index ranges past its handler's own on a cloud deployment (2026-11-30, `ceilings:ends`: 58
+   * in the call's rows and check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`),
+   * which `heldIndexRanges` and `heldFieldIndexRanges` sum to; the split between them, and the
+   * documents and bytes, are counted from the reads `component/chunked/reads.ts` names, not
+   * measured.
    */
   startIndexRanges: 17,
   stampIndexRanges: 31,
@@ -188,6 +204,17 @@ export const LIMITS_DECLARATION = {
   mintPage: 32,
   stepArgumentBytes: 256,
   uploadBytesRead: 512,
+  insertDocumentsWritten: 1,
+  heldIndexRanges: 23,
+  heldDocumentsRead: 5,
+  heldBytesRead: 1280,
+  heldDocumentsWritten: 2,
+  heldBytesWritten: 512,
+  heldFieldIndexRanges: 70,
+  heldFieldDocumentsRead: 13,
+  heldFieldBytesRead: 4096,
+  heldFieldDocumentsWritten: 7,
+  heldFieldBytesWritten: 2048,
   /**
    * The sequenced protocol's bound on one record: the edits it carries across its fields.
    */

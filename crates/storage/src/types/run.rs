@@ -101,11 +101,13 @@ pub struct RunWritten {
     pub merged: Vec<RunMerged>,
 }
 
-/// A collaborative field a write sets, and the lists and trees its kind declares.
+/// A collaborative field a write sets, the lists and trees its kind declares, and whether the
+/// device holds it as chunks rather than its field log (docs/spec/fields/merge.yaml, Holds).
 #[derive(Debug, Clone)]
 pub struct RunMerged {
     pub field: Arc<str>,
     pub containers: usize,
+    pub held: bool,
 }
 
 /// What a run's handler deferred to its commit beside its rows.

@@ -62,6 +62,17 @@ impl Limits {
     pub const MINT_PAGE: usize = 32;
     pub const STEP_ARGUMENT_BYTES: usize = 256;
     pub const UPLOAD_BYTES_READ: usize = 512;
+    pub const INSERT_DOCUMENTS_WRITTEN: usize = 1;
+    pub const HELD_INDEX_RANGES: usize = 23;
+    pub const HELD_DOCUMENTS_READ: usize = 5;
+    pub const HELD_BYTES_READ: usize = 1_280;
+    pub const HELD_DOCUMENTS_WRITTEN: usize = 2;
+    pub const HELD_BYTES_WRITTEN: usize = 512;
+    pub const HELD_FIELD_INDEX_RANGES: usize = 70;
+    pub const HELD_FIELD_DOCUMENTS_READ: usize = 13;
+    pub const HELD_FIELD_BYTES_READ: usize = 4_096;
+    pub const HELD_FIELD_DOCUMENTS_WRITTEN: usize = 7;
+    pub const HELD_FIELD_BYTES_WRITTEN: usize = 2_048;
     pub const RECORD_COMMANDS: usize = 256;
     pub const PUSH_CONTEXTS: usize = 64;
     pub const SETTLE_CONTEXTS: usize = 2;

@@ -110,6 +110,8 @@ export class Call {
   readonly #minted = new Map<string, string>();
   readonly #carried = new Map<number, NonNullable<Ran["refused"]>>();
   readonly #unnamed = new Set<string>();
+  /** {@link Replay}: the held fields, and their rows, whose log and hold the call holds back. */
+  readonly #logged = { fields: new Set<string>(), rows: new Set<string>() };
   #identity: string | undefined;
   #heads: Heads | undefined;
   /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -821,8 +823,14 @@ export class Call {
     }
     for (const { field, job } of moved) this.#woken.set(field, job);
     for (const { field, kind } of started) this.#born.set(field, kind);
+    const holds = this.#holds(pushed);
+    for (const { field, table, rowId } of pushed.held ?? []) {
+      this.#logged.fields.add(field);
+      this.#logged.rows.add(`${table}\u0000${rowId}`);
+    }
     if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
       this.#folds = Meter.plus(this.#folds, rows);
+    else this.#folds = Meter.plus(this.#folds, holds);
     const digested = { ...replied, rows: this.#digested(pushed, replied) };
     this.#answer(
       held === undefined || held.length === 0 ? digested : { ...digested, held: [...held] },
@@ -929,7 +937,26 @@ export class Call {
     return Meter.gone(pushed.fields.length > 0);
   }
 
+  /** {@link Replay}: what `pushed`'s held fields add to the call's log and hold, those of its
+   * fields and rows no record the call ran before held. */
+  #holds(pushed: Entry): Partial<Usage> {
+    const fields = new Set<string>();
+    const rows = new Set<string>();
+    for (const { field, table, rowId } of pushed.held ?? []) {
+      const row = `${table}\u0000${rowId}`;
+      if (!this.#logged.fields.has(field)) fields.add(field);
+      if (!this.#logged.rows.has(row)) rows.add(row);
+    }
+    return Meter.chunks(fields.size, rows.size, this.#logged.fields.size === 0);
+  }
+
+  /** What `pushed` holds back past its handler: the fold of its fields' rows ({@link Born}) and
+   * the log and hold of its held fields ({@link Replay}). */
   #rows(pushed: Entry): Partial<Usage> {
+    return Meter.plus(this.#folding(pushed), this.#holds(pushed));
+  }
+
+  #folding(pushed: Entry): Partial<Usage> {
     return Meter.born(
       pushed.fields.length,
       pushed.fields.reduce((sum, { table, field }) => {

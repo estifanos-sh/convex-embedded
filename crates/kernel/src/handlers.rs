@@ -24,8 +24,12 @@ pub(crate) fn meter_predicted() -> Result<crate::Predicted, storage::StorageErro
 
 /// `meter_fielded` in `lib.rs`.
 #[cfg(feature = "counters")]
-pub(crate) fn meter_fielded(rows: usize, size: usize) -> Result<[u64; 4], storage::StorageError> {
-    meter::Meter::fielded(rows, size)
+pub(crate) fn meter_fielded(
+    rows: usize,
+    size: usize,
+    held: bool,
+) -> Result<[u64; 4], storage::StorageError> {
+    meter::Meter::fielded(rows, size, held)
 }
 mod nest;
 mod query;

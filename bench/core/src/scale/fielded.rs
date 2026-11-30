@@ -18,8 +18,8 @@ pub(crate) fn run() -> ExitCode {
     let n = 4;
     let sizes = (n as u64, 10 * n as u64);
     let (small, large) = (
-        kernel::meter_fielded(n, ROW),
-        kernel::meter_fielded(10 * n, ROW),
+        kernel::meter_fielded(n, ROW, false),
+        kernel::meter_fielded(10 * n, ROW, false),
     );
     let (Ok(small), Ok(large)) = (&small, &large) else {
         let told = |predicted: &Result<[u64; 4], String>| match predicted {

@@ -374,9 +374,11 @@ fn missing() -> StorageError {
 
 /// The deployment's replay of a record (`server/replays.ts` `replay`) beyond what its handler's
 /// reads and writes count, as `LIMITS` bounds each part (`contract/limits.ts`): what the push holds
-/// back, once; each insert's lineage rows, its reading again, and the `mints` pages its ids reach;
+/// back, once; each insert's lineage row, its reading again, the `mints` pages its ids reach and
+/// the `minters` row of each id prefix they name;
 /// each stored row a write reads again, unless the run's frame holds it; each
-/// collaborative field written, its view, its fold and the sequencer's wake at the first; each row
+/// collaborative field written in its field log, its view, its fold and the sequencer's wake at the
+/// first, and each held as chunks, the call's check, log and hold of it and its row's wake; each row
 /// with collaborative fields deleted, and each of its fields detached; each lineage lookup a
 /// revision's create, retain or list makes of its row and the ids its value holds; the binding's
 /// lookup of the ids the arguments hold and of the rows whose fields the record writes; and each
@@ -389,13 +391,19 @@ fn missing() -> StorageError {
 #[derive(Default)]
 struct Replay {
     pages: FxHashSet<(String, u64, u64)>,
+    /// The id prefixes the record's inserts named, each its `minters` row.
+    prefixes: FxHashSet<u64>,
     fields: Seen,
     /// The pages the binding's lookup reaches.
     bound: Pages,
     /// The ids a lineage lookup read the range of.
     looked: FxHashSet<String>,
-    /// How many fields `fields` holds.
+    /// How many fields `fields` holds that the record writes in their field log.
     placed: usize,
+    /// How many it holds as chunks.
+    held: usize,
+    /// The rows of those, each the wake of its settle.
+    woken: FxHashSet<(String, String)>,
     /// The rows the run wrote a collaborative field of since its last seat.
     seats: Seats,
     /// The record's run, then each nested application call it is in, innermost last.
@@ -679,14 +687,25 @@ impl Meter {
             replay
                 .pages
                 .insert((table.to_owned(), prefix, counter / Limits::MINT_PAGE as u64));
+        // The device cannot see whether a record before this one filed the prefix's `minters`
+        // row, so each record holds its write back.
+        let minter = usize::from(replay.prefixes.insert(prefix));
         self.predict(&[
-            (Metric::DocumentsRead, 1),
-            (Metric::BytesRead, size),
-            (Metric::DatabaseQueries, 1),
-            (Metric::DocumentsWritten, 2),
+            (Metric::DocumentsRead, 1 + minter),
+            (
+                Metric::BytesRead,
+                size + minter * Limits::COMPONENT_ROW_BYTES,
+            ),
+            (Metric::DatabaseQueries, 1 + minter),
+            (
+                Metric::DocumentsWritten,
+                Limits::INSERT_DOCUMENTS_WRITTEN + minter,
+            ),
             (
                 Metric::BytesWritten,
-                Limits::INSERT_BYTES_WRITTEN + 4 * table.len(),
+                Limits::INSERT_BYTES_WRITTEN
+                    + 4 * table.len()
+                    + minter * Limits::COMPONENT_ROW_BYTES,
             ),
         ])?;
         if !reached {
@@ -736,11 +755,13 @@ impl Meter {
         replay.frames.last_mut().ok_or_else(missing)
     }
 
-    /// The collaborative fields of `merged` set in a row `size` bytes long: the binding's lookup of the row, its record and queue rows, its `B` and
-    /// its view once a record, what the push holds back to fold it, each by the lists and trees its
-    /// kind declares, what settling the record refused reads of the row (a stale read once a record,
-    /// as `Meter.gone` holds it back, which reads no row in its transaction), and the row's next
-    /// seat.
+    /// The collaborative fields of `merged` set in a row `size` bytes long: the binding's lookup of
+    /// the row, and the row's next seat; for a field written in its field log, its record and queue
+    /// rows, its `B` and its view once a record, what the push holds back to fold it, each by the
+    /// lists and trees its kind declares, and what settling the record refused reads of the row (a
+    /// stale read once a record, as `Meter.gone` holds it back, which reads no row in its
+    /// transaction); for one held as chunks, the call's check, log and hold of it, what they spend
+    /// once at the record's first, and its row's wake (`Meter.chunks`).
     pub(crate) fn merged(
         &mut self,
         table: &str,
@@ -752,7 +773,12 @@ impl Meter {
         if !merged.is_empty() {
             self.bound(&mut |pages, added| Self::minted(id, pages, added))?;
         }
-        for RunMerged { field, containers } in merged {
+        for RunMerged {
+            field,
+            containers,
+            held,
+        } in merged
+        {
             let Some(replay) = &mut self.replay else {
                 return Ok(());
             };
@@ -763,6 +789,40 @@ impl Meter {
                 continue;
             }
             seen.insert(Arc::clone(field));
+            if *held {
+                replay.held += 1;
+                let once = usize::from(replay.held == 1);
+                let woken = usize::from(replay.woken.insert((table.to_owned(), id.to_owned())));
+                self.predict(&[
+                    (
+                        Metric::DocumentsRead,
+                        once * Limits::HELD_DOCUMENTS_READ + Limits::HELD_FIELD_DOCUMENTS_READ,
+                    ),
+                    (
+                        Metric::BytesRead,
+                        once * Limits::HELD_BYTES_READ + Limits::HELD_FIELD_BYTES_READ,
+                    ),
+                    (
+                        Metric::DatabaseQueries,
+                        once * Limits::HELD_INDEX_RANGES + Limits::HELD_FIELD_INDEX_RANGES,
+                    ),
+                    (
+                        Metric::DocumentsWritten,
+                        once * Limits::HELD_DOCUMENTS_WRITTEN
+                            + Limits::HELD_FIELD_DOCUMENTS_WRITTEN,
+                    ),
+                    (
+                        Metric::BytesWritten,
+                        once * Limits::HELD_BYTES_WRITTEN + Limits::HELD_FIELD_BYTES_WRITTEN,
+                    ),
+                    (Metric::FunctionsScheduled, woken),
+                    (
+                        Metric::ScheduledFunctionArgsBytes,
+                        Limits::STEP_ARGUMENT_BYTES,
+                    ),
+                ])?;
+                continue;
+            }
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
@@ -1111,9 +1171,10 @@ impl Meter {
     }
 
     /// What a fresh replay is predicted to spend once its record wrote one collaborative field of
-    /// each of `rows` rows it did not insert, each `size` bytes long, for the scale gates.
+    /// each of `rows` rows it did not insert, each `size` bytes long, held as chunks when `held`
+    /// and in its field log otherwise, for the scale gates.
     #[cfg(feature = "counters")]
-    pub(crate) fn fielded(rows: usize, size: usize) -> Result<[u64; 4], StorageError> {
+    pub(crate) fn fielded(rows: usize, size: usize, held: bool) -> Result<[u64; 4], StorageError> {
         let mut replay = Self::new(true);
         replay.replays(
             &Value::Null,
@@ -1125,6 +1186,7 @@ impl Meter {
         let merged = [RunMerged {
             field: Arc::from("body"),
             containers: 0,
+            held,
         }];
         for at in 0..rows {
             replay.merged("notes", &format!("notes:{at}"), size, &merged, false)?;

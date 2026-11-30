@@ -185,6 +185,28 @@ export class Meter {
     };
   }
 
+  /**
+   * {@link Replay}: what the push spends for a record writing `fields` fields held as chunks, of
+   * `rows` rows, past its handler: the call's stale row read and check before it, the call's
+   * `chunks/log` and `chunks/hold` after it, and each row's settle wake; with what the call reads
+   * and writes once beside its fields where `once`. The device's meter predicts the same terms
+   * for each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
+   */
+  static chunks(this: void, fields: number, rows: number, once: boolean): Partial<Usage> {
+    if (fields === 0) return {};
+    const first = once ? 1 : 0;
+    return {
+      databaseQueries: first * LIMITS.heldIndexRanges + fields * LIMITS.heldFieldIndexRanges,
+      documentsRead: first * LIMITS.heldDocumentsRead + fields * LIMITS.heldFieldDocumentsRead,
+      bytesRead: first * LIMITS.heldBytesRead + fields * LIMITS.heldFieldBytesRead,
+      documentsWritten:
+        first * LIMITS.heldDocumentsWritten + fields * LIMITS.heldFieldDocumentsWritten,
+      bytesWritten: first * LIMITS.heldBytesWritten + fields * LIMITS.heldFieldBytesWritten,
+      functionsScheduled: rows,
+      scheduledFunctionArgsBytes: fields * LIMITS.stepArgumentBytes,
+    };
+  }
+
   /** `held`: what {@link room} keeps back past {@link STEP}, {@link LINE} for a later step. */
   constructor(
     private readonly ctx: { meta: QueryMeta },

@@ -154,9 +154,17 @@ Replay:
     later record. The writes a push makes once are predicted only where the device's state leaves them
     possible: the stamp's while its pushes name no epoch, a new replica's ancestry, and the reads of
     its root's last ancestry row by its bind and both settles, while no record of its replica was
-    answered. The device's prediction (Predicted) holds the same terms: the
-    admit, the record's call's load, the replay's settle and the refusal's, so it never admits a
-    record the deployment refuses.
+    answered. Each insert of a minted id files its `insertions` row and its `mints` page in the
+    same transaction, so a replicated record lands at most what Convex's documents written leave
+    once each insert counts twice, a page once per 32 ids, the prefix's `minters` row, the receipt
+    and the admission row. A record writing fields held as chunks (fields/merge.yaml, Holds) is
+    checked on a stale read of its rows and their `S` before its handler, and its call logs and
+    holds them after its last record: what that reads and writes once a call, and for each held
+    field and row, the push holds back before the record runs, through the call's end, so a record
+    the call cannot log and hold ends the call at its boundary, or, as its first, settles refused,
+    never failing the call untyped. The device's prediction (Predicted) holds the same terms: the
+    admit, the record's call's load, the replay's settle and the refusal's, each insert's lineage,
+    and a held field's check, log and hold, so it never admits a record the deployment refuses.
   from: [Convex, principles.NoLoss]
 
 Guarded:

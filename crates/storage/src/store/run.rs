@@ -1592,22 +1592,22 @@ fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
         .collect()
 }
 
-/// Each of `fields` with the lists and trees its kind declares: what a replay's join stores of it
-/// (`server/run.ts`).
+/// Each of `fields` with the lists and trees its kind declares and whether it is held: what a
+/// replay's join stores of it (`server/run.ts`).
 fn placed(runtime: &TableRuntime, fields: &[Arc<str>]) -> Vec<RunMerged> {
     fields
         .iter()
         .map(|field| {
-            let containers = runtime
+            let kind = runtime
                 .def
                 .merge_fields
                 .iter()
                 .position(|held| *held.field == **field)
-                .and_then(|at| runtime.kinds.get(at))
-                .map_or_default(sequence::Kind::containers);
+                .and_then(|at| runtime.kinds.get(at));
             RunMerged {
                 field: Arc::clone(field),
-                containers,
+                containers: kind.map_or_default(sequence::Kind::containers),
+                held: kind.is_some_and(super::held::holds),
             }
         })
         .collect()
