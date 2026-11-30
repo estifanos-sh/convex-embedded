@@ -2748,7 +2748,7 @@ impl Txn<'_> {
         let mut value = self.fields_seen(place, kind, row)?;
         let runtime = self.store().runtime(table)?;
         self.localize_ids(&runtime.def, field, &mut value)?;
-        self.fields_refused_archive(place, stays(value), deferred, rejection, flipped)
+        self.fields_refused_archive(place, stays(value), deferred, Some(rejection), flipped)
     }
 
     /// The refused write `deferred` of the row `place` names kept as its `rejected` revision: the
@@ -2763,7 +2763,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         value: Option<Value>,
         deferred: &Deferred,
-        rejection: crate::types::Rejection,
+        rejection: Option<crate::types::Rejection>,
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Option<CommitResult>, StorageError> {
         let (table, id, field) = place;
@@ -2802,7 +2802,7 @@ impl Txn<'_> {
             mutation_id: &deferred.mutation_id,
             time: deferred.time,
             left: &[],
-            refused: Some(super::revision::Refused::of(rejection, None)),
+            refused: rejection.map(|rejection| super::revision::Refused::of(rejection, None)),
         };
         let listed = self.rev_list_archived(
             &archive,

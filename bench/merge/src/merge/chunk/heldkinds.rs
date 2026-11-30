@@ -1651,7 +1651,7 @@ fn rawed() -> Out<Value> {
         .iter()
         .filter_map(|settled| match settled {
             Settled::Refused { code, shown, .. } => Some((*code, *shown == oops)),
-            Settled::Folded { .. } => None,
+            Settled::Folded { .. } | Settled::Replaced { .. } => None,
         })
         .collect();
     let after = read(&mut fields)? == oops;
@@ -2543,7 +2543,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
             code,
             ..
         } if *refused == counter => Some(*code),
-        Settled::Refused { .. } | Settled::Folded { .. } => None,
+        Settled::Refused { .. } | Settled::Folded { .. } | Settled::Replaced { .. } => None,
     });
     if let Some(code) = unpaired {
         let shown = fields.get_mut(NAME).ok_or("a list")?.read().map_err(held)?;
@@ -2987,7 +2987,7 @@ fn objects(tree: bool) -> Out<Value> {
         .iter()
         .filter_map(|settled| match settled {
             Settled::Refused { counter, .. } => Some(*counter),
-            Settled::Folded { .. } => None,
+            Settled::Folded { .. } | Settled::Replaced { .. } => None,
         })
         .collect();
     let keyed = device.keys(&mut fields, NAME).map_err(|e| e.to_string())?;

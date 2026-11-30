@@ -225,7 +225,7 @@ fn refused(device: &mut Device, counters: &[i64], ts: u64) -> Out<Vec<(i64, Valu
         .into_iter()
         .filter_map(|each| match each {
             Settled::Refused { counter, shown, .. } => Some((counter, plain(&shown))),
-            Settled::Folded { .. } => None,
+            Settled::Folded { .. } | Settled::Replaced { .. } => None,
         })
         .collect())
 }

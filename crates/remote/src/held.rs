@@ -280,6 +280,15 @@ pub enum Settled {
         field: String,
         counter: i64,
     },
+    /// Answered `replaced` with a correction: applied as Head, the field's view once it held the
+    /// record kept as a revision of the mutation that carried it, naming no code
+    /// (docs/spec/mutations/revisions.yaml, Archive).
+    Replaced {
+        field: String,
+        counter: i64,
+        shown: Value,
+        mutation: Mutation,
+    },
 }
 
 /// What a call holds at most (build4.md §10): runs at the user Line of Convex's 1 s, the call at
@@ -367,6 +376,21 @@ fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Opt
         counter,
         code,
         shown,
+        mutation,
+    }))
+}
+
+/// `name`'s record `counter` answered `replaced`: the view it showed, which it keeps showing until
+/// the correction lands; none when the field holds it no more.
+fn replaced(fields: &mut Fields, name: &str, counter: i64) -> Out<Option<Settled>> {
+    let held = field(fields, name)?;
+    let Some(mutation) = held.record(counter).map(|record| record.mutation.clone()) else {
+        return Ok(None);
+    };
+    Ok(Some(Settled::Replaced {
+        field: name.to_owned(),
+        counter,
+        shown: held.image(counter)?,
         mutation,
     }))
 }
@@ -1140,7 +1164,10 @@ impl Held {
                             tail += 1;
                             field(fields, name)?.keep(*counter);
                         }
-                        Verdict::Applied | Verdict::Replaced => {
+                        verdict @ (Verdict::Applied | Verdict::Replaced) => {
+                            if verdict == Verdict::Replaced {
+                                settled.extend(replaced(fields, name, *counter)?);
+                            }
                             self.order.remove(seq);
                             let holding = self.holding(name)?;
                             let landed = holding.landed.is_some_and(|(asked, landed, status)| {

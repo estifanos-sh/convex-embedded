@@ -41,16 +41,17 @@ pub struct Moved {
     pub keyed: Option<bool>,
 }
 
-/// A held record the deployment refused, which its transaction keeps as a `rejected` revision of
-/// its row (docs/spec/fields/log.yaml, Settled): its field, the field's view while it held the
-/// record, and the mutation that wrote it.
+/// A held record the deployment refused, or replaced as Head, which its transaction keeps as a
+/// `rejected` revision of its row (docs/spec/fields/log.yaml, Settled;
+/// docs/spec/mutations/revisions.yaml, Archive): its field, the field's view while it held the
+/// record, the mutation that wrote it, and the refusal, none for a replaced one.
 #[derive(Clone, Debug)]
 pub struct Rejected {
     pub field: String,
     pub shown: Value,
     pub mutation_id: String,
     pub time: f64,
-    pub rejection: Rejection,
+    pub rejection: Option<Rejection>,
 }
 
 /// What a held transaction wrote: the commits that showed the views it moved or listed the

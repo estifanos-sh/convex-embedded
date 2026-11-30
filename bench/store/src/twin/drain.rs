@@ -112,7 +112,7 @@ pub(super) fn refusals(settled: &[Settled]) -> Vec<(i64, Code)> {
         .iter()
         .filter_map(|each| match each {
             Settled::Refused { counter, code, .. } => Some((*counter, *code)),
-            Settled::Folded { .. } => None,
+            Settled::Folded { .. } | Settled::Replaced { .. } => None,
         })
         .collect()
 }

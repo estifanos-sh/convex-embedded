@@ -5,7 +5,12 @@ Archive:
     A replay settled `rejected`, whatever its code, or applied as Head or `none` keeps on its device
     one revision per row it wrote (Head or `none`: per row whose collaborative fields it wrote); a
     refused write no device row carries (an outbox replay) is archived from its after-image alone.
-  from: [principles.NoLoss]
+    A held record answered `replaced` with a correction is applied as Head: its handler ran at head
+    and wrote another value than the record's ops render there (fields/log.yaml, Prepared), so
+    the value its device showed is not the one that stands, and its row keeps that shown value as
+    a revision. One answered retracted wrote nothing, as Convex lands a handler that writes nothing,
+    and keeps none.
+  from: [principles.NoLoss, fields/merge.Head, fields/merge.Turn, fields/log.Prepared]
   checked: [settled, plain, untyped, handles]
 
 AfterImage:
@@ -53,8 +58,8 @@ Shown:
 When:
   rule: >-
     A refused, Head or `none` record is archived at its answer; a Head'ed one stays shown until the
-    deployment's write lands; a merged one whose feed later brings a Head entry for it is archived
-    when that lands.
+    deployment's write lands, a held `replaced` one until the correction its answer carries lands
+    with it; a merged one whose feed later brings a Head entry for it is archived when that lands.
   from: [Archive, principles.Deterministic]
 
 Origin:
@@ -68,7 +73,8 @@ Origin:
 Sequenced:
   rule: >-
     A record the sequencer refused (fields/merge.yaml, Failure) names its Head entry's failure, read
-    from the archiving feed entry; any other Head or `none` names no code or data.
+    from the archiving feed entry; any other Head or `none`, a held `replaced` among them, names no
+    code or data.
   from: [Origin, fields/merge.Failure]
   checked: [handles]
 

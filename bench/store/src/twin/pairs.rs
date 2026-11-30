@@ -142,7 +142,7 @@ pub(super) fn landed(
         .into_iter()
         .filter_map(|each| match each {
             Settled::Refused { counter, code, .. } => Some(format!("#{counter} {code:?}")),
-            Settled::Folded { .. } => None,
+            Settled::Folded { .. } | Settled::Replaced { .. } => None,
         })
         .collect();
     Ok((refused, usage))

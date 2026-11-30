@@ -29,25 +29,36 @@ use crate::{
 /// it moved, and the `rejected` revisions it kept.
 pub(crate) type Taken = (Vec<Settled>, storage::Written);
 
-/// Each refused record of `settled` is kept as a `rejected` revision of its row, in the
-/// transaction that refused it (docs/spec/fields/log.yaml, Settled).
+/// Each refused or replaced record of `settled` is kept as a `rejected` revision of its row, in
+/// the transaction that answered it (docs/spec/fields/log.yaml, Settled;
+/// docs/spec/mutations/revisions.yaml, Archive).
 pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
     for settled in settled {
-        let Settled::Refused {
-            field,
-            code,
-            shown,
-            mutation,
-            ..
-        } = settled
-        else {
-            continue;
-        };
-        let rejection = match code {
-            Code::LimitExceeded => {
-                storage::Rejection::Inadmissible(storage::Refusal::LimitExceeded)
-            }
-            Code::Rejected | Code::Invariant => storage::Rejection::Rejected,
+        let (field, shown, mutation, rejection) = match settled {
+            Settled::Refused {
+                field,
+                code,
+                shown,
+                mutation,
+                ..
+            } => (
+                field,
+                shown,
+                mutation,
+                Some(match code {
+                    Code::LimitExceeded => {
+                        storage::Rejection::Inadmissible(storage::Refusal::LimitExceeded)
+                    }
+                    Code::Rejected | Code::Invariant => storage::Rejection::Rejected,
+                }),
+            ),
+            Settled::Replaced {
+                field,
+                shown,
+                mutation,
+                ..
+            } => (field, shown, mutation, None),
+            Settled::Folded { .. } => continue,
         };
         holds.reject(storage::Rejected {
             field: field.clone(),

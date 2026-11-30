@@ -349,7 +349,8 @@ texts, no revision is archived, both devices show the deployment's note, and fro
 the writer shows its own write until it shows the deployment's note, never loading or a note
 without it (docs/spec/fields/log.yaml, Prepared); last, its write of a note its run reads a plain
 tag into, which a hosted client set meanwhile, is replaced by its run at head, both texts then the
-tag, and it archives nothing (docs/spec/fields/merge.yaml, Turn), docs/spec/fields/disclosure.yaml, Absent,
+tag, and it archives the note it showed as one revision (docs/spec/fields/merge.yaml, Turn and
+docs/spec/mutations/revisions.yaml, Archive), docs/spec/fields/disclosure.yaml, Absent,
 docs/spec/queries/watches.yaml, OwnWrites and docs/spec/fields/sequencer.yaml, Lag,
 `bench/basezero.ts`), `taken` (one offline Node device shows a note's rich text and writes it
 whole as a typist does: it writes `a`, its main thread blocks until the store thread posted that

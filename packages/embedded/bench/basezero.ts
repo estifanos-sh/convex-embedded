@@ -12,6 +12,7 @@ import type { Based } from "../../../docs/spec/mutations/admission.yaml";
 import type { Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Deferred, Prepared, Settled } from "../../../docs/spec/fields/log.yaml";
 import type { Turn } from "../../../docs/spec/fields/merge.yaml";
+import type { Archive } from "../../../docs/spec/mutations/revisions.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { Rotate } from "../../../docs/spec/sync/reclaim.yaml";
 
@@ -48,8 +49,9 @@ type Case = "absent" | "collected" | "pulled";
  * note. From its write on, B shows its own write until it shows the deployment's note, never
  * loading or a note without it ({@link OwnWrites}). Last, B writes a note its run reads a plain tag
  * into, which a hosted client set meanwhile, so its run at head writes both writers' text and the
- * tag, and is replaced by that write as Convex runs it ({@link Turn}): B archives nothing, shows only
- * notes holding its text, and ends on the deployment's note. Then B holds a late note's row whole offline while only a device-only query reads the
+ * tag, and is replaced by that write as Convex runs it ({@link Turn}): B archives the note it showed
+ * as one revision ({@link Archive}), shows only notes holding its text, and ends on the deployment's
+ * note. Then B holds a late note's row whole offline while only a device-only query reads the
  * note, and comes back: that query shows B's write, then both writers' note, never loading,
  * through its settling and reopened, then its later write's, which is the device's and
  * sends no forward call ({@link Forwarded}), replacing the note it saw once the
@@ -303,9 +305,9 @@ export class BasezeroCheck {
         failures.push(`headed: ${name} never showed ${JSON.stringify(deployed)}`);
     stop();
     const archived = b.retained.slice(retained);
-    if (archived.length > 0)
+    if (archived.length !== 1)
       failures.push(
-        `headed: B archived ${archived.length} revisions (${JSON.stringify(archived)}) of a write its run replaced`,
+        `headed: B archived ${archived.length} revisions (${JSON.stringify(archived)}), not the one its replaced write keeps`,
       );
     const after = shown.slice(shown.indexOf("world"));
     if (after.some((shown) => typeof shown !== "string" || !shown.includes("world")))

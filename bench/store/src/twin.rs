@@ -28,7 +28,8 @@
 //! replayed handler names each row its record minted by the id the deployment files it under,
 //! answered replaced (docs/spec/storage/ids.md, Named). A write's replayed handler is
 //! drawn as the TypeScript oracle draws it, so a push is answered applied, replaced (its handler
-//! wrote more, the deployment's correction in the chunks the answer carries) or retracted (its
+//! wrote more, the deployment's correction in the chunks the answer carries, the view it showed
+//! kept as a revision: docs/spec/mutations/revisions.yaml, Archive) or retracted (its
 //! handler kept what it read, the record out of the view at once; docs/spec/fields/log.yaml,
 //! Prepared). A failure is shrunk as the TypeScript shrinker does: devices, the seed's size, each
 //! write's handler drawn plain, then steps by halves.
@@ -255,8 +256,22 @@ struct Device {
     /// lane walks.
     queue: Vec<i64>,
     records: Vec<Kept>,
+    /// The records answered replaced that kept the view they showed as a revision
+    /// (docs/spec/mutations/revisions.yaml, Archive).
+    archived: BTreeSet<i64>,
     /// The deployment's version its view last landed.
     at: u32,
+}
+
+/// The counters of `records` answered replaced.
+fn replaced<T>(records: &[(String, i64, T)], verdicts: &[Verdict]) -> Vec<i64> {
+    records
+        .iter()
+        .zip(verdicts)
+        .filter_map(|((_, counter, _), verdict)| {
+            (*verdict == Verdict::Replaced).then_some(*counter)
+        })
+        .collect()
 }
 
 fn at() -> FieldAt<'static> {
@@ -301,10 +316,32 @@ impl Device {
             online: true,
             queue: Vec::new(),
             records: Vec::new(),
+            archived: BTreeSet::new(),
             at: 0,
         };
         device.persist()?;
         Ok(device)
+    }
+
+    /// The records a call carried leave the queue.
+    fn sent<T>(&mut self, records: &[(String, i64, T)]) {
+        let sent: BTreeSet<i64> = records.iter().map(|(_, counter, _)| *counter).collect();
+        self.queue.retain(|counter| !sent.contains(counter));
+    }
+
+    /// Each of `replaced`, answered replaced, kept what it showed as a revision
+    /// (docs/spec/mutations/revisions.yaml, Archive).
+    fn archives(&self, replaced: &[i64]) -> Out<()> {
+        match replaced
+            .iter()
+            .find(|counter| !self.archived.contains(counter))
+        {
+            Some(lost) => Err(format!(
+                "d{}'s #{lost} answered replaced kept no revision of what it showed",
+                self.index
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The containers its field's seeded re-keys mapped so far, which a landing that re-keys
@@ -360,6 +397,10 @@ impl Device {
             let (counter, fate) = match each {
                 Settled::Folded { counter, .. } => (counter, Fate::Folded),
                 Settled::Refused { counter, code, .. } => (counter, Fate::Refused(code)),
+                Settled::Replaced { counter, .. } => {
+                    self.archived.insert(counter);
+                    continue;
+                }
             };
             if let Some(kept) = self.records.iter_mut().find(|kept| kept.counter == counter) {
                 if let Fate::Refused(code) = fate {
@@ -929,6 +970,7 @@ impl<'a> System<'a> {
         let chunks = self.deployment.chunks(device.writer, device.index, None)?;
         let foreign = device.foreign(self.deployment.first())?;
         let was = device.rekeyed();
+        let replaced = replaced(&call.records, &verdicts);
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             device.held.answer(
                 &mut device.fields,
@@ -944,14 +986,10 @@ impl<'a> System<'a> {
             self.aligned.landed(usage);
             self.aligned.foreign += u64::from(foreign);
         }
-        let sent: BTreeSet<i64> = call
-            .records
-            .iter()
-            .map(|(_, counter, _)| *counter)
-            .collect();
-        device.queue.retain(|counter| !sent.contains(counter));
+        device.sent(&call.records);
         let (refused, unpaired) = device.take(settled, kind, &self.deployment.value, foreign);
         self.aligned.unpaired += unpaired;
+        device.archives(&replaced)?;
         let mut said = said;
         if !refused.is_empty() {
             said.push(format!("settled refused {}", refused.join(", ")));
