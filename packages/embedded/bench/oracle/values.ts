@@ -93,25 +93,30 @@ export class Tokens {
         : `t${this.#next}`;
   }
 
-  /** The row's first value: `size` items, a tree's nodes four to a parent by their index. */
-  seed(kind: Kind, size: number): Value {
+  /** The row's first value: `size` items, a tree's nodes four to a parent by their index;
+   * `named`, every item but each fourth naming an `_id` of three writers' indices,
+   * `twin/values.rs` (`Tokens::seed`) the same. */
+  seed(kind: Kind, size: number, named = false): Value {
+    const id = (at: number): Item =>
+      named && at % 4 !== 3 ? { _id: `d${at % 3}.${size - 1 - at}` } : {};
     switch (kind) {
       case "object": {
         const meta = object(this.seed("map", size));
         return {
           ...object(this.seed("map", size)),
           title: this.seed("text", size),
-          items: this.seed("list", size),
-          nodes: this.seed("tree", Math.min(size, 400)),
+          items: this.seed("list", size, named),
+          nodes: this.seed("tree", Math.min(size, 400), named),
           meta: { ...meta, note: this.seed("text", Math.min(size, 40)) },
         };
       }
       case "text":
         return Array.from({ length: size }, () => this.#mint(kind)).join("");
       case "list":
-        return Array.from({ length: size }, () => ({ k: this.#mint(kind), v: 0 }));
+        return Array.from({ length: size }, (_, at) => ({ ...id(at), k: this.#mint(kind), v: 0 }));
       case "tree":
         return Array.from({ length: size }, (_, at) => ({
+          ...id(at),
           k: this.#mint(kind),
           v: 0,
           ...(at === 0 ? {} : { parent: Math.floor((at - 1) / 4) }),

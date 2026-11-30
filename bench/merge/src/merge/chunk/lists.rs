@@ -58,7 +58,7 @@ fn diffed(
             (_, value) => value.clone(),
         })
         .collect();
-    list::diff(chunks, &lent, identity, author, counter, router)
+    list::diff(chunks, &lent, identity, author, counter, router, false)
 }
 
 #[derive(Clone, Default)]

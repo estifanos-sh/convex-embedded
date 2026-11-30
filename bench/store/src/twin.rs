@@ -767,7 +767,9 @@ impl<'a> System<'a> {
 
     fn start(&mut self) -> Out<()> {
         let kind = self.history.kind;
-        let seed = self.tokens.seed(kind, self.history.size);
+        let seed = self
+            .tokens
+            .seed(kind, self.history.size, self.history.named);
         self.deployment = Deployment::new(self.kind.clone(), NAME, seed.clone());
         self.model.send(&format!("new main {}", kind.model()))?;
         self.model
@@ -776,8 +778,10 @@ impl<'a> System<'a> {
             self.deployment.start()?;
         }
         let row = self.deployment.value.clone();
+        // The dictionary indexes the devices past the seed's adoption, as a start gives them.
+        let first = sequence::chunk::fold::reserve(&self.kind, &seed);
         for d in 0..self.history.devices {
-            let index = u32::try_from(d + 1).unwrap_or(u32::MAX);
+            let index = first.saturating_add(u32::try_from(d + 1).unwrap_or(u32::MAX));
             let mut device = Device::new(&self.kind, &row, index, &self.dir)?;
             device.at = self.deployment.version;
             self.deployment.name(index, device.writer.tie());

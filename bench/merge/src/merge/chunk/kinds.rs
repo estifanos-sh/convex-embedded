@@ -450,7 +450,7 @@ impl Field {
             .map(|(address, container)| (address.clone(), container.held()))
             .collect();
         let views = views(&held);
-        fold::diff(&self.kind, &views, written, author, counter).map_err(fault)
+        fold::diff(&self.kind, &views, written, author, counter, false).map_err(fault)
     }
 }
 

@@ -471,6 +471,7 @@ impl Containers {
             written,
             author,
             &mut offs,
+            false,
         )
         .map_err(crate::fields::engine)?;
         self.offs = offs;

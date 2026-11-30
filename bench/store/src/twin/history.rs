@@ -255,6 +255,8 @@ pub(super) struct History {
     pub devices: usize,
     pub steps: Vec<Step>,
     pub unstarted: bool,
+    /// `history.ts`, `named`: the row's first value names its list and tree items by `_id`.
+    pub named: bool,
 }
 
 pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
@@ -321,6 +323,7 @@ impl History {
             });
         }
         let mut unstarted = random.next() < 0.25;
+        let named = random.next() < 0.25;
         let mut third = Random::new(seed ^ 0x7269_6300);
         let turned = third.next() < 0.5;
         let kind = match kind {
@@ -359,6 +362,7 @@ impl History {
             devices,
             steps,
             unstarted,
+            named,
         }
     }
 
@@ -370,6 +374,7 @@ impl History {
             "devices": self.devices,
             "steps": self.steps.iter().map(Step::encode).collect::<Vec<_>>(),
             "unstarted": self.unstarted,
+            "named": self.named,
         })
     }
 
@@ -394,6 +399,7 @@ impl History {
                 .map(Step::decode)
                 .collect::<Option<_>>()?,
             unstarted: input.get("unstarted").and_then(Json::as_bool) == Some(true),
+            named: input.get("named").and_then(Json::as_bool) == Some(true),
         })
     }
 

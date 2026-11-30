@@ -14,7 +14,7 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::Value;
 
 use crate::error::Error;
@@ -24,7 +24,7 @@ use super::bits::Bits;
 use super::codec::Chunk;
 use super::items::{Ids, Item, ItemId, Placed};
 use super::key::{Author, Key, Run, Tie};
-use super::list::{Lis, assigned, keyed, unheld};
+use super::list::{Lis, assigned, keeps, keyed, unheld};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
@@ -137,6 +137,8 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
 /// run, so a write costs the nodes it reads times a descent and allocates for what it changed
 /// (docs/spec/principles.yaml, Cost). A write in pre-order, as a read gives it, is
 /// walked as written; one in any other order is put in pre-order first ([`crate::flat::preorder`]).
+/// `born`, a first state's adoption (docs/spec/fields/merge.yaml, Born): a new node naming an
+/// `_id` [`keeps`] keeps is put under it.
 pub fn diff(
     chunks: &[&Chunk],
     ids: &[&Ids],
@@ -144,19 +146,22 @@ pub fn diff(
     (author, tie): (Author, Tie),
     counter: &mut i64,
     router: &Router,
+    born: bool,
 ) -> Result<Vec<Op>, Error> {
     let mut view = Viewed::new(chunks, ids)?;
     let order = match Order::checked(written) {
         Some(order) => order,
         None => Order::Sorted(crate::flat::preorder(written)?),
     };
+    let born = born.then_some(author);
     let Matched {
         marked,
         dirty,
         sets,
-    } = match matched(&order, &mut view) {
+        kept,
+    } = match matched(&order, &mut view, born) {
         Ok(matched) => matched,
-        Err(error) => return Err(refused(written, &mut view).unwrap_or(error)),
+        Err(error) => return Err(refused(written, &mut view, born).unwrap_or(error)),
     };
     let mut placing = Placing {
         view: &view,
@@ -167,6 +172,7 @@ pub fn diff(
         router,
         ops: Vec::new(),
         fresh: FxHashMap::default(),
+        kept,
         stretch: Vec::new(),
         lis: Lis::default(),
     };
@@ -183,19 +189,28 @@ pub fn diff(
 /// What one walk of a write reads off the view: the entries its nodes name, marked; the slots of
 /// the sibling arrays it changed, in pre-order of their parents (0 the roots, `p + 1` node `p`'s
 /// children), each beside its stays' [`Ends`]; and its nodes' sets in pre-order, or the first a
-/// node refused, which the diff answers once every array is placed.
+/// node refused, which the diff answers once every array is placed; and the new nodes' `_id`s a
+/// first state keeps.
 struct Matched {
     marked: Bits,
     dirty: Vec<(usize, Ends)>,
     sets: Result<Vec<Op>, Error>,
+    kept: FxHashSet<ItemId>,
 }
 
 /// Each written node's `_id` checked as a read gives it, standing in the view and named once, in
 /// pre-order, each found once: the entries they name marked, the arrays the write changed and the
 /// sets it makes. An array is changed where a node of it is new, moved there, or stands before a
 /// sibling it stood after; every other array keeps each of its nodes' keys and authors nothing.
-fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Matched, Error> {
+/// Given a first state's adoption author `born`, an `_id` none of `view` holds that [`keeps`]
+/// keeps is a new node's, once.
+fn matched(
+    order: &Order<'_>,
+    view: &mut Viewed<'_>,
+    born: Option<Author>,
+) -> Result<Matched, Error> {
     let mut marked = Bits::new(view.entries.len());
+    let mut kept = FxHashSet::default();
     let mut twice = None;
     let mut dirty = Vec::new();
     let mut sets = Ok(Vec::new());
@@ -205,15 +220,22 @@ fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Matched, Error> {
             None => None,
             Some(id) => {
                 let found = view.entries.find(&id);
-                let Some(found) = found.filter(|found| view.stands(*found)) else {
-                    return Err(super::fold::listed(node, &|_| false)
-                        .err()
-                        .unwrap_or_else(|| unheld(&id)));
-                };
-                if marked.set(found.0) && twice.is_none() {
-                    twice = Some(id);
+                if found.is_none() && born.is_some_and(|author| keeps(id, author)) {
+                    if !kept.insert(id) && twice.is_none() {
+                        twice = Some(id);
+                    }
+                    None
+                } else {
+                    let Some(found) = found.filter(|found| view.stands(*found)) else {
+                        return Err(super::fold::listed(node, &|_| false)
+                            .err()
+                            .unwrap_or_else(|| unheld(&id)));
+                    };
+                    if marked.set(found.0) && twice.is_none() {
+                        twice = Some(id);
+                    }
+                    Some(found)
                 }
-                Some(found)
             }
         };
         let slot = parent.map_or_default(|parent| parent + 1);
@@ -254,6 +276,7 @@ fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Matched, Error> {
             marked,
             dirty,
             sets,
+            kept,
         }),
         |id| Err(unheld(&id)),
     )
@@ -264,12 +287,12 @@ fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Matched, Error> {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn refused(written: &[Value], view: &mut Viewed<'_>) -> Option<Error> {
+fn refused(written: &[Value], view: &mut Viewed<'_>, born: Option<Author>) -> Option<Error> {
     let order = match crate::flat::preorder(written) {
         Ok(sorted) => Order::Sorted(sorted),
         Err(error) => return Some(error),
     };
-    matched(&order, view).err()
+    matched(&order, view, born).err()
 }
 
 /// The `_id` a written node names, none for a new one; [`matched`] refused every other spelling.
@@ -817,6 +840,8 @@ struct Placing<'v, 'o, 'a> {
     router: &'v Router,
     ops: Vec<Op>,
     fresh: FxHashMap<usize, ItemId>,
+    /// The new nodes' `_id`s a first state keeps ([`Matched`]).
+    kept: FxHashSet<ItemId>,
     /// Each array's scratch, kept from one array to the next so the arrays allocate once.
     stretch: Vec<(usize, Option<ItemId>)>,
     lis: Lis,
@@ -973,9 +998,9 @@ impl Placing<'_, '_, '_> {
                 off: made.off + count(step),
                 len: 1,
             };
-            if let Some(id) = id {
+            if let Some(id) = id.filter(|id| !self.kept.contains(id)) {
                 self.ops.push(Op::Hang {
-                    id: *id,
+                    id,
                     parent,
                     span: key,
                 });
@@ -988,14 +1013,17 @@ impl Placing<'_, '_, '_> {
             fresh.push(step);
         }
         for step in fresh {
-            let Some((at, _)) = stretch.get(step).copied() else {
+            let Some((at, kept)) = stretch.get(step).copied() else {
                 continue;
             };
-            let id = ItemId {
-                author: self.author,
-                counter: *self.counter,
-            };
-            *self.counter += 1;
+            let id = kept.unwrap_or_else(|| {
+                let id = ItemId {
+                    author: self.author,
+                    counter: *self.counter,
+                };
+                *self.counter += 1;
+                id
+            });
             self.fresh.insert(at, id);
             let value = stored(
                 self.order

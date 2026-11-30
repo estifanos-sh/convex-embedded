@@ -1286,15 +1286,49 @@ fn shown(item: &Item, parent: Option<ItemId>) -> Result<Value, Error> {
     Ok(Value::Object(out))
 }
 
+/// docs/spec/fields/merge.yaml, Born: the index a first state of `kind` adopts `value` under,
+/// past every one an item of its lists and trees names by `_id`, so no id the adoption or a later
+/// writer mints meets one it keeps ([`list::keeps`]); 0 where it names none. An `_id` naming the
+/// last index leaves it there, which keeps none.
+/// `packages/embedded/src/sequence/chunk/fold.ts` (`Fold.reserve`) is the same.
+#[must_use]
+pub fn reserve(kind: &Kind, value: &Value) -> u32 {
+    let mut index = 0;
+    for address in addresses(kind) {
+        let Ok(Kind::List(_) | Kind::Tree(_)) = kind_at(kind, &address) else {
+            continue;
+        };
+        let items = if address.is_empty() {
+            Some(value)
+        } else {
+            reached(value, &address)
+        };
+        let Some(Value::Array(items)) = items else {
+            continue;
+        };
+        for item in items {
+            if let Some(Value::String(named)) = item.get("_id")
+                && let Some(id) = ItemId::decode(named)
+                && let super::key::Who::Index(who) = id.author.who()
+            {
+                index = index.max(who.saturating_add(1));
+            }
+        }
+    }
+    index
+}
+
 /// The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
 /// minted under `author`'s `counter`, its places carrying the author's writer's tie, one entry a
-/// container they change.
+/// container they change. `born`, a first state's adoption under the index [`reserve`] gives: each
+/// new list or tree item naming an `_id` keeps it (docs/spec/fields/merge.yaml, Born).
 pub fn diff(
     kind: &Kind,
     views: &dyn Views,
     written: &Value,
     author: (super::key::Author, super::key::Tie),
     counter: &mut i64,
+    born: bool,
 ) -> Result<Vec<Edited>, Error> {
     let mut out = Vec::new();
     for address in addresses(kind) {
@@ -1309,7 +1343,7 @@ pub fn diff(
             &empty
         };
         let view = views.view(&address)?;
-        let ops = ops_of(inner, &view, now, author, counter)?;
+        let ops = ops_of(inner, &view, now, author, counter, born)?;
         if !ops.is_empty() {
             out.push(Edited { address, ops });
         }
@@ -1326,6 +1360,7 @@ fn ops_of(
     written: &Value,
     author: (super::key::Author, super::key::Tie),
     counter: &mut i64,
+    born: bool,
 ) -> Result<Vec<Op>, Error> {
     match kind {
         Kind::Text => {
@@ -1349,12 +1384,28 @@ fn ops_of(
         Kind::List(item) => {
             let identity = identity(item)?;
             let items = items(written, "a list's value is an array")?;
-            list::diff(view.chunks, items, identity, author, counter, view.router)
+            list::diff(
+                view.chunks,
+                items,
+                identity,
+                author,
+                counter,
+                view.router,
+                born,
+            )
         }
         Kind::Tree(item) => {
             identity(item)?;
             let written = items(written, "a tree's value is an array")?;
-            tree::diff(view.chunks, view.ids, written, author, counter, view.router)
+            tree::diff(
+                view.chunks,
+                view.ids,
+                written,
+                author,
+                counter,
+                view.router,
+                born,
+            )
         }
         Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
             super::keyed::diff(kind, view.slots, written)

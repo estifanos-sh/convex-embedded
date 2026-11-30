@@ -29,10 +29,14 @@ import type { Router } from "./router";
 import { Parcel } from "./parcel";
 import type { Span } from "./text";
 import type { Values } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** How a write's items are matched to the view's: by `_id`, or by value and occurrence
  * ({@link Values}). */
 export type Identity = "id" | "value";
+
+/** A view's place {@link List.#matched} matched to a written item already. */
+const TAKEN = -1;
 
 /** The keys of a written object item that name it rather than hold its value. */
 const LISTED: readonly string[] = ["_id"];
@@ -65,6 +69,18 @@ export class List {
     const out: number[] = [];
     for (let at: number | undefined = tails.at(-1); at !== undefined; at = back[at]) out.push(at);
     return out.reverse();
+  }
+
+  /** The id a first state keeps for an item it adopts naming `_id` `text`, under the adoption's
+   * `author` ({@link Born}): an index's, below the adoption's own, so no id the adoption or a
+   * later writer mints meets it; none for any other. `crates/sequence/src/chunk/list.rs` (`keeps`)
+   * is the same. */
+  static keeps(this: void, text: string, author: Author): ItemId | undefined {
+    const id = ItemId.decode(text);
+    const who = id?.author.who;
+    return typeof who === "number" && typeof author.who === "number" && who < author.who
+      ? id
+      : undefined;
   }
 
   static unheld(this: void, id: ItemId): EmbeddedInvalidArgumentError {
@@ -138,16 +154,19 @@ export class List {
    * `_id`, a plain value by its bytes and occurrence ({@link Values}). `view` and `written` are what
    * lies between the prefix and the suffix the two hold alike, which {@link List.diff} matched in
    * place; `null` where an `_id` none of `view` holds, or one written twice, is the caller's to
-   * refuse. */
+   * refuse. Given a first state's adoption author `born`, an `_id` none of `view` holds that
+   * {@link List.keeps} keeps is a new item's, once. */
   static #matched(
     view: readonly [Span, Item][],
     written: readonly Value[],
     identity: Identity,
+    born: Author | undefined,
   ): (number | undefined)[] | null {
     const out: (number | undefined)[] = [];
     if (identity === "id") {
       const at = new Map<string, number>();
       view.forEach(([, item], index) => at.set(item.id.text, index));
+      const fresh = new Set<string>();
       for (const each of written) {
         const named = List.#named(each);
         if (named === null) return null;
@@ -156,8 +175,15 @@ export class List {
           continue;
         }
         const index = at.get(named);
-        if (index === undefined) return null;
-        at.delete(named);
+        if (index === undefined) {
+          if (born === undefined || List.keeps(named, born) === undefined || fresh.has(named))
+            return null;
+          fresh.add(named);
+          out.push(undefined);
+          continue;
+        }
+        if (index === TAKEN) return null;
+        at.set(named, TAKEN);
         out.push(index);
       }
       return out;
@@ -223,7 +249,8 @@ export class List {
   /** The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
    * under `author`'s `counter`: drops, then each stretch between two kept items as its moves and
    * one put, then sets. The items the view and the write hold alike from either end match in place
-   * and stay; only those between are matched. */
+   * and stay; only those between are matched. `born`, a first state's adoption ({@link Born}): a
+   * new item naming an `_id` {@link List.keeps} keeps is put under it. */
   static diff(
     this: void,
     chunks: readonly Chunk[],
@@ -233,6 +260,7 @@ export class List {
     tie: Tie,
     counter: Counter,
     router: Router,
+    born = false,
   ): Op[] {
     const whole = List.keyed(chunks);
     let prefix = 0;
@@ -257,7 +285,7 @@ export class List {
     if (turn !== undefined)
       return List.#turned(whole, written, turn, prefix, suffix, author, tie, counter, router);
     const view = whole.slice(prefix, whole.length - suffix);
-    const matched = List.#matched(view, middle, identity);
+    const matched = List.#matched(view, middle, identity, born ? author : undefined);
     if (matched === null) throw List.#refused(whole, written);
     const order: [number, number][] = [];
     matched.forEach((index, at) => {
@@ -299,7 +327,7 @@ export class List {
         router,
       );
       const spans: Span[] = [];
-      const values: Value[] = [];
+      const values: [Value, ItemId | undefined][] = [];
       for (let index = at; index < end; index++) {
         const key: Span = { run: made.run, off: made.off + index - at, len: 1 };
         const moved = itemAt(index);
@@ -312,11 +340,16 @@ export class List {
           spans[spans.length - 1] = { run: last.run, off: last.off, len: last.len + 1 };
         else spans.push(key);
         const each = middle[index];
-        if (each !== undefined) values.push(List.#stored(each, identity));
+        const named = born && each !== undefined ? List.#named(each) : undefined;
+        if (each !== undefined)
+          values.push([
+            List.#stored(each, identity),
+            typeof named === "string" ? List.keeps(named, author) : undefined,
+          ]);
       }
       if (values.length > 0) {
-        const items: Item[] = values.map((value) => ({
-          id: new ItemId(author, counter.next++),
+        const items: Item[] = values.map(([value, id]) => ({
+          id: id ?? new ItemId(author, counter.next++),
           value,
         }));
         ops.push({ kind: "put", spans, items });

@@ -28,7 +28,7 @@ import {
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Chunk } from "./codec";
-import { type Hung, Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
+import { type Hung, Ids, Index, type Item, ItemId, type Kept, Node, type Then } from "./items";
 import { type Identity, List } from "./list";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
 import type { Tie } from "./tie";
@@ -53,7 +53,7 @@ import type {
   Front as FrontRule,
   Retracted,
 } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Last } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Born, Last } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Diff,
   Nesting,
@@ -1683,8 +1683,29 @@ export class Fold {
     return out;
   }
 
+  /** {@link Born}: the index a first state of `kind` adopts `value` under, past every one an item
+   * of its lists and trees names by `_id`, so no id the adoption or a later writer mints meets one
+   * it keeps ({@link List.keeps}); 0 where it names none. An `_id` naming the last index leaves it
+   * there, which keeps none. `crates/sequence/src/chunk/fold.rs` (`reserve`) is the same. */
+  static reserve(this: void, kind: Kind, value: Value): number {
+    let index = 0;
+    for (const address of Fold.addresses(kind)) {
+      const inner = Fold.at(kind, address).kind;
+      const items = address.length === 0 ? value : Fold.reached(value, address);
+      if ((inner !== "list" && inner !== "tree") || !Array.isArray(items)) continue;
+      for (const item of items) {
+        const named = Values.get(item, "_id");
+        const who = typeof named === "string" ? ItemId.decode(named)?.author.who : undefined;
+        if (typeof who === "number") index = Math.max(index, Math.min(who + 1, 0xffff_ffff));
+      }
+    }
+    return index;
+  }
+
   /** The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
-   * minted under `author`'s `counter`, one entry a container they change. */
+   * minted under `author`'s `counter`, one entry a container they change. `born`, a first
+   * state's adoption under the index {@link Fold.reserve} gives: each new list or tree item naming
+   * an `_id` keeps it ({@link Born}). */
   static diff(
     this: void,
     kind: Kind,
@@ -1693,6 +1714,7 @@ export class Fold {
     author: Author,
     tie: Tie,
     counter: Counter,
+    born = false,
   ): Edited[] {
     const out: Edited[] = [];
     for (const address of Fold.addresses(kind)) {
@@ -1702,7 +1724,7 @@ export class Fold {
           ? written
           : (Fold.reached(written, address) ?? Schema.empty(inner) ?? null);
       const view = views.view(address);
-      const ops = Fold.ops(inner, view, now, author, tie, counter);
+      const ops = Fold.ops(inner, view, now, author, tie, counter, born);
       if (ops.length > 0) out.push({ address, ops });
     }
     return out;
@@ -1717,6 +1739,7 @@ export class Fold {
     author: Author,
     tie: Tie,
     counter: Counter,
+    born = false,
   ): Op[] {
     switch (kind.kind) {
       case "text": {
@@ -1733,12 +1756,12 @@ export class Fold {
       case "list": {
         const identity = Fold.#identity(kind.item);
         const items = Fold.#items(written, "a list's value is an array");
-        return List.diff(view.chunks, items, identity, author, tie, counter, view.router);
+        return List.diff(view.chunks, items, identity, author, tie, counter, view.router, born);
       }
       case "tree": {
         Fold.#identity(kind.item);
         const items = Fold.#items(written, "a tree's value is an array");
-        return Tree.diff(view.chunks, view.ids, items, author, tie, counter, view.router);
+        return Tree.diff(view.chunks, view.ids, items, author, tie, counter, view.router, born);
       }
       case "map":
       case "set":

@@ -865,7 +865,10 @@ Adopted:
     transaction that writes the control's next version. Nothing is minted and no row moves: the
     rows before that one fold before that adoption's outside writes, the rest after them
     (fields/sequencer.yaml, Lag), and a field the fold starts in the same run takes its first
-    adoption alone, the seed its rows were keyed on (fields/merge.yaml, Born).
+    adoption alone, the seed its rows were keyed on (fields/merge.yaml, Born). That first adoption,
+    over the empty containers of a first state, keeps each `_id` its value names under the index
+    past them (fields/merge.yaml, Born); a later one, over a started field, takes an `_id` the field
+    does not hold as the value's form, and the field is held Raw (Raw).
   from: [Hosted, Whole, Rendered, Shown, Parted]
 
 Raw:

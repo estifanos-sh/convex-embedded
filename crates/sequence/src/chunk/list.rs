@@ -18,7 +18,7 @@ use crate::error::Error;
 use super::codec::Chunk;
 use super::fold::Bound;
 use super::items::{Ids, Index, Item, ItemId, Placed, Shelf};
-use super::key::{Author, Inc, Key, Run, Tie};
+use super::key::{Author, Inc, Key, Run, Tie, Who};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
@@ -224,11 +224,13 @@ pub(super) fn unheld(id: &ItemId) -> Error {
 /// a plain value by its digest and occurrence (docs/spec/fields/kinds.yaml, Values). `view` and
 /// `written` are what lies between the prefix and the suffix the two hold alike, which [`diff`]
 /// matched in place; an `_id` none of `view` holds, or one written twice, is the caller's to
-/// refuse.
+/// refuse. Given a first state's adoption author `born`, an `_id` none of `view` holds that
+/// [`keeps`] keeps is a new item's, once.
 fn matched(
     view: &[(Span, &Item)],
     written: &[Value],
     identity: Identity,
+    born: Option<Author>,
 ) -> Option<Vec<Option<usize>>> {
     let mut out = Vec::with_capacity(written.len());
     match identity {
@@ -238,10 +240,19 @@ fn matched(
             for (index, (_, item)) in view.iter().enumerate() {
                 at.insert(item.id, index);
             }
+            let mut fresh = FxHashSet::default();
             for each in written {
                 out.push(match named(each) {
                     Named::New => None,
-                    Named::Id(id) => Some(at.remove(&id)?),
+                    Named::Id(id) => match at.get_mut(&id) {
+                        Some(slot) if *slot != TAKEN => Some(std::mem::replace(slot, TAKEN)),
+                        None if born.is_some_and(|author| keeps(id, author))
+                            && fresh.insert(id) =>
+                        {
+                            None
+                        }
+                        Some(_) | None => return None,
+                    },
                     Named::Unread => return None,
                 });
             }
@@ -372,26 +383,40 @@ fn kept(matched: &[Option<usize>]) -> Vec<bool> {
     kept
 }
 
-/// `values` as new items, each id minted under `author`'s `counter` in turn.
-fn minted(values: Vec<Value>, author: Author, counter: &mut i64) -> Vec<Item> {
+/// `values` as new items, each under the id it keeps or one minted under `author`'s `counter` in
+/// turn.
+fn minted(values: Vec<(Value, Option<ItemId>)>, author: Author, counter: &mut i64) -> Vec<Item> {
     values
         .into_iter()
-        .map(|value| {
-            let id = ItemId {
-                author,
-                counter: *counter,
-            };
-            *counter += 1;
+        .map(|(value, kept)| {
+            let id = kept.unwrap_or_else(|| {
+                let id = ItemId {
+                    author,
+                    counter: *counter,
+                };
+                *counter += 1;
+                id
+            });
             Item { id, value }
         })
         .collect()
+}
+
+/// Whether a first state keeps `id`, which an item it adopts names, under the adoption's `author`
+/// (docs/spec/fields/merge.yaml, Born): an index's, below the adoption's own, so no id the adoption
+/// or a later writer mints meets it. `packages/embedded/src/sequence/chunk/list.ts` (`keeps`) is
+/// the same.
+pub(super) fn keeps(id: ItemId, author: Author) -> bool {
+    matches!((id.author.who(), author.who()), (Who::Index(at), Who::Index(past)) if at < past)
 }
 
 /// The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
 /// under `author`'s `counter`, its keys carrying the author's writer's `tie`: drops, then each stretch between two kept items as its moves and
 /// one put, then sets. The items the view and the write hold alike from either end match in place
 /// and stay, walked where they stand; only those between are collected and matched, so a write
-/// allocates for what it changed, not for the field (docs/spec/principles.yaml, Cost).
+/// allocates for what it changed, not for the field (docs/spec/principles.yaml, Cost). `born`, a
+/// first state's adoption (docs/spec/fields/merge.yaml, Born): a new item naming an `_id`
+/// [`keeps`] keeps is put under it.
 pub fn diff(
     chunks: &[&Chunk],
     written: &[Value],
@@ -399,6 +424,7 @@ pub fn diff(
     (author, tie): (Author, Tie),
     counter: &mut i64,
     router: &Router,
+    born: bool,
 ) -> Result<Vec<Op>, Error> {
     let ends = ends(chunks, written, identity);
     let middle = written
@@ -418,7 +444,8 @@ pub fn diff(
     let view: Vec<(Span, &Item)> = forward(chunks, prefix)
         .take(held - prefix - suffix)
         .collect();
-    let matched = matched(&view, middle, identity).ok_or_else(|| refused(chunks, written))?;
+    let matched = matched(&view, middle, identity, born.then_some(author))
+        .ok_or_else(|| refused(chunks, written))?;
     let kept = kept(&matched);
     let mut ops = drops(&view, &matched);
     let item_at = |index: usize| {
@@ -469,7 +496,11 @@ pub fn diff(
                 _ => spans.push(key),
             }
             if let Some(each) = middle.get(index) {
-                values.push(stored(each, identity)?);
+                let kept = match named(each) {
+                    Named::Id(id) if born && keeps(id, author) => Some(id),
+                    _ => None,
+                };
+                values.push((stored(each, identity)?, kept));
             }
         }
         if !values.is_empty() {
@@ -640,6 +671,9 @@ fn stored(value: &Value, identity: Identity) -> Result<Value, Error> {
 
 /// The keys of a written object item that name it rather than hold its value.
 const LISTED: &[&str] = &["_id"];
+
+/// A view's place [`matched`] matched to a written item already.
+const TAKEN: usize = usize::MAX;
 
 /// A set of each key `now` changed on `item`, by the object law of a map that declares no key
 /// (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order. The

@@ -1117,8 +1117,9 @@ fn shared(
 impl Containers {
     /// The seed's keys as the log's first state keys them (docs/spec/fields/merge.yaml, Born):
     /// the tie the seed's own adoption minted under and the tie of the writer at the dictionary's
-    /// index 0, which the log's first state adopts the row under, where they differ; none where
-    /// they agree or either holds no char of that index. A seed of a row the first state rendered
+    /// index 0, which the log's first state of a value naming no `_id` adopts the row under, where
+    /// they differ; none where they agree or either holds no char of that index, as a first state
+    /// that reserved indices for the `_id`s its value names holds none. A seed of a row the first state rendered
     /// digests that row, its items' `_id`s with it, not the value the deployment adopted, so only
     /// the log names that writer's tie. A first state is a pure function of its value and that
     /// tie, which only the place its adoption mints reads, so the same value born under the other

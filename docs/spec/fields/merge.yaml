@@ -462,5 +462,16 @@ Born:
     it holds no chunk of builds the deployment's first state document for document and keys against
     incarnations the deployment holds, and no device fold mints one. A fold that adopts an outside
     write finishes the adoption under the bound before its records apply, so the state a device
-    seeded from that write is the one they fold over.
-  from: [Holds, Unlogged, fields/log.Paged, principles.OnePath, principles.Cost]
+    seeded from that write is the one they fold over. The first state keeps every `_id` an item of
+    the value names: each such item is put under the id it names, never minted again, and the
+    adoption mints under the index past every index those ids name, which are reserved: no writer,
+    dictionary entry or document holds one, and the field's writers are indexed past them, so no id
+    the adoption or a later writer mints meets a kept one (`lean/Embedded/Bare.lean`, `start_ids`,
+    `minted_fresh`; unreserved, an adoption at the first index meets the row's item of that index,
+    `unreserved_meets`). Both ports keep them alike (`crates/sequence`, `fold::reserve` and the
+    diff's `born`; `packages/embedded/src/sequence`, `Fold.reserve`), so a list or tree a plain
+    write filled with the `_id`s a read gave starts with those ids on the deployment as on a device
+    that seeded it. An `_id` naming no index below the adoption's (a name's place, the last index)
+    or named twice is refused as the value's form, and the field is held Raw (fields/log.yaml, Raw).
+  from:
+    [Holds, Unlogged, fields/log.Paged, fields/ids.Expected, principles.OnePath, principles.Cost]

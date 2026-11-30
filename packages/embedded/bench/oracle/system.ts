@@ -355,7 +355,7 @@ export class System {
   }
 
   async #start(): Promise<void> {
-    const seed = this.#tokens.seed(this.history.kind, this.history.size);
+    const seed = this.#tokens.seed(this.history.kind, this.history.size, this.history.named);
     const shown = await this.#store.read(0, async (ctx) => {
       const opened = await this.#open(ctx, seed);
       await opened.all();

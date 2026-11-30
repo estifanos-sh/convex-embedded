@@ -27,6 +27,7 @@ import type { Op } from "./op";
 import type { Router } from "./router";
 import type { Span } from "./text";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** One node of a tree as it renders: its key, its item and its parent (none: a root). */
 export interface Standing {
@@ -553,13 +554,15 @@ class Gathered {
 
 /** What one walk of a write reads off the view: the entries its nodes name, marked; the slots of
  * the sibling arrays it changed, in pre-order of their parents (0 the roots, `p + 1` node `p`'s
- * children), each beside its stays' {@link Ends}; and its nodes' sets in pre-order, or the first a
- * node refused, which the diff throws once every array is placed. */
+ * children), each beside its stays' {@link Ends}; its nodes' sets in pre-order, or the first a
+ * node refused, which the diff throws once every array is placed; and the new nodes' `_id`s a
+ * first state keeps, by name. */
 interface Matched {
   readonly marked: Bits;
   readonly dirty: readonly (readonly [number, Ends])[];
   readonly sets: Op[];
   readonly refusal: { readonly error: unknown } | undefined;
+  readonly kept: ReadonlySet<string>;
 }
 
 /** What a diff's placements read and mint: the view, the write, the writer's counter, the ops so
@@ -577,6 +580,8 @@ class Placing {
     readonly tie: Tie,
     readonly counter: Counter,
     readonly router: Router,
+    /** The new nodes' `_id`s a first state keeps, by name ({@link Matched}). */
+    readonly kept: ReadonlySet<string>,
   ) {}
 
   /** The id of the node a slot's array hangs under, none for the roots. */
@@ -642,10 +647,10 @@ class Placing {
       this.router,
     );
     const spans: Span[] = [];
-    const fresh: number[] = [];
+    const fresh: [number, ItemId | undefined][] = [];
     stretch.forEach(([at, id], step) => {
       const key: Span = { run: made.run, off: made.off + step, len: 1 };
-      if (id !== undefined) {
+      if (id !== undefined && !this.kept.has(id.name)) {
         this.ops.push({ kind: "hang", id, parent, spans: [key] });
         return;
       }
@@ -653,11 +658,11 @@ class Placing {
       if (last !== undefined && last.off + last.len === key.off)
         spans[spans.length - 1] = { run: last.run, off: last.off, len: last.len + 1 };
       else spans.push(key);
-      fresh.push(at);
+      fresh.push([at, id]);
     });
     const items: Item[] = [];
-    for (const at of fresh) {
-      const id = new ItemId(this.author, this.counter.next++);
+    for (const [at, kept] of fresh) {
+      const id = kept ?? new ItemId(this.author, this.counter.next++);
       this.#fresh.set(at, id);
       const node = this.order.node(at);
       if (node === undefined)
@@ -713,7 +718,8 @@ export class Tree {
    * key by its place in key order, one word an entry, and only a sibling array the write changed
    * is collected, its siblings matched in place from either end of its run, so a write allocates
    * for what it changed. A write in pre-order, as a read gives it, is walked as written; one in
-   * any other order is put in pre-order first ({@link Flat.decode}). */
+   * any other order is put in pre-order first ({@link Flat.decode}). `born`, a first state's
+   * adoption ({@link Born}): a new node naming an `_id` {@link List.keeps} keeps is put under it. */
   static diff(
     this: void,
     chunks: readonly Chunk[],
@@ -723,8 +729,9 @@ export class Tree {
     tie: Tie,
     counter: Counter,
     router: Router,
+    born = false,
   ): Op[] {
-    return Tree.#diff(new Viewed(chunks, ids), written, author, tie, counter, router);
+    return Tree.#diff(new Viewed(chunks, ids), written, author, tie, counter, router, born);
   }
 
   /** {@link Tree.diff} of the nodes a correction reduced to (`component/chunked/subtrees.ts`):
@@ -739,7 +746,7 @@ export class Tree {
     counter: Counter,
     router: Router,
   ): Op[] {
-    return Tree.#diff(new Reduced(view), written, author, tie, counter, router);
+    return Tree.#diff(new Reduced(view), written, author, tie, counter, router, false);
   }
 
   static #diff(
@@ -749,15 +756,17 @@ export class Tree {
     tie: Tie,
     counter: Counter,
     router: Router,
+    born: boolean,
   ): Op[] {
     const order = Order.decode(written) ?? new Order(written, Flat.decode(written));
+    const keeps = born ? author : undefined;
     let matched: Matched;
     try {
-      matched = Tree.#matched(order, view);
+      matched = Tree.#matched(order, view, keeps);
     } catch (error) {
-      throw Tree.#refused(written, view) ?? error;
+      throw Tree.#refused(written, view, keeps) ?? error;
     }
-    const placing = new Placing(view, order, author, tie, counter, router);
+    const placing = new Placing(view, order, author, tie, counter, router, matched.kept);
     const arrays = Tree.#arrays(order, view, matched.dirty);
     for (let from = 0; from < arrays.length;) {
       const slot = arrays[from]?.[0];
@@ -776,9 +785,12 @@ export class Tree {
   /** Each written node's `_id` checked as a read gives it, standing in the view and named once,
    * in pre-order, in one walk: the entries they name marked, the arrays the write changed and the
    * sets it makes. An array is changed where a node of it is new, moved there, or stands before a
-   * sibling it stood after; every other array keeps each of its nodes' keys and authors nothing. */
-  static #matched(order: Order, view: Standings): Matched {
+   * sibling it stood after; every other array keeps each of its nodes' keys and authors nothing.
+   * Given a first state's adoption author `born`, an `_id` none of `view` holds that
+   * {@link List.keeps} keeps is a new node's, once. */
+  static #matched(order: Order, view: Standings, born: Author | undefined): Matched {
     const marked = new Bits(view.length);
+    const kept = new Set<string>();
     let twice: ItemId | undefined;
     const dirty: [number, Ends][] = [];
     const sets: Op[] = [];
@@ -794,11 +806,13 @@ export class Tree {
       const id = listed(node, true);
       if (id !== undefined) {
         const entry = view.find(id);
-        if (entry === undefined || !view.stands(entry)) {
+        if (entry === undefined && born !== undefined && List.keeps(id.text, born) !== undefined) {
+          if (kept.has(id.name) && twice === undefined) twice = id;
+          kept.add(id.name);
+        } else if (entry === undefined || !view.stands(entry)) {
           listed(node, false);
           throw List.unheld(id);
-        }
-        if (marked.set(entry) && twice === undefined) twice = id;
+        } else if (marked.set(entry) && twice === undefined) twice = id;
       }
       const slot = walk.parent === undefined ? 0 : walk.parent + 1;
       const array = walk.frame;
@@ -821,14 +835,14 @@ export class Tree {
       walk.push({ under: id ?? "new", last: undefined, stays: 0, dirty: undefined });
     }
     if (twice !== undefined) throw List.unheld(twice);
-    return { marked, dirty: dirty.sort((a, b) => a[0] - b[0]), sets, refusal };
+    return { marked, dirty: dirty.sort((a, b) => a[0] - b[0]), sets, refusal, kept };
   }
 
   /** A refusal of a write walked as written spelled as a write put in pre-order spells it: a node
    * that names its parent by an `_id` more than one node holds reads the first of them there. */
-  static #refused(written: readonly Value[], view: Standings): unknown {
+  static #refused(written: readonly Value[], view: Standings, born: Author | undefined): unknown {
     try {
-      Tree.#matched(new Order(written, Flat.decode(written)), view);
+      Tree.#matched(new Order(written, Flat.decode(written)), view, born);
     } catch (error) {
       return error;
     }

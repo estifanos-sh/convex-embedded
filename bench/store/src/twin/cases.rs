@@ -62,6 +62,24 @@ const CASES: &[Case] = &[
         replay: r#"{"seed":10,"kind":"text","size":0,"devices":3,"unstarted":true,"steps":[{"t":"write","d":2,"pick":0.2,"at":0.5,"run":0},{"t":"offline","d":0},{"t":"push","d":2,"stale":0},{"t":"settle"},{"t":"sync","d":1},{"t":"sync","d":2},{"t":"write","d":2,"pick":0,"at":0.4,"run":0},{"t":"push","d":2,"stale":0},{"t":"settle"},{"t":"sync","d":1},{"t":"sync","d":2},{"t":"write","d":0,"pick":0.2,"at":0.5,"run":0},{"t":"write","d":2,"pick":0.2,"at":0.3,"run":0},{"t":"push","d":2,"stale":0},{"t":"settle"},{"t":"sync","d":1},{"t":"sync","d":2},{"t":"write","d":0,"pick":0.4,"at":0.99,"run":0},{"t":"offline","d":2},{"t":"write","d":1,"pick":0.2,"at":0.6,"run":0},{"t":"push","d":1,"stale":0},{"t":"settle"},{"t":"sync","d":1},{"t":"online","d":0},{"t":"push","d":0,"stale":0},{"t":"settle"},{"t":"sync","d":0},{"t":"sync","d":1},{"t":"online","d":2},{"t":"push","d":2,"stale":0},{"t":"settle"},{"t":"sync","d":2}]}"#,
         unpaired: 0,
     },
+    // docs/spec/fields/merge.yaml, Born: a list, a tree and an object whose rows a plain write
+    // filled with items naming `_id`s, every fourth naming none, then a device's edit; the first
+    // state keeps every `_id`, its adoption minting past the indices they name.
+    Case {
+        name: "a seed naming _ids: a list edited",
+        replay: r#"{"seed":1,"kind":"list","size":5,"devices":2,"named":true,"unstarted":true,"steps":[{"t":"write","d":0,"pick":0.3,"at":0.5,"run":0},{"t":"push","d":0,"stale":0},{"t":"settle"},{"t":"sync","d":0},{"t":"sync","d":1},{"t":"write","d":1,"pick":0.9,"at":0.2,"run":0},{"t":"push","d":1,"stale":0},{"t":"settle"},{"t":"sync","d":0}]}"#,
+        unpaired: 0,
+    },
+    Case {
+        name: "a seed naming _ids: a tree edited",
+        replay: r#"{"seed":1,"kind":"tree","size":5,"devices":2,"named":true,"unstarted":true,"steps":[{"t":"write","d":0,"pick":0.3,"at":0.5,"run":0},{"t":"push","d":0,"stale":0},{"t":"settle"},{"t":"sync","d":0},{"t":"sync","d":1},{"t":"write","d":1,"pick":0.9,"at":0.2,"run":0},{"t":"push","d":1,"stale":0},{"t":"settle"},{"t":"sync","d":0}]}"#,
+        unpaired: 0,
+    },
+    Case {
+        name: "a seed naming _ids: an object's list edited",
+        replay: r#"{"seed":1,"kind":"object","size":5,"devices":2,"named":true,"unstarted":true,"steps":[{"t":"write","d":0,"pick":0.3,"at":0.5,"run":0},{"t":"push","d":0,"stale":0},{"t":"settle"},{"t":"sync","d":0},{"t":"sync","d":1},{"t":"write","d":1,"pick":0.9,"at":0.2,"run":0},{"t":"push","d":1,"stale":0},{"t":"settle"},{"t":"sync","d":0}]}"#,
+        unpaired: 0,
+    },
 ];
 
 /// Each case replayed, and whether every one passed.

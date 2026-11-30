@@ -913,6 +913,7 @@ impl Dev {
             author,
             &mut self.counter,
             &view.router,
+            false,
         ) {
             Ok(ops) => ops,
             Err(sequence::Error::Limit(_)) => {
@@ -1318,6 +1319,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
                 author,
                 &mut d.counter,
                 &world.tree.router,
+                false,
             ) {
                 Ok(ops) => ops,
                 Err(sequence::Error::Limit(_)) => {
@@ -1426,6 +1428,7 @@ pub(super) fn diffcost(nodes: usize, apart: bool, case: &str) -> Out<serde_json:
         author,
         &mut counter,
         &tree.router,
+        false,
     )
     .map_err(fault)?;
     let steps = sequence::chunk::pages::steps() - steps;
@@ -1445,6 +1448,7 @@ pub(super) fn diffcost(nodes: usize, apart: bool, case: &str) -> Out<serde_json:
             author,
             &mut counter,
             &tree.router,
+            false,
         )
         .map_err(fault)?;
         times.push(start.elapsed().as_secs_f64() * 1000.0);

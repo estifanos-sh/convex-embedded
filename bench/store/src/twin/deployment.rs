@@ -162,7 +162,7 @@ impl Deployment {
     }
 
     /// The field's first state, the seed of the row's value (docs/spec/fields/merge.yaml, Born),
-    /// its adoption at index 0.
+    /// its adoption at the index past every one its items' `_id`s name.
     pub(super) fn start(&mut self) -> Out<()> {
         if self.started {
             return Ok(());
@@ -194,7 +194,10 @@ impl Deployment {
         hasher.value(&self.value);
         let digest = value::Hex::encode(&hasher.finish());
         let adopted = Writer::adopt(&self.name, (0, ""), digest.get(..32).unwrap_or(&digest));
-        self.ties.insert(0, adopted.tie());
+        self.ties.insert(
+            sequence::chunk::fold::reserve(&self.kind, &self.value),
+            adopted.tie(),
+        );
         self.started = true;
         self.version += 1;
         self.value = self.render()?;
@@ -515,7 +518,7 @@ impl Deployment {
                 )
             })
             .collect();
-        folds::diff(&self.kind, &views, written, author, counter).map_err(|e| e.to_string())
+        folds::diff(&self.kind, &views, written, author, counter, false).map_err(|e| e.to_string())
     }
 
     /// A call of the writer at `index` (tie `tie`), keyed against `pairs`: each record its

@@ -336,7 +336,8 @@ export class Field {
 
   /** The first state of an unstarted field: a text's {@link seed}; any other kind's containers
    * holding nothing, which the row's value is then adopted into as an outside write is (build5.md
-   * §2.2). Its seed is the row value's digest either way. */
+   * §2.2), every index an `_id` of it names reserved, so its adoption and every writer after it
+   * index past them ({@link Born}). Its seed is the row value's digest either way. */
   static first(this: void, place: Place, kind: Kind, value: Value): First {
     const common = {
       field: place.field,
@@ -344,7 +345,7 @@ export class Field {
       rowId: place.rowId,
       name: place.name,
       version: FIRST,
-      writers: 0,
+      writers: Fold.reserve(kind, value),
       seed: digest(value),
       cursor: UNFOLDED,
     };
@@ -606,9 +607,16 @@ export class Field {
   }
 
   /** The ops that take `S`, every document read, to `written`, minted under `author`'s
-   * `counter` and its writer's tie `tie`. */
-  diff(written: Value, author: Author, tie: Tie, counter: { next: number }): Edited[] {
-    return Fold.diff(this.kind, this.#views, written, author, tie, counter);
+   * `counter` and its writer's tie `tie`; `kept`, the first state's adoption, keeping each `_id`
+   * it names ({@link Born}). */
+  diff(
+    written: Value,
+    author: Author,
+    tie: Tie,
+    counter: { next: number },
+    kept = false,
+  ): Edited[] {
+    return Fold.diff(this.kind, this.#views, written, author, tie, counter, kept);
   }
 
   /** {@link Raw}: whether the row holds a value its kind does not take, as the control holds it or
@@ -663,10 +671,12 @@ export class Field {
 
   /** The ops that take every document's `S` to `value`, minted under the adoption's writer at
    * index `own` with `tie`: none when its kind does not take `value` ({@link Raw}), its diff
-   * refusing it as an argument's form. */
+   * refusing it as an argument's form. The first state's, over the containers {@link Field.first}
+   * laid, keeps each `_id` its value names ({@link Born}). */
   #taken(value: Value, own: number, tie: Tie): Edited[] | undefined {
+    const first = this.control.version.counter === FIRST.counter && this.#chain.length === 0;
     try {
-      return this.diff(value, Author.device(own), tie, { next: 0 });
+      return this.diff(value, Author.device(own), tie, { next: 0 }, first);
     } catch (error) {
       if (error instanceof EmbeddedInvalidArgumentError) return undefined;
       throw error;

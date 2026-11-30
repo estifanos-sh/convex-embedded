@@ -227,6 +227,18 @@ pub(super) fn hosted(kind: Kind, value: &Value) -> (Value, Vec<String>) {
     (papered(value, "items", Value::Array(blocks)), words)
 }
 
+/// A seed's item, named by `id` where it names one.
+fn named_item(id: Option<String>, token: &str, parent: Option<Value>) -> Value {
+    let item = item(token, 0.0, parent);
+    match (id, item) {
+        (Some(id), Value::Object(mut fields)) => {
+            fields.insert("_id", Value::String(id));
+            Value::Object(fields)
+        }
+        (_, item) => item,
+    }
+}
+
 fn item(token: &str, v: f64, parent: Option<Value>) -> Value {
     let mut item = Object::with_capacity(3);
     item.insert("k", Value::String(token.to_owned()));
@@ -334,16 +346,20 @@ impl Tokens {
 
     /// The row's first value: `size` items, a tree's nodes four to a parent by their index; an
     /// object's parts minted in the order `values.ts` evaluates them (its `meta` map first).
+    /// `named`, every item but each fourth naming an `_id` of three writers' indices, as
+    /// `values.ts` names them.
     #[expect(clippy::cast_precision_loss, reason = "a seed's index, far below 2^52")]
-    pub(super) fn seed(&mut self, kind: Kind, size: usize) -> Value {
+    pub(super) fn seed(&mut self, kind: Kind, size: usize, named: bool) -> Value {
+        let id =
+            |at: usize| (named && at % 4 != 3).then(|| format!("d{}.{}", at % 3, size - 1 - at));
         match kind {
             Kind::Object => {
-                let mut meta = object(Some(&self.seed(Kind::Map, size)));
-                let mut out = object(Some(&self.seed(Kind::Map, size)));
-                out.insert("title", self.seed(Kind::Text, size));
-                out.insert("items", self.seed(Kind::List, size));
-                out.insert("nodes", self.seed(Kind::Tree, size.min(400)));
-                meta.insert("note", self.seed(Kind::Text, size.min(40)));
+                let mut meta = object(Some(&self.seed(Kind::Map, size, false)));
+                let mut out = object(Some(&self.seed(Kind::Map, size, false)));
+                out.insert("title", self.seed(Kind::Text, size, false));
+                out.insert("items", self.seed(Kind::List, size, named));
+                out.insert("nodes", self.seed(Kind::Tree, size.min(400), named));
+                meta.insert("note", self.seed(Kind::Text, size.min(40), false));
                 out.insert("meta", Value::Object(meta));
                 Value::Object(out)
             }
@@ -355,8 +371,8 @@ impl Tokens {
                 written(&chars, &vec![None; chars.len()])
             }
             Kind::Paper => {
-                let mut out = object(Some(&self.seed(Kind::Map, size)));
-                out.insert("title", self.seed(Kind::Rich, size.min(40)));
+                let mut out = object(Some(&self.seed(Kind::Map, size, false)));
+                out.insert("title", self.seed(Kind::Rich, size.min(40), false));
                 let blocks = (0..size)
                     .map(|_| {
                         let token = self.mint(Kind::List);
@@ -369,14 +385,14 @@ impl Tokens {
             }
             Kind::List => Value::Array(
                 (0..size)
-                    .map(|_| item(&self.mint(kind), 0.0, None))
+                    .map(|at| named_item(id(at), &self.mint(kind), None))
                     .collect(),
             ),
             Kind::Tree => Value::Array(
                 (0..size)
                     .map(|at| {
                         let parent = (at > 0).then(|| Value::Float64(((at - 1) / 4) as f64));
-                        item(&self.mint(kind), 0.0, parent)
+                        named_item(id(at), &self.mint(kind), parent)
                     })
                     .collect(),
             ),

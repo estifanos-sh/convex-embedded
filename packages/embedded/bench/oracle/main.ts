@@ -28,7 +28,7 @@ const shape = (failure: Failure): string => {
   return `${failure.check} | ${where} | ${what}`;
 };
 const classed = (history: History, failure: Failure): string =>
-  `${history.unstarted ? "unstarted " : ""}${shape(failure)}`;
+  `${history.unstarted ? "unstarted " : ""}${history.named === true ? "named " : ""}${shape(failure)}`;
 
 class Shrink {
   runs = 0;

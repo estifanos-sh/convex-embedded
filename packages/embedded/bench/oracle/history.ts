@@ -50,6 +50,10 @@ export interface History {
    * first writes wait for its log (docs/spec/fields/log.yaml, Unlanded); otherwise an earlier
    * history started it from the seed value and every device landed it. */
   readonly unstarted: boolean;
+  /** The row's first value names its list and tree items by `_id`, but every fourth, as a plain
+   * write copying a value read from another field does: the field's first state keeps each
+   * (docs/spec/fields/merge.yaml, Born). */
+  readonly named?: boolean;
 }
 
 export const SIZES = [0, 5, 40, 400, 3000] as const;
@@ -134,7 +138,8 @@ export class Histories {
                         : { t: "online", d },
       );
     }
-    return { seed, kind, size, devices, steps, unstarted: random.next() < 0.25 };
+    const unstarted = random.next() < 0.25;
+    return { seed, kind, size, devices, steps, unstarted, named: random.next() < 0.25 };
   }
 
   /** A history as `replay` takes it: the JSON a shrunk counterexample prints. */
@@ -200,6 +205,7 @@ export class Histories {
       devices,
       steps: decoded,
       unstarted: field("unstarted") === true,
+      named: field("named") === true,
     };
   }
 

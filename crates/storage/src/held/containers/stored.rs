@@ -10,7 +10,7 @@ use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Content;
-use sequence::chunk::key::{Author, Inc, Tie, Who};
+use sequence::chunk::key::{Inc, Tie};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, Writer};
@@ -24,9 +24,9 @@ use sequence::chunk::fold::Doc as Read;
 impl Containers {
     /// The first state of field `field` no answer holds yet: each container empty, the row's
     /// `value` then adopted into them as an outside write, as the deployment's first state adopts
-    /// it (build5.md §2.2), under the outside writer's author at the dictionary's first index and
-    /// the tie of the writer the deployment adopts it as (`Authors.adopt` of the first version and
-    /// the value's digest). An item the value names by an `_id`, which the log placed, keeps it
+    /// it (build5.md §2.2), under the outside writer's author at the index past every one its
+    /// items' `_id`s name and the tie of the writer the deployment adopts it as (`Authors.adopt`
+    /// of the first version and the value's digest). An item the value names by an `_id` keeps it
     /// ([`Containers::adopting`]). A value its kind does not take leaves them empty and the field
     /// raw (docs/spec/fields/log.yaml, Raw).
     pub fn seed(kind: Kind, value: &Value, field: &str) -> Result<Self, StorageError> {
@@ -36,23 +36,19 @@ impl Containers {
         let origin = digest.first_chunk().copied().map(u128::from_be_bytes);
         let digest = Hex::encode(&digest);
         let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
-        let mut seeded = Self::born(kind, value, (Author::device(Who::Index(0)), adopter.tie()))?;
+        let mut seeded = Self::born(kind, value, adopter.tie())?;
         let named = seeded.names(value);
         seeded.origin = origin.map(|digest| Origin { digest, named });
         Ok(seeded)
     }
 
-    /// The first state of a field of `kind` whose row holds `value`, adopted under `author`
-    /// ([`Containers::seed`]).
-    pub(super) fn born(
-        kind: Kind,
-        value: &Value,
-        author: (Author, Tie),
-    ) -> Result<Self, StorageError> {
+    /// The first state of a field of `kind` whose row holds `value`, adopted under the writer of
+    /// `tie` ([`Containers::seed`]).
+    pub(super) fn born(kind: Kind, value: &Value, tie: Tie) -> Result<Self, StorageError> {
         let mut next = 0;
         let mut seeded = Self::first(kind, &mut next)?;
         let mut counter = 0;
-        let edits = match seeded.adopting(value, author, &mut counter) {
+        let edits = match seeded.adopting(value, tie, &mut counter) {
             Ok(edits) => edits,
             Err(StorageError::InvalidArgument(_)) => {
                 seeded.raw_as(Some(Box::new(value.clone())));
