@@ -763,7 +763,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          admission: null | {
+          admission?: null | {
             _id: string;
             acked?: number;
             chain?: ArrayBuffer;
@@ -1094,7 +1094,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           acked: number;
-          admission: null | {
+          admission?: null | {
             _id: string;
             acked?: number;
             chain?: ArrayBuffer;
