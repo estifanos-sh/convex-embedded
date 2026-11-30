@@ -174,9 +174,21 @@ Fingerprint:
     hash, its fields' manifests without their capability and its files' digests (`null` for one the
     deployment holds no longer); an answer carries manifests and files exactly with their row, each
     file once, whole, or `null` once the deployment holds none. A withheld row's fingerprint is the
-    first 8 bytes of the `withheld` digest of its `table|id` text alone, its table and id hashed
-    directly in one pass, so it tells nothing of its body (Unreturned).
-  from: [Watch, principles.Deterministic]
+    two 32-bit lanes of cyrb53 over its `table|id` text's UTF-16 units, the second lane first, so
+    it tells nothing of its body (Unreturned) and costs no digest. It needs no cryptographic hash:
+    it names a row whose `table|id` the device is sent anyway, Convex mints the id and the schema
+    names the table, so no device, user or app chooses it and its 64 bits collide at random, about
+    n²/2⁶⁵ among a page's n rows; a member fingerprint stays a digest, so a writer steering a body
+    onto a withheld fingerprint pays a 64-bit preimage as before. A collision costs only the
+    device's membership of a row that carries no body: the answer leaves out the withheld row's
+    text and the device names the other row in its place, and nothing more crosses.
+  from: [Watch, principles.Deterministic, principles.Cost]
+  source:
+    - name: cyrb53
+      what: >-
+        two 32-bit multiplicative lanes over a string's UTF-16 units, each mixed into the other
+        at the end (bryc, public domain)
+      url: https://github.com/bryc/code/blob/master/jshash/experimental/cyrb53.js
 
 Lean:
   rule: >-

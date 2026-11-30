@@ -14,6 +14,7 @@ import { Lineage } from "../component/sequenced/lineage";
 import { Log } from "../component/sequenced/log";
 import { record } from "../lib/record";
 import type { Installation } from "./installation";
+import { KnownPrints } from "./known";
 import { Answer, pageRowsValidator, resultPartValidator, type Answered, type Ask } from "./answer";
 import {
   invokeQueryCapture,
@@ -340,13 +341,13 @@ export class Page {
     ask: Ask,
   ): Promise<PageResult[]> {
     const results: PageResult[] = [];
-    let known: Set<string> | undefined;
+    let known: KnownPrints | undefined;
     for (const { run, unasked } of pieces) {
       if (run === undefined) results.push({ pending: true });
       else if (run.refused !== undefined) results.push(Page.refused(run.refused));
       else {
         const answered = Page.answeredBy(run);
-        const held = unasked === true ? (known ??= Answer.known(ask.known)) : undefined;
+        const held = unasked === true ? (known ??= new KnownPrints(ask.known)) : undefined;
         results.push(
           await this.paged(
             ctx,
@@ -618,7 +619,7 @@ export class Page {
     const carried =
       answered.changes.length > 0 ||
       tails.length > 0 ||
-      answered.prints.byteLength !== Answer.known(request.known).size * 8;
+      answered.prints.byteLength !== request.known.byteLength;
     return carried ? { kind: "rows", rows } : { kind: "same" };
   }
 

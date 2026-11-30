@@ -11,10 +11,10 @@ import type { Fingerprint, Unreturned } from "../../../../docs/spec/sync/pages.y
 export class Prints {
   readonly #out = new Writer(256);
   readonly #hasher = new Hasher(Domain.MEMBER);
-  static readonly #UTF8 = new TextEncoder();
   readonly #digest = new Uint8Array(32);
   readonly #print = this.#digest.subarray(0, 8);
-  #text = new Uint8Array(64);
+  readonly #words = new DataView(this.#digest.buffer, 0, 8);
+  static readonly #BAR = "|".charCodeAt(0);
 
   /** A row's body but its system fields, under the `plain` domain, as hex. */
   plain(value: unknown, omitted: readonly string[] = []): string {
@@ -43,13 +43,31 @@ export class Prints {
   }
 
   /**
-   * {@link Unreturned}: the first 8 bytes of the `withheld` digest of the row's `WithheldRow` text,
-   * its table and id in one hash; valid until this writer's next hash.
+   * {@link Unreturned}: a withheld row's fingerprint, the two 32-bit lanes of cyrb53 over its
+   * `WithheldRow` text's UTF-16 units, `table|rowId`, the second lane first; valid until this
+   * writer's next hash.
    */
-  withheld(row: string): Uint8Array {
-    if (this.#text.length < 3 * row.length) this.#text = new Uint8Array(3 * row.length);
-    const { written } = Prints.#UTF8.encodeInto(row, this.#text);
-    this.#hasher.reset(Domain.WITHHELD).fixed(this.#text.subarray(0, written)).finish(this.#digest);
+  withheld(table: string, rowId: string): Uint8Array {
+    let first = 0xdeadbeef;
+    let second = 0x41c6ce57;
+    for (let at = 0; at < table.length; at += 1) {
+      const unit = table.charCodeAt(at);
+      first = Math.imul(first ^ unit, 0x9e3779b1);
+      second = Math.imul(second ^ unit, 0x5f356495);
+    }
+    first = Math.imul(first ^ Prints.#BAR, 0x9e3779b1);
+    second = Math.imul(second ^ Prints.#BAR, 0x5f356495);
+    for (let at = 0; at < rowId.length; at += 1) {
+      const unit = rowId.charCodeAt(at);
+      first = Math.imul(first ^ unit, 0x9e3779b1);
+      second = Math.imul(second ^ unit, 0x5f356495);
+    }
+    first = Math.imul(first ^ (first >>> 16), 0x85ebca6b);
+    first ^= Math.imul(second ^ (second >>> 13), 0xc2b2ae35);
+    second = Math.imul(second ^ (second >>> 16), 0x85ebca6b);
+    second ^= Math.imul(first ^ (first >>> 13), 0xc2b2ae35);
+    this.#words.setUint32(0, second);
+    this.#words.setUint32(4, first);
     return this.#print;
   }
 

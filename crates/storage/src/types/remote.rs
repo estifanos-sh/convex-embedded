@@ -471,17 +471,28 @@ impl Fingerprint {
         Self::new(&text(table), &text(id), plain, &[])
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint: a row the page holds but does not return, by its
-    /// `table|id` text, hashed whole under the `withheld` domain.
+    /// docs/spec/sync/pages.yaml, Fingerprint: a row the page holds but does not return, by the
+    /// two 32-bit lanes of cyrb53 over its `table|id` text's UTF-16 units, the second lane first,
+    /// as `Prints.withheld` (`packages/embedded/src/lib/prints.ts`) computes it.
     #[must_use]
     pub fn withheld(table: &str, id: &str) -> Self {
-        let mut hash = value::Hasher::new(value::Domain::WITHHELD);
-        hash.fixed(table.as_bytes())
-            .fixed(b"|")
-            .fixed(id.as_bytes());
-        let mut print = [0; 8];
-        print.copy_from_slice(&hash.finish()[..8]);
-        Self { print }
+        let mut first = 0xdead_beef_u32;
+        let mut second = 0x41c6_ce57_u32;
+        for unit in table
+            .encode_utf16()
+            .chain([u16::from(b'|')])
+            .chain(id.encode_utf16())
+        {
+            first = (first ^ u32::from(unit)).wrapping_mul(0x9e37_79b1);
+            second = (second ^ u32::from(unit)).wrapping_mul(0x5f35_6495);
+        }
+        first = (first ^ (first >> 16)).wrapping_mul(0x85eb_ca6b);
+        first ^= (second ^ (second >> 13)).wrapping_mul(0xc2b2_ae35);
+        second = (second ^ (second >> 16)).wrapping_mul(0x85eb_ca6b);
+        second ^= (first ^ (first >> 13)).wrapping_mul(0xc2b2_ae35);
+        Self {
+            print: ((u64::from(second) << 32) | u64::from(first)).to_be_bytes(),
+        }
     }
 
     /// `text` as an encoding spells a name or a string's text: its length, then itself.

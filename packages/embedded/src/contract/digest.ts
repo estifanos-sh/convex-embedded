@@ -86,11 +86,6 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "A page row's fingerprint: its table, id, body, manifests and files.",
   },
-  withheld: {
-    path: "remote/withheld",
-    hash: "sha256",
-    about: "A withheld page row's fingerprint: its table and id.",
-  },
   fingerprint: {
     path: "remote/fingerprint",
     hash: "sha256",

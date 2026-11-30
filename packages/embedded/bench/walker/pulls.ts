@@ -31,6 +31,7 @@ import { Pull } from "../../src/server/pull";
 import { Queried } from "../../src/server/queried";
 import { replicatedQuery, type QueryRun } from "../../src/server/query";
 import { Transport } from "../../src/server/transport";
+import { WithheldRow } from "../../src/server/withheld";
 import type { Reduced, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 
 const TABLE = "ceilings";
@@ -241,7 +242,10 @@ export class PullCost {
     const prints = new Prints();
     const rows = Array.isArray(changes) ? changes : [];
     const known = new Uint8Array(rows.length * 8);
-    for (const [at, change] of rows.entries()) known.set(prints.withheld(String(change)), at * 8);
+    for (const [at, change] of rows.entries()) {
+      const { table, rowId } = WithheldRow.decode(String(change));
+      known.set(prints.withheld(table, rowId), at * 8);
+    }
     return { ...span, known: known.buffer };
   }
 

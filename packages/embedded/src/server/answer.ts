@@ -11,7 +11,6 @@ import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
-import { hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
@@ -20,6 +19,7 @@ import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { memberKey } from "./capture";
 import type { Installation } from "./installation";
+import { KnownPrints } from "./known";
 import { Position } from "./position";
 import { WithheldRow } from "./withheld";
 import type { Minted, QueryRow } from "./query";
@@ -155,29 +155,6 @@ type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage">;
 
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
-  /** {@link Fingerprint}: the fingerprints `packed` holds, 8 bytes each, each as its key. */
-  static known(this: void, packed: ArrayBuffer): Set<string> {
-    const bytes = new Uint8Array(packed);
-    if (bytes.length % 8 !== 0)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Embedded page fingerprints are 8 bytes each.",
-      );
-    const known = new Set<string>();
-    for (let at = 0; at < bytes.length; at += 8) known.add(Answer.#key(bytes, at));
-    return known;
-  }
-
-  /** The fingerprint at `at` as a set holds it: four UTF-16 units of its 8 bytes, not 16 hex digits. */
-  static #key(this: void, bytes: Uint8Array, at: number): string {
-    return String.fromCharCode(
-      ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0),
-      ((bytes[at + 2] ?? 0) << 8) | (bytes[at + 3] ?? 0),
-      ((bytes[at + 4] ?? 0) << 8) | (bytes[at + 5] ?? 0),
-      ((bytes[at + 6] ?? 0) << 8) | (bytes[at + 7] ?? 0),
-    );
-  }
-
   static async of(
     this: void,
     ctx: Reader,
@@ -192,9 +169,10 @@ export class Answer {
     const rows = joined;
     const returned = disclosed(value, rows);
     const stored = new Map<string, StoredFile | null>();
-    const known = Answer.known(ask.known);
+    const known = new KnownPrints(ask.known);
     const printing = ask.prints !== false;
     const prints = new Uint8Array(printing ? rows.length * 8 : 0);
+    const printed = new DataView(prints.buffer);
     const hashes = new Prints();
     const sent: Sent[] = [];
     const none: string[] = [];
@@ -202,10 +180,9 @@ export class Answer {
       const row = rows[at];
       if (row === undefined) continue;
       if (!returned.has(row)) {
-        const text = WithheldRow.encode(row.table, row.rowId);
-        if (printing) prints.set(hashes.withheld(text), at * 8);
-        if (!printing || ask.whole || known.size === 0 || !known.has(Answer.#key(prints, at * 8)))
-          sent.push({ row, files: none, text });
+        if (printing) prints.set(hashes.withheld(row.table, row.rowId), at * 8);
+        if (!printing || ask.whole || !known.has(printed, at * 8))
+          sent.push({ row, files: none, text: WithheldRow.encode(row.table, row.rowId) });
         continue;
       }
       const files = await Answer.#stored(ctx, installation, row, stored);
@@ -226,7 +203,7 @@ export class Answer {
         }),
       );
       prints.set(print, at * 8);
-      if (known.size === 0 || !known.has(Answer.#key(print, 0))) sent.push({ row, files });
+      if (!known.has(printed, at * 8)) sent.push({ row, files });
     }
     const part = resultPart(value, rows, returned, minted);
     const follows = new Set(ask.follows);
@@ -266,10 +243,10 @@ export class Answer {
   }
 
   /** {@link Known}: a re-run's later run, which named no fingerprints, less each row `known` holds. */
-  static kept(this: void, answered: Answered, known: ReadonlySet<string>): Answered {
-    const prints = new Uint8Array(answered.prints);
+  static kept(this: void, answered: Answered, known: KnownPrints): Answered {
+    const prints = new DataView(answered.prints);
     const changes = answered.changes.filter(
-      (change, at) => typeof change === "string" || !known.has(Answer.#key(prints, at * 8)),
+      (change, at) => typeof change === "string" || !known.has(prints, at * 8),
     );
     if (changes.length === answered.changes.length) return answered;
     const named = new Set(
