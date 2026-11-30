@@ -77,6 +77,7 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
+    this.txn.versions.counted.ranges += 1;
     const fields = this.txn.versions.fields(this.table, this.#index);
     const held = [...this.txn.table(this.table).values()].filter((doc) =>
       this.#bounds.every(({ field, op, value }) => {
@@ -161,6 +162,7 @@ class Txn {
   readonly db = {
     query: (table: string) => new Scan(this, table),
     get: async (table: string, id?: string) => {
+      this.versions.counted.gets += 1;
       const name = id === undefined ? table.split(":")[0] : table;
       const outside = this.versions.outside(name ?? "", this.version);
       if (outside !== undefined) return outside;
@@ -212,6 +214,9 @@ export interface Ctx {
  * application's), `outside` answers at a version. */
 export class Versions {
   readonly #versions: Tables[] = [new Map()];
+  /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
+   * documents a `get` reads. */
+  readonly counted = { ranges: 0, gets: 0 };
 
   constructor(
     readonly outside: (table: string, version: number) => Doc | null | undefined = () => undefined,

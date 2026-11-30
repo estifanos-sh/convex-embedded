@@ -8,10 +8,12 @@
  * and to each later one the fields the records before it moved (`lean/Embedded/Reads.lean`,
  * `handed`); a record replayed alone is handed its own rows whole. `unnamed` counts the fields of
  * a row the call writes that its check does not read, which a record reading them reads as the row;
- * `calls` the function calls the call makes, its check, its log and their component reads.
+ * `calls` the function calls the call makes, its check, its log and their component reads. `wide`
+ * counts one record naming every field of one row in the store's index ranges and point reads.
  */
 import type { Value } from "convex/values";
 
+import { Meter } from "../../src/component/meter";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { digest } from "../../src/component/chunked/version";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
@@ -51,6 +53,25 @@ export interface Carried {
   readonly alone: Count;
   /** Fields of the rows the call writes that its check does not read, and their head's bytes. */
   readonly unnamed: { readonly fields: number; readonly bytes: number };
+}
+
+interface Spent {
+  readonly ranges: number;
+  readonly gets: number;
+}
+
+/** One record naming every held field of one row, unstarted: what the call spends on them by
+ * phase, in index ranges and point reads, and what the meters reserve for them. */
+export interface Wide {
+  readonly fields: number;
+  /** The call's check: its view on the push's snapshot, each field's `S` opened. */
+  readonly check: Spent;
+  /** The record's admission and judge. */
+  readonly admit: Spent;
+  /** The call's `chunks/log`. */
+  readonly log: Spent;
+  /** The index ranges `Meter.chunks` reserves for the record's held fields. */
+  readonly reserved: number;
 }
 
 export class Carry {
@@ -180,6 +201,61 @@ export class Carry {
       await heads.log(() => false);
       return { entries, bytes, most, calls: deployment.calls };
     });
+  }
+
+  /** {@link Wide}: one record naming every field of the first row, counted in the store. */
+  async wide(): Promise<Wide> {
+    const { store, deployment } = this.#open();
+    const rowId = Carry.#row(0);
+    const held: HeldField[] = this.#names.map((name) => ({
+      table: TABLE,
+      rowId,
+      name,
+      field: Lineage.ref(TABLE, rowId, name),
+      counter: 1,
+      rows: [],
+      pair: { seed: digest(ITEMS) },
+    }));
+    const spent = (): Spent => ({ ...store.counted });
+    const less = (after: Spent, before: Spent): Spent => ({
+      ranges: after.ranges - before.ranges,
+      gets: after.gets - before.gets,
+    });
+    return await store.write(async (ctx) => {
+      const heads: Heads = Reflect.construct(Heads, [
+        deployment.ctx(ctx, store.now),
+        deployment.installation,
+        CALL,
+        Carry.#places(deployment, held),
+        [held],
+      ]);
+      const began = spent();
+      await heads.reads(
+        1,
+        new Set(held.map(({ field }) => field)),
+        true,
+        new Set([`${TABLE}\u0000${rowId}`]),
+        async () => undefined,
+      );
+      const checked = spent();
+      const pushed = { ...Carry.#pushed(held[0] ?? Carry.#none()), held };
+      if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+        throw new EmbeddedInvariantError("carry: a wide record refused");
+      await heads.judge(pushed, () => undefined);
+      const admitted = spent();
+      await heads.log(() => false);
+      return {
+        fields: this.fields,
+        check: less(checked, began),
+        admit: less(admitted, checked),
+        log: less(spent(), admitted),
+        reserved: Meter.chunks(this.fields, 1, true).databaseQueries ?? 0,
+      };
+    });
+  }
+
+  static #none(this: void): never {
+    throw new EmbeddedInvariantError("carry: a wide record of no field");
   }
 
   /** The cross-row read: the call's second record, on its own row, reads the first record's field

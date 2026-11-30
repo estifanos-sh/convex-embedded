@@ -12,6 +12,7 @@ import { performance } from "node:perf_hooks";
 import { type Carried, Carry } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { type Failure, System } from "./system";
+import { LIMITS } from "../../src/lib/limits";
 
 /** A failure's class: its check, where it was read, and what differed, without the tokens. */
 const shape = (failure: Failure): string => {
@@ -132,7 +133,8 @@ const drawn = (seed: number): History => {
  * `fields x rows + records` entries; a record replayed alone at most the fields of its own row and
  * one a field the call's records before it named, 63 at most under the 64-context push bound; the
  * call reads every field of a row it writes; and a record reads a field an earlier record named on
- * another row as `S`. */
+ * another row as `S`. One record naming 1 to 1,000 fields of one row prints what its check, admit
+ * and log read, and whether the ranges the meters reserve fit Convex's, reported, not gated. */
 const carry = async (): Promise<boolean> => {
   const sizes = [1, 10];
   const counted: Carried[] = [];
@@ -154,6 +156,13 @@ const carry = async (): Promise<boolean> => {
     held &&= run.entries <= bound && alone.most <= fields + records - 1 && unnamed.fields === 0;
     process.stdout.write(
       `carry: ${records} record(s), ${fields} field(s) on ${rows} row(s): run ${run.entries} entries ${run.bytes} B (bound ${bound}), ${run.calls} call(s); each record alone ${alone.entries} entries ${alone.bytes} B, at most ${alone.most} a record (bound ${fields + records - 1}), ${alone.calls} call(s); unread ${unnamed.fields} field(s) of a written row (${unnamed.bytes} B of head)\n`,
+    );
+  }
+  for (const fields of [1, 10, 100, 1000]) {
+    const { check, admit, log, reserved } = await new Carry(1, fields).wide();
+    const ranges = check.ranges + admit.ranges + log.ranges;
+    process.stdout.write(
+      `carry: wide, 1 record naming ${fields} unstarted held field(s) of one row: check ${check.ranges} ranges ${check.gets} gets, admit ${admit.ranges} ranges ${admit.gets} gets, log ${log.ranges} ranges ${log.gets} gets (${(ranges / fields).toFixed(2)} ranges a field); reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)\n`,
     );
   }
   process.stdout.write(`carry: ${held ? "within" : "past"} its bounds\n`);

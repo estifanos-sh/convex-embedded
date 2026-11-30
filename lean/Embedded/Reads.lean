@@ -380,4 +380,26 @@ example :
         ⟨⟨[1], fun _ s => s⟩, [1]⟩ 2 = 1 := by
   decide
 
+/-! ## What a call hands, counted
+
+Each nested call's table begins empty, so a record replayed alone is handed every field named
+before it that does not read as its row (`alone`). A call of `n` records, each naming one field of
+its own row and each replayed alone, hands `0 + 1 + … + (n - 1)` entries (`aloneTotal`), against
+`n - 1` past the first record of one run over the same records (`handed`): quadratic in the call's
+records, 2,016 against 63 at the 64-context push bound (`bench/oracle/carry.ts`). The lazy cache
+(`touch`) resolves each field from the snapshot once a call (`touch_kept`), whatever its runs. -/
+
+/-- The entries `n` records replayed alone are handed, each naming one field of its own row. -/
+def aloneTotal : Nat → Nat
+  | 0 => 0
+  | n + 1 => aloneTotal n + n
+
+theorem aloneTotal_closed (n : Nat) : aloneTotal (n + 1) * 2 = (n + 1) * n := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [aloneTotal, Nat.add_mul, ih, ← Nat.mul_add, Nat.mul_comm]
+
+example : aloneTotal 64 = 2016 := by decide
+
 end Embedded.Reads
