@@ -14,7 +14,8 @@
  * settle, and the head's render beside it; a device's view after a sync at a settled version.
  * Each record of a push reads the field unnamed, through the overlays its run hands it, as a
  * record naming it reads it (docs/spec/fields/log.yaml, Prepared; docs/spec/fields/merge.yaml,
- * Reads).
+ * Reads); a push whose records name no held field reads it so where they write its row, and
+ * reads the row where they write none of it.
  * At the end every device comes online and pushes, the field settles and each device syncs: no
  * write lost, each in the final state or refused with a typed code, and no
  * `EMBEDDED_INVARIANT` at any step.
@@ -38,9 +39,11 @@ import { Values } from "../../src/sequence/values";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import type { HeldCall, HeldField, Pushed, Wrote } from "../../src/server/batch";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
+import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
 import { Stands } from "../../src/server/stands";
 import { Hosting } from "../../src/component/chunked/hosted";
+import { Lineage } from "../../src/component/sequenced/lineage";
 import { Deployment } from "./deployment";
 import type { Handler, History, Step } from "./history";
 import { Histories, decodeHandler } from "./history";
@@ -48,8 +51,9 @@ import { type Intent, type Kind, Model, type Observed } from "./model";
 import { type Ctx, type Doc, Versions } from "./store";
 import { Tokens } from "./values";
 
-const FIELD = "oracle:field";
 const PLACE = { table: "notes", rowId: "notes:1", name: "body" };
+/** The field as a device names it (`Lineage.ref`), which a push derives for a row it writes. */
+const FIELD = Lineage.ref(PLACE.table, PLACE.rowId, PLACE.name);
 const STARTER = "5e".repeat(16);
 const EPOCH = 1_700_000_000_000;
 const SHAPES: Record<Kind, Shape> = {
@@ -736,6 +740,7 @@ export class System {
       [{ field: FIELD, ...PLACE }],
       fields.map((held) => [held]),
     ]);
+    await this.#unnamed(ctx, call, stale);
     const outcomes: Outcome[] = [];
     const model = this.#model.copy();
     const stands = new Stands();
@@ -817,6 +822,39 @@ export class System {
     await receipts.close();
     await heads.log(() => false);
     return outcomes;
+  }
+
+  /** What a push whose records name no held field reads of it, beside the head on its snapshot
+   * as a record naming it reads it (docs/spec/fields/merge.yaml, Reads): a push that writes the
+   * field's row reads the head, and one that writes no row of it reads the row. */
+  async #unnamed(ctx: Ctx, call: HeldCall, stale: number): Promise<void> {
+    const { kinds } = this.#deployment.installation;
+    const read = async (places: readonly Place[]): Promise<Value | undefined> => {
+      const heads: Heads = Reflect.construct(Heads, [
+        this.#deployment.ctx(ctx, stale),
+        this.#deployment.installation,
+        call,
+        places,
+        [],
+      ]);
+      const stood = await heads.reads(new Set(), true, async () => undefined);
+      return stood.find(({ name }) => name === PLACE.name)?.read ?? this.#row.value;
+    };
+    const row = { table: PLACE.table, rowId: PLACE.rowId, lineage: PLACE.rowId };
+    const written = await read(Heads.places(kinds, [], [row]));
+    const head = await read([{ field: FIELD, ...PLACE }]);
+    const unwritten = await read(Heads.places(kinds, [], []));
+    if (Values.equal(written, head) && Values.equal(unwritten, this.#row.value)) return;
+    if (process.env.ORACLE_DEBUG !== undefined)
+      this.#say(
+        `debug unnamed: written ${JSON.stringify(written)}, head ${JSON.stringify(head)}, unwritten ${JSON.stringify(unwritten)}`,
+      );
+    this.#fail(
+      "read",
+      Values.equal(written, head)
+        ? "unnamed: a push writing no row of the field reads other than the row"
+        : "unnamed: a push writing the field's row, naming no held field, reads the row, not the head on its snapshot",
+    );
   }
 
   /** A server mutation's write of the field, the component's `chunks.hosted` as

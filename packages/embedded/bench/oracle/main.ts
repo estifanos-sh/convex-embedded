@@ -127,23 +127,24 @@ const drawn = (seed: number): History => {
   };
 };
 
-/** {@link Carry} at 1 and 10 records and fields: a run hands each field the call names once and
- * each record the fields it moved, at most `fields + records` entries; what each count is beside
- * the rule it replaced and a record replayed alone. */
+/** {@link Carry} at 1 and 10 records and fields of one row: a run hands each field of the rows
+ * its records write once and each record the fields it moved, at most `fields + records` entries;
+ * a record replayed alone at most the fields of its own rows; and the call reads every field of a
+ * row it writes. */
 const carry = async (): Promise<boolean> => {
   const sizes = [1, 10];
   const counted: Carried[] = [];
   for (const records of sizes)
     for (const fields of sizes) counted.push(await new Carry(records, fields).run());
   let held = true;
-  for (const each of counted) {
-    const bound = Math.min(each.fields, each.records) + each.records;
-    held &&= each.entries <= bound;
+  for (const { records, fields, run, alone, unnamed } of counted) {
+    const bound = fields + records;
+    held &&= run.entries <= bound && alone.most <= fields && unnamed.fields === 0;
     process.stdout.write(
-      `carry: ${each.records} record(s), ${each.fields} field(s): run ${each.entries} entries ${each.bytes} B (bound ${bound}); replaced rule ${each.stood.entries} entries ${each.stood.bytes} B; each record alone ${each.alone.entries} entries ${each.alone.bytes} B; unnamed ${each.unnamed.fields} field(s) read as the row (${each.unnamed.bytes} B of head unhanded); lazy alone, predicted: ${each.lazy.calls} component read(s) (${each.lazy.calls / each.records} a record), ${each.lazy.entries} entries ${each.lazy.bytes} B still handed\n`,
+      `carry: ${records} record(s), ${fields} field(s): run ${run.entries} entries ${run.bytes} B (bound ${bound}), ${run.calls} call(s); each record alone ${alone.entries} entries ${alone.bytes} B, at most ${alone.most} a record (bound ${fields}), ${alone.calls} call(s); unread ${unnamed.fields} field(s) of a written row (${unnamed.bytes} B of head)\n`,
     );
   }
-  process.stdout.write(`carry: ${held ? "within" : "past"} fields + records\n`);
+  process.stdout.write(`carry: ${held ? "within" : "past"} its bounds\n`);
   return held;
 };
 

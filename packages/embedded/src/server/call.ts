@@ -23,6 +23,7 @@ import {
   type BatchAnswer,
   type HeldAdmission,
   type HeldAnswer,
+  type HeldCall,
   encodeAnswer,
   Envelopes,
   type Ran,
@@ -159,7 +160,7 @@ export class Call {
   }
 
   async run(): Promise<BatchAnswer> {
-    const { request, installation } = this;
+    const { request } = this;
     this.#identity = (await Principal.open(this.#guarded))?.key;
     const key = this.#identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
@@ -181,25 +182,7 @@ export class Call {
     )
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
     if (request.held !== undefined) Call.#members(request.held.members);
-    this.#heads =
-      request.held === undefined
-        ? undefined
-        : new Heads(
-            this.#guarded,
-            installation,
-            request.held,
-            [
-              ...new Map(
-                (
-                  await this.#lineages.bindFields(request.records.flatMap(({ held }) => held ?? []))
-                ).map(
-                  ({ field, table, rowId, name }) =>
-                    [field, { field, table, rowId, name }] as const,
-                ),
-              ).values(),
-            ],
-            request.records.map(({ held }) => held ?? []),
-          );
+    this.#heads = request.held === undefined ? undefined : await this.#open(request.held);
     for (let at = 0; !this.#cut && at < request.records.length; at += 1) {
       const step = await this.#record(at);
       if (step === "end") break;
@@ -210,6 +193,36 @@ export class Call {
       at += step;
     }
     return await this.#finish();
+  }
+
+  /** The call's held fields: every one its records name, each row its records name bound in one
+   * lookup. */
+  async #open(call: HeldCall): Promise<Heads> {
+    const { request, installation } = this;
+    const named = request.records.flatMap(({ held }) => held ?? []);
+    const rows = [...named, ...request.records.flatMap(({ fields }) => fields)];
+    const bound = await this.#lineages.bindFields(rows);
+    return new Heads(
+      this.#guarded,
+      installation,
+      call,
+      Heads.places(
+        installation.kinds,
+        bound
+          .slice(0, named.length)
+          .flatMap((place) =>
+            "name" in place
+              ? [{ field: place.field, table: place.table, rowId: place.rowId, name: place.name }]
+              : [],
+          ),
+        bound.map(({ table, rowId }, at) => ({
+          table,
+          rowId,
+          lineage: rows[at]?.rowId ?? rowId,
+        })),
+      ),
+      request.records.map(({ held }) => held ?? []),
+    );
   }
 
   /**

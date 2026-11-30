@@ -40,6 +40,8 @@ export class Deployment {
   #jobs = 0;
   /** Whether the last push check read the stale snapshot: the view its push stood on. */
   stale = false;
+  /** Every function call a context made, the push check's own component reads among them. */
+  calls = 0;
 
   constructor(
     private readonly store: Versions,
@@ -96,13 +98,16 @@ export class Deployment {
         options?: { useStaleSnapshot?: boolean },
       ) => {
         const run = this.#handler(reference);
+        this.calls += 1;
         if (named(reference) === named(Folds.CHECK))
           this.stale = options?.useStaleSnapshot === true;
         if (options?.useStaleSnapshot !== true) return await run(this.ctx(ctx, stale), args);
         return await this.store.read(stale, async (read) => await run(this.ctx(read, stale), args));
       },
-      runMutation: async (reference: unknown, args: unknown) =>
-        await this.#handler(reference)(this.ctx(ctx, stale), args),
+      runMutation: async (reference: unknown, args: unknown) => {
+        this.calls += 1;
+        return await this.#handler(reference)(this.ctx(ctx, stale), args);
+      },
     };
   }
 

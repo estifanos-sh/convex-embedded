@@ -114,6 +114,13 @@ interface Held {
   eager?: true;
 }
 
+/** A row a record of the call names, by its hosted id and by the id its device names it by. */
+export interface Written {
+  readonly table: string;
+  readonly rowId: string;
+  readonly lineage: string;
+}
+
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 export class Heads {
@@ -158,6 +165,16 @@ export class Heads {
         ops.push(stored(Addressed.encode(edits, own)));
         this.#ops.set(entry.field, ops);
       }
+  }
+
+  /** {@link Behind}: the held fields the call's check reads, each one its records name. */
+  static places(
+    this: void,
+    _kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>,
+    named: readonly Place[],
+    _rows: readonly Written[],
+  ): Place[] {
+    return [...new Map(named.map((place) => [place.field, place] as const)).values()];
   }
 
   static #key(this: void, field: string, counter: number): string {
