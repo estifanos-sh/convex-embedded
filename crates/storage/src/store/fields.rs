@@ -370,7 +370,7 @@ impl Txn<'_> {
 
     /// docs/spec/sync/reclaim.yaml, Ahead
     fn fields_ahead(&self, at: Place<'_>, row: &Row) -> Result<bool, StorageError> {
-        let mut replica = self.fields_replica()?;
+        let replica = self.fields_replica()?;
         if row.counter <= replica.next {
             return Ok(false);
         }
@@ -380,16 +380,34 @@ impl Txn<'_> {
         if !held.is_empty() {
             return Ok(true);
         }
-        replica.next = row.counter;
-        replica.clock = row
+        let clock = row
             .ops
             .iter()
             .filter_map(sequence::fold::Op::run)
             .map(|(_, last)| last.clock + 1)
-            .fold(replica.clock, u64::max);
-        replica.reclaimed = replica.reclaimed.max(row.counter.checked_sub(1));
-        self.fields_replica_write(&replica)?;
+            .fold(0, u64::max);
+        self.fields_past(replica, row.counter, clock)?;
         Ok(false)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Ahead: a counter of the replica's writer the deployment holds
+    /// past its last is a copy's, so the replica's counter and clock move past it, a write made
+    /// meanwhile authoring no second row there, and it is reclaimed through it. Whether it was
+    /// past.
+    pub(crate) fn fields_past(
+        &self,
+        mut replica: crate::fields::Replica,
+        counter: u64,
+        clock: u64,
+    ) -> Result<bool, StorageError> {
+        if counter <= replica.next {
+            return Ok(false);
+        }
+        replica.next = counter;
+        replica.clock = replica.clock.max(clock);
+        replica.reclaimed = replica.reclaimed.max(counter.checked_sub(1));
+        self.fields_replica_write(&replica)?;
+        Ok(true)
     }
 
     fn fields_writer(&self) -> Result<(crate::fields::Replica, Writer), StorageError> {

@@ -90,6 +90,9 @@ pub(super) struct Deployment {
     /// The writers a fold gave their index, which a chunk answer names.
     named: BTreeSet<u32>,
     receipts: BTreeMap<(u32, i64), Verdict>,
+    /// Each writer's last record logged, its admission a chunk answer names
+    /// (docs/spec/sync/reclaim.yaml, Wait): a record is a push here.
+    admitted: BTreeMap<u32, i64>,
     /// Writes from outside so far.
     outside: u32,
     /// Each pusher's next correction offset under the deployment's author.
@@ -133,6 +136,7 @@ impl Deployment {
             ties: BTreeMap::new(),
             named: BTreeSet::new(),
             receipts: BTreeMap::new(),
+            admitted: BTreeMap::new(),
             outside: 0,
             corrected: BTreeMap::new(),
             folded: 0,
@@ -329,6 +333,10 @@ impl Deployment {
             own: self.named.contains(&index).then_some(index),
             members: Vec::new(),
             status: None,
+            ready: self
+                .admitted
+                .get(&index)
+                .map_or_default(|counter| u64::try_from(*counter).unwrap_or_default()),
             containers,
             docs: encoded,
             maps: if since == Some(self.version) {
@@ -552,6 +560,8 @@ impl Deployment {
                 continue;
             }
             logged = true;
+            let admitted = self.admitted.entry(index).or_default();
+            *admitted = (*admitted).max(*counter);
             if moved {
                 self.unkeyed.insert((index, *counter));
                 self.moved += 1;

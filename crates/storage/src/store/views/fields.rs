@@ -426,6 +426,31 @@ impl Fields<'_> {
         })
     }
 
+    /// docs/spec/sync/reclaim.yaml, Wait: the replica's writer and the newest counter whose answer
+    /// the device holds, the one before its oldest queued record or, none queued, its last; none
+    /// before it authored any.
+    pub fn heard(&self) -> Result<Option<(Writer, u64)>, StorageError> {
+        self.store.read(|txn| {
+            let replica = txn.fields_replica()?;
+            let Some(writer) = replica.writer else {
+                return Ok(None);
+            };
+            let heard = match txn.fields_front()? {
+                Some(front) => front.saturating_sub(1),
+                None => replica.next,
+            };
+            Ok(Some((writer, heard)))
+        })
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Ahead: the deployment admitted the replica's writer through
+    /// `counter`; past every record the store authored, a copy's: the replica moves past it and
+    /// is reclaimed through it. Whether it was past.
+    pub fn ahead(&self, counter: u64) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.fields_past(txn.fields_replica()?, counter, 0)))
+    }
+
     /// The counter a reclaim named, when one stands.
     pub fn reclaim(&self) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| Ok(txn.fields_replica()?.reclaimed))

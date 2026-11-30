@@ -119,7 +119,11 @@ Ahead:
     field holds records of that writer, whose answers decide them (Wait). Otherwise the row files as
     any writer's, the replica's counter and clock move past it so a write made meanwhile authors no
     second row at that counter, and the replica is reclaimed through it, so it rotates once nothing
-    at or below is unanswered, with no push refused.
+    at or below is unanswered, with no push refused. A held field's chunk answer names the push its
+    writer's admission is decided through: past the newest push the device holds an answer for,
+    while the field holds no record unanswered, it lands as any writer's, taking no index for the
+    replica (sync/peers.yaml, Indexed), and past every counter the store authored it moves and
+    reclaims the replica so.
   from: [Rotate, Wait, principles.NoLoss]
 
 Moved:
@@ -132,7 +136,12 @@ Moved:
 Wait:
   rule: >-
     Until its record is answered the device cannot tell it from the copy's, so a feed page naming it
-    waits and a snapshot naming it is not opened; pushes go on meanwhile.
+    waits and a snapshot naming it is not opened; pushes go on meanwhile. A held field's chunk
+    answer of the replica's writer admitted past the newest push the device holds an answer for
+    waits likewise while the field holds a record unanswered, whose ids a copy's rows under that
+    writer would take, and lands once the field's records are answered, the device holds an answer
+    through that push, or the store rotated; a chunk read is asked as its writer, so a rotation
+    asks it again.
   from: [Settled, sync/push.Waiting]
 
 Copies:

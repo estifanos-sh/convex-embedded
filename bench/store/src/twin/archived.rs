@@ -13,6 +13,9 @@
 //! - A copy's rows: a copy of the store under the same writer pushed `T` first, as a restored
 //!   store's twin does (docs/spec/sync/reclaim.yaml, Rotate), and its row lands before the
 //!   refusal; and again with the store closed and opened between the writes and the landing.
+//!   The device holds no push's answer, so the copy's answer waits while both writes are
+//!   unanswered and the view shows them both until the refusal (docs/spec/sync/reclaim.yaml,
+//!   Wait).
 //! - Across a reopen: the landing since, or the earlier refusal, written to the store, which is
 //!   closed and opened before the (later) refusal, so its archive is what the store kept.
 //!
@@ -327,6 +330,7 @@ fn case(shape: &Shape, name: &str, dir: &std::path::Path) -> Out<bool> {
     if name.starts_with("a copy's rows") && reopened {
         reopen(&mut device, kind)?;
     }
+    device.held.heard = Some((device.writer, 0));
     let (landing, _) = landed(&mut device, &deployment)?;
     let (docs, landings, rows) = persisted(&mut device)?;
     let view = plain(&device.read()?);
@@ -346,8 +350,12 @@ fn case(shape: &Shape, name: &str, dir: &std::path::Path) -> Out<bool> {
         refused(&mut device, &[first.0, second.0], ts)?
     };
     let left = kept(&mut device)?;
+    let settled = plain(&device.read()?);
+    let copied = name.starts_with("a copy's rows");
+    let shows = !copied || view == second.1;
     let expected = [first, second];
     let exact = landing.is_empty()
+        && shows
         && archives.len() == expected.len()
         && expected.iter().all(|(counter, image)| {
             archives
@@ -363,7 +371,8 @@ fn case(shape: &Shape, name: &str, dir: &std::path::Path) -> Out<bool> {
     };
     println!(
         "archived: {} {name}: showed {}, landed {}{} (kept {held}; after {left}; the landing's flush \
-         wrote {docs} B of documents, {landings} B of kept landings, {rows} B of rows), archived {}: {}",
+         wrote {docs} B of documents, {landings} B of kept landings, {rows} B of rows), archived {}, \
+         then {}: {}",
         shape.name,
         each(&expected),
         shown(&view),
@@ -373,7 +382,10 @@ fn case(shape: &Shape, name: &str, dir: &std::path::Path) -> Out<bool> {
             format!(" refusing [{}]", landing.join(", "))
         },
         each(&archives),
-        if exact {
+        shown(&settled),
+        if !shows {
+            "MISBUILT: the copy's rows landed over a pending write (docs/spec/sync/reclaim.yaml, Wait)"
+        } else if exact {
             "exact"
         } else {
             "MISBUILT: an archive is not the after-image its write showed"

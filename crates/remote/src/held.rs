@@ -74,6 +74,11 @@ pub enum Chunks {
         /// The asking writer's status on the chunks' own snapshot: none where every row of its
         /// is folded into them.
         status: Option<Status>,
+        /// The push through which the asking writer's admission is decided, by which a device
+        /// holding no answer through it tells a copy's rows may stand in the chunks
+        /// (docs/spec/sync/reclaim.yaml, Wait); 0, as before its first push, on a push's own
+        /// answer, whose push it is.
+        ready: u64,
         containers: Vec<Shape>,
         docs: Vec<(u32, Vec<u8>)>,
         maps: Vec<Map>,
@@ -419,6 +424,24 @@ struct Holding {
     /// docs/spec/fields/log.yaml, Unlanded: the row's value a page answer last named, beside its
     /// digest, while it is not the value the field's head was seeded from.
     row: Option<(u128, Value)>,
+    /// docs/spec/sync/reclaim.yaml, Wait: the last chunk answer, read at its `ts`, held back
+    /// while it may hold a copy's rows at a record of the field still unanswered.
+    deferred: Option<(Chunks, u64)>,
+}
+
+/// docs/spec/sync/reclaim.yaml, Wait: how a chunk answer of the current writer lands, by its
+/// admission against the answers the device holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Admits {
+    /// The device holds an answer through its admission, or the answer is no current writer's:
+    /// it lands, taking the writer's index where it names it.
+    Own,
+    /// Admitted past the answers the device holds while the field holds no unanswered record:
+    /// the rows past them may be a copy's, so it lands as any writer's, its index untaken.
+    Any,
+    /// Admitted past the answers the device holds while the field holds a record still
+    /// unanswered, which a copy's row may stand at: it waits for that answer or the rotation.
+    Wait,
 }
 
 /// What the status of a placed record's author shows: folded where the writer's first unfolded
@@ -560,6 +583,8 @@ pub struct Counts {
     pub records: u64,
     /// Held records a mint read to size its call.
     pub walked: u64,
+    /// Chunk answers held back for a copy's rows (docs/spec/sync/reclaim.yaml, Wait).
+    pub deferred: u64,
 }
 
 pub struct Held {
@@ -593,6 +618,10 @@ pub struct Held {
     waiting: bool,
     /// The last queued push, by its commit and id, whose held fields a stopped dispatch held.
     behind: Option<(i64, String)>,
+    /// docs/spec/sync/reclaim.yaml, Wait: the store's writer and the newest push whose answer
+    /// the device holds, which the driver states before each transition and answer; none where
+    /// it states nothing, every answer landing as it names.
+    pub heard: Option<(Writer, u64)>,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -618,6 +647,7 @@ impl Held {
             gated: BTreeSet::new(),
             waiting: false,
             behind: None,
+            heard: None,
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -669,6 +699,7 @@ impl Held {
                 pending: BTreeMap::new(),
                 ask: false,
                 row: None,
+                deferred: None,
             },
         );
     }
@@ -1206,6 +1237,93 @@ impl Held {
                 }
             }
         }
+        settled.extend(self.release(fields)?);
+        Ok(settled)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Wait: how `chunks`, an answer of the field `name` the device
+    /// holds as `held`, lands. An answer of the current writer admitted past the newest push the
+    /// device holds an answer for can hold a copy's rows under that writer, whose ids its own
+    /// records' would take: it waits while the field holds a record not yet answered, whose answer
+    /// tells them apart, and lands as any writer's otherwise.
+    fn admits(&self, name: &str, chunks: &Chunks, held: &Field) -> Admits {
+        let Chunks::Started { writer, ready, .. } = chunks else {
+            return Admits::Own;
+        };
+        let Some((current, heard)) = self.heard else {
+            return Admits::Own;
+        };
+        if *ready == 0 || *writer != self.writer || (*writer == current && *ready <= heard) {
+            return Admits::Own;
+        }
+        let answered = self.fields.get(name).map(|holding| &holding.pending);
+        let unanswered = held.recorded().any(|record| {
+            answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
+        });
+        if unanswered {
+            Admits::Wait
+        } else {
+            Admits::Any
+        }
+    }
+
+    /// Lands `chunks`, the answer of `name` read at `ts`, at the transition `at`, or holds it back
+    /// while it waits (docs/spec/sync/reclaim.yaml, Wait).
+    fn arrive(
+        &mut self,
+        fields: &mut Fields,
+        (name, chunks): (&str, Chunks),
+        (ts, at): (u64, u64),
+    ) -> Out<Vec<Settled>> {
+        let admits = self.admits(name, &chunks, field(fields, name)?);
+        let current = (admits == Admits::Own).then_some(self.writer);
+        let Some(holding) = self.fields.get_mut(name) else {
+            return Ok(Vec::new());
+        };
+        if admits == Admits::Wait {
+            self.counts.deferred += 1;
+            holding.deferred = Some((chunks, ts));
+            return Ok(Vec::new());
+        }
+        holding.deferred.take_if(|(_, read)| *read <= ts);
+        let unkeyed = landing(holding, field(fields, name)?, chunks, current, (ts, at))?;
+        Ok(self.unkeyed(name, unkeyed))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Wait: each answer held back lands once its wait ended, its
+    /// field's records answered, the device holding an answer through its admission, or its
+    /// writer retired; one still waiting is held again.
+    fn release(&mut self, fields: &mut Fields) -> Out<Vec<Settled>> {
+        let deferred: Vec<String> = self
+            .fields
+            .iter()
+            .filter(|(_, holding)| holding.deferred.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut settled = Vec::new();
+        if deferred.is_empty() {
+            return Ok(settled);
+        }
+        self.seen += 1;
+        let at = self.seen;
+        for name in deferred {
+            let Some((chunks, ts)) = self
+                .fields
+                .get_mut(&name)
+                .and_then(|holding| holding.deferred.take())
+            else {
+                continue;
+            };
+            mark(&mut self.dirty, &name);
+            settled.extend(self.arrive(fields, (&name, chunks), (ts, at))?);
+            let Some(holding) = self.fields.get_mut(&name) else {
+                continue;
+            };
+            if holding.deferred.is_none() {
+                rebirth(holding, field(fields, &name)?, &name)?;
+                settled.extend(forget_folded(&name, holding, field(fields, &name)?)?);
+            }
+        }
         Ok(settled)
     }
 
@@ -1231,9 +1349,10 @@ impl Held {
                     holding,
                     field(fields, &name)?,
                     chunks,
-                    self.writer,
+                    Some(self.writer),
                     (ts, at),
                 )?;
+                holding.deferred.take_if(|(_, read)| *read <= ts);
                 settled.extend(self.unkeyed(&name, unkeyed));
             }
             if let Some(holding) = self.fields.get_mut(&name) {
@@ -1344,22 +1463,17 @@ impl Held {
                 holding.refused = true;
             }
         }
+        settled.extend(self.release(fields)?);
         for (name, chunks) in transition.chunks {
             mark(&mut self.dirty, &name);
-            if let Some(holding) = self.fields.get_mut(&name) {
-                let unkeyed = landing(
-                    holding,
-                    field(fields, &name)?,
-                    chunks,
-                    self.writer,
-                    (ts, at),
-                )?;
-                settled.extend(self.unkeyed(&name, unkeyed));
+            if self.fields.contains_key(&name) {
+                settled.extend(self.arrive(fields, (&name, chunks), (ts, at))?);
             }
         }
         for name in &transition.current {
             if let Some(holding) = self.fields.get_mut(name)
                 && holding.answered.is_some()
+                && holding.deferred.is_none()
                 && !holding.ask
             {
                 holding.chunked = at;
@@ -1599,12 +1713,13 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
 /// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
 /// leaves the head, and a key the answer holds that the view's head lacks is placed. One the
 /// deployment holds raw keeps its head and shows the row's value the answer carries in place of
-/// its chunks, until an answer of its kind lands (docs/spec/fields/log.yaml, Raw).
+/// its chunks, until an answer of its kind lands (docs/spec/fields/log.yaml, Raw). An answer
+/// landing as any writer's (`current` none) takes no index (docs/spec/sync/reclaim.yaml, Ahead).
 fn land(
     holding: &mut Holding,
     field: &mut Field,
     chunks: Chunks,
-    current: Writer,
+    current: Option<Writer>,
 ) -> Out<Vec<Unkeyed>> {
     let mut unkeyed = Vec::new();
     match chunks {
@@ -1624,7 +1739,9 @@ fn land(
             ..
         } => {
             let foreign = field.foreign(seed);
-            let own = own.filter(|_| writer == current).or_else(|| field.own());
+            let own = own
+                .filter(|_| Some(writer) == current)
+                .or_else(|| field.own());
             if raw.is_none() {
                 match field {
                     Field::Text(chars) => {
@@ -1690,7 +1807,7 @@ fn landing(
     holding: &mut Holding,
     field: &mut Field,
     chunks: Chunks,
-    current: Writer,
+    current: Option<Writer>,
     (ts, at): (u64, u64),
 ) -> Out<Vec<Unkeyed>> {
     if holding.landed.is_some_and(|(_, landed, _)| ts < landed) {

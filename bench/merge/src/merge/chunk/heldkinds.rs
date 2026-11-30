@@ -1358,6 +1358,7 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
         own: Some(OWN),
         members: Vec::new(),
         status,
+        ready: 0,
         containers: vec![Shape {
             address: Vec::new(),
             router: docs.router.clone(),
@@ -1606,6 +1607,7 @@ fn rawed() -> Out<Value> {
             own,
             members,
             status,
+            ready: 0,
             containers,
             docs: Vec::new(),
             maps: Vec::new(),
@@ -2373,6 +2375,7 @@ fn listed(hosted: &Hosted, page: Page) -> Out<Chunks> {
         own: None,
         members: Vec::new(),
         status: None,
+        ready: 0,
         containers: vec![Shape {
             address: Vec::new(),
             router: docs.router.clone(),

@@ -857,6 +857,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut().filter(|held| carried && held.busy()) else {
             return Ok(Taken::default());
         };
+        held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         session.store.write(|store| {
             Ok(store.fields().held(&held.flying(), |holds| {
                 let settled = held

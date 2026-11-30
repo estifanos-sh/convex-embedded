@@ -161,10 +161,11 @@ fn digest(value: &[u8]) -> u128 {
     u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default())
 }
 
-/// One read the held state holds open.
+/// One read the held state holds open. A field's chunks are asked as a writer, so a rotation asks
+/// them again as the fresh one (docs/spec/sync/reclaim.yaml, Rotate).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Want {
-    Chunks(String, Option<(u64, u64)>),
+    Chunks(String, Option<(u64, u64)>, [u8; sequence::WRITER]),
     Status([u8; sequence::WRITER], String, Option<u64>),
     Markers([u8; sequence::WRITER]),
 }
@@ -179,8 +180,9 @@ pub(crate) struct Watch {
     open: BTreeMap<Want, Open>,
     /// The read each open query is, to find the ones a transition moved.
     queries: BTreeMap<QueryId, Want>,
-    /// What each held field last asked for, and how many fields read each writer's status.
-    asked: BTreeMap<String, Wants>,
+    /// What each held field last asked for and the writer it asked as, and how many fields read
+    /// each writer's status.
+    asked: BTreeMap<String, (Writer, Wants)>,
     reading: BTreeMap<Writer, usize>,
     /// The fields with a read that could not be named yet, for want of a place or a wire
     /// reference.
@@ -274,7 +276,7 @@ impl Watch {
         for (want, subscriber) in &answered {
             let value = match (session.base.lift(*subscriber), want) {
                 (Some(FunctionResult::Value(value)), _) => value,
-                (Some(_), Want::Chunks(name, _)) => {
+                (Some(_), Want::Chunks(name, ..)) => {
                     moved = true;
                     self.refused.insert(name.clone());
                     transition.refused.push(name.clone());
@@ -282,16 +284,16 @@ impl Watch {
                 }
                 _ => continue,
             };
-            if let Want::Chunks(name, _) = want {
+            if let Want::Chunks(name, ..) = want {
                 self.refused.remove(name);
             }
             let value = value.bytes();
             moved = true;
             match want {
-                Want::Chunks(name, _) => {
+                Want::Chunks(name, _, writer) => {
                     transition
                         .chunks
-                        .push((name.clone(), chunks(value, held.writer)?));
+                        .push((name.clone(), chunks(value, Writer(*writer))?));
                 }
                 Want::Status(writer, name, _) => {
                     let (status, admission) = status(value)?;
@@ -311,7 +313,7 @@ impl Watch {
             .open
             .iter()
             .filter_map(|(want, open)| match want {
-                Want::Chunks(name, _)
+                Want::Chunks(name, ..)
                     if held.placing(name)
                         && !answered.contains_key(want)
                         && session.base.lift(open.subscriber).is_some() =>
@@ -328,7 +330,12 @@ impl Watch {
         }
         self.transitions += 1;
         let touched = Held::touched(&transition);
+        held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
+        let ahead = Self::ahead(held.heard, &transition);
         let taken = session.store.write(|store| {
+            if let Some(ready) = ahead {
+                store.fields().ahead(ready)?;
+            }
             Ok(store.fields().held(&touched, |holds| {
                 let settled = held
                     .transition(&mut holds.fields, transition)
@@ -339,6 +346,23 @@ impl Watch {
         })?;
         self.told(session, ts)?;
         Ok(taken)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Ahead: the greatest push a chunk answer of the store's writer
+    /// names it admitted past the newest one the device holds an answer for, which the store
+    /// moves past when it authored none there.
+    fn ahead(heard: Option<(Writer, u64)>, transition: &Transition) -> Option<u64> {
+        let (current, through) = heard?;
+        transition
+            .chunks
+            .iter()
+            .filter_map(|(_, chunks)| match chunks {
+                Chunks::Started { writer, ready, .. } if *writer == current && *ready > through => {
+                    Some(*ready)
+                }
+                _ => None,
+            })
+            .max()
     }
 
     /// docs/spec/fields/conflicts.yaml, Front: tells the store the held fields whose chunks the
@@ -352,7 +376,7 @@ impl Watch {
         let results = session.base.latest_results();
         let answered = |refused: bool| {
             self.open.iter().filter_map(move |(want, open)| match want {
-                Want::Chunks(name, _)
+                Want::Chunks(name, ..)
                     if self.refused.contains(name) == refused
                         && results.stamp(&open.subscriber).is_some() =>
                 {
@@ -392,9 +416,12 @@ impl Watch {
         }
         for name in names {
             let next = held.wants(&name);
-            let last = self.asked.remove(&name).unwrap_or_default();
-            let asks = Self::reads(&name, &next);
-            for want in Self::reads(&name, &last) {
+            let (asker, last) = self
+                .asked
+                .remove(&name)
+                .unwrap_or_else(|| (held.writer, Wants::default()));
+            let asks = Self::reads(&name, &next, held.writer);
+            for want in Self::reads(&name, &last, asker) {
                 if !asks.contains(&want) {
                     self.close(session, &want);
                 }
@@ -453,7 +480,7 @@ impl Watch {
                 }
             }
             if next != Wants::default() {
-                self.asked.insert(name, next);
+                self.asked.insert(name, (held.writer, next));
             }
         }
         for writer in writers {
@@ -475,10 +502,14 @@ impl Watch {
     }
 
     /// The reads a field's wants name.
-    fn reads(name: &str, wants: &Wants) -> Vec<Want> {
-        let chunks = wants
-            .chunks
-            .map(|version| Want::Chunks(name.to_owned(), version.map(|v| (v.counter, v.nonce))));
+    fn reads(name: &str, wants: &Wants, writer: Writer) -> Vec<Want> {
+        let chunks = wants.chunks.map(|version| {
+            Want::Chunks(
+                name.to_owned(),
+                version.map(|v| (v.counter, v.nonce)),
+                writer.0,
+            )
+        });
         chunks
             .into_iter()
             .chain(
@@ -610,6 +641,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             "members",
             "own",
             "status",
+            "ready",
             "raw",
         ],
     )?;
@@ -642,6 +674,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                 .transpose()?;
             let members = members(&wire)?;
             let status = counted(wire.required("status")?)?;
+            let ready = wire.optional_count("ready")?.unwrap_or_default();
             let raw = wire
                 .present("raw")
                 .map(|raw| {
@@ -658,6 +691,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                 own,
                 members,
                 status,
+                ready,
                 containers,
                 docs,
                 maps,

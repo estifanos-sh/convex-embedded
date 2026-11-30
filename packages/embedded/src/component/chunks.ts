@@ -31,6 +31,7 @@ import { Stamp } from "./stamp";
 import type { Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
+import type { Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -548,7 +549,9 @@ export const tabled = query({
     new Tabled(new ConvexReads(ctx)).fields(args.table, args.after, args.limit),
 });
 
-/** The chunk subscription (build5.md §2.4), refused by capability first. */
+/** The chunk subscription (build5.md §2.4), refused by capability first, with the push through
+ * which the asking writer's admission is decided, by which a device holding no answer through it
+ * waits on a copy's rows ({@link Wait}). */
 export const chunks = query({
   get args() {
     return {
@@ -566,12 +569,13 @@ export const chunks = query({
   get returns() {
     return v.union(
       v.object({ kind: v.literal("unstarted") }),
-      shippedValidator().extend({ adopted: v.boolean() }),
+      shippedValidator().extend({ adopted: v.boolean(), ready: v.optional(v.number()) }),
     );
   },
   handler: async (ctx, args) => {
     (await Capabilities.open(ctx.db)).check(args.identity, args.field, args.upTo, args.cap);
-    const answer = await new Answers(new ConvexReads(ctx)).chunks(
+    const answers = new Answers(new ConvexReads(ctx));
+    const answer = await answers.chunks(
       args.field,
       ensureKind(args.kind),
       args.value,
@@ -579,7 +583,13 @@ export const chunks = query({
       args.version,
       args.writer,
     );
-    return answer.kind === "unstarted" ? answer : { ...shipped(answer), adopted: answer.adopted };
+    if (answer.kind === "unstarted") return answer;
+    const ready = args.writer === undefined ? undefined : await answers.ready(args.writer);
+    return {
+      ...shipped(answer),
+      adopted: answer.adopted,
+      ...(ready === undefined ? {} : { ready }),
+    };
   },
 });
 

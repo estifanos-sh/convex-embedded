@@ -428,6 +428,9 @@ export const startedValidator = () =>
     maps: v.array(v.bytes()),
     own: v.optional(v.number()),
     status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
+    /** The push through which the asking writer's admission is decided, which a chunks read
+     * answers. */
+    ready: v.optional(v.number()),
     raw: v.optional(v.any()),
   });
 
