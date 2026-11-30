@@ -11,7 +11,7 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Listed, Tail } from "../../../docs/spec/fields/log.yaml";
+import type { Idle, Listed, Tail } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -58,6 +58,26 @@ export class BehindCheck {
         if (record(held) === undefined || held.job !== undefined) return;
         stop();
         settled(typeof held.failure === "string" ? held.failure : undefined);
+      });
+    });
+  }
+
+  static #items(this: void, row: unknown): unknown[] {
+    const nested = record(record(row)?.nested);
+    return Array.isArray(nested?.list) ? nested.list : [];
+  }
+
+  /**
+   * {@link Tail}: the run's row shows `count` items. A fold that finds nothing leaves its job named
+   * in the control, so the control never shows a field folded through ({@link Idle}); the
+   * row the deployment renders does.
+   */
+  static async #shows(client: ConvexClient, run: string, count: number): Promise<void> {
+    await new Promise<void>((shown) => {
+      const stop = client.onUpdate(get, { run }, (row) => {
+        if (BehindCheck.#items(row).length !== count) return;
+        stop();
+        shown();
       });
     });
   }
@@ -152,16 +172,13 @@ export class BehindCheck {
     const run = crypto.randomUUID().slice(0, 8);
     const failures: string[] = [];
     const measured: Measured[] = [];
-    const list = (row: unknown): unknown[] => {
-      const nested = record(record(row)?.nested);
-      return Array.isArray(nested?.list) ? nested.list : [];
-    };
+    const list = BehindCheck.#items;
 
     for (const records of [RECORDS, 10 * RECORDS])
       for (const rows of [ROWS, 10 * ROWS]) {
         const tag = `${run}:${records}:${rows}`;
         stage = `${tag}: hold`;
-        const id = String(await hosted.mutation(seed, { run: tag }));
+        await hosted.mutation(seed, { run: tag });
         const behind = new Replica(join(stores, `behind-${run}`, `${records}-${rows}-a.db`), url);
         const writer = new Replica(join(stores, `behind-${run}`, `${records}-${rows}-b.db`), url);
         await behind.open(true);
@@ -176,7 +193,7 @@ export class BehindCheck {
         stage = `${tag}: the seed`;
         await writer.online(true);
         await writer.idle();
-        await BehindCheck.#settled(client, Lineage.ref("kinds", id, "nested"));
+        await BehindCheck.#shows(client, tag, rows);
         stage = `${tag}: return`;
         const since = Date.now() / 1000;
         const settledFrom = behind.settled.length;
@@ -185,14 +202,7 @@ export class BehindCheck {
         await behind.idle();
         const ms = performance.now() - started;
         stage = `${tag}: the deployment renders ${records + rows} items`;
-        await new Promise<void>((rendered) => {
-          const stop = client.onUpdate(get, { run: tag }, (row) => {
-            if (list(row).length === records + rows) {
-              stop();
-              rendered();
-            }
-          });
-        });
+        await BehindCheck.#shows(client, tag, records + rows);
         const calls = await InsertsCheck.calls(marks, since, hosted);
         const pushed = calls["/embedded:push"] ?? { count: 0, read: 0, written: 0, ms: 0 };
         const held = list(await hosted.query(get, { run: tag }));
