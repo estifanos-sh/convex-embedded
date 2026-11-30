@@ -36,7 +36,8 @@
 //!             -- assign, unset, count, add, remove, reach
 //! ```
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
@@ -987,37 +988,105 @@ impl<'h, 'a> Held<'h, 'a> {
         }
     }
 
-    /// A map's keys in UTF-8 order, each with the entries under it, which stand together since no
-    /// key's name is a prefix of another's.
-    fn keys(self) -> Result<Vec<(&'a str, Self)>, Error> {
-        let mut out = Vec::new();
-        let under = self.under();
-        let mut at = under.lo;
-        while let Some((first_at, first)) = (Self { lo: at, ..under }).live().next() {
-            let mut reader = Reader::new(first.name.get(wide(self.prefix)..).unwrap_or_default());
-            let key = reader
-                .text()
-                .map_err(|_| unkeyed("name that spells no key"))?;
-            let prefix = wide(self.prefix) + reader.at();
-            let named = first.name.get(..prefix).unwrap_or_default();
-            let end = self
-                .entries
-                .partition_point(first_at, wide(under.hi), &|slot| {
-                    slot.name.starts_with(named)
-                });
-            out.push((
+    /// The live entry at or past `from` below `hi` that opens a key, the key it spells and the
+    /// end of the entries under it, which stand together since no key's name is a prefix of
+    /// another's; and the end of the entries whose names spell a key of its length.
+    fn head(self, from: u32, hi: u32) -> Result<Option<(Head<'a>, u32)>, Error> {
+        let Some((first_at, first)) = (Self {
+            lo: from,
+            hi,
+            ..self
+        })
+        .live()
+        .next() else {
+            return Ok(None);
+        };
+        let spelled = first.name.get(wide(self.prefix)..).unwrap_or_default();
+        let mut reader = Reader::new(spelled);
+        reader
+            .u64()
+            .map_err(|_| unkeyed("name that spells no key"))?;
+        let width = reader.at();
+        let mut reader = Reader::new(spelled);
+        let key = reader
+            .text()
+            .map_err(|_| unkeyed("name that spells no key"))?;
+        let prefix = wide(self.prefix) + reader.at();
+        let named = first.name.get(..prefix).unwrap_or_default();
+        let end = self
+            .entries
+            .partition_point(first_at, wide(hi), &|slot| slot.name.starts_with(named));
+        let run = first
+            .name
+            .get(..wide(self.prefix) + width)
+            .unwrap_or_default();
+        let run_end = self
+            .entries
+            .partition_point(first_at, wide(hi), &|slot| slot.name.starts_with(run));
+        Ok(Some((
+            Head {
                 key,
-                Self {
-                    entries: self.entries,
-                    lo: narrow(first_at),
-                    hi: narrow(end),
-                    prefix: narrow(prefix),
-                },
-            ));
-            at = narrow(end);
+                lo: narrow(first_at),
+                end: narrow(end),
+                prefix: narrow(prefix),
+            },
+            narrow(run_end),
+        )))
+    }
+}
+
+/// A key's entries as [`Keyed`] holds them: the key, its entries `lo..end`, and the bytes of
+/// their names it spans.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Head<'a> {
+    key: &'a str,
+    lo: u32,
+    end: u32,
+    prefix: u32,
+}
+
+/// A map's keys in UTF-8 order, each with the entries under it. A name spells its key behind
+/// its length, so the entries stand by length, then by bytes: each length's run is in UTF-8
+/// order already, and the runs merge through a heap of one head a run, so a walk holds one
+/// entry a key length, never one a key.
+struct Keyed<'h, 'a> {
+    held: Held<'h, 'a>,
+    heads: BinaryHeap<Reverse<(Head<'a>, u32)>>,
+}
+
+impl<'h, 'a> Keyed<'h, 'a> {
+    fn new(held: Held<'h, 'a>) -> Result<Self, Error> {
+        let under = held.under();
+        let mut heads = BinaryHeap::new();
+        let mut at = under.lo;
+        while let Some((head, run_end)) = under.head(at, under.hi)? {
+            heads.push(Reverse((head, run_end)));
+            at = run_end;
         }
-        out.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        Ok(out)
+        Ok(Self { held: under, heads })
+    }
+
+    fn peek(&self) -> Option<(&'a str, Held<'h, 'a>)> {
+        self.heads.peek().map(|Reverse((head, _))| {
+            (
+                head.key,
+                Held {
+                    entries: self.held.entries,
+                    lo: head.lo,
+                    hi: head.end,
+                    prefix: head.prefix,
+                },
+            )
+        })
+    }
+
+    fn advance(&mut self) -> Result<(), Error> {
+        if let Some(Reverse((head, run_end))) = self.heads.pop()
+            && let Some(next) = self.held.head(head.end, run_end)?
+        {
+            self.heads.push(Reverse(next));
+        }
+        Ok(())
     }
 }
 
@@ -1167,23 +1236,23 @@ impl<'a> Walk<'a> {
         let Value::Object(now) = written else {
             return Err(Error::invalid("a map's value is an object"));
         };
-        let was = base.map(Held::keys).transpose()?.unwrap_or_default();
-        let mut was = was.into_iter().peekable();
+        let mut was = base.map(Keyed::new).transpose()?;
         let mut now = now.iter().peekable();
         loop {
-            let (key, old, new) = match (was.peek().copied(), now.peek().copied()) {
+            let held = was.as_ref().and_then(Keyed::peek);
+            let (key, old, new) = match (held, now.peek().copied()) {
                 (None, None) => break,
                 (Some((held, old)), Some((key, new))) if held == key => {
-                    was.next();
+                    was.as_mut().map(Keyed::advance).transpose()?;
                     now.next();
                     (key, Some(old), Some(new))
                 }
                 (Some((held, old)), Some((key, _))) if held < key => {
-                    was.next();
+                    was.as_mut().map(Keyed::advance).transpose()?;
                     (held, Some(old), None)
                 }
                 (Some((held, old)), None) => {
-                    was.next();
+                    was.as_mut().map(Keyed::advance).transpose()?;
                     (held, Some(old), None)
                 }
                 (_, Some((key, new))) => {

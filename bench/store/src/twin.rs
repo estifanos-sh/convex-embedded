@@ -52,7 +52,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use remote::held::{Answer, Code, Fields, Held, Resumed, Settled, Transition, Verdict};
+use remote::held::{Answer, Chunks, Code, Fields, Held, Resumed, Settled, Transition, Verdict};
 use sequence::Writer;
 use serde_json::Value as Json;
 use storage::held::{Field, Mutation, Phase};
@@ -495,6 +495,7 @@ struct System<'a> {
     step: usize,
     log: Option<Vec<String>>,
     aligned: Aligned,
+    phased: Phased,
     /// Block refs a device minted that a replayed handler renamed to the hosted id.
     renamed: u64,
 }
@@ -516,6 +517,12 @@ struct Aligned {
     foreign: u64,
     blocks: u64,
     bytes: u64,
+    /// The bytes of those landings' answers: their documents and shelves, which the landing
+    /// decodes.
+    answers: u64,
+    /// The landings of a started answer that re-keyed nothing, and their allocations, bytes and
+    /// answers' bytes: what the same answer costs landed as a clean jump.
+    plain: [u64; 4],
 }
 
 impl Aligned {
@@ -530,18 +537,66 @@ impl Aligned {
         self.foreign += other.foreign;
         self.blocks += other.blocks;
         self.bytes += other.bytes;
+        self.answers += other.answers;
+        for (held, other) in self.plain.iter_mut().zip(other.plain) {
+            *held += other;
+        }
     }
 
-    const fn landed(&mut self, usage: heap::Usage) {
+    fn jumped(&mut self, usage: heap::Usage, answer: u64) {
+        if answer > 0 {
+            for (held, count) in
+                self.plain
+                    .iter_mut()
+                    .zip([1, usage.blocks, usage.allocated, answer])
+            {
+                *held += count;
+            }
+        }
+    }
+
+    /// A landing of an `answer` B answer that allocated `usage`: one that re-keyed counted with
+    /// its phases into `phased`, one that did not as a clean jump.
+    fn landed(
+        &mut self,
+        phased: &mut Phased,
+        rekeyed: bool,
+        (usage, answer): (heap::Usage, u64),
+        foreign: bool,
+    ) {
+        if !rekeyed {
+            self.jumped(usage, answer);
+            return;
+        }
+        phased.add(&bench_trace::phases::peek());
         self.landings += 1;
         self.blocks += usage.blocks;
         self.bytes += usage.allocated;
+        self.answers += answer;
+        self.foreign += u64::from(foreign);
+    }
+
+    /// The bytes of `chunks`' documents and shelves.
+    fn answer(chunks: &Chunks) -> u64 {
+        match chunks {
+            Chunks::Unstarted { .. } => 0,
+            Chunks::Started {
+                containers, docs, ..
+            } => {
+                let shelves: usize = containers
+                    .iter()
+                    .map(|shape| shape.shelves.as_ref().map_or(0, Vec::len))
+                    .sum();
+                let docs: usize = docs.iter().map(|(_, bytes)| bytes.len()).sum();
+                (shelves + docs) as u64
+            }
+        }
     }
 
     fn line(self) -> String {
         let each = |n: u64| n.checked_div(self.landings).unwrap_or(0);
         format!(
-            "{} containers re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}; {} re-keying landings ({} of a foreign start), {} allocations {} B each; {} records refused unpaired",
+            "{} containers re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}; {} re-keying landings ({} of a foreign start), {} allocations {} B each, of a {} B answer; {} records refused unpaired",
             self.texts,
             self.keyed,
             self.span,
@@ -551,8 +606,62 @@ impl Aligned {
             self.foreign,
             each(self.blocks),
             each(self.bytes),
+            each(self.answers),
             self.unpaired
-        )
+        ) + &{
+            let [n, blocks, bytes, answers] = self.plain;
+            let each = |count: u64| count.checked_div(n).unwrap_or(0);
+            format!(
+                "; {n} landings of a started answer that re-key nothing, {} allocations {} B each, of a {} B answer",
+                each(blocks),
+                each(bytes),
+                each(answers)
+            )
+        }
+    }
+}
+
+/// The work each named phase of the re-keying landings did (`reseed: map`, `rewrite`, `jump`,
+/// `lay`, `unkeyed`; within the map, `rekey: chars`, `items`, `minted`),
+/// `[entries, allocations, bytes]` a label: what [`Aligned`]'s allocations and bytes split into,
+/// the rest unphased, which is the answer's documents decoded into the heads the field jumps to.
+#[derive(Clone, Default)]
+struct Phased(BTreeMap<&'static str, [u64; 3]>);
+
+impl Phased {
+    fn add(&mut self, totals: &[(&'static str, [u64; 3])]) {
+        for (label, counts) in totals {
+            let held = self.0.entry(label).or_default();
+            for (held, count) in held.iter_mut().zip(counts) {
+                *held += count;
+            }
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (label, counts) in &other.0 {
+            self.add(&[(*label, *counts)]);
+        }
+    }
+
+    fn line(&self, aligned: &Aligned) -> String {
+        let each = |n: u64| n.checked_div(aligned.landings).unwrap_or(0);
+        let [blocks, bytes] = self.0.values().fold([0, 0], |[blocks, bytes], counts| {
+            [blocks + counts[1], bytes + counts[2]]
+        });
+        let mut parts: Vec<String> = self
+            .0
+            .iter()
+            .map(|(label, [_, blocks, bytes])| {
+                format!("{label} {} / {} B", each(*blocks), each(*bytes))
+            })
+            .collect();
+        parts.push(format!(
+            "unphased {} / {} B",
+            each(aligned.blocks.saturating_sub(blocks)),
+            each(aligned.bytes.saturating_sub(bytes))
+        ));
+        format!("re-keying landing phases, each: {}", parts.join(", "))
     }
 }
 
@@ -560,6 +669,7 @@ struct Ran {
     failure: Option<Failure>,
     commits: u32,
     aligned: Aligned,
+    phased: Phased,
     /// Records the deployment answered replaced and retracted.
     replaced: u64,
     retracted: u64,
@@ -583,6 +693,7 @@ impl<'a> System<'a> {
             step: 0,
             log: log.then(Vec::new),
             aligned: Aligned::default(),
+            phased: Phased::default(),
             renamed: 0,
         }
     }
@@ -610,6 +721,7 @@ impl<'a> System<'a> {
             failure,
             commits: self.deployment.version,
             aligned: self.aligned,
+            phased: std::mem::take(&mut self.phased),
             replaced: self.deployment.replaced,
             retracted: self.deployment.retracted,
             moved: self.deployment.moved,
@@ -815,13 +927,18 @@ impl<'a> System<'a> {
         };
         let foreign = device.foreign(self.deployment.first())?;
         let was = device.rekeyed();
+        let answer = transition
+            .chunks
+            .iter()
+            .map(|(_, chunks)| Aligned::answer(chunks))
+            .sum();
+        bench_trace::phases::clear();
         let (usage, settled) =
             bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
         let settled = settled.map_err(|error| format!("its landing: {error}"))?;
-        if device.rekeyed() > was {
-            self.aligned.landed(usage);
-            self.aligned.foreign += u64::from(foreign);
-        }
+        let rekeyed = device.rekeyed() > was;
+        self.aligned
+            .landed(&mut self.phased, rekeyed, (usage, answer), foreign);
         let (refused, unpaired) =
             device.take(settled, self.history.kind, &self.deployment.value, foreign);
         self.aligned.unpaired += unpaired;
@@ -971,6 +1088,8 @@ impl<'a> System<'a> {
         let foreign = device.foreign(self.deployment.first())?;
         let was = device.rekeyed();
         let replaced = replaced(&call.records, &verdicts);
+        let answer = Aligned::answer(&chunks);
+        bench_trace::phases::clear();
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             device.held.answer(
                 &mut device.fields,
@@ -982,10 +1101,9 @@ impl<'a> System<'a> {
             )
         });
         let settled = settled.map_err(|error| format!("its answer: {error}"))?;
-        if device.rekeyed() > was {
-            self.aligned.landed(usage);
-            self.aligned.foreign += u64::from(foreign);
-        }
+        let rekeyed = device.rekeyed() > was;
+        self.aligned
+            .landed(&mut self.phased, rekeyed, (usage, answer), foreign);
         device.sent(&call.records);
         let (refused, unpaired) = device.take(settled, kind, &self.deployment.value, foreign);
         self.aligned.unpaired += unpaired;
@@ -1306,6 +1424,7 @@ fn report(history: &History, model: &mut Model, began: Instant) -> Option<()> {
 )]
 pub fn run(args: &[String]) -> ExitCode {
     let began = Instant::now();
+    bench_trace::phased();
     if args.first().map(String::as_str) == Some("drain") {
         let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let seed = u32::try_from(number(3, 7)).unwrap_or(7);
@@ -1466,6 +1585,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
     let mut answered = [0u64; 4];
     let mut aligned = Aligned::default();
+    let mut phased = Phased::default();
     let mut first = None;
     for seed in from..from.saturating_add(count) {
         let history = History::draw(seed);
@@ -1481,6 +1601,7 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[2] += ran.moved;
         answered[3] += ran.renamed;
         aligned.add(ran.aligned);
+        phased.merge(&ran.phased);
         let Some(failure) = ran.failure else {
             continue;
         };
@@ -1529,6 +1650,7 @@ pub fn run(args: &[String]) -> ExitCode {
         first.unwrap_or_else(|| "none".to_owned())
     );
     println!("twin: {}", aligned.line());
+    println!("twin: {}", phased.line(&aligned));
     if classes.is_empty() {
         ExitCode::SUCCESS
     } else {

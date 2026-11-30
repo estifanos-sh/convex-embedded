@@ -77,7 +77,7 @@ pub fn render<'a>(chunks: &[&'a Chunk]) -> Vec<&'a Item> {
 
 /// [`keyed`]'s items one at a time from the `start`-th, nothing collected: the chunks before it
 /// are passed by their counts and the segments before it by one descent, not walked.
-pub(super) fn forward<'a>(
+pub fn forward<'a>(
     chunks: &[&'a Chunk],
     mut start: usize,
 ) -> impl Iterator<Item = (Span, &'a Item)> {

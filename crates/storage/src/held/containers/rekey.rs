@@ -235,14 +235,20 @@ impl Rekey {
                     for map in maps {
                         through.insert(map.clone());
                     }
+                    #[cfg(feature = "counters")]
+                    let _aligning = crate::Phase::enter("rekey: chars");
                     Lane::chars((&mine, &now), retie, (!foreign).then_some(&through), snakes)?
                 }
                 Content::List | Content::Tree => {
+                    #[cfg(feature = "counters")]
+                    let _pairing = crate::Phase::enter("rekey: items");
                     snakes.counted.aligned += 1;
                     Lane::items((&mine, &now), foreign)
                 }
                 Content::Keyed => Lane::new(Cells::default(), Cells::default(), Vec::new()),
             };
+            #[cfg(feature = "counters")]
+            let _minting = crate::Phase::enter("rekey: minted");
             lane.router = now.router.clone();
             lane.minted(address, &ours.router, records)?;
             lanes.push(lane);
@@ -367,23 +373,57 @@ impl Lane {
         Ok(lane)
     }
 
-    /// A list's or a tree's lane ([`paired`]): the pairs the longest run of them in order keeps
-    /// anchor an insert, the rest move.
+    /// A list's or a tree's lane: on a log born from the seed's value, or from one that named its
+    /// items by the `_id`s the log placed, an item pairs with the log's of its id, read as the
+    /// items stream past, none collected; on one born from another value, by [`paired`]. The
+    /// pairs the longest run of them in order keeps anchor an insert, the rest move.
     fn items((ours, now): (&Laid<'_>, &Laid<'_>), foreign: bool) -> Self {
-        let (mine, theirs) = (list::keyed(&ours.chunks), list::keyed(&now.chunks));
-        let mut seed = Cells::default();
-        let mut ids = FxHashMap::with_capacity_and_hasher(mine.len(), rustc_hash::FxBuildHasher);
-        for (cell, (span, item)) in mine.iter().enumerate() {
-            seed.push(&span.run, span.off, 1);
-            ids.insert(item.id, cell);
-        }
+        let held = |laid: &Laid<'_>| {
+            laid.chunks
+                .iter()
+                .filter_map(|chunk| chunk.items.as_ref())
+                .map(|items| items.list.len())
+                .sum::<usize>()
+        };
+        let (logs, seeds) = (held(now), held(ours));
         let mut log = Cells::default();
-        let mut logged = Vec::with_capacity(theirs.len());
-        for (span, item) in &theirs {
+        let mut logged = Vec::with_capacity(logs);
+        let mut at: FxHashMap<ItemId, u32> = FxHashMap::with_capacity_and_hasher(
+            if foreign { 0 } else { logs },
+            rustc_hash::FxBuildHasher,
+        );
+        let mut theirs = Vec::new();
+        for (span, item) in list::forward(&now.chunks, 0) {
             log.push(&span.run, span.off, 1);
+            if foreign {
+                theirs.push(item);
+            } else if let Ok(cell) = u32::try_from(logged.len()) {
+                at.insert(item.id, cell);
+            }
             logged.push(item.id);
         }
-        let Paired { image, alike } = paired(&mine, &theirs, foreign);
+        let mut seed = Cells::default();
+        let mut ids = FxHashMap::with_capacity_and_hasher(seeds, rustc_hash::FxBuildHasher);
+        let mut image = Vec::with_capacity(seeds);
+        let mut mine = Vec::new();
+        for (cell, (span, item)) in list::forward(&ours.chunks, 0).enumerate() {
+            seed.push(&span.run, span.off, 1);
+            ids.insert(item.id, cell);
+            if foreign {
+                mine.push(item);
+            } else {
+                image.push(at.get(&item.id).copied());
+            }
+        }
+        drop(at);
+        let Paired { image, alike } = if foreign {
+            paired(&mine, &theirs)
+        } else {
+            Paired {
+                image,
+                alike: Vec::new(),
+            }
+        };
         let anchors = ordered_pairs(&image);
         let mut lane = Self::new(seed.sorted(), log.sorted(), image);
         lane.alike = alike;
@@ -798,40 +838,21 @@ fn placements(op: &Op) -> &[Span] {
     }
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: each seed item's log item, paired only by exact identity.
-/// On a log born from the seed's value, or from one that named its items by the `_id`s the log
-/// placed, an item is its id; on one born from another value, whose ids name that value's places,
-/// an item is its whole value but `_id` and `parent`, where no other item of either side holds
-/// that value.
+/// docs/spec/fields/log.yaml, Unlanded: each seed item's log item on a log born from another
+/// value, whose ids name that value's places, paired only by exact identity: its whole value but
+/// `_id` and `parent`, where no other item of either side holds that value.
 fn paired(
-    mine: &[(Span, &sequence::chunk::items::Item)],
-    theirs: &[(Span, &sequence::chunk::items::Item)],
-    foreign: bool,
+    mine: &[&sequence::chunk::items::Item],
+    theirs: &[&sequence::chunk::items::Item],
 ) -> Paired {
     let mut image = vec![None; mine.len()];
-    if !foreign {
-        let logged: FxHashMap<ItemId, usize> = theirs
-            .iter()
-            .enumerate()
-            .map(|(cell, (_, item))| (item.id, cell))
-            .collect();
-        for (slot, (_, item)) in image.iter_mut().zip(mine) {
-            *slot = logged
-                .get(&item.id)
-                .and_then(|cell| u32::try_from(*cell).ok());
-        }
-        return Paired {
-            image,
-            alike: Vec::new(),
-        };
-    }
     let mut slots: FxHashMap<u64, usize> = FxHashMap::default();
     let mut reps: Vec<&Value> = Vec::new();
     let mut chain: Vec<Option<usize>> = Vec::new();
     let mut held: Vec<[(usize, usize); 2]> = Vec::new();
     let mut classes = Vec::with_capacity(mine.len());
     for (side, items) in [mine, theirs].into_iter().enumerate() {
-        for (cell, (_, item)) in items.iter().enumerate() {
+        for (cell, item) in items.iter().enumerate() {
             let next = held.len();
             let sum = class_sum(&item.value);
             let mut slot = next;
@@ -943,15 +964,15 @@ fn class(value: &Value) -> Vec<u8> {
 /// The pairs of `image` the longest run of them in the log's order keeps, by patience: what an
 /// insert may land between, for a pair others moved out of order anchors nothing.
 fn ordered_pairs(image: &[Option<u32>]) -> Vec<bool> {
-    let mut tails: Vec<(u32, usize)> = Vec::new();
-    let mut back: Vec<Option<usize>> = vec![None; image.len()];
+    let mut tails: Vec<(u32, u32)> = Vec::new();
+    let mut back: Vec<Option<u32>> = vec![None; image.len()];
     for (cell, at) in image
         .iter()
         .enumerate()
-        .filter_map(|(cell, at)| Some((cell, (*at)?)))
+        .filter_map(|(cell, at)| Some((u32::try_from(cell).ok()?, (*at)?)))
     {
         let place = tails.partition_point(|(held, _)| *held < at);
-        if let Some(slot) = back.get_mut(cell) {
+        if let Some(slot) = back.get_mut(cell as usize) {
             *slot = place
                 .checked_sub(1)
                 .and_then(|before| tails.get(before))
@@ -965,10 +986,10 @@ fn ordered_pairs(image: &[Option<u32>]) -> Vec<bool> {
     let mut anchors = vec![false; image.len()];
     let mut at = tails.last().map(|(_, cell)| *cell);
     while let Some(cell) = at {
-        if let Some(slot) = anchors.get_mut(cell) {
+        if let Some(slot) = anchors.get_mut(cell as usize) {
             *slot = true;
         }
-        at = back.get(cell).copied().flatten();
+        at = back.get(cell as usize).copied().flatten();
     }
     anchors
 }

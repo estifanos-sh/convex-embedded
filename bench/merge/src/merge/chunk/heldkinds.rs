@@ -2530,7 +2530,9 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         .map_err(held)?
         .ok_or("a record")?;
     fields.insert(NAME.to_owned(), seeded);
-    let waited = !device.keys(&mut fields, NAME, None).map_err(|e| e.to_string())?;
+    let waited = !device
+        .keys(&mut fields, NAME, None)
+        .map_err(|e| e.to_string())?;
     let asked = device.wants(NAME).chunks.is_some();
     let answer = Transition {
         ts: 3,
@@ -2562,7 +2564,10 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
             "shown": items(&shown),
         }));
     }
-    if !device.keys(&mut fields, NAME, None).map_err(|e| e.to_string())? {
+    if !device
+        .keys(&mut fields, NAME, None)
+        .map_err(|e| e.to_string())?
+    {
         return Err("the record still waits once the chunk answer landed".to_owned());
     }
     let mut cursor = None;
@@ -2614,7 +2619,9 @@ type Unlanding<'a> = (bool, Option<&'a [i64]>, &'a [i64]);
 /// write removing an item the other writer removed names one of the device's seed, of another
 /// value than the field was born from, that the log holds no item alike of: that drop does
 /// nothing, as a drop of an item the log no longer holds, and the rest of the write lands
-/// (docs/spec/fields/log.yaml, Unlanded).
+/// (docs/spec/fields/log.yaml, Unlanded). An insert placed right after an item the other writer
+/// removed is placed after a seed item with no pair, whose place on the log is unknown: its record
+/// is refused `EMBEDDED_REJECTED`, writing nothing, and the field shows the other writer's value.
 fn unlands(red: &mut Vec<String>) {
     const LATE: &[i64] = &[1, 2, 4];
     const GONE: &[i64] = &[2];
@@ -2650,6 +2657,26 @@ fn unlands(red: &mut Vec<String>) {
             .chain(ours.difference(&row).copied())
             .chain(theirs.difference(&row).copied())
             .collect();
+        let anchorless = wrote.windows(2).any(|pair| {
+            matches!(pair, [anchor, item] if !row.contains(item) && row.contains(anchor) && !theirs.contains(anchor))
+        });
+        if anchorless {
+            let shown: Vec<i64> = line
+                .get("shown")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |items| {
+                    items.iter().filter_map(Value::as_i64).collect()
+                });
+            if line.get("unpaired") != Some(&json!("Rejected"))
+                || line.get("waited") != Some(&Value::Bool(true))
+                || late.is_none_or(|late| shown != late)
+            {
+                red.push(format!(
+                    "kinds list unlanded (late removal, wrote {wrote:?}): an insert after an item the other writer removed is not refused unpaired"
+                ));
+            }
+            continue;
+        }
         let held: BTreeSet<i64> = after.iter().copied().collect();
         let order: Vec<i64> = after
             .iter()
@@ -2972,7 +2999,9 @@ fn objects(tree: bool) -> Out<Value> {
     for counter in &counters {
         device.author(NAME, *counter, 0);
     }
-    let waited = !device.keys(&mut fields, NAME, None).map_err(|e| e.to_string())?;
+    let waited = !device
+        .keys(&mut fields, NAME, None)
+        .map_err(|e| e.to_string())?;
     let answer = Transition {
         ts: 3,
         chunks: vec![(NAME.to_owned(), listed(&hosted, moved)?)],
@@ -2993,7 +3022,9 @@ fn objects(tree: bool) -> Out<Value> {
             Settled::Folded { .. } | Settled::Replaced { .. } => None,
         })
         .collect();
-    let keyed = device.keys(&mut fields, NAME, None).map_err(|e| e.to_string())?;
+    let keyed = device
+        .keys(&mut fields, NAME, None)
+        .map_err(|e| e.to_string())?;
     let going: Vec<i64> = counters
         .iter()
         .copied()

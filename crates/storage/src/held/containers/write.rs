@@ -156,9 +156,15 @@ impl Containers {
             heads: &heads,
             foreign,
         };
+        #[cfg(feature = "counters")]
+        let mapping = crate::Phase::enter("reseed: map");
         let rekey = Rekey::new(self, &theirs, &records, &mut snakes);
+        #[cfg(feature = "counters")]
+        drop(mapping);
         let Snakes { counted, .. } = snakes;
         let mut rekey = rekey?;
+        #[cfg(feature = "counters")]
+        let rewriting = crate::Phase::enter("reseed: rewrite");
         let (author, mut offs) = (self.author(), self.offs);
         let mut rewritten = Vec::with_capacity(records.len());
         let mut refused = Vec::new();
@@ -185,8 +191,14 @@ impl Containers {
             self.unsaved_records.push(dot);
             taken.push(record);
         }
+        #[cfg(feature = "counters")]
+        drop(rewriting);
         self.stale = true;
+        #[cfg(feature = "counters")]
+        let _jumping = crate::Phase::enter("reseed: jump");
         self.jump(heads, own)?;
+        #[cfg(feature = "counters")]
+        let _laying = crate::Phase::enter("reseed: lay");
         let mut broke: Option<StorageError> = None;
         for (at, edits) in rewritten {
             let record = taken.get(at).ok_or_else(|| lost("record"))?;
@@ -208,6 +220,8 @@ impl Containers {
         if refused.is_empty() {
             return Ok(Vec::new());
         }
+        #[cfg(feature = "counters")]
+        let _unkeying = crate::Phase::enter("reseed: unkeyed");
         refused.sort_by_key(|(at, _)| *at);
         let mut before = Self::empty(self.kind.clone())?;
         before.head = seed;
