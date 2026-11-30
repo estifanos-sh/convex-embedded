@@ -138,6 +138,95 @@ theorem handed_touched (fields : Nat) (rs : List (Rec σ)) (r : Rec σ) :
     handed fields (rs ++ [r]) = handed fields rs + r.names.length := by
   simp [handed, Nat.add_assoc]
 
+/-! ## A lazy read
+
+The call keeps one cache across its records, whatever runs they are replayed in: a field enters
+it on the first record that reads or names it, resolved from the head on the push's snapshot,
+and a record naming it moves it there. A read through the cache (`lazy`) is the field's `S` before
+the record for every field, named or not (`lazy_heads`), so it is what a record naming it reads
+(`lazy_named`) and what a run's overlays hand (`lazy_look`), for any split of the call into runs
+(`lazy_split`). A field resolves from the snapshot once a call (`touch_kept`): what a call reads of
+the snapshot is the fields its records touched, never a field for each record. -/
+
+/-- The fields the call's records touched, each as `S` stands past them. -/
+abbrev Cache (σ : Type) := Nat → Option σ
+
+/-- A read through the cache: the field as it holds it, else the head on the push's snapshot. -/
+def lazy (s0 : Nat → σ) (c : Cache σ) (f : Nat) : σ := (c f).getD (s0 f)
+
+/-- A record of the call with the held fields its handler reads. -/
+structure Touch (σ : Type) where
+  reads : List Nat
+  record : Rec σ
+
+/-- The cache past one record: each field it names moved from its read, each it reads kept. -/
+def touch (s0 : Nat → σ) (c : Cache σ) (t : Touch σ) : Cache σ :=
+  fun f =>
+    if f ∈ t.record.names then some (t.record.edit f (lazy s0 c f))
+    else if f ∈ t.reads then some (lazy s0 c f)
+    else c f
+
+/-- The cache past the call's records `ts`. -/
+def cached (s0 : Nat → σ) (ts : List (Touch σ)) : Cache σ := ts.foldl (touch s0) (fun _ => none)
+
+omit [DecidableEq σ] in
+theorem touch_lazy (s0 s : Nat → σ) (c : Cache σ) (t : Touch σ)
+    (h : ∀ f, lazy s0 c f = s f) : ∀ f, lazy s0 (touch s0 c t) f = step s t.record f := by
+  intro f
+  have hf := h f
+  simp only [lazy] at hf
+  simp only [lazy, touch, step]
+  split
+  · simp [hf]
+  · split
+    · simp [hf]
+    · exact hf
+
+omit [DecidableEq σ] in
+theorem foldl_lazy (s0 : Nat → σ) (ts : List (Touch σ)) :
+    ∀ (c : Cache σ) (s : Nat → σ), (∀ f, lazy s0 c f = s f) →
+      ∀ f, lazy s0 (ts.foldl (touch s0) c) f = heads s (ts.map (·.record)) f := by
+  induction ts with
+  | nil => intro c s h f; exact h f
+  | cons t ts ih =>
+    intro c s h f
+    exact ih (touch s0 c t) (step s t.record) (touch_lazy s0 s c t h) f
+
+omit [DecidableEq σ] in
+/-- A lazy read past the call's records is the field's `S` there, named or not. -/
+theorem lazy_heads (s0 : Nat → σ) (ts : List (Touch σ)) (f : Nat) :
+    lazy s0 (cached s0 ts) f = heads s0 (ts.map (·.record)) f :=
+  foldl_lazy s0 ts (fun _ => none) s0 (fun _ => rfl) f
+
+omit [DecidableEq σ] in
+/-- Record `k`'s lazy read of a field is what a record naming it in its place reads. -/
+theorem lazy_named (s0 : Nat → σ) (ts : List (Touch σ)) (k f : Nat) :
+    lazy s0 (cached s0 (ts.take k)) f = named s0 (ts.map (·.record)) k f := by
+  rw [lazy_heads, named, List.map_take]
+
+/-- It is what the overlays of a run over the same records hand. -/
+theorem lazy_look (row s0 : Nat → σ) (ts : List (Touch σ)) (f : Nat) :
+    lazy s0 (cached s0 ts) f = look row (run row s0 (ts.map (·.record))).2 f := by
+  rw [lazy_heads, stands_look]
+
+/-- However the call's records split into runs, the cache the call keeps reads as the overlays of
+the last run, begun whole where the records before it left `S`. -/
+theorem lazy_split (row s0 : Nat → σ) (as bs : List (Touch σ)) (f : Nat) :
+    lazy s0 (cached s0 (as ++ bs)) f =
+      look row (run row (heads s0 (as.map (·.record))) (bs.map (·.record))).2 f := by
+  rw [lazy_heads, split_run, ← List.map_append, stands_look]
+
+omit [DecidableEq σ] in
+/-- A field a record touched stays in the cache, so it resolves from the snapshot once a call. -/
+theorem touch_kept (s0 : Nat → σ) (c : Cache σ) (t : Touch σ) (f : Nat)
+    (h : c f ≠ none ∨ f ∈ t.reads ∨ f ∈ t.record.names) : touch s0 c t f ≠ none := by
+  simp only [touch]
+  split
+  · simp
+  · split
+    · simp
+    · rcases h with h | h | h <;> simp_all
+
 /-! ## The rule it replaces -/
 
 /-- Whether a record before `k` named `f`. -/

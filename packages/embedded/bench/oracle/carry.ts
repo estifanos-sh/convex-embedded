@@ -7,7 +7,14 @@
  * `k mod fields` with no ops. A run hands the table whole to its first record and to each later
  * one the fields the records before it moved (`lean/Embedded/Reads.lean`, `handed`); beside it,
  * what the rule it replaced handed (each field a record before moved, to every later record), and
- * what a run of one record each, a record replayed alone, hands.
+ * what a run of one record each, a record replayed alone, hands. A field no record names is in no
+ * table the call hands, so a record reading it reads the row: `unnamed` counts those whose head on
+ * the push's snapshot is not the row. `lazy` is what a read resolved on a replay's first touch of
+ * the row would cost, predicted from these counts and not built: one component read in each replay
+ * that reads a held field of the row it does not name (the writer's rows lie in the component's
+ * tables; a read of a row hands the handler every field, so a row is what a read touches), and
+ * still the entries of the fields the call's records before it moved, which no table holds before
+ * the call logs them.
  */
 import type { Value } from "convex/values";
 
@@ -39,6 +46,10 @@ export interface Carried {
   readonly stood: { readonly entries: number; readonly bytes: number };
   /** What a record replayed alone is handed, each record alone. */
   readonly alone: { readonly entries: number; readonly bytes: number };
+  /** Fields no record names whose head is not the row, which every record reads as the row. */
+  readonly unnamed: { readonly fields: number; readonly bytes: number };
+  /** A lazy read with each record alone: component reads it adds, and entries it still hands. */
+  readonly lazy: { readonly calls: number; readonly entries: number; readonly bytes: number };
 }
 
 export class Carry {
@@ -110,15 +121,30 @@ export class Carry {
     return await store.write(async (ctx) => {
       const call: HeldCall = { writer: WRITER, forget: [], members: [], whole: false };
       const held = Array.from({ length: this.records }, (_, at) => this.#held(at + 1));
+      const places = this.#names.map((name) => ({
+        field: `carry:${name}`,
+        table: TABLE,
+        rowId: ROW,
+        name,
+      }));
+      const named = Math.min(this.fields, this.records);
       const heads: Heads = Reflect.construct(Heads, [
         deployment.ctx(ctx, store.now),
         deployment.installation,
         call,
-        this.#names
-          .slice(0, Math.min(this.fields, this.records))
-          .map((name) => ({ field: `carry:${name}`, table: TABLE, rowId: ROW, name })),
+        places.slice(0, named),
         held.map((entry) => [entry]),
       ]);
+      const every: Heads = Reflect.construct(Heads, [
+        deployment.ctx(ctx, store.now),
+        deployment.installation,
+        call,
+        places,
+        [],
+      ]);
+      const unnamed = (await every.reads(new Set(), true, async () => undefined)).filter(
+        ({ name }) => !places.slice(0, named).some((place) => place.name === name),
+      );
       const stands = new Stands();
       const moved = new Set<string>();
       const out = {
@@ -126,6 +152,7 @@ export class Carry {
         bytes: 0,
         stood: { entries: 0, bytes: 0 },
         alone: { entries: 0, bytes: 0 },
+        unnamed: { fields: unnamed.length, bytes: DocumentSize.value(unnamed) },
       };
       for (const [at, entry] of held.entries()) {
         const handed = await heads.reads(new Set([entry.field]), at === 0, async () => undefined);
@@ -147,7 +174,12 @@ export class Carry {
         await heads.judge(pushed, () => undefined);
         moved.add(entry.name);
       }
-      return { records: this.records, fields: this.fields, ...out };
+      return {
+        records: this.records,
+        fields: this.fields,
+        ...out,
+        lazy: { calls: this.fields > 1 ? this.records : 0, ...out.stood },
+      };
     });
   }
 }

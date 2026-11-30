@@ -140,7 +140,7 @@ const carry = async (): Promise<boolean> => {
     const bound = Math.min(each.fields, each.records) + each.records;
     held &&= each.entries <= bound;
     process.stdout.write(
-      `carry: ${each.records} record(s), ${each.fields} field(s): run ${each.entries} entries ${each.bytes} B (bound ${bound}); replaced rule ${each.stood.entries} entries ${each.stood.bytes} B; each record alone ${each.alone.entries} entries ${each.alone.bytes} B\n`,
+      `carry: ${each.records} record(s), ${each.fields} field(s): run ${each.entries} entries ${each.bytes} B (bound ${bound}); replaced rule ${each.stood.entries} entries ${each.stood.bytes} B; each record alone ${each.alone.entries} entries ${each.alone.bytes} B; unnamed ${each.unnamed.fields} field(s) read as the row (${each.unnamed.bytes} B of head unhanded); lazy alone, predicted: ${each.lazy.calls} component read(s) (${each.lazy.calls / each.records} a record), ${each.lazy.entries} entries ${each.lazy.bytes} B still handed\n`,
     );
   }
   process.stdout.write(`carry: ${held ? "within" : "past"} fields + records\n`);
