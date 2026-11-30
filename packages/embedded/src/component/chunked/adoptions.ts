@@ -25,7 +25,12 @@ export class Adoptions {
    * whether the view's keys are the window's: false where another view logged another adoption at
    * that index, or a fold since gave its index another writer, the view then read again in the
    * transaction. A fold that adopted the same value since leaves nothing to log. */
-  async log(field: string, counter: number, logged: number, adoption: Logging): Promise<boolean> {
+  async log(
+    { field, rowId }: { readonly field: string; readonly rowId: string },
+    counter: number,
+    logged: number,
+    adoption: Logging,
+  ): Promise<boolean> {
     const named = await this.store.named(field, adoption.index);
     if (named !== null) return named.writer === adoption.writer;
     const docs = await this.store.adoptions(field);
@@ -35,7 +40,7 @@ export class Adoptions {
       return held.digest === adoption.digest && held.writer === adoption.writer;
     if (docs.length !== logged) return false;
     if (logged === 0 && (await this.store.head(field))?.version.counter !== counter) return false;
-    await this.store.insert("chunkAdoptions", { field, counter, ...adoption });
+    await this.store.insert("chunkAdoptions", { field, rowId, counter, ...adoption });
     return true;
   }
 }

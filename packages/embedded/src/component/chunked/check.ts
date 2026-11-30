@@ -11,7 +11,7 @@ import type { Head } from "./head";
 import { Own } from "./own";
 import { Records, writerTie } from "./records";
 import { Recorded } from "./recorded";
-import type { Snap } from "./snapshot";
+import { type Snap, Snapshot } from "./snapshot";
 import type { Reads } from "./store";
 import { FIRST } from "./version";
 
@@ -31,19 +31,33 @@ export interface Asked {
 export class Check {
   constructor(private readonly reads: Reads) {}
 
+  /** The writer's documents a call's check reads once however many fields it reads: its markers
+   * and admission. */
+  async writer(writer: string): Promise<Snap> {
+    const recorded = new Recorded(this.reads);
+    await recorded.markers(writer);
+    await recorded.admission(writer);
+    return recorded.snap;
+  }
+
+  /** {@link Check.field}'s documents beside the writer's ({@link Check.writer}), as one snap. */
+  async read(asked: Asked): Promise<Snap> {
+    const writer = await this.writer(asked.writer);
+    return Snapshot.join(await this.field(asked), writer);
+  }
+
   /** The documents `S` reads: the control and head, the chunks and maps the own rows and the
    * call's ops reach, each record applied as the push applies it so the next one's reads are
    * `S`'s (every chunk when the row is not the chunks' or the window logged an adoption,
    * {@link Adopted}), the root's keyed chunks that hold its nested containers' keys, the writer's
    * dictionary entry and the entry of each writer index the call's ops name, its own unfolded rows
-   * or the state its last call kept of them ({@link Applied}), its markers and admission. An answer whose snapshot predates the state the
+   * or the state its last call kept of them ({@link Applied}); the writer's markers and admission
+   * are {@link Check.writer}'s. An answer whose snapshot predates the state the
    * device keyed against, a chunk or a dictionary entry its ops name, is `behind`, and so is every
    * answer on a field unstarted there: nothing on it names the value its records were seeded on
    * ({@link Behind}). */
-  async read(asked: Asked): Promise<Snap> {
+  async field(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
-    await recorded.markers(asked.writer);
-    await recorded.admission(asked.writer);
     const field = await Field.open(recorded, asked.field, asked.kind);
     if (field === undefined) {
       const first = { version: FIRST, seed: asked.digest };

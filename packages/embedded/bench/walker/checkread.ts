@@ -154,7 +154,15 @@ const started = async (store: Store, field: string, kind: Kind, seed: Value): Pr
   await store.run(async (ctx) => {
     await new Log(writes(ctx)).write({
       writer: SEEDER,
-      rows: [{ field, records: buffer(new Records([]).encode(SEEDER)), last: 0, wake: "w" }],
+      rows: [
+        {
+          field,
+          rowId: PLACE.rowId,
+          records: buffer(new Records([]).encode(SEEDER)),
+          last: 0,
+          wake: "w",
+        },
+      ],
       forget: [],
     });
   });

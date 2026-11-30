@@ -171,14 +171,21 @@ export const LIMITS_DECLARATION = {
    * `chunks/hold`, the `_settle` module's load and the chunks component's (`callIndexRanges`), and
    * what they read and write of the writer's once (its markers and admission row, the state's
    * stamp, the receipt its verdicts are kept on, the capability secret the hold opens);
-   * `heldField*`, each held field the record writes: its `S` read by the check and again by the
-   * hold's fold, its logged and applied rows, its fold's documents, the patch of its value into its
-   * row, and the wake that settles it (`stepArgumentBytes`). A record writing one held field spent
-   * 93 index ranges past its handler's own on a cloud deployment (2026-11-30, `ceilings:ends`: 58
-   * in the call's rows and check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`),
-   * which `heldIndexRanges` and `heldFieldIndexRanges` sum to; the split between them, and the
-   * documents and bytes, are counted from the reads `component/chunked/reads.ts` names, not
-   * measured.
+   * `heldRowIndexRanges`, each row of those fields: the check's and the hold's ranges of the row's
+   * adoptions and the writer's dictionary entries, kept states and rows, and the check's of its
+   * controls, which every field of the row shares (`component/chunked/reads.ts`, `by_row`), each
+   * check pass and the hold; `heldField*`, each held field the record writes: the hold's read of
+   * its control alone (`component/chunked/store.ts`), its log past its control's cursor and its
+   * containers' documents the fold reads, the chunk a record's ops reach, its logged and applied
+   * rows, its fold's documents, the patch of its value into its row, and the wake that settles it
+   * (`stepArgumentBytes`). A record writing one held field spent 93 index ranges past its handler's
+   * own on a cloud deployment (2026-11-30, `ceilings:ends`: 58 in the call's rows and check past
+   * the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`), which the three range terms sum to.
+   * In process (`bench/oracle` `carry: wide`, 2026-11-30) one record naming 1,000 held fields of
+   * one row read 3 ranges a field unstarted and 2 started past 13 and 8 a call and row (the
+   * cloud's module loads and the admit not counted); the per-field term keeps one more for the
+   * chunk its ops reach, not counted. The documents and bytes are counted from the reads
+   * `component/chunked/reads.ts` names, not measured.
    */
   startIndexRanges: 17,
   stampIndexRanges: 31,
@@ -207,12 +214,13 @@ export const LIMITS_DECLARATION = {
   stepArgumentBytes: 256,
   uploadBytesRead: 512,
   insertDocumentsWritten: 1,
-  heldIndexRanges: 23,
+  heldIndexRanges: 71,
   heldDocumentsRead: 5,
   heldBytesRead: 1280,
   heldDocumentsWritten: 2,
   heldBytesWritten: 512,
-  heldFieldIndexRanges: 70,
+  heldRowIndexRanges: 18,
+  heldFieldIndexRanges: 4,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
   heldFieldDocumentsWritten: 7,

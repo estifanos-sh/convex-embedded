@@ -9,7 +9,7 @@
  */
 import { getFunctionName, makeFunctionReference } from "convex/server";
 
-import { bodies, hosted, hostedState, log, lows, view } from "../../src/component/chunks";
+import { bodies, hold, hosted, hostedState, log, lows, view } from "../../src/component/chunks";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Kind } from "../../src/sequence/schema";
 import { Folds } from "../../src/server/folds";
@@ -42,6 +42,8 @@ export class Deployment {
   stale = false;
   /** Every function call a context made, the push check's own component reads among them. */
   calls = 0;
+  /** The index ranges and point reads each function spent, by name, its nested calls' among them. */
+  readonly spent = new Map<string, { ranges: number; gets: number }>();
 
   constructor(
     private readonly store: Versions,
@@ -53,6 +55,7 @@ export class Deployment {
       view: makeFunctionReference<"query">("chunks:view"),
       bodies: makeFunctionReference<"query">("chunks:bodies"),
       log: makeFunctionReference<"mutation">("chunks:log"),
+      hold: makeFunctionReference<"mutation">("chunks:hold"),
       hosted: makeFunctionReference<"mutation">("chunks:hosted"),
     };
     this.installation = {
@@ -66,6 +69,7 @@ export class Deployment {
       [chunks.view, view],
       [chunks.bodies, bodies],
       [chunks.log, log],
+      [chunks.hold, hold],
       [chunks.hosted, hosted],
     ] as const)
       this.#handlers.set(named(reference), handler(registered));
@@ -77,7 +81,17 @@ export class Deployment {
     const name = named(reference);
     const found = this.#handlers.get(name);
     if (found === undefined) throw new EmbeddedInvariantError(`oracle: no function ${name}`);
-    return found;
+    return async (ctx, args) => {
+      const before = { ...this.store.counted };
+      try {
+        return await found(ctx, args);
+      } finally {
+        const held = this.spent.get(name) ?? { ranges: 0, gets: 0 };
+        held.ranges += this.store.counted.ranges - before.ranges;
+        held.gets += this.store.counted.gets - before.gets;
+        this.spent.set(name, held);
+      }
+    };
   }
 
   /** `ctx` as a function's context: its stale reads at `stale`. */

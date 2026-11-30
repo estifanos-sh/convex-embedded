@@ -305,6 +305,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             principal?: string;
             records: ArrayBuffer;
+            rowId: string;
             seed?: string;
             stood?: number;
             wake: string;
@@ -388,6 +389,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             kind: any;
             ops: Array<ArrayBuffer>;
+            rowId: string;
           }>;
           whole: boolean;
           writer: string;
@@ -410,6 +412,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             snapshot: bigint;
           }>;
           stamp: string;
+          writer: {
+            admissions: Array<any>;
+            adoptions?: Array<any>;
+            applied?: Array<any>;
+            asked: Array<string>;
+            behind?: true;
+            bodies: Array<any>;
+            counters?: Array<any>;
+            heads: Array<any>;
+            kept?: true;
+            maps: Array<any>;
+            markers: Array<any>;
+            names: Array<any>;
+            rows: Array<any>;
+            snapshot: bigint;
+          };
         },
         Name
       >;

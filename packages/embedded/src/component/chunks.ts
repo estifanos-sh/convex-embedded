@@ -28,7 +28,7 @@ import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
 import { Stamp } from "./stamp";
-import type { Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
+import type { Behind, Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Wait } from "../../../../docs/spec/sync/reclaim.yaml";
@@ -38,6 +38,7 @@ export const experimental_reuseContext = true;
 const rowValidator = () =>
   v.object({
     field: v.string(),
+    rowId: v.string(),
     records: v.bytes(),
     last: v.number(),
     wake: v.string(),
@@ -189,7 +190,8 @@ export const check = query({
 });
 
 /** A call's `S` for each field it carries, on the caller's (stale) snapshot, in one read: each
- * field's documents as `check` reads them, and the state's stamp they were read under. */
+ * field's documents as `check` reads them, the fields of a row read together, the writer's read
+ * once ({@link Behind}), and the state's stamp they were read under. */
 export const view = query({
   get args() {
     return {
@@ -198,6 +200,7 @@ export const view = query({
       fields: v.array(
         v.object({
           field: v.string(),
+          rowId: v.string(),
           kind: kindValidator(),
           digest: v.string(),
           ops: v.array(v.bytes()),
@@ -206,14 +209,20 @@ export const view = query({
     };
   },
   get returns() {
-    return v.object({ snaps: v.array(snapValidator()), stamp: v.string() });
+    return v.object({
+      snaps: v.array(snapValidator()),
+      writer: snapValidator(),
+      stamp: v.string(),
+    });
   },
   handler: async (ctx, { writer, whole, fields }) => {
-    const check = new Check(new ConvexReads(ctx));
+    const check = new Check(
+      new ConvexReads(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId]))),
+    );
     const snaps: Snap[] = [];
     for (const asked of fields)
-      snaps.push(await check.read({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
-    return { snaps, stamp: await new Stamp(ctx.db).version() };
+      snaps.push(await check.field({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
+    return { snaps, writer: await check.writer(writer), stamp: await new Stamp(ctx.db).version() };
   },
 });
 
@@ -360,7 +369,7 @@ export const attempt = internalMutation({
 });
 
 /** {@link Holding}: every field a push holds in its write, folded in one transaction, in order,
- * and, for a field it showed and the pusher's capability reaches, its chunks at the call's
+ * the fields of a row read together, and, for a field it showed and the pusher's capability reaches, its chunks at the call's
  * version for it, which the push answers so the device lands its own write without a chunks
  * read. */
 export const hold = mutation({
@@ -391,9 +400,10 @@ export const hold = mutation({
     const capabilities = await Capabilities.open(ctx.db);
     const reads = new Answers(new ConvexReads(ctx));
     const ready = new Map<string, number | undefined>();
+    const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
     for (const { answer, ...asked } of fields) {
       const kind = ensureKind(asked.kind);
-      const folding = new Folding(new ConvexStore(ctx));
+      const folding = new Folding(store);
       const folded = await folding.run({ ...asked, kind });
       const reached =
         answer !== undefined &&

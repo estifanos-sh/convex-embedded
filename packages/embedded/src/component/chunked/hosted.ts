@@ -139,7 +139,7 @@ export class Hosting {
         own,
       );
       if (ops.length === 0) return "unchanged";
-      if (!(await this.#log(field))) continue;
+      if (!(await this.#log(field, hosted.rowId))) continue;
       const at = counter?.counter ?? 0;
       const moved = Math.max(next.next, at + 1);
       if (counter === null)
@@ -147,6 +147,7 @@ export class Hosting {
       else await this.store.patch("chunkHosted", counter._id, { counter: moved });
       return await this.store.insert("chunkRows", {
         field: hosted.field,
+        rowId: hosted.rowId,
         ts: this.store.commit,
         seq: at,
         writer,
@@ -167,11 +168,11 @@ export class Hosting {
 
   /** {@link Adopted}: the adoption `field` derived past the window's log, logged; whether `field`'s
    * keys are the window's. */
-  async #log(field: Field): Promise<boolean> {
+  async #log(field: Field, rowId: string): Promise<boolean> {
     const fresh = field.fresh;
     if (fresh === undefined) return true;
     return await new Adoptions(this.store).log(
-      field.field,
+      { field: field.field, rowId },
       field.control.version.counter,
       field.chain.length - 1,
       { index: fresh.index, writer: fresh.writer.hex, digest: fresh.digest, value: fresh.value },

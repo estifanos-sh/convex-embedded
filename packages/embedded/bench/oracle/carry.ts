@@ -9,13 +9,15 @@
  * `handed`); a record replayed alone is handed its own rows whole. `unnamed` counts the fields of
  * a row the call writes that its check does not read, which a record reading them reads as the row;
  * `calls` the function calls the call makes, its check, its log and their component reads. `wide`
- * counts one record naming every field of one row in the store's index ranges and point reads;
- * `directions` what each hand-off weighed for a record replayed alone hands against one run
- * (`lean/Embedded/Reads.lean`, `needed`, `startsTotal`).
+ * counts one record naming every field of one row, unstarted and started, in the store's index
+ * ranges and point reads, its check, log and hold among them; `directions` what each hand-off
+ * weighed for a record replayed alone hands against one run (`lean/Embedded/Reads.lean`,
+ * `needed`, `startsTotal`).
  */
 import type { Value } from "convex/values";
 
 import { Meter } from "../../src/component/meter";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { digest } from "../../src/component/chunked/version";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
@@ -27,7 +29,7 @@ import { Heads } from "../../src/server/heads";
 import { Stands } from "../../src/server/stands";
 import { Values } from "../../src/sequence/values";
 import { Deployment } from "./deployment";
-import { type Doc, Versions } from "./store";
+import { type Doc, type Read, Versions, type Write } from "./store";
 
 const TABLE = "notes";
 const WRITER = "c1".repeat(16);
@@ -78,18 +80,41 @@ export interface Directions {
   readonly restarts: Count;
 }
 
-/** One record naming every held field of one row, unstarted: what the call spends on them by
- * phase, in index ranges and point reads, and what the meters reserve for them. */
+/** Two pushes of one row's held fields from writers of their own, each naming one field of its
+ * own, both on one snapshot: each one's read and write sets, and the reads of each that the
+ * other's writes land in had the other committed first, by table (Convex's OCC check). Plain
+ * Convex's two writes of different fields of one row conflict on the row's document. */
+export interface Siblings {
+  readonly started: boolean;
+  readonly first: { readonly reads: number; readonly writes: number };
+  readonly second: { readonly reads: number; readonly writes: number };
+  /** The second push's reads the first's writes land in, by table and index. */
+  readonly after: ReadonlyMap<string, number>;
+  /** The first push's reads the second's writes land in, by table and index. */
+  readonly before: ReadonlyMap<string, number>;
+}
+
+/** One record naming every held field of one row, unstarted or started by a call before it: what
+ * the call spends on them by phase, in index ranges and point reads, and what the meters reserve
+ * for them. */
 export interface Wide {
   readonly fields: number;
-  /** The call's check: its view on the push's snapshot, each field's `S` opened. */
+  readonly started: boolean;
+  /** The call's check: the row reads and its view, on the push's snapshot, each field's `S`
+   * opened. */
   readonly check: Spent;
+  /** The check's `chunks/view`, of {@link check}. */
+  readonly view: Spent;
   /** The record's admission and judge. */
   readonly admit: Spent;
   /** The call's `chunks/log`. */
   readonly log: Spent;
+  /** The fold of every field in the call's write: its rows' reads and `chunks/hold`. */
+  readonly hold: Spent;
   /** The index ranges `Meter.chunks` reserves for the record's held fields. */
   readonly reserved: number;
+  /** The rows left unfolded after the call: none where its hold folded every field. */
+  readonly unfolded: number;
 }
 
 export class Carry {
@@ -255,55 +280,166 @@ export class Carry {
     );
   }
 
-  /** {@link Wide}: one record naming every field of the first row, counted in the store. */
-  async wide(): Promise<Wide> {
+  /** {@link Wide}: one record naming every field of the first row, counted in the store; where
+   * `started`, a call before it named every field and held it, which started each. */
+  async wide(started: boolean): Promise<Wide> {
     const { store, deployment } = this.#open();
     const rowId = Carry.#row(0);
-    const held: HeldField[] = this.#names.map((name) => ({
-      table: TABLE,
-      rowId,
-      name,
-      field: Lineage.ref(TABLE, rowId, name),
-      counter: 1,
-      rows: [],
-      pair: { seed: digest(ITEMS) },
-    }));
+    const held = (counter: number): HeldField[] =>
+      this.#names.map((name) => ({
+        table: TABLE,
+        rowId,
+        name,
+        field: Lineage.ref(TABLE, rowId, name),
+        counter,
+        rows: [],
+        pair: { seed: digest(ITEMS) },
+      }));
     const spent = (): Spent => ({ ...store.counted });
     const less = (after: Spent, before: Spent): Spent => ({
       ranges: after.ranges - before.ranges,
       gets: after.gets - before.gets,
     });
-    return await store.write(async (ctx) => {
-      const heads: Heads = Reflect.construct(Heads, [
-        deployment.ctx(ctx, store.now),
-        deployment.installation,
-        CALL,
-        Carry.#places(deployment, held),
-        [held],
-      ]);
-      const began = spent();
-      await heads.reads(
-        1,
-        new Set(held.map(({ field }) => field)),
-        true,
-        new Set([`${TABLE}\u0000${rowId}`]),
-        async () => undefined,
-      );
-      const checked = spent();
-      const pushed = { ...Carry.#pushed(held[0] ?? Carry.#none()), held };
-      if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
-        throw new EmbeddedInvariantError("carry: a wide record refused");
-      await heads.judge(pushed, () => undefined);
-      const admitted = spent();
-      await heads.log(() => false);
-      return {
-        fields: this.fields,
-        check: less(checked, began),
-        admit: less(admitted, checked),
-        log: less(spent(), admitted),
-        reserved: Meter.chunks(this.fields, 1, true).databaseQueries ?? 0,
-      };
+    const call = async (
+      counter: number,
+    ): Promise<Omit<Wide, "fields" | "started" | "reserved" | "unfolded">> =>
+      await store.write(async (ctx) => {
+        const entries = held(counter);
+        const heads: Heads = Reflect.construct(Heads, [
+          deployment.ctx(ctx, store.now),
+          deployment.installation,
+          CALL,
+          Carry.#places(deployment, entries),
+          [entries],
+        ]);
+        deployment.spent.clear();
+        const began = spent();
+        await heads.reads(
+          counter,
+          new Set(entries.map(({ field }) => field)),
+          true,
+          new Set([`${TABLE}\u0000${rowId}`]),
+          async () => undefined,
+        );
+        const checked = spent();
+        const pushed = {
+          ...Carry.#pushed(entries[0] ?? Carry.#none()),
+          counter,
+          clock: counter,
+          held: entries,
+        };
+        if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+          throw new EmbeddedInvariantError("carry: a wide record refused");
+        await heads.judge(pushed, () => undefined);
+        const admitted = spent();
+        await heads.log(() => true);
+        const logged = less(spent(), admitted);
+        const none = { ranges: 0, gets: 0 };
+        const log = deployment.spent.get("chunks:log") ?? none;
+        return {
+          check: less(checked, began),
+          view: deployment.spent.get("chunks:view") ?? none,
+          admit: less(admitted, checked),
+          log,
+          hold: less(logged, log),
+        };
+      });
+    await store.write(async (ctx) => {
+      await ctx.db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "carry",
+        first: true,
+      });
+      await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
     });
+    if (started) await call(1);
+    return {
+      fields: this.fields,
+      started,
+      ...(await call(started ? 2 : 1)),
+      reserved: Meter.chunks(this.fields, 1, true).databaseQueries ?? 0,
+      unfolded: store.count("chunkRows"),
+    };
+  }
+
+  /** {@link Siblings}: where `started`, a call before them named both fields and held them. */
+  async siblings(started: boolean): Promise<Siblings> {
+    const { store, deployment } = this.#open();
+    const rowId = Carry.#row(0);
+    const held = (names: readonly string[], counter: number): HeldField[] =>
+      names.map((name) => ({
+        table: TABLE,
+        rowId,
+        name,
+        field: Lineage.ref(TABLE, rowId, name),
+        counter,
+        rows: [],
+        pair: { seed: digest(ITEMS) },
+      }));
+    const push = async (
+      writer: string,
+      names: readonly string[],
+      counter: number,
+    ): Promise<{ reads: readonly Read[]; writes: readonly Write[] }> => {
+      await store.write(async (ctx) => {
+        const entries = held(names, counter);
+        const heads: Heads = Reflect.construct(Heads, [
+          deployment.ctx(ctx, store.now),
+          deployment.installation,
+          { ...CALL, writer },
+          Carry.#places(deployment, entries),
+          [entries],
+        ]);
+        await heads.reads(
+          counter,
+          new Set(entries.map(({ field }) => field)),
+          true,
+          new Set([`${TABLE}\u0000${rowId}`]),
+          async () => undefined,
+        );
+        const pushed = {
+          ...Carry.#pushed(entries[0] ?? Carry.#none()),
+          counter,
+          clock: counter,
+          held: entries,
+        };
+        if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+          throw new EmbeddedInvariantError("carry: a sibling push refused");
+        await heads.judge(pushed, () => undefined);
+        await heads.log(() => true);
+      });
+      return store.footprint;
+    };
+    await store.write(async (ctx) => {
+      await ctx.db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "carry",
+        first: true,
+      });
+      await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
+    });
+    if (started) await push(WRITER, this.#names, 1);
+    const at = store.now;
+    const first = await push("a1".repeat(16), ["f0"], 1);
+    store.drop(at);
+    const second = await push("b1".repeat(16), ["f1"], 1);
+    const tables = (reads: readonly Read[]): ReadonlyMap<string, number> => {
+      const out = new Map<string, number>();
+      for (const read of reads) {
+        const at = `${read.table}.${"index" in read ? read.index : "get"}`;
+        out.set(at, (out.get(at) ?? 0) + 1);
+      }
+      return out;
+    };
+    return {
+      started,
+      first: { reads: first.reads.length, writes: first.writes.length },
+      second: { reads: second.reads.length, writes: second.writes.length },
+      after: tables(store.overlap(second.reads, first.writes)),
+      before: tables(store.overlap(first.reads, second.writes)),
+    };
   }
 
   static #none(this: void): never {

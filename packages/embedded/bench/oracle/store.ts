@@ -18,6 +18,28 @@ type Bound = {
 
 const PENDING = Object.freeze({ commitTs: true });
 
+/** What a transaction read, as Convex's read set holds it: a point read by id, or an index range
+ * up to where its reader stopped (`until`, the last document it took; none where it read to the
+ * range's end). */
+export type Read =
+  | { readonly table: string; readonly id: string }
+  | {
+      readonly table: string;
+      readonly index: string;
+      readonly bounds: readonly Bound[];
+      readonly desc: boolean;
+      until?: Doc;
+    };
+
+/** A document a transaction wrote: as it stood before (none for an insert) and after (none for a
+ * delete). */
+export interface Write {
+  readonly table: string;
+  readonly id: string;
+  readonly before: Doc | undefined;
+  readonly after: Doc | undefined;
+}
+
 const rank = (value: unknown): number => {
   if (value === undefined) return 0;
   if (value === null) return 1;
@@ -79,28 +101,50 @@ class Scan implements AsyncIterable<Doc> {
   async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
     const fields = this.txn.versions.fields(this.table, this.#index);
+    const read: Read = {
+      table: this.table,
+      index: this.#index,
+      bounds: [...this.#bounds],
+      desc: this.#desc,
+    };
+    this.txn.reads.push(read);
     const held = [...this.txn.table(this.table).values()].filter((doc) =>
-      this.#bounds.every(({ field, op, value }) => {
-        const at = order(doc[field], value);
-        return op === "eq"
-          ? at === 0
-          : op === "gt"
-            ? at > 0
-            : op === "gte"
-              ? at >= 0
-              : op === "lt"
-                ? at < 0
-                : at <= 0;
-      }),
+      Scan.within(doc, this.#bounds),
     );
-    held.sort((a, b) => {
-      for (const field of fields) {
-        const at = order(a[field], b[field]);
-        if (at !== 0) return this.#desc ? -at : at;
+    held.sort((a, b) => Scan.compare(fields, a, b, this.#desc));
+    let done = false;
+    try {
+      for (const doc of held) {
+        read.until = doc;
+        yield { ...doc };
       }
-      return 0;
+      done = true;
+    } finally {
+      if (done) read.until = undefined;
+    }
+  }
+
+  static within(this: void, doc: Doc, bounds: readonly Bound[]): boolean {
+    return bounds.every(({ field, op, value }) => {
+      const at = order(doc[field], value);
+      return op === "eq"
+        ? at === 0
+        : op === "gt"
+          ? at > 0
+          : op === "gte"
+            ? at >= 0
+            : op === "lt"
+              ? at < 0
+              : at <= 0;
     });
-    for (const doc of held) yield { ...doc };
+  }
+
+  static compare(this: void, fields: readonly string[], a: Doc, b: Doc, desc: boolean): number {
+    for (const field of fields) {
+      const at = order(a[field], b[field]);
+      if (at !== 0) return desc ? -at : at;
+    }
+    return 0;
   }
 
   async first(): Promise<Doc | null> {
@@ -132,6 +176,8 @@ class Scan implements AsyncIterable<Doc> {
 class Txn {
   readonly #copied = new Map<string, Map<string, Doc>>();
   readonly written = new Set<Doc>();
+  readonly reads: Read[] = [];
+  readonly writes: Write[] = [];
 
   constructor(
     private readonly base: Tables,
@@ -164,10 +210,10 @@ class Txn {
     get: async (table: string, id?: string) => {
       this.versions.counted.gets += 1;
       const name = id === undefined ? table.split(":")[0] : table;
-      const outside = this.versions.outside(name ?? "", this.version);
-      if (outside !== undefined) return outside;
+      this.reads.push({ table: name ?? "", id: id ?? table });
       const held = this.table(name ?? "").get(id ?? table);
-      return held === undefined ? null : { ...held };
+      if (held !== undefined) return { ...held };
+      return this.versions.outside(name ?? "", this.version) ?? null;
     },
     normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
     insert: async (table: string, value: Record<string, unknown>) => {
@@ -176,11 +222,12 @@ class Txn {
       const doc: Doc = { ...value, _id, _creationTime: created };
       this.#mutable(table).set(_id, doc);
       this.written.add(doc);
+      this.writes.push({ table, id: _id, before: undefined, after: doc });
       return _id;
     },
     patch: async (table: string, id: string, value: Record<string, unknown>) => {
       const tableOf = this.#mutable(table);
-      const held = tableOf.get(id);
+      const held = tableOf.get(id) ?? this.versions.outside(table, this.version) ?? undefined;
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
       const doc: Doc = { ...held };
       for (const [key, next] of Object.entries(value))
@@ -188,6 +235,7 @@ class Txn {
         else doc[key] = next;
       tableOf.set(id, doc);
       this.written.add(doc);
+      this.writes.push({ table, id, before: held, after: doc });
     },
     replace: async (table: string, id: string, value: Record<string, unknown>) => {
       const tableOf = this.#mutable(table);
@@ -196,9 +244,12 @@ class Txn {
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
       tableOf.set(id, doc);
       this.written.add(doc);
+      this.writes.push({ table, id, before: held, after: doc });
     },
     delete: async (table: string, id: string) => {
-      this.#mutable(table).delete(id);
+      const tableOf = this.#mutable(table);
+      this.writes.push({ table, id, before: tableOf.get(id), after: undefined });
+      tableOf.delete(id);
     },
     vars: { commitTs: PENDING },
   };
@@ -211,12 +262,18 @@ export interface Ctx {
 }
 
 /** Every committed version of the component's tables, oldest first; a table outside them (the
- * application's), `outside` answers at a version. */
+ * application's), `outside` answers at a version until a transaction patches one of its rows,
+ * which every later version then holds. */
 export class Versions {
   readonly #versions: Tables[] = [new Map()];
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads. */
   readonly counted = { ranges: 0, gets: 0 };
+  /** The newest committed mutation's read and write sets. */
+  footprint: { readonly reads: readonly Read[]; readonly writes: readonly Write[] } = {
+    reads: [],
+    writes: [],
+  };
 
   constructor(
     readonly outside: (table: string, version: number) => Doc | null | undefined = () => undefined,
@@ -294,7 +351,32 @@ export class Versions {
     for (const doc of txn.written)
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;
     this.#versions.push(txn.tables);
+    this.footprint = { reads: txn.reads, writes: txn.writes };
     return out;
+  }
+
+  /** Every version after `version` undone, as if the mutations that committed them never ran. */
+  drop(version: number): void {
+    this.#versions.length = Math.max(1, version + 1);
+  }
+
+  /** The reads of `reads` a write of `writes` lands in, as Convex's OCC check finds them: a
+   * document a point read named, or a written document (as it stood before or after) inside a
+   * read range up to where its reader stopped. */
+  overlap(reads: readonly Read[], writes: readonly Write[]): Read[] {
+    return reads.filter((read) =>
+      writes.some((write) => {
+        if (write.table !== read.table) return false;
+        if (!("index" in read)) return write.id === read.id;
+        const fields = this.fields(read.table, read.index);
+        return [write.before, write.after].some(
+          (doc) =>
+            doc !== undefined &&
+            Scan.within(doc, read.bounds) &&
+            (read.until === undefined || Scan.compare(fields, doc, read.until, read.desc) <= 0),
+        );
+      }),
+    );
   }
 
   /** The documents of `table` at the newest version. */

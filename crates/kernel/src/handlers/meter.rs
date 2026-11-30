@@ -323,7 +323,7 @@ pub(crate) struct Mark {
 
 /// A held field the replay is predicted to log and hold: its row, and whether it was the record's
 /// first, which carried the call's own reads and writes, and its row's first, which carried the
-/// row's wake.
+/// row's wake and the ranges its fields share.
 struct Hold {
     table: String,
     id: String,
@@ -348,7 +348,9 @@ impl Hold {
             ),
             (
                 Metric::DatabaseQueries,
-                once * Limits::HELD_INDEX_RANGES + Limits::HELD_FIELD_INDEX_RANGES,
+                once * Limits::HELD_INDEX_RANGES
+                    + woke * Limits::HELD_ROW_INDEX_RANGES
+                    + Limits::HELD_FIELD_INDEX_RANGES,
             ),
             (
                 Metric::DocumentsWritten,

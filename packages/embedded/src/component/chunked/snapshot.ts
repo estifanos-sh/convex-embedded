@@ -12,6 +12,7 @@ import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, Id } from "../server";
+import type { Check } from "./check";
 import type { Further } from "./further";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
@@ -94,6 +95,16 @@ export class Snapshot implements Reads {
     };
     this.#hold(this.#held.bodies);
     for (const doc of this.#held.maps) this.#maps.set(`${doc.inc} ${doc.field}`, doc);
+  }
+
+  /** A field's documents and its writer's, read once a call ({@link Check.writer}), as one snap. */
+  static join(this: void, snap: Snap, writer: Snap): Snap {
+    return {
+      ...snap,
+      markers: writer.markers,
+      admissions: writer.admissions,
+      asked: [...writer.asked, ...snap.asked],
+    };
   }
 
   #hold(docs: readonly Doc<"chunkBodies">[]): void {

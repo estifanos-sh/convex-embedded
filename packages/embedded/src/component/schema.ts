@@ -365,7 +365,9 @@ export default defineSchema({
     bound: v.optional(v.commitTs()),
     narrowed: v.optional(v.number()),
     wedge: v.optional(v.object({ code: v.string(), digest: v.string() })),
-  }).index("by_field", ["field"]),
+  })
+    .index("by_field", ["field"])
+    .index("by_row", ["rowId", "field"]),
   /** A document of a field's containers by its number, its first part without `part` and the
    * rest in order after it (docs/spec/fields/log.yaml, Parted). */
   chunkBodies: defineTable({
@@ -378,13 +380,23 @@ export default defineSchema({
     "field",
     "inc",
   ]),
-  chunkNames: defineTable({ field: v.string(), writer: v.string(), index: v.number() })
+  /** A writer's index in a field's dictionary; `rowId`, its row's hosted id, which a push reads
+   * every field of a row by, as every chunk table but the containers' documents keys it
+   * (docs/spec/fields/log.yaml, Behind). */
+  chunkNames: defineTable({
+    field: v.string(),
+    rowId: v.string(),
+    writer: v.string(),
+    index: v.number(),
+  })
     .index("by_writer", ["field", "writer"])
-    .index("by_index", ["field", "index"]),
+    .index("by_index", ["field", "index"])
+    .index("by_row", ["writer", "rowId", "field"]),
   /** A call's records on a field: the log a fold reads past the control's cursor, and its
    * writer's status entry while it is the writer's first own row by `by_own`. */
   chunkRows: defineTable({
     field: v.string(),
+    rowId: v.string(),
     ts: v.commitTs(),
     seq: v.number(),
     writer: v.string(),
@@ -408,7 +420,9 @@ export default defineSchema({
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_own", ["field", "writer", "ts", "seq"])
-    .index("by_hosted", ["hosted", "field", "ts", "seq"]),
+    .index("by_hosted", ["hosted", "field", "ts", "seq"])
+    .index("by_row", ["rowId", "field", "ts", "seq"])
+    .index("by_writer_row", ["writer", "rowId", "field", "ts", "seq"]),
   chunkMarkers: defineTable({
     writer: v.string(),
     field: v.string(),
@@ -421,20 +435,26 @@ export default defineSchema({
    * adoption, all deleted by the fold that consumes them (docs/spec/fields/log.yaml, Adopted). */
   chunkAdoptions: defineTable({
     field: v.string(),
+    rowId: v.string(),
     counter: v.number(),
     index: v.number(),
     writer: v.string(),
     digest: v.string(),
     value: v.any(),
-  }).index("by_index", ["field", "index"]),
+  })
+    .index("by_index", ["field", "index"])
+    .index("by_row", ["rowId", "field", "index"]),
   /** A writer's `S` past its field's control, as its last call's log kept it, and the newest own
    * row it covers (docs/spec/fields/log.yaml, Applied). */
   chunkApplied: defineTable({
     field: v.string(),
+    rowId: v.string(),
     writer: v.string(),
     row: v.id("chunkRows"),
     ...keptValidator().fields,
-  }).index("by_writer", ["field", "writer"]),
+  })
+    .index("by_writer", ["field", "writer"])
+    .index("by_row", ["writer", "rowId", "field"]),
 
   /**
    * A device's directory row ({@link Members}): its key (64 lowercase hex), the partition key of

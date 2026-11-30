@@ -123,6 +123,9 @@ interface Held {
   handed?: number;
 }
 
+/** A field's `S` as the call's view read it: on the call's own snapshot where `current`. */
+type Viewed = Checked["fields"][number] & { readonly current: boolean };
+
 /** A row a record of the call names, by its hosted id and by the id its device names it by. */
 export interface Written {
   readonly table: string;
@@ -139,9 +142,7 @@ export class Heads {
   /** Every record's rows of a field as its check reads them, one encoding a record. */
   readonly #ops = new Map<string, ArrayBuffer[]>();
   readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
-  #viewed: Map<string, Checked["fields"][number]> | undefined;
-  /** The view read the call's own snapshot, the one its records' replays read their rows on. */
-  #current = false;
+  #viewed: Map<string, Viewed> | undefined;
   #trusted: { logged: number | null; stamp: string } | undefined;
   #refused = false;
   /** Each refused record's cause, as its receipt names it. */
@@ -244,43 +245,49 @@ export class Heads {
   }
 
   /** {@link Behind}: every field's `S` in one read on a stale snapshot, trusted when it is at or
-   * past the writer's last answered call the device names, if it names one, and knows every chunk
-   * the call's rows name, the call's log then reading the writer's admission again; otherwise, and
-   * for a call sent again whole, read in the transaction. */
-  async #view(): Promise<Map<string, Checked["fields"][number]>> {
+   * past the writer's last answered call the device names, if it names one, the call's log then
+   * reading the writer's admission again, and read again in the transaction for each field whose
+   * stale `S` does not know every chunk the call's rows name; every field read in the transaction
+   * where none is trusted, and for a call sent again whole. */
+  async #view(): Promise<Map<string, Viewed>> {
     if (this.#viewed !== undefined) return this.#viewed;
-    const asking = {
+    const asking = (places: readonly Place[]) => ({
       writer: this.call.writer,
       whole: this.call.whole,
-      fields: this.places.map((place) => ({
-        ...place,
-        ops: this.#ops.get(place.field) ?? [],
-      })),
+      fields: places.map((place) => ({ ...place, ops: this.#ops.get(place.field) ?? [] })),
+    });
+    const viewed = new Map<string, Viewed>();
+    const now = this.ctx.meta.getSnapshotTs();
+    const take = (places: readonly Place[], checked: Checked): void => {
+      for (const [at, { field }] of places.entries()) {
+        const each = checked.fields[at];
+        if (each !== undefined)
+          viewed.set(field, {
+            ...each,
+            snap: Snapshot.join(each.snap, checked.writer),
+            current: checked.at === now,
+          });
+      }
     };
-    let checked = this.call.whole
-      ? await this.ctx.runQuery(Folds.CHECK, asking)
-      : await this.ctx.runQuery(Folds.CHECK, asking, { useStaleSnapshot: true });
-    const first = checked.fields[0]?.snap;
-    const { after } = this.call;
-    if (
-      !this.call.whole &&
-      first !== undefined &&
-      (after === undefined || checked.at >= after) &&
-      checked.fields.every(({ snap }) => snap.behind !== true)
-    )
-      this.#trusted = {
-        logged: (await new Snapshot(first).admission(this.call.writer))?.logged ?? null,
-        stamp: checked.stamp,
-      };
-    else if (!this.call.whole) checked = await this.ctx.runQuery(Folds.CHECK, asking);
-    this.#current = checked.at === this.ctx.meta.getSnapshotTs();
-    this.#viewed = new Map(
-      this.places.flatMap(({ field }, at) => {
-        const viewed = checked.fields[at];
-        return viewed === undefined ? [] : [[field, viewed] as const];
-      }),
-    );
-    return this.#viewed;
+    if (this.call.whole)
+      take(this.places, await this.ctx.runQuery(Folds.CHECK, asking(this.places)));
+    else {
+      const stale = await this.ctx.runQuery(Folds.CHECK, asking(this.places), {
+        useStaleSnapshot: true,
+      });
+      const behind = this.places.filter((_, at) => stale.fields[at]?.snap.behind === true);
+      const { after } = this.call;
+      if (stale.fields.length > behind.length && (after === undefined || stale.at >= after)) {
+        this.#trusted = {
+          logged: (await new Snapshot(stale.writer).admission(this.call.writer))?.logged ?? null,
+          stamp: stale.stamp,
+        };
+        take(this.places, stale);
+        if (behind.length > 0) take(behind, await this.ctx.runQuery(Folds.CHECK, asking(behind)));
+      } else take(this.places, await this.ctx.runQuery(Folds.CHECK, asking(this.places)));
+    }
+    this.#viewed = viewed;
+    return viewed;
   }
 
   async #open(
@@ -305,7 +312,7 @@ export class Heads {
       place,
       kind,
       checked: { ...checked, value: at },
-      ...(written === undefined && this.#current ? { stored: true as const } : {}),
+      ...(written === undefined && checked.current ? { stored: true as const } : {}),
       head,
       started: checked.snap.heads.length > 0,
       logged: [],
@@ -848,6 +855,7 @@ export class Heads {
       const level = field.chain.length;
       rows.push({
         field: holding.place.field,
+        rowId: holding.place.rowId,
         records: stored(new Records(holding.logged).encode(this.call.writer)),
         last: last.counter,
         wake,

@@ -133,9 +133,9 @@ const drawn = (seed: number): History => {
  * `fields x rows + records` entries; a record replayed alone at most the fields of its own row and
  * one a field the call's records before it named, 63 at most under the 64-context push bound; the
  * call reads every field of a row it writes; and a record reads a field an earlier record named on
- * another row as `S`. One record naming 1 to 1,000 fields of one row prints what its check, admit
- * and log read, and whether the ranges the meters reserve fit Convex's, reported, not gated, as
- * are the hand-offs {@link Carry.directions} weighs. */
+ * another row as `S`. One record naming 1 to 1,000 fields of one row, unstarted and started, prints
+ * what its check, view, admit, log and hold read, and whether the ranges the meters reserve fit
+ * Convex's, reported, not gated, as are the hand-offs {@link Carry.directions} weighs. */
 const carry = async (): Promise<boolean> => {
   const sizes = [1, 10];
   const counted: Carried[] = [];
@@ -176,11 +176,25 @@ const carry = async (): Promise<boolean> => {
       `carry: directions, ${records} record(s), ${fields} field(s) on ${rows} row(s), against one run's ${run.entries} entries ${run.bytes} B: alone ${against(alone)}; by need reading its own row ${against(own)}; by need reading every row before it ${against(every)}; runs beginning every second record ${against(restarts)} (reported, not gated)\n`,
     );
   }
-  for (const fields of [1, 10, 100, 1000]) {
-    const { check, admit, log, reserved } = await new Carry(1, fields).wide();
-    const ranges = check.ranges + admit.ranges + log.ranges;
+  for (const started of [false, true])
+    for (const fields of [1, 10, 100, 1000]) {
+      const { check, view, admit, log, hold, reserved, unfolded } = await new Carry(1, fields).wide(
+        started,
+      );
+      held &&= unfolded === 0;
+      const ranges = check.ranges + admit.ranges + log.ranges + hold.ranges;
+      const each = (spent: { ranges: number; gets: number }): string =>
+        `${spent.ranges} ranges ${spent.gets} gets (${(spent.ranges / fields).toFixed(2)} a field)`;
+      process.stdout.write(
+        `carry: wide, 1 record naming ${fields} ${started ? "started" : "unstarted"} held field(s) of one row: check ${each(check)}, of it view ${each(view)}; admit ${each(admit)}; log ${each(log)}; hold ${each(hold)}; ${ranges} ranges (${(ranges / fields).toFixed(2)} a field), ${unfolded} row(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)\n`,
+      );
+    }
+  for (const started of [false, true]) {
+    const { first, second, after, before } = await new Carry(1, 2).siblings(started);
+    const shown = (hits: ReadonlyMap<string, number>): string =>
+      [...hits].map(([table, n]) => `${table} ${n}`).join(", ") || "none";
     process.stdout.write(
-      `carry: wide, 1 record naming ${fields} unstarted held field(s) of one row: check ${check.ranges} ranges ${check.gets} gets, admit ${admit.ranges} ranges ${admit.gets} gets, log ${log.ranges} ranges ${log.gets} gets (${(ranges / fields).toFixed(2)} ranges a field); reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)\n`,
+      `carry: siblings, two pushes of one ${started ? "started" : "unstarted"} held field each of one row from writers of their own: first reads ${first.reads} writes ${first.writes}, second reads ${second.reads} writes ${second.writes}; the second's reads the first's writes land in: ${shown(after)}; the first's the second's land in: ${shown(before)} (reported, not gated)\n`,
     );
   }
   process.stdout.write(`carry: ${held ? "within" : "past"} its bounds\n`);

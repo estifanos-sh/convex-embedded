@@ -121,6 +121,7 @@ const run = async (each: Case): Promise<string> => {
       rows: [
         {
           field,
+          rowId: PLACE.rowId,
           records: buffer(new Records([{ counter: 1, ops: [] }]).encode(SEEDER)),
           last: 1,
           wake: "w",
@@ -180,6 +181,7 @@ const run = async (each: Case): Promise<string> => {
         rows: [
           {
             field,
+            rowId: PLACE.rowId,
             records: buffer(new Records([{ counter: 1, ops: edits }]).encode(writer)),
             last: 1,
             wake: "w",

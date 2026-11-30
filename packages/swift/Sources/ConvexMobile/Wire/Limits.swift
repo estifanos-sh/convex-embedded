@@ -60,12 +60,13 @@ extension Wire {
     static let stepArgumentBytes: Int = 256
     static let uploadBytesRead: Int = 512
     static let insertDocumentsWritten: Int = 1
-    static let heldIndexRanges: Int = 23
+    static let heldIndexRanges: Int = 71
     static let heldDocumentsRead: Int = 5
     static let heldBytesRead: Int = 1280
     static let heldDocumentsWritten: Int = 2
     static let heldBytesWritten: Int = 512
-    static let heldFieldIndexRanges: Int = 70
+    static let heldRowIndexRanges: Int = 18
+    static let heldFieldIndexRanges: Int = 4
     static let heldFieldDocumentsRead: Int = 13
     static let heldFieldBytesRead: Int = 4096
     static let heldFieldDocumentsWritten: Int = 7

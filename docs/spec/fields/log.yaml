@@ -643,10 +643,16 @@ Holding:
     every field, one transaction for them all, their rows left logged for the settle to flip
     (Settled). The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
-    Versioned), and its read set gains only the control, the rows at or below its snapshot and,
-    for an order-dependent record, the log's range past it: a deferred push reads none of them, so
+    Versioned), and its read set gains only the controls of the fields it folds,
+    the adoption logs of the row's fields and the writer's dictionary entries of them, each read
+    once a row as the check reads them (Behind), the field's rows at or below its snapshot and, for
+    an order-dependent record, the log's range past it: a deferred push reads none of them, so
     a push that leaves the row alone meets it only by logging a row of an order-dependent field's
-    log while it runs, which commit order needs. For each field it so showed whose capability the
+    log while it runs, which commit order needs. The fold reads each control alone, never in its
+    row's range (only the transaction's check of a field Behind reads the row's): a fold of a
+    sibling field patches only its own control and may leave the row unwritten, which would then
+    conflict where Convex's writes of two fields of one row conflict only on the row. For each
+    field it so showed whose capability the
     call's record carried, the push answers the field's chunks at its commit since the call's
     version, with the writer's status (Slice): the device lands them with the answer, and asks no
     chunks of its own write; a chunk answer it reads at an earlier `ts` lands nothing after them.
@@ -1315,8 +1321,16 @@ Behind:
     no row, so its counter and stamp are read again too. A call naming the commit of its writer's
     last call answered since its driver opened trusts no snapshot older than it, which its log
     would roll back whole; a call naming none is judged by the counters and the stamp alone.
-    Otherwise it reads `S` again in its
-    transaction, whose reads a fold then meets. The push builds `S` from the check's snapshot,
+    Otherwise it reads `S` again in its transaction, whose reads a fold then meets: where the
+    counters and the stamp trust the snapshot, only each field that snapshot does not answer (one
+    unstarted there, or whose ops name a chunk or entry past it), the rest standing on the snapshot
+    the log's counter and stamp check; where they do not, or no field is trusted, every field. The
+    check reads the writer's markers and admission once a call, and the fields of one row
+    together: each document of a field's control, adoption log, dictionary, kept state and log
+    names its row's hosted id, and the check reads each of those once a row (the controls and the
+    adoption logs of every field of the row, the writer's dictionary entries, kept states and
+    unfolded rows of every field of it), so a record naming any number of a row's fields reads its
+    row's documents in a constant number of ranges. The push builds `S` from the check's snapshot,
     which answers only the reads the check made: each document it read, and each read that found
     none or read a range, by its key; a field whose control the check found none of holds no
     chunk, map or dictionary entry. A read of `S` past them (a correction's chunks, a chunk, index

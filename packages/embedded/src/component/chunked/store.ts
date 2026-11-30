@@ -91,6 +91,8 @@ export interface Writes {
 }
 
 export interface Store extends Reads, Writes {
+  /** The control `id`, as the transaction holds it. */
+  control(id: Id<"chunkHeads">): Promise<Doc<"chunkHeads"> | null>;
   /** {@link Front}: the writers registered under partition key `identity` at or below the
    * snapshot. Their rows are inserted once and never changed, and a later one commits past the
    * snapshot, outside the range read, so the read meets no concurrent push. */
@@ -100,10 +102,28 @@ export interface Store extends Reads, Writes {
   lows(writers: readonly string[]): Promise<number[]>;
 }
 
-/** {@link Store} over a Convex mutation's `ctx.db`. */
+/** {@link Store} over a Convex mutation's `ctx.db`; `rowIds` as `ConvexReads` takes it. */
 export class ConvexStore extends ConvexReads implements Store {
-  constructor(private readonly writer: MutationCtx) {
-    super(writer);
+  constructor(
+    private readonly writer: MutationCtx,
+    rowIds?: ReadonlyMap<string, string>,
+  ) {
+    super(writer, rowIds);
+  }
+
+  /** A mutation reads a field's control alone: its row's range would put every control of the row
+   * in the transaction's read set, and a fold of a sibling field, which patches only its own
+   * control and may leave the row unwritten, would then conflict with it (docs/spec/fields/log.yaml,
+   * Holding). */
+  override head(field: string): Promise<Doc<"chunkHeads"> | null> {
+    return this.writer.db
+      .query("chunkHeads")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .first();
+  }
+
+  control(id: Id<"chunkHeads">): Promise<Doc<"chunkHeads"> | null> {
+    return this.writer.db.get("chunkHeads", id);
   }
 
   get commit(): CommitTsPlaceholder {
@@ -126,14 +146,23 @@ export class ConvexStore extends ConvexReads implements Store {
   }
 
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {
+    const field: unknown = Reflect.get(value, "field");
+    const writer: unknown = Reflect.get(value, "writer");
+    this.wrote(
+      table,
+      typeof field === "string" ? field : undefined,
+      typeof writer === "string" ? writer : "",
+    );
     return this.writer.db.insert(table, value);
   }
 
   patch<T extends Chunked>(table: T, id: Id<T>, value: Patch<T>): Promise<void> {
+    this.wrote(table, undefined, "", id);
     return this.writer.db.patch(table, id, value);
   }
 
   delete<T extends Chunked>(table: T, id: Id<T>): Promise<void> {
+    this.wrote(table, undefined, "", id);
     return this.writer.db.delete(table, id);
   }
 

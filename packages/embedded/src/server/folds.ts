@@ -86,6 +86,9 @@ export interface Checked {
     readonly entry?: Version;
     readonly snap: Snap;
   }[];
+  /** The writer's documents, read once a call, which each field's `snap` stands beside
+   * (`Snapshot.join`). */
+  readonly writer: Snap;
   readonly at: bigint;
   /** The state's stamp on the snapshot (`Stamp.version`). */
   readonly stamp: string;
@@ -157,20 +160,28 @@ export class Folds {
         const rows: { value: Value; entry: Version | undefined }[] = [];
         const asked: {
           field: string;
+          rowId: string;
           kind: Kind;
           digest: string;
           ops: ArrayBuffer[];
         }[] = [];
+        const read = new Map<string, GenericDocument | null>();
         for (const { field, table, rowId, name, ops } of fields) {
           const kind = kindOf({ table, name });
-          const row = await rowOf(ctx, table, rowId);
+          const key = `${table}\u0000${rowId}`;
+          const row = read.has(key) ? (read.get(key) ?? null) : await rowOf(ctx, table, rowId);
+          read.set(key, row);
           const value = valueOf(row, name, kind);
           rows.push({ value, entry: entryOf(row, name) });
-          asked.push({ field, kind, digest: digest(value), ops });
+          asked.push({ field, rowId, kind, digest: digest(value), ops });
         }
         const why = Transport.BENCH_WHY;
         const before = why ? await ctx.meta.getTransactionMetrics() : undefined;
-        const { snaps, stamp }: { snaps: Snap[]; stamp: string } = await ctx.runQuery(
+        const {
+          snaps,
+          writer: written,
+          stamp,
+        }: { snaps: Snap[]; writer: Snap; stamp: string } = await ctx.runQuery(
           component.chunks.view,
           {
             writer,
@@ -194,6 +205,7 @@ export class Folds {
             ...(entry === undefined ? {} : { entry }),
             snap: snaps[at] ?? Folds.#unviewed(),
           })),
+          writer: written,
           at: ctx.meta.getSnapshotTs(),
           stamp,
         };
@@ -345,9 +357,16 @@ export class Folds {
     fields: readonly { place: Place; kind: Kind; own: string; answer?: Asked }[],
   ): Promise<Landed[]> {
     const held = [];
+    const read = new Map<string, GenericDocument | null>();
     for (const { place, kind, own, answer } of fields) {
       const id = ctx.db.normalizeId(place.table, place.rowId);
-      const row = id === null ? null : await ctx.db.get(place.table, id);
+      const key = `${place.table}\u0000${place.rowId}`;
+      const row = read.has(key)
+        ? (read.get(key) ?? null)
+        : id === null
+          ? null
+          : await ctx.db.get(place.table, id);
+      read.set(key, row);
       if (id !== null && row !== null) held.push({ place, kind, own, answer, id, row });
     }
     if (held.length === 0) return [];

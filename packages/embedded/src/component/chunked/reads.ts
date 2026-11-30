@@ -1,20 +1,97 @@
 /**
- * {@link Reads} over a Convex query's `ctx.db`, each read the one index range `store.ts` names.
+ * {@link Reads} over a Convex query's `ctx.db`, each read the one index range `store.ts` names; or,
+ * for a field whose row the caller named, one range of the row (`by_row`) read once for every
+ * field of it, so a push's check and hold read a row's fields once a row however many it holds
+ * (docs/spec/fields/log.yaml, Behind). A field the transaction wrote since is read alone.
  */
 import type { Doc, Id, QueryCtx } from "../server";
-import type { Reads } from "./store";
+import type { Chunked, Reads } from "./store";
 import type { Cursor } from "./version";
+
+/** A row range's documents by field, by the range's key. */
+type Ranges<T> = Map<string, Promise<Map<string, T[]>>>;
 
 /** {@link Reads} over a Convex query's `ctx.db`. */
 export class ConvexReads implements Reads {
   readonly snapshot: bigint;
+  readonly #heads: Ranges<Doc<"chunkHeads">> = new Map();
+  readonly #adoptions: Ranges<Doc<"chunkAdoptions">> = new Map();
+  readonly #names: Ranges<Doc<"chunkNames">> = new Map();
+  readonly #applied: Ranges<Doc<"chunkApplied">> = new Map();
+  readonly #own: Ranges<Doc<"chunkRows">> = new Map();
+  /** Each document a row range read, by its id: its table and field. */
+  readonly #fields = new Map<string, string>();
+  /** Each table and field the transaction wrote a document of, which later reads read alone. */
+  readonly #written = new Set<string>();
 
-  constructor(private readonly ctx: QueryCtx) {
+  /** `rowIds`: each field's row's hosted id, where the caller reads the fields of a row
+   * together. */
+  constructor(
+    private readonly ctx: QueryCtx,
+    private readonly rowIds: ReadonlyMap<string, string> = new Map(),
+  ) {
     this.snapshot = ctx.meta.getSnapshotTs();
   }
 
-  head(field: string): Promise<Doc<"chunkHeads"> | null> {
-    return this.ctx.db
+  /** `field`'s documents of the row range `read`, keyed `key` beside the row: none where the
+   * caller named no row for it or the transaction wrote one of its documents. */
+  async #rowed<T extends { _id: string; field: string }>(
+    ranges: Ranges<T>,
+    table: Chunked,
+    field: string,
+    key: string,
+    read: (rowId: string) => Promise<T[]>,
+  ): Promise<T[] | undefined> {
+    const rowId = this.rowIds.get(field);
+    if (rowId === undefined || this.#written.has(`${table}\u0000${field}\u0000${key}`))
+      return undefined;
+    const at = `${key}\u0000${rowId}`;
+    let held = ranges.get(at);
+    if (held === undefined) {
+      held = read(rowId).then((docs) => {
+        const out = new Map<string, T[]>();
+        for (const doc of docs) {
+          this.#fields.set(doc._id, `${table}\u0000${doc.field}\u0000${key}`);
+          const each = out.get(doc.field) ?? [];
+          each.push(doc);
+          out.set(doc.field, each);
+        }
+        return out;
+      });
+      ranges.set(at, held);
+    }
+    return (await held).get(field) ?? [];
+  }
+
+  /** A write of a document of `table`: of `field`, under `writer` in a table a row range reads by
+   * writer, or the document `id`. Later reads of its field there read it alone. */
+  protected wrote(table: Chunked, field: string | undefined, writer: string, id?: string): void {
+    const key = ConvexReads.#keyed.has(table) ? writer : "";
+    const written =
+      field === undefined
+        ? id === undefined
+          ? undefined
+          : this.#fields.get(id)
+        : `${table}\u0000${field}\u0000${key}`;
+    if (written !== undefined) this.#written.add(written);
+  }
+
+  /** The tables whose row ranges read one writer's documents. */
+  static readonly #keyed: ReadonlySet<Chunked> = new Set([
+    "chunkNames",
+    "chunkApplied",
+    "chunkRows",
+  ]);
+
+  async head(field: string): Promise<Doc<"chunkHeads"> | null> {
+    const rowed = await this.#rowed(this.#heads, "chunkHeads", field, "", (rowId) =>
+      this.ctx.db
+        .query("chunkHeads")
+        .withIndex("by_row", (q) => q.eq("rowId", rowId))
+        .collect(),
+    );
+    if (rowed !== undefined) return rowed[0] ?? null;
+    return await this.ctx.db
       .query("chunkHeads")
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
@@ -38,8 +115,15 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {
-    return this.ctx.db
+  async name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {
+    const rowed = await this.#rowed(this.#names, "chunkNames", field, writer, (rowId) =>
+      this.ctx.db
+        .query("chunkNames")
+        .withIndex("by_row", (q) => q.eq("writer", writer).eq("rowId", rowId))
+        .collect(),
+    );
+    if (rowed !== undefined) return rowed[0] ?? null;
+    return await this.ctx.db
       .query("chunkNames")
       .withIndex("by_writer", (q) => q.eq("field", field).eq("writer", writer))
       .first();
@@ -99,30 +183,53 @@ export class ConvexReads implements Reads {
     return null;
   }
 
-  own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
-    return this.ctx.db
+  /** The writer's unfolded rows of `field`, read with the row's where the caller named it. */
+  #owned(field: string, writer: string): Promise<Doc<"chunkRows">[] | undefined> {
+    return this.#rowed(this.#own, "chunkRows", field, writer, (rowId) =>
+      this.ctx.db
+        .query("chunkRows")
+        .withIndex("by_writer_row", (q) => q.eq("writer", writer).eq("rowId", rowId))
+        .collect(),
+    );
+  }
+
+  async own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
+    const rowed = await this.#owned(field, writer);
+    if (rowed !== undefined) return rowed;
+    return await this.ctx.db
       .query("chunkRows")
       .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
       .collect();
   }
 
-  status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    return this.ctx.db
+  async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    const rowed = await this.#owned(field, writer);
+    if (rowed !== undefined) return rowed[0] ?? null;
+    return await this.ctx.db
       .query("chunkRows")
       .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
       .first();
   }
 
-  newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    return this.ctx.db
+  async newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    const rowed = await this.#owned(field, writer);
+    if (rowed !== undefined) return rowed[rowed.length - 1] ?? null;
+    return await this.ctx.db
       .query("chunkRows")
       .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
       .order("desc")
       .first();
   }
 
-  applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null> {
-    return this.ctx.db
+  async applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null> {
+    const rowed = await this.#rowed(this.#applied, "chunkApplied", field, writer, (rowId) =>
+      this.ctx.db
+        .query("chunkApplied")
+        .withIndex("by_row", (q) => q.eq("writer", writer).eq("rowId", rowId))
+        .collect(),
+    );
+    if (rowed !== undefined) return rowed[0] ?? null;
+    return await this.ctx.db
       .query("chunkApplied")
       .withIndex("by_writer", (q) => q.eq("field", field).eq("writer", writer))
       .unique();
@@ -157,8 +264,15 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  adoptions(field: string): Promise<Doc<"chunkAdoptions">[]> {
-    return this.ctx.db
+  async adoptions(field: string): Promise<Doc<"chunkAdoptions">[]> {
+    const rowed = await this.#rowed(this.#adoptions, "chunkAdoptions", field, "", (rowId) =>
+      this.ctx.db
+        .query("chunkAdoptions")
+        .withIndex("by_row", (q) => q.eq("rowId", rowId))
+        .collect(),
+    );
+    if (rowed !== undefined) return rowed;
+    return await this.ctx.db
       .query("chunkAdoptions")
       .withIndex("by_index", (q) => q.eq("field", field))
       .collect();

@@ -24,6 +24,8 @@ export interface Logging {
   readonly writer: string;
   readonly rows: readonly {
     readonly field: string;
+    /** The field's row's hosted id. */
+    readonly rowId: string;
     readonly records: ArrayBuffer;
     /** The counter of the row's last record. */
     readonly last: number;
@@ -69,7 +71,12 @@ export class Log {
       if (
         row.adoption !== undefined &&
         (row.stood === undefined ||
-          !(await adoptions.log(row.field, row.stood, (row.level ?? 1) - 1, row.adoption)))
+          !(await adoptions.log(
+            { field: row.field, rowId: row.rowId },
+            row.stood,
+            (row.level ?? 1) - 1,
+            row.adoption,
+          )))
       )
         throw new ConvexError({ embeddedUnread: true });
     const ids: Id<"chunkRows">[] = [];
@@ -79,6 +86,7 @@ export class Log {
       seqs.set(row.field, seq + 1);
       const logged = {
         field: row.field,
+        rowId: row.rowId,
         ts: this.store.commit,
         seq,
         writer: logging.writer,
@@ -94,7 +102,7 @@ export class Log {
       if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
       const id = await this.store.insert("chunkRows", logged);
       ids.push(id);
-      if (row.kept !== undefined) await this.#keep(row.field, logging.writer, id, row.kept);
+      if (row.kept !== undefined) await this.#keep(row, logging.writer, id, row.kept);
     }
     for (const id of logging.forget) {
       const marker = await this.store.marker(id);
@@ -125,9 +133,15 @@ export class Log {
   }
 
   /** {@link Applied}: the writer's kept `S` of `field`, through its row `row`. */
-  async #keep(field: string, writer: string, row: Id<"chunkRows">, kept: Kept): Promise<void> {
+  async #keep(
+    { field, rowId }: { readonly field: string; readonly rowId: string },
+    writer: string,
+    row: Id<"chunkRows">,
+    kept: Kept,
+  ): Promise<void> {
     const held = await this.store.applied(field, writer);
-    if (held === null) await this.store.insert("chunkApplied", { field, writer, row, ...kept });
+    if (held === null)
+      await this.store.insert("chunkApplied", { field, rowId, writer, row, ...kept });
     else await this.store.patch("chunkApplied", held._id, { row, ...kept });
   }
 }

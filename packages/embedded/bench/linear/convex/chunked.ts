@@ -200,6 +200,7 @@ export const push = mutation({
       rows: [
         {
           field: note,
+          rowId: note,
           records: stored(new Records(logged).encode(writer)),
           last: last.counter,
           wake,
