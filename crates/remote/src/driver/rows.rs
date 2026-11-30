@@ -2325,7 +2325,7 @@ impl RowsLane {
             args: held.args().to_owned(),
             after,
             boundary,
-            end: subscription.end.clone(),
+            end: subscription.end.as_deref().cloned(),
         }
         .fields();
         (held, open, pin)
@@ -2896,7 +2896,7 @@ impl RowsLane {
                 continue;
             }
             let wanted = Self::pin(subscription);
-            let end = subscription.end.as_ref();
+            let end = subscription.end.as_deref();
             let held = match self.pins.get(&key) {
                 Some(pin) => *pin == wanted || (end.is_some() && self.ends_at(&key, end)),
                 None => match end {

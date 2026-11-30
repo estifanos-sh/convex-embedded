@@ -40,7 +40,7 @@ impl Held {
         ]);
         let canonical = Value::Array(vec![
             pull.clone(),
-            subscription.end.clone().unwrap_or(Value::Null),
+            subscription.end.as_deref().cloned().unwrap_or(Value::Null),
             Value::String(subscription.result_cache_key.clone()),
         ]);
         Self {

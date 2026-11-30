@@ -3,14 +3,15 @@
 //! - the queue: `[RemoteEnvelopes][identity][commit sequence]` → the mutation id of the push
 //!   that commit queued (whose envelope its origin record holds), the wall time it was queued and
 //!   its record's counter;
-//! - pages: `[RemoteHeldPages][identity][subscription]` → one record a subscription: the page
-//!   applied last (its receipt), the page staged over it (its attempt: the page, the page before
-//!   it, the store instance that opened it, and whether it waits for a repull), each page id as its
-//!   32 bytes, then, while the subscription is a held page, the scope entry it was opened for, its
-//!   query and arguments, its position among the entry's pages and its own retained result;
-//! - held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]` → the table and id
-//!   of each row a held page holds (docs/spec/sync/pages.yaml, Fingerprint), so a change writes
-//!   only the rows whose fingerprint it changes;
+//! - pages: `[RemoteHeldPages][identity][subscription]` → one record a subscription, its name a
+//!   packed field ([`Key::packed`]): the page applied last (its receipt), the page staged over it
+//!   (its attempt: the page, the page before it, the store instance that opened it, and whether
+//!   it waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
+//!   page, the scope entry it was opened for, its query and arguments, its position among the
+//!   entry's pages and its own retained result;
+//! - held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]`, the subscription
+//!   packed, → the table and id of each row a held page holds (docs/spec/sync/pages.yaml,
+//!   Fingerprint), so a change writes only the rows whose fingerprint it changes;
 //! - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
 //!   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
 //!   every held page has answered at or after `at` without it;
@@ -140,13 +141,6 @@ fn page_record_bytes(
     let mut bytes = record.into_bytes();
     bytes.extend_from_slice(page);
     bytes
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unattempted(why: &str) -> StorageError {
-    StorageError::Unsatisfiable(why.to_owned())
 }
 
 /// docs/spec/sync/pages.yaml, Attempt
@@ -390,11 +384,15 @@ impl Keys<'_> {
     }
 
     fn page_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
-        self.keyed(Table::RemoteHeldPages, identity, &[subscription])
+        Ok(self
+            .scoped(Table::RemoteHeldPages, identity)?
+            .packed(subscription))
     }
 
     fn prints_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
-        self.keyed(Table::RemoteHeldPrints, identity, &[subscription])
+        Ok(self
+            .scoped(Table::RemoteHeldPrints, identity)?
+            .packed(subscription))
     }
 
     fn page_record(
@@ -432,33 +430,6 @@ impl Keys<'_> {
             header = PageRecord::header(&mut Values::new(stored));
         })?;
         header
-    }
-
-    /// Whether `subscription`'s record holds an attempt at `page_id` this store instance
-    /// (`owner`) made and has not left to a repull, or, holding none, the receipt of `page_id`
-    /// (docs/spec/sync/pages.yaml, Attempt).
-    pub(crate) fn page_attempted(
-        &self,
-        identity: &str,
-        subscription: &str,
-        page_id: &str,
-        owner: [u8; 16],
-    ) -> Result<(), StorageError> {
-        let page = page_bytes(page_id)?;
-        match self.page_header(identity, subscription)? {
-            (receipt, None) if receipt == Some(page) => Ok(()),
-            (_, None) => Err(unattempted("remote page receipt has no durable attempt")),
-            (_, Some(attempt)) if attempt.page != page => Err(unattempted(
-                "remote page receipt does not match durable attempt",
-            )),
-            (_, Some(attempt)) if attempt.opened_by != owner => Err(unattempted(
-                "remote page attempt belongs to a previous store instance",
-            )),
-            (_, Some(attempt)) if attempt.ready => Err(unattempted(
-                "remote page attempt requires a newly staged page",
-            )),
-            (_, Some(_)) => Ok(()),
-        }
     }
 
     /// The page id of the receipt `subscription`'s record holds, and its attempt.
@@ -547,7 +518,7 @@ impl Keys<'_> {
         limit: usize,
     ) -> Result<Vec<RemotePageAttempt>, StorageError> {
         let prefix = self.scoped(Table::RemoteHeldPages, identity)?;
-        let after = after.map(|after| prefix.clone().text(after).into_bytes());
+        let after = after.map(|after| prefix.clone().packed(after).into_bytes());
         let mut out = Vec::new();
         self.range(
             prefix,
@@ -556,7 +527,7 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, value| {
                 if let Some(attempt) = PageRecord::attempted(value)? {
-                    out.push(attempt.named(fields.text()?));
+                    out.push(attempt.named(fields.packed()?));
                 }
                 Ok(out.len() < limit)
             },
@@ -648,9 +619,14 @@ impl Keys<'_> {
         }
     }
 
+    /// A held page's columns. Its scope entry's key is a digest in lowercase hex, kept as its
+    /// thirty-two bytes, as a packed key field keeps one; any other is its text.
     fn held_page_encode(page: &RemoteHeldPage) -> Vec<u8> {
-        Record::default()
-            .text(&page.scope)
+        let record = match value::Hex::array::<32>(&page.scope) {
+            Some(scope) => Record::default().flag(true).bytes(&scope),
+            None => Record::default().flag(false).text(&page.scope),
+        };
+        record
             .text(&page.function)
             .value(&page.args)
             .text(&page.position)
@@ -749,7 +725,7 @@ impl Keys<'_> {
             &mut |mut fields, value| {
                 let page = PageRecord::skip(value)?;
                 if !page.is_empty() {
-                    out.push(Self::held_page_decode(fields.text()?, page)?);
+                    out.push(Self::held_page_decode(fields.packed()?, page)?);
                 }
                 Ok(true)
             },
@@ -798,9 +774,14 @@ impl Keys<'_> {
         value: &[u8],
     ) -> Result<RemoteHeldPage, StorageError> {
         let mut values = Values::new(value);
+        let scope = if values.flag()? {
+            value::Hex::encode(values.bytes()?)
+        } else {
+            values.text()?
+        };
         Ok(RemoteHeldPage {
             subscription,
-            scope: values.text()?,
+            scope,
             function: values.text()?,
             args: values.value()?,
             position: values.text()?,

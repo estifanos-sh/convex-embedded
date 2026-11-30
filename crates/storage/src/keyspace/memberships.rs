@@ -2,8 +2,8 @@
 //! and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
 //! subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
 //! subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the ordinal
-//! assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` → the next
-//! ordinal, and `[Subscriptions][identity][ORDINALS][page]` → the subscription names back: a
+//! assigns while the subscription holds a row, one past the highest held, and
+//! `[Subscriptions][identity][ORDINALS][page]` → the subscription, packed, names back: a
 //! subscription is a 32-byte digest, which every membership would otherwise repeat. A page's part
 //! of its query's result holds no copy of these: its members are its page's membership. A row a
 //! page read and does not return is held apart, by table and id alone
@@ -11,14 +11,13 @@
 //! and `[WithheldByRow][identity][table][server id][page]` → empty.
 
 use super::Keys;
-use super::key::Key;
+use super::key::{Fields, Key};
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
 use crate::types::RemoteMember;
 
 const NAMES: u8 = 0;
-const NEXT: u8 = 1;
 const ORDINALS: u8 = 2;
 
 #[cold]
@@ -32,16 +31,22 @@ fn unnumbered() -> StorageError {
     }
 }
 
+/// A subscription's name as `[Subscriptions][ORDINALS]` keeps it: packed as a key field is
+/// ([`Key::packed`]), so a page's is its digest's bytes.
+fn named(subscription: &str) -> Vec<u8> {
+    Key::new(ORDINALS).packed(subscription).into_bytes()
+}
+
+fn name(bytes: &[u8]) -> Result<String, StorageError> {
+    Fields::new(bytes, 1).packed()
+}
+
 impl Keys<'_> {
     fn subscription_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
         Ok(self
             .scoped(Table::Subscriptions, identity)?
             .tag(NAMES)
             .packed(subscription))
-    }
-
-    fn subscription_next_key(&self, identity: &str) -> Result<Key, StorageError> {
-        Ok(self.scoped(Table::Subscriptions, identity)?.tag(NEXT))
     }
 
     fn subscription_ordinal_key(&self, identity: &str, page: u64) -> Result<Key, StorageError> {
@@ -67,8 +72,9 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// The ordinal `subscription` holds its rows under, assigning it the next one when it holds
-    /// none. Ordinals are never handed out twice, so a freed one names no stale membership.
+    /// The ordinal `subscription` holds its rows under, assigning it one past the highest held
+    /// when it holds none. An ordinal is freed only once nothing is held under it
+    /// (`membership_leave`), so one handed out again names no stale membership.
     pub(crate) fn membership_enter(
         &mut self,
         identity: &str,
@@ -77,17 +83,21 @@ impl Keys<'_> {
         if let Some(page) = self.membership_page(identity, subscription)? {
             return Ok(page);
         }
-        let next = self.subscription_next_key(identity)?.into_bytes();
-        let page = match self.read(&next)? {
-            Some(bytes) => Values::new(&bytes).int()?,
-            None => 1,
-        };
-        self.write(next, Record::default().int(page + 1).into_bytes());
+        let ordinals = self.scoped(Table::Subscriptions, identity)?.tag(ORDINALS);
+        let mut page = 1;
+        self.range(ordinals, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+            page = fields.ordinal()? + 1;
+            Ok(false)
+        })?;
         let key = self.subscription_key(identity, subscription)?.into_bytes();
-        self.write(key, Record::default().int(page).into_bytes());
-        let page = u64::try_from(page).map_err(|_| unnumbered())?;
+        self.write(
+            key,
+            Record::default()
+                .int(i64::try_from(page).map_err(|_| unnumbered())?)
+                .into_bytes(),
+        );
         let back = self.subscription_ordinal_key(identity, page)?.into_bytes();
-        self.write(back, Record::default().text(subscription).into_bytes());
+        self.write(back, named(subscription));
         Ok(page)
     }
 
@@ -365,7 +375,7 @@ impl Keys<'_> {
         for page in pages {
             let key = self.subscription_ordinal_key(identity, page)?;
             if let Some(bytes) = self.read(key)? {
-                out.push(Values::new(&bytes).text()?);
+                out.push(name(&bytes)?);
             }
         }
         Ok(out)
@@ -399,7 +409,7 @@ impl Keys<'_> {
         for page in pages {
             let key = self.subscription_ordinal_key(identity, page)?;
             if let Some(bytes) = self.read(key)?
-                && live(&Values::new(&bytes).text()?)
+                && live(&name(&bytes)?)
             {
                 return Ok(true);
             }

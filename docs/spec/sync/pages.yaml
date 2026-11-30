@@ -269,10 +269,13 @@ Untaken:
 
 Attempt:
   rule: >-
-    A page write whose receipt names a page other than the one the store holds is first recorded as
-    an attempt, in the one record the store keeps a page under beside its receipt and its held
-    page, which the write clears in its own commit; a reopened store resolves only the attempts no
-    write applied, so its first run never costs the pages the last session wrote.
+    A page write whose receipt names a page other than the one the store holds lands its page, its
+    receipt and the clearing of any attempt standing in the one record the store keeps a page under
+    in one commit, recording nothing before it, since a write that never commits leaves the store
+    as it held the page before; a write the store does not take, refused or gone stale, is recorded
+    as an attempt to be pulled again in that record, beside its receipt and its held page, and a
+    reopened store resolves only the attempts no write applied, so its first run never costs the
+    pages the last session wrote.
   from: [Unchanged, principles.Cost, principles.NoLoss]
 
 Stateless:

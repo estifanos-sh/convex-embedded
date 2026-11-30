@@ -117,20 +117,19 @@ impl Subscription<'_> {
 impl HeldPage<'_> {
     /// docs/spec/sync/pages.yaml, Untaken: the last page carries every part.
     pub fn write(&self, mut pages: Vec<RemoteHeldWrite>) -> Result<HeldWritten, StorageError> {
-        let attempt = PageAttempt { store: self.store };
-        for (at, held) in pages.iter().enumerate() {
-            match attempt.write(&held.page.subscription, &held.receipt.page_id) {
-                Ok(_) => {}
-                Err(error) if error.refuses() => {
-                    for attempted in pages.iter().take(at) {
-                        attempt.resolve(&attempted.page.subscription)?;
-                    }
-                    return Ok(HeldWritten::Refused { at, error });
-                }
-                Err(error) => return Err(error),
-            }
-        }
         self.store.read(|txn| {
+            // docs/spec/sync/pages.yaml, Attempt: the landing clears an attempt in its own commit,
+            // so one is recorded only for a write the store does not take.
+            for (at, held) in pages.iter().enumerate() {
+                match txn.page_attempt(&held.page.subscription, &held.receipt.page_id) {
+                    Ok(_) => {}
+                    Err(error) if error.refuses() => {
+                        txn.held_untaken(&pages[..at])?;
+                        return Ok(HeldWritten::Refused { at, error });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             let mut clock = None;
             let mut at = 0;
             let written = txn.whole(|| {
@@ -152,16 +151,6 @@ impl HeldPage<'_> {
                 let mut written = Vec::with_capacity(pages.len());
                 for (place, held) in pages.iter_mut().enumerate() {
                     at = place;
-                    let identity = txn.identity_key.read();
-                    let owner = txn.store().owner();
-                    txn.driver.keys(&mut |keys| {
-                        keys.page_attempted(
-                            &identity,
-                            &held.page.subscription,
-                            &held.receipt.page_id,
-                            owner,
-                        )
-                    })?;
                     let results = std::mem::take(&mut held.page.results);
                     let projections = std::mem::take(&mut held.page.projections);
                     clock = clock.max(EmbeddedStore::authoritative_clock(&projections));
@@ -435,6 +424,60 @@ impl Envelope<'_> {
 }
 
 impl Txn<'_> {
+    /// docs/spec/sync/pages.yaml, Attempt: the attempt a write of `page_id` under `subscription`
+    /// stands for, refused while another stands unresolved, and whether the store already holds
+    /// the page under its receipt or the attempt itself, so nothing need record it.
+    fn page_attempt(
+        &self,
+        subscription: &str,
+        page_id: &str,
+    ) -> Result<(RemotePageAttempt, bool), StorageError> {
+        let owner = self.store().owner();
+        RemotePageAttempt {
+            subscription: subscription.to_owned(),
+            page_id: page_id.to_owned(),
+            previous_page_id: None,
+            opened_by: owner,
+            ready_to_repull: false,
+        }
+        .decode()?;
+        let (previous, existing) = self.page_state(subscription)?;
+        let previous = previous.map(|receipt| receipt.page_id);
+        let held = existing.is_none() && previous.as_deref() == Some(page_id);
+        if let Some(existing) = existing {
+            if existing.page_id == page_id {
+                if existing.opened_by != owner {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote page attempt belongs to a previous store instance".to_owned(),
+                    ));
+                }
+                if !existing.ready_to_repull {
+                    return Ok((existing, true));
+                }
+            }
+            if previous.as_deref() != Some(existing.page_id.as_str())
+                && !(existing.ready_to_repull
+                    && existing.opened_by == owner
+                    && previous == existing.previous_page_id)
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "remote page attempt is unresolved".to_owned(),
+                ));
+            }
+        }
+        // A page the store already holds under this receipt resolves as applied whether or not
+        // the attempt lands, so it names no previous page to fall back to.
+        let attempt = RemotePageAttempt {
+            subscription: subscription.to_owned(),
+            page_id: page_id.to_owned(),
+            previous_page_id: previous.filter(|previous| previous != page_id),
+            opened_by: owner,
+            ready_to_repull: false,
+        };
+        attempt.decode()?;
+        Ok((attempt, held))
+    }
+
     /// docs/spec/sync/pages.yaml, Attempt
     fn held_untaken(&self, pages: &[RemoteHeldWrite]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
@@ -443,16 +486,17 @@ impl Txn<'_> {
             self.driver.keys(&mut |keys| {
                 for held in pages {
                     let subscription = &held.page.subscription;
-                    let attempt =
-                        keys.page_state(&identity, subscription)?
-                            .1
-                            .unwrap_or_else(|| RemotePageAttempt {
-                                subscription: subscription.clone(),
-                                page_id: held.receipt.page_id.clone(),
-                                previous_page_id: None,
-                                opened_by: owner,
-                                ready_to_repull: true,
-                            });
+                    let page_id = &held.receipt.page_id;
+                    let attempt = match keys.page_state(&identity, subscription)? {
+                        (_, Some(attempt)) => attempt,
+                        (receipt, None) => RemotePageAttempt {
+                            subscription: subscription.clone(),
+                            page_id: page_id.clone(),
+                            previous_page_id: receipt.filter(|receipt| receipt != page_id),
+                            opened_by: owner,
+                            ready_to_repull: true,
+                        },
+                    };
                     keys.page_attempt_write(
                         &identity,
                         &RemotePageAttempt {
@@ -748,66 +792,13 @@ impl PageAttempt<'_> {
         page_id: &str,
     ) -> Result<RemotePageAttempt, StorageError> {
         self.store.read(|txn| {
-            RemotePageAttempt {
-                subscription: subscription.to_owned(),
-                page_id: page_id.to_owned(),
-                previous_page_id: None,
-                opened_by: txn.store().owner(),
-                ready_to_repull: false,
-            }
-            .decode()?;
             txn.atomic(|| {
-                let (previous, existing) = txn.page_state(subscription)?;
-                let previous = previous.map(|receipt| receipt.page_id);
-                let held = existing.is_none() && previous.as_deref() == Some(page_id);
-                if let Some(existing) = existing {
-                    if existing.page_id == page_id {
-                        if existing.opened_by == txn.store().owner() {
-                            if !existing.ready_to_repull {
-                                return Ok(existing);
-                            }
-                        } else {
-                            return Err(StorageError::Unsatisfiable(
-                                "remote page attempt belongs to a previous store instance"
-                                    .to_owned(),
-                            ));
-                        }
-                    }
-                    if previous.as_deref() != Some(existing.page_id.as_str())
-                        && !(existing.ready_to_repull
-                            && existing.opened_by == txn.store().owner()
-                            && previous == existing.previous_page_id)
-                    {
-                        return Err(StorageError::Unsatisfiable(
-                            "remote page attempt is unresolved".to_owned(),
-                        ));
-                    }
+                let (attempt, held) = txn.page_attempt(subscription, page_id)?;
+                if !held {
+                    let identity = txn.identity_key.read();
+                    txn.driver
+                        .keys(&mut |keys| keys.page_attempt_write(&identity, &attempt))?;
                 }
-                // A page the store already holds under this receipt resolves as applied whether
-                // or not the attempt lands, so it names no previous page to fall back to.
-                let attempt = RemotePageAttempt {
-                    subscription: subscription.to_owned(),
-                    page_id: page_id.to_owned(),
-                    previous_page_id: previous.filter(|previous| previous != page_id),
-                    opened_by: txn.store().owner(),
-                    ready_to_repull: false,
-                };
-                attempt.decode()?;
-                // docs/spec/sync/pages.yaml, Attempt
-                if held {
-                    return Ok(attempt);
-                }
-                let identity = txn.identity_key.read();
-                txn.driver.keys(&mut |keys| {
-                    keys.page_attempt_write(
-                        &identity,
-                        &RemotePageAttempt {
-                            ready_to_repull: false,
-                            ..attempt.clone()
-                        },
-                    )?;
-                    Ok(())
-                })?;
                 Ok(attempt)
             })
         })

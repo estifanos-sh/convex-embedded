@@ -92,11 +92,13 @@ pub struct RemoteSubscription {
     pub pull_args: Value,
     /// TS-authoritative retained-result cache key, stored verbatim by the pull apply.
     pub result_cache_key: String,
-    pub cursor: Option<RemoteCursor>,
+    /// Boxed, as `end` is: almost every subscription has neither, and each is held once per
+    /// scope entry.
+    pub cursor: Option<Box<RemoteCursor>>,
     /// Where the device pinned the query's page end, as `{ boundary }`: past the boundary row, or
     /// at the end of the range for a `null` one. The deployment's page ends there too. It is no
     /// part of the entry's key: a pin that moves re-opens the entry's pages in place.
-    pub end: Option<Value>,
+    pub end: Option<Box<Value>>,
 }
 
 impl RemoteSubscription {

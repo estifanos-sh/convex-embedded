@@ -223,8 +223,8 @@ impl Watches {
             pull_fn: entry.request.name.clone(),
             pull_args: formed.args,
             result_cache_key: key.clone(),
-            cursor: formed.cursor,
-            end: formed.end,
+            cursor: formed.cursor.map(Box::new),
+            end: formed.end.map(Box::new),
         };
         self.keep(
             watch,

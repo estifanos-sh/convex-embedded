@@ -426,7 +426,7 @@ fn unread(dir: &Path) -> Result<usize, String> {
             ),
             result_cache_key: key.to_owned(),
             cursor: None,
-            end: Some(Value::Object(
+            end: Some(Box::new(Value::Object(
                 std::iter::once((
                     "boundary".to_owned(),
                     Value::Object(
@@ -435,7 +435,7 @@ fn unread(dir: &Path) -> Result<usize, String> {
                     ),
                 ))
                 .collect(),
-            )),
+            ))),
         })
     };
     deployment.offset = 100;
@@ -1447,10 +1447,10 @@ fn orphaned(dir: &Path, m: usize) -> Result<u64, String> {
     let orphans = (0..m)
         .map(|at| {
             let mut orphan = (*entry(1 + at)).clone();
-            orphan.cursor = Some(remote::RemoteCursor {
+            orphan.cursor = Some(Box::new(remote::RemoteCursor {
                 path: "/after".to_owned(),
                 boundary: Value::Object(value::Object::new()),
-            });
+            }));
             Arc::new(orphan)
         })
         .collect();
@@ -1719,10 +1719,10 @@ fn reasked_gate(dir: &Path, n: usize) -> Result<bool, String> {
     for (name, unit, at, at_m, holds) in [
         (
             "refused: store commits, the watch held again",
-            "commits of one page write: its attempt and the page",
+            "commits of one page write: the page, its attempt cleared in it",
             usize::try_from(small.0).unwrap_or(usize::MAX),
             usize::try_from(large.0).unwrap_or(usize::MAX),
-            small.0 == 2 && large.0 == 2,
+            small.0 == 1 && large.0 == 1,
         ),
         (
             "refused: lines printed, the watch held again",

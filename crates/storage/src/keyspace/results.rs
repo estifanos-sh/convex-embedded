@@ -4,7 +4,8 @@
 //! [`Key::packed`]) and its position. The rows a part keeps after its page let go of them, until
 //! its next write replaces or drops it, are listed under it in `[ResultsKept][identity][key]
 //! [position][table][server id]` → empty, and indexed under it as well. Each part whose page's
-//! watch holds it is listed in `[ResultsLive][identity][key][position]` → empty.
+//! watch holds it is listed in `[ResultsLive][identity][key][position]` → empty, which alone says
+//! the part is live: its digest's stamp keeps only the time it was known valid at.
 
 use rustc_hash::FxHashSet;
 
@@ -23,8 +24,6 @@ fn part_field(key: Key, part: &str) -> Key {
 }
 
 const DIGEST: usize = 32;
-
-const LIVE: u8 = 1;
 
 /// docs/spec/queries/pagination.yaml, Complete
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -60,17 +59,12 @@ impl Stamp {
 
 type Digested = ([u8; 32], Stamp);
 
-fn read_digest(bytes: &[u8]) -> Option<Digested> {
+fn read_digest(bytes: &[u8]) -> Option<([u8; 32], Option<i64>)> {
     let (digest, stamp) = bytes.split_first_chunk::<DIGEST>()?;
-    let (valid, live) = stamp
-        .split_first_chunk::<8>()
-        .map_or((None, false), |(valid, live)| {
-            (
-                Some(i64::from_be_bytes(*valid)),
-                live.first() == Some(&LIVE),
-            )
-        });
-    Some((*digest, Stamp::new(valid, live)))
+    let valid = stamp
+        .first_chunk::<8>()
+        .map(|valid| i64::from_be_bytes(*valid));
+    Some((*digest, valid))
 }
 
 /// docs/spec/queries/pagination.yaml, Complete
@@ -180,6 +174,18 @@ impl Keys<'_> {
         let from = self
             .scoped(Table::ResultDigests, identity)?
             .fixed(prefix.as_bytes());
+        let mut live = FxHashSet::default();
+        self.range(
+            self.scoped(Table::ResultsLive, identity)?
+                .fixed(prefix.as_bytes()),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                live.insert((fields.text()?, fields.text()?));
+                Ok(true)
+            },
+        )?;
         let except = except.strip_prefix(prefix);
         let mut latest: Option<(String, i64)> = None;
         let mut current: Option<(String, Option<i64>)> = None;
@@ -197,7 +203,10 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, bytes| {
                 let key = fields.text()?;
-                let valid = read_digest(bytes).and_then(|(_, stamp)| stamp.through(confirmed));
+                let position = fields.text()?;
+                let valid = read_digest(bytes).and_then(|(_, valid)| {
+                    Stamp::new(valid, live.contains(&(key.clone(), position))).through(confirmed)
+                });
                 match current.as_mut() {
                     Some((held, at)) if *held == key => {
                         *at = at.zip(valid).map(|(at, valid)| at.min(valid));
@@ -248,28 +257,20 @@ impl Keys<'_> {
             if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)?
                 && stamp.live
             {
-                self.result_digest_write(
-                    identity,
-                    (key, position),
-                    &digest,
-                    (
-                        stamp,
-                        Stamp::new(stamp.valid.map(|at| at.max(*valid)), false),
-                    ),
-                )?;
+                let left = Stamp::new(stamp.valid.map(|at| at.max(*valid)), false);
+                if left.valid == stamp.valid {
+                    self.result_live_write(identity, (key, position), false)?;
+                } else {
+                    self.result_digest_write(identity, (key, position), &digest, (stamp, left))?;
+                }
             }
         }
         for (key, position) in live {
-            if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)?
+            if let Some((_, stamp)) = self.result_part_digest(identity, key, position)?
                 && !stamp.live
                 && stamp.valid.is_some()
             {
-                self.result_digest_write(
-                    identity,
-                    (key, position),
-                    &digest,
-                    (stamp, Stamp::new(stamp.valid, true)),
-                )?;
+                self.result_live_write(identity, (key, position), true)?;
             }
         }
         let mut record = Vec::with_capacity(24);
@@ -328,9 +329,35 @@ impl Keys<'_> {
         key: &str,
         position: &str,
     ) -> Result<Option<Digested>, StorageError> {
-        Ok(self
+        let Some((digest, valid)) = self
             .read(self.result_digest_key(identity, key, position)?)?
-            .and_then(|bytes| read_digest(&bytes)))
+            .and_then(|bytes| read_digest(&bytes))
+        else {
+            return Ok(None);
+        };
+        let live = valid.is_some()
+            && self
+                .read(self.keyed(Table::ResultsLive, identity, &[key, position])?)?
+                .is_some();
+        Ok(Some((digest, Stamp::new(valid, live))))
+    }
+
+    /// Lists the part of the result at `key` at `position` as live, or takes it off the list.
+    fn result_live_write(
+        &mut self,
+        identity: &str,
+        (key, position): (&str, &str),
+        live: bool,
+    ) -> Result<(), StorageError> {
+        let live_key = self
+            .keyed(Table::ResultsLive, identity, &[key, position])?
+            .into_bytes();
+        if live {
+            self.write(live_key, Vec::new());
+        } else {
+            self.delete(live_key);
+        }
+        Ok(())
     }
 
     /// Keeps `digest` beside the part of the result at `key` at `position`, stamped `stamp` where
@@ -343,25 +370,15 @@ impl Keys<'_> {
         (before, stamp): (Stamp, Stamp),
     ) -> Result<(), StorageError> {
         if before.live != stamp.live {
-            let live = self
-                .keyed(Table::ResultsLive, identity, &[key, position])?
-                .into_bytes();
-            if stamp.live {
-                self.write(live, Vec::new());
-            } else {
-                self.delete(live);
-            }
+            self.result_live_write(identity, (key, position), stamp.live)?;
         }
         let key = self
             .result_digest_key(identity, key, position)?
             .into_bytes();
-        let mut record = Vec::with_capacity(DIGEST + 9);
+        let mut record = Vec::with_capacity(DIGEST + 8);
         record.extend_from_slice(digest);
         if let Some(valid) = stamp.valid {
             record.extend_from_slice(&valid.to_be_bytes());
-            if stamp.live {
-                record.push(LIVE);
-            }
         }
         self.write(key, record);
         Ok(())
