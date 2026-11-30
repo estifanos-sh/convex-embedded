@@ -20,7 +20,7 @@ export class Admissions {
   /** `held`: the admission row as the push call holds it before this component call's records. */
   constructor(
     private readonly ctx: MutationCtx,
-    private readonly held: Admission,
+    private readonly held: Admission | undefined,
   ) {}
 
   async next(claimed: Claimed): Promise<Replicas> {
@@ -28,7 +28,12 @@ export class Admissions {
     if (following !== undefined) return (this.#replicas = following);
     await this.close();
     this.#from = claimed.envelope.mutationId + 1;
-    return (this.#replicas = await Replicas.open(this.ctx, claimed, this, this.admission));
+    return (this.#replicas = await Replicas.open(
+      this.ctx,
+      claimed,
+      this,
+      this.#replicas === undefined ? this.held : this.#replicas.admission,
+    ));
   }
 
   get from(): number {
@@ -37,7 +42,7 @@ export class Admissions {
 
   /** {@link Held}: the admission row as the last record opened leaves it. */
   get admission(): Admission {
-    return this.#replicas === undefined ? this.held : this.#replicas.admission;
+    return this.#replicas === undefined ? (this.held ?? null) : this.#replicas.admission;
   }
 
   /** What a field's write is checked against: the secret, read at a call's first such check. */

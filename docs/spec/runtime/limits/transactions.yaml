@@ -136,12 +136,14 @@ Carried:
 
 Replay:
   rule: >-
-    A push call's first component call is its admit, before any record's handler runs: it pays
-    once the component's load, the stamp of a push naming no epoch (the deployment's first), the
+    A push that asks no counter's answer again (mutations/admission.yaml, Asked) makes no admit: its
+    first settle pays what the admit would, in the same call, so a plain record's push makes one
+    component call. A push that asks makes its admit first, before any record's handler runs. The
+    admit, or the first settle, pays once the component's load, the stamp of a push naming no epoch (the deployment's first), the
     one row holding the stamp and the epoch, the replica's admission row and bind
     (mutations/admission.yaml, Bound), a replica admitted before bound by its admission row alone,
     a new one by its root's last ancestry row, and the answers the push asked again
-    (mutations/admission.yaml, Asked); every settle of the call after it, a replay's or a
+    (mutations/admission.yaml, Asked); every settle of the call after it, where the call admitted, a replay's or a
     refusal's, is a call of the module it loaded, so it starts free (Guarded), on the admission row
     the call holds (mutations/replay.yaml, Held), the stamp and the bind standing in the same
     transaction: it reads no row of the replica's but a new replica's root's last ancestry row,

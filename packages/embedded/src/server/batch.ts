@@ -471,7 +471,7 @@ export const replayValidator = () =>
     stood: v.optional(v.array(stoodValidator())),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
-    admission: heldValidator(),
+    admission: v.optional(heldValidator()),
   });
 export type Replay = Infer<ReturnType<typeof replayValidator>>;
 

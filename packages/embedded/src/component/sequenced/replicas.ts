@@ -78,6 +78,7 @@ export class Replicas {
     /** The record's receipt, when it is a resend of a counter its device has not acknowledged. */
     private readonly receipt: Receipt | null,
     private readonly owner: Admissions,
+    private readonly unbound = false,
   ) {}
 
   #settled: NonNullable<Admission> | undefined;
@@ -276,7 +277,7 @@ export class Replicas {
     ctx: MutationCtx,
     claimed: Claimed,
     owner: Admissions,
-    row: Admission,
+    held: Admission | undefined,
   ): Promise<Replicas> {
     const { db } = ctx;
     const { envelope } = claimed;
@@ -286,6 +287,16 @@ export class Replicas {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: "a push's writer is not the one its replica id derives",
       });
+    let row = held ?? null;
+    let bound = true;
+    if (held === undefined) {
+      const [, found] = await Promise.all([
+        Replicas.#stamped(ctx, claimed.epoch),
+        Replicas.row(db, writer.hex),
+      ]);
+      row = found === null ? null : Replicas.#held(found);
+      bound = await Replicas.binds(db, found, claimed.root, claimed.identity);
+    }
     if (row !== null && row.writer !== writer.hex)
       throw new ConvexError({
         code: "EMBEDDED_INVARIANT",
@@ -293,10 +304,10 @@ export class Replicas {
       });
     const counter = envelope.mutationId;
     const receipt =
-      row === null || counter > row.readyThrough
+      !bound || row === null || counter > row.readyThrough
         ? null
         : await owner.receipts(row.writer).find(counter, row.acked);
-    return new Replicas(db, ctx.scheduler, row, writer, claimed, receipt, owner);
+    return new Replicas(db, ctx.scheduler, row, writer, claimed, receipt, owner, !bound);
   }
 
   /** The state's epoch and stamp ({@link PushedLaw}). */
@@ -312,6 +323,7 @@ export class Replicas {
    * reuse an id an earlier record minted; one store's stamps rise past every low it stated, so a
    * frame at or below its row's is a second live copy's. */
   answer(): Answered | undefined {
+    if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
     const { envelope, clock, rows, stamp } = this.claimed;
     const held = this.row?.clock ?? 0;

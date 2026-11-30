@@ -82,7 +82,10 @@ export class Runs {
     const opened: Opened = { count: 1, ...(lone === true || room === undefined ? {} : { room }) };
     const first =
       records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
-    const admitted = first === undefined ? [] : [first.installation.component.fields.admit];
+    const admitted =
+      first === undefined || common.admission === undefined
+        ? []
+        : [first.installation.component.fields.admit];
     const guarded = Meter.guard(this.ctx, opened, admitted);
     const meter = new Meter(this.ctx);
     const answers: Replayed[] = [];
@@ -124,7 +127,11 @@ export class Runs {
       const pushing = marks.now();
       const { records: logged, spent } = await guarded.runMutation(
         first.installation.component.fields.push,
-        { ...Replays.pushing(pushed), admission, ...(marks.on ? { marked: true } : {}) },
+        {
+          ...Replays.pushing(pushed),
+          ...(admission === undefined ? {} : { admission }),
+          ...(marks.on ? { marked: true } : {}),
+        },
       );
       admission = logged.at(-1)?.admission ?? admission;
       marks.add("push", pushing);

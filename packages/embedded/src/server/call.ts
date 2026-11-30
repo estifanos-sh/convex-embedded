@@ -120,11 +120,12 @@ export class Call {
   /** {@link Admitted} */
   #through = -1;
   /** {@link HeldLaw}: the replica's admission row as the call's last settle left it. */
-  #admission: HeldAdmission = null;
+  #admission: HeldAdmission | undefined;
   #folds: Partial<Usage> = {};
   #hold: Partial<Usage> = {};
   #costliest = 0;
   #cut = false;
+  #unbounded = false;
   #bound = Number.POSITIVE_INFINITY;
   #formed = 0;
   #most: Partial<Usage> = {};
@@ -217,6 +218,7 @@ export class Call {
    */
   async #admit(): Promise<boolean> {
     const { request } = this;
+    if ((request.asked ?? []).length === 0) return true;
     const { bound, answers, admission } = await this.#guarded.runMutation(
       this.installation.component.fields.admit,
       {
@@ -257,6 +259,10 @@ export class Call {
     const used = Meter.usage(await this.#meter.metrics());
     if (this.#ran !== undefined) this.#most = Meter.most(this.#most, this.#ran, used);
     this.#ran = used;
+    if (this.#unbounded) {
+      this.#answer(Call.#unbound());
+      return 0;
+    }
     if (this.#reclaimed !== undefined) {
       this.#answer({
         outcome: Outcome.told({ kind: "after" }),
@@ -363,7 +369,7 @@ export class Call {
                 ...(at === 0 ? {} : { room }),
                 ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
                 ...(stood === undefined || stood.length === 0 ? {} : { stood }),
-                admission: this.#admission,
+                ...(this.#admission === undefined ? {} : { admission: this.#admission }),
               },
             },
           },
@@ -485,7 +491,7 @@ export class Call {
       tails: tailed(),
       chain: carrying(),
       records,
-      admission: this.#admission,
+      ...(this.#admission === undefined ? {} : { admission: this.#admission }),
     };
     run.named = lineages.given([records, run.rows]);
     const sizes = new Map([
@@ -718,11 +724,14 @@ export class Call {
       if (pushed.counter > this.#through) break;
       resent.push(pushed);
     }
+    const admission = this.#admission;
+    if (admission === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a resent record its call read no admission row for");
     const records = [];
     for (const pushed of resent) records.push(await this.#claimed(pushed));
     const answers = await this.#guarded.runMutation(this.installation.component.fields.resent, {
       records,
-      admission: this.#admission,
+      admission,
     });
     let answered = 0;
     for (const told of answers) {
@@ -754,12 +763,13 @@ export class Call {
         error,
         gone,
         ...(held === undefined ? {} : { held: [...held] }),
-        admission: this.#admission,
+        ...(this.#admission === undefined ? {} : { admission: this.#admission }),
       },
     );
     this.#admission = admission;
     this.#answer({ ...refused, rows: [] });
     if (admitted) return;
+    if (refused.outcome === Call.#unbound().outcome) this.#unbounded = true;
     this.#through = Math.max(this.#through, refused.readyThrough);
     if (Outcome.cuts(refused.outcome, "pushed"))
       this.#reclaimed = Math.max(this.#reclaimed ?? refused.readyThrough, refused.readyThrough);

@@ -55,7 +55,8 @@ Admitted:
 
 Held:
   rule: >-
-    A push call reads its replica's admission row once, in its admit, and holds it: each settle of
+    A push call reads its replica's admission row once, in its admit, or in its first settle where it
+    asked no answer and made no admit, and holds it: each settle of
     the call, a replay's or a refusal's, is handed the row as the call holds it and answers the row
     as it leaves it, so no settle reads it again, and the call answers a record whose counter the
     row's cursor passed from its receipt without running its handler. Only the call's own settles

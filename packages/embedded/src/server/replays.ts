@@ -139,7 +139,9 @@ export class Replays {
           Meter.guard(
             ctx,
             opened,
-            "replay" in transport ? [installation.component.fields.admit] : [],
+            "replay" in transport && transport.replay.admission !== undefined
+              ? [installation.component.fields.admit]
+              : [],
           ),
           this.replayable ? "public" : "internal",
         );
@@ -488,7 +490,7 @@ export class Replays {
         ? (
             await ctx.runMutation(component.fields.push, {
               ...Replays.pushing([args]),
-              admission: replay.admission,
+              ...(replay.admission === undefined ? {} : { admission: replay.admission }),
             })
           ).records[0]
         : (await log(args)).logged;

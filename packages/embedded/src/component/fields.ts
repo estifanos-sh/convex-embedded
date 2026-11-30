@@ -771,7 +771,7 @@ export const refuse = mutation({
       error: errorValidator(),
       gone: v.array(droppedValidator()),
       held: v.optional(v.array(heldAnswerValidator())),
-      admission: admissionValidator(),
+      admission: v.optional(admissionValidator()),
     };
   },
   get returns() {
@@ -782,7 +782,8 @@ export const refuse = mutation({
     const admissions = new Admissions(ctx, admission);
     const replicas = await admissions.next(args);
     const answered = replicas.answer();
-    if (answered !== undefined) return { ...answered, admitted: false, admission };
+    if (answered !== undefined)
+      return { ...answered, admitted: false, admission: admissions.admission };
     const outcome = Outcome.ran(Outcome.thrown(args.error));
     const settled = await replicas.settle(outcome, undefined, args.error, [], held);
     await admissions.close();
@@ -820,7 +821,7 @@ export const push = mutation({
       records: v.array(pushedValidator()),
       tails: tailsValidator(),
       marked: v.optional(v.boolean()),
-      admission: admissionValidator(),
+      admission: v.optional(admissionValidator()),
     };
   },
   get returns() {
