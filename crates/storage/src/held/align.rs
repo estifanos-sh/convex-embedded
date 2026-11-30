@@ -324,6 +324,28 @@ impl Chars {
         Ok(())
     }
 
+    /// docs/spec/fields/log.yaml, Unlanded: the record `counter` leaving as folded, where its
+    /// chars are still the local ones [`Chars::unkey`] left: a record sent keyed on a seed of
+    /// another value than the one the log was born from, which the push ran at head with its ops
+    /// dropped, so none of its chars or deletes ever lands and it leaves as a refused one does,
+    /// never standing in for a write the log did not take (docs/spec/principles.yaml,
+    /// Deterministic). Whether it so left.
+    pub fn unlanded(&mut self, counter: i64) -> Result<bool, StorageError> {
+        let Some(record) = self.records.get(&counter) else {
+            return Ok(false);
+        };
+        let local = record.phase == Phase::Sent
+            && record.inserts.iter().any(|insert| {
+                self.view.piece(insert.handle).is_ok_and(|(piece, _)| {
+                    matches!(piece.cell, Cell::Local { record, .. } if record == counter)
+                })
+            });
+        if local {
+            self.refuse(counter)?;
+        }
+        Ok(local)
+    }
+
     /// The seed's cells `gone` leave the view: each record's deletes of them go, and an unsent
     /// insert that followed one follows the nearest cell before it that is neither gone nor a
     /// later record's.

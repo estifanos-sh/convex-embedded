@@ -1775,6 +1775,9 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
         .collect();
     let own: Vec<i64> = done.iter().filter_map(|dot| dot.owned()).collect();
     if let Some(chars) = held.chars_mut().filter(|_| !own.is_empty()) {
+        for counter in &own {
+            chars.unlanded(*counter)?;
+        }
         unhead_unfolded(chars, &own)?;
     }
     let mut settled = Vec::with_capacity(own.len());
