@@ -1,6 +1,6 @@
 /**
  * A push call's fields held as chunks (hybrid H): each field's `S`, read once a call on a stale
- * snapshot as the field's first record names it, and moved by each record of the call in turn. A
+ * snapshot at its first record, and moved by each record of the call in turn. A
  * record is prepared before its handler runs (its reads answer `render(S)`, its declared argument
  * is `render(S + edit)`, its ops admitted), judged once it ran (applied when it wrote
  * `render(S + ops)`, retracted when it kept what it read, replaced by the deployment's correction
@@ -109,6 +109,9 @@ interface Held {
    * a rebuild stands on in place of every record before them ({@link Applied}): none once an
    * outside write's adoption moved `S`. */
   base?: { readonly kept: Pick<Kept, "docs" | "bytes">; readonly logged: number };
+  /** Opened for the records that do not name it before any record named it: the first that does
+   * opens it again where the call's records wrote its row since. */
+  eager?: true;
 }
 
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
@@ -129,6 +132,11 @@ export class Heads {
   readonly #causes = new Map<number, string>();
   /** Each record's admission, by its counter. */
   readonly #admits = new Map<number, Admit>();
+  /** The fields whose read moved since the last {@link Heads.reads} handed them. */
+  readonly #moved = new Set<Held>();
+  /** Every held field the call's records name is open, so a record that does not name it reads
+   * its `S`. */
+  #opened = false;
 
   /** `places`: every held field the call's records carry; `held`: each record's entries. */
   constructor(
@@ -208,7 +216,7 @@ export class Heads {
   }
 
   async #open(
-    held: HeldField,
+    held: Place,
     kind: Kind,
     value: (place: Place) => Promise<Value | undefined>,
   ): Promise<Held> {
@@ -271,6 +279,7 @@ export class Heads {
     holding.shown = undefined;
     holding.pending.splice(0, holding.pending.length, ...kept);
     holding.ahead = 0;
+    this.#moved.add(holding);
   }
 
   /** `S` without the records prepared ahead that did not run. */
@@ -303,6 +312,7 @@ export class Heads {
       const holding = this.#fields.get(held.field);
       if (holding === undefined) continue;
       holding.ahead -= 1;
+      this.#moved.add(holding);
       holding.pair = held.pair;
       if (held.cap !== undefined && held.upTo !== undefined)
         holding.grant = { upTo: held.upTo, cap: held.cap };
@@ -324,18 +334,58 @@ export class Heads {
     return commands;
   }
 
-  /** {@link Carried}: each held field the call's records before the next one moved, but those it
-   * names, as they left it, `render(S)`, where that is not the row's value as the call's check
-   * read it, which the record reads from its row. */
-  async stood(named: ReadonlySet<string>): Promise<Stood[]> {
+  /** `render(S)`, kept until `S` moves. */
+  static async #render(this: void, holding: Held): Promise<Value> {
+    holding.shown ??= await holding.head.render();
+    return holding.shown;
+  }
+
+  /** {@link Carried}: a read that is the row's value as the call's check read it on the call's own
+   * snapshot, which the record reads from its row. */
+  static #stored(this: void, holding: Held, read: Value): boolean {
+    return holding.stored === true && Values.equal(read, holding.checked.value);
+  }
+
+  /** What the next record reads of a field it does not name, none where its row holds it: `S`, or
+   * while records prepared ahead did not run, `S` as the first of them was prepared on. */
+  static async #read(this: void, holding: Held): Promise<Value | undefined> {
+    if (holding.ahead > 0)
+      return holding.pending[holding.pending.length - holding.ahead]?.prepared.read;
+    const read = await Heads.#render(holding);
+    return Heads.#stored(holding, read) ? undefined : read;
+  }
+
+  /** {@link Carried}: what the next record reads of each held field it does not name, the head on
+   * the push's snapshot as the call's records before it left it, the same `S` a record naming it
+   * reads. `whole` where a run begins: every field whose read is not its row's value; otherwise
+   * the fields moved since the last record was handed, one with no read back at its row's value.
+   * The call opens every held field its records name once, at its first record. */
+  async reads(
+    named: ReadonlySet<string>,
+    whole: boolean,
+    value: (place: Place) => Promise<Value | undefined>,
+  ): Promise<Stood[]> {
+    if (!this.#opened && this.places.length > 0) {
+      this.#opened = true;
+      const viewed = await this.#view();
+      for (const place of this.places) {
+        const kind = HeldKind.decode(this.installation.kinds.get(place.table)?.get(place.name));
+        if (kind === undefined || !viewed.has(place.field) || this.#fields.has(place.field))
+          continue;
+        const holding = await this.#open(place, kind, value);
+        holding.eager = true;
+        this.#fields.set(place.field, holding);
+        this.#moved.add(holding);
+      }
+    }
     const out: Stood[] = [];
-    for (const holding of this.#fields.values()) {
+    for (const holding of whole ? [...this.#fields.values()] : [...this.#moved]) {
       const { table, rowId, name, field } = holding.place;
-      if (named.has(field) || (holding.logged.length === 0 && holding.pending.length === 0))
-        continue;
-      const read = holding.shown ?? (await holding.head.render());
-      if (holding.stored !== true || !Values.equal(read, holding.checked.value))
-        out.push({ table, rowId, name, read });
+      if (named.has(field)) continue;
+      this.#moved.delete(holding);
+      const read = await Heads.#read(holding);
+      if (whole && read === undefined) continue;
+      out.push({ table, rowId, name, ...(read === undefined ? {} : { read }) });
     }
     return out;
   }
@@ -377,16 +427,24 @@ export class Heads {
         return await this.#done(record, unheld, touched);
       }
       let holding = this.#fields.get(held.field);
+      if (holding?.eager === true) {
+        delete holding.eager;
+        if ((await value(holding.place)) !== undefined) {
+          this.#moved.delete(holding);
+          holding = undefined;
+        }
+      }
       if (holding === undefined) {
         holding = await this.#open(held, kind, value);
         this.#fields.set(held.field, holding);
+        this.#moved.add(holding);
       }
       if (holding.head.restored(held.pair, holding.checked.entry)) {
         const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
         return await this.#done(record, restored, touched);
       }
       if (holding.pending.length === 0) Heads.#base(holding);
-      const read = holding.shown ?? (await holding.head.render());
+      const read = await Heads.#render(holding);
       touched.push(holding);
       const fielded: Fielded = holding.head.moved(held.pair)
         ? { kind: "moved" }
@@ -401,6 +459,7 @@ export class Heads {
       const unkeyed = checked.effects.some((effect) => effect.kind === "unkeyed");
       const expected = await holding.head.render();
       holding.shown = expected;
+      this.#moved.add(holding);
       if (held.edit !== undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a declared argument's edit apart from its row");
       holding.pair = held.pair;
@@ -410,7 +469,7 @@ export class Heads {
         table: held.table,
         rowId: held.rowId,
         name: held.name,
-        ...(holding.stored === true && Values.equal(read, holding.checked.value) ? {} : { read }),
+        ...(Heads.#stored(holding, read) ? {} : { read }),
         ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
         digest: digest(expected),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
@@ -548,7 +607,10 @@ export class Heads {
    * their ops for the call's next records, which are they in its order, and stands without them
    * once a record the call prepares or judges is not. */
   unrun(): void {
-    for (const holding of this.#fields.values()) holding.ahead = holding.pending.length;
+    for (const holding of this.#fields.values()) {
+      holding.ahead = holding.pending.length;
+      this.#moved.add(holding);
+    }
     for (const [counter, admit] of this.#admits)
       this.#admits.set(counter, new Admit(admit.step({ kind: "unrun" }).state));
   }
@@ -631,6 +693,7 @@ export class Heads {
             if (next === undefined)
               throw hostedError("EMBEDDED_INVARIANT", "a held record corrected unwritten");
             minted = await holding.head.correct(next);
+            this.#moved.add(holding);
             effects.push(...this.#step(record, { kind: "corrected" }).effects);
             break;
           }

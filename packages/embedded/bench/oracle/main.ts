@@ -9,6 +9,7 @@
  */
 import { performance } from "node:perf_hooks";
 
+import { type Carried, Carry } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { type Failure, System } from "./system";
 
@@ -126,8 +127,29 @@ const drawn = (seed: number): History => {
   };
 };
 
+/** {@link Carry} at 1 and 10 records and fields: a run hands each field the call names once and
+ * each record the fields it moved, at most `fields + records` entries; what each count is beside
+ * the rule it replaced and a record replayed alone. */
+const carry = async (): Promise<boolean> => {
+  const sizes = [1, 10];
+  const counted: Carried[] = [];
+  for (const records of sizes)
+    for (const fields of sizes) counted.push(await new Carry(records, fields).run());
+  let held = true;
+  for (const each of counted) {
+    const bound = Math.min(each.fields, each.records) + each.records;
+    held &&= each.entries <= bound;
+    process.stdout.write(
+      `carry: ${each.records} record(s), ${each.fields} field(s): run ${each.entries} entries ${each.bytes} B (bound ${bound}); replaced rule ${each.stood.entries} entries ${each.stood.bytes} B; each record alone ${each.alone.entries} entries ${each.alone.bytes} B\n`,
+    );
+  }
+  process.stdout.write(`carry: ${held ? "within" : "past"} fields + records\n`);
+  return held;
+};
+
 const main = async (args: readonly string[]): Promise<number> => {
   const began = performance.now();
+  if (args[0] === "carry") return (await carry()) ? 0 : 1;
   const cpu = process.cpuUsage();
   if (args[0] === "replay") {
     const parsed: unknown = JSON.parse(args[1] ?? "{}");
@@ -192,7 +214,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   process.stdout.write(
     `oracle: ${runs} histories, ${commits} commits, ${failures.size} failure class(es); wall ${seconds(wall)}, CPU ${seconds((used.user + used.system) / 1000)}; ${(runs / (wall / 1000)).toFixed(1)} histories/s; first failure ${firstAt === undefined ? "none" : seconds(firstAt)}\n`,
   );
-  return failures.size === 0 ? 0 : 1;
+  const carried = await carry();
+  return failures.size === 0 && carried ? 0 : 1;
 };
 
 process.exitCode = await main(process.argv.slice(2));

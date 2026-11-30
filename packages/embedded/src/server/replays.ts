@@ -37,6 +37,7 @@ import {
   type Replaying,
 } from "./batch";
 import { Lineage } from "../component/sequenced/lineage";
+import { Stands } from "./stands";
 import { Bases } from "./bases";
 import type { Capture, Render } from "./capture";
 import type { Installation } from "./installation";
@@ -164,6 +165,7 @@ export class Replays {
             ...replay,
             written: new Set(replay.written.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
             woken: new Map(replay.woken.map(({ field, job }) => [field, job])),
+            stood: new Stands(replay.stood),
           },
           opened,
         );
@@ -321,8 +323,7 @@ export class Replays {
         head.name,
         head.read === undefined ? await this.#stored(ctx, run.capture, head) : head.read,
       );
-    for (const { table, rowId, name, read } of replay.stood ?? [])
-      run.capture.head(table, rowId, name, read);
+    run.capture.stand(replay.stood);
     const handed = this.handed(authored, replay.heads, pushed.fields);
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     await Tagged.run(pushed.randomSeed, async () => {
@@ -351,18 +352,14 @@ export class Replays {
     const holding = new Set(
       (replay.heads ?? []).map(({ table, rowId, name }) => Lineage.ref(table, rowId, name)),
     );
-    const stood = new Map(
-      (replay.stood ?? []).map(({ table, rowId, name, read }) => [
-        Lineage.ref(table, rowId, name),
-        read,
-      ]),
-    );
-    const unheld = (await author.entries()).filter(
-      ({ ref, kind, value }) =>
+    const unheld = (await author.entries()).filter(({ table, rowId, field, ref, kind, value }) => {
+      const stood = replay.stood.get(table, rowId)?.get(field);
+      return (
         HeldKind.decode(kind) !== undefined &&
         !holding.has(ref) &&
-        !(stood.has(ref) && Values.equal(value ?? null, stood.get(ref) ?? null)),
-    );
+        !(stood !== undefined && Values.equal(value ?? null, stood))
+      );
+    });
     const joined = run.joined;
     await run.close();
     const rendering = this.#rendering(capture, verdicts, run, joined) || unheld.length > 0;

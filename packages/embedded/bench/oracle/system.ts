@@ -12,8 +12,9 @@
  * After every step the reads are held to the {@link Model}: a device's own view after each of its
  * writes, offline included (its last synced state and its unsent writes); the row after every
  * settle, and the head's render beside it; a device's view after a sync at a settled version.
- * Each record of a push past one that applied reads the field unnamed as a record naming it reads
- * it (docs/spec/fields/log.yaml, Prepared).
+ * Each record of a push reads the field unnamed, through the overlays its run hands it, as a
+ * record naming it reads it (docs/spec/fields/log.yaml, Prepared; docs/spec/fields/merge.yaml,
+ * Reads).
  * At the end every device comes online and pushes, the field settles and each device syncs: no
  * write lost, each in the final state or refused with a typed code, and no
  * `EMBEDDED_INVARIANT` at any step.
@@ -38,6 +39,7 @@ import type { Kind as Shape } from "../../src/sequence/schema";
 import type { HeldCall, HeldField, Pushed, Wrote } from "../../src/server/batch";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { Heads } from "../../src/server/heads";
+import { Stands } from "../../src/server/stands";
 import { Hosting } from "../../src/component/chunked/hosted";
 import { Deployment } from "./deployment";
 import type { Handler, History, Step } from "./history";
@@ -210,7 +212,7 @@ export class System {
     log = false,
   ) {
     this.#shape = SHAPES[history.kind];
-    this.#deployment = new Deployment(this.#store, PLACE, this.#shape);
+    this.#deployment = new Deployment(this.#store, PLACE.table, [PLACE.name], this.#shape);
     this.#model = new Model(history.kind);
     this.#devices = Array.from({ length: history.devices }, (_, at) => ({
       writer: `d${at + 1}`.repeat(16),
@@ -736,17 +738,17 @@ export class System {
     ]);
     const outcomes: Outcome[] = [];
     const model = this.#model.copy();
+    const stands = new Stands();
     let viewed = false;
     for (const [at, record] of sending.entries()) {
       const held = fields[at];
       if (held === undefined) continue;
       const pushed = System.#pushed(record, held);
-      const stood = (await heads.stood(new Set())).find(({ name }) => name === PLACE.name);
-      const unnamed = stood === undefined ? this.#row.value : stood.read;
+      stands.add(await heads.reads(new Set(), at === 0, async () => undefined));
+      const unnamed = stands.get(PLACE.table, PLACE.rowId)?.get(PLACE.name) ?? this.#row.value;
       const preparing = await heads.prepare(pushed, async () => undefined);
       const named = preparing.kind === "ready" ? preparing.held[0] : undefined;
-      const after = outcomes.some((outcome) => !("code" in outcome));
-      if (after && named !== undefined && !Values.equal(unnamed, named.read ?? this.#row.value))
+      if (named !== undefined && !Values.equal(unnamed, named.read ?? this.#row.value))
         this.#fail(
           "read",
           `record ${at + 1} of d's push: a record not naming the field reads ${JSON.stringify(unnamed)}, one naming it ${JSON.stringify(named.read ?? this.#row.value)}`,

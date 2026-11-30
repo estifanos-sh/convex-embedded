@@ -51,6 +51,7 @@ import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Stands } from "./stands";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -74,6 +75,8 @@ export class Capture implements HostedWriter {
   });
   /** What a read of each field held as chunks answers in a device's record: `render(S)`, by row. */
   readonly #heads = new Map<string, Map<string, ConvexValue>>();
+  /** What a read of each field held as chunks the record does not name answers, its run's. */
+  #stands: Stands | undefined;
   /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
   readonly #before = new Map<string, Map<string, unknown>>();
   /** The fields `store` wrote, by row and field. */
@@ -531,6 +534,11 @@ export class Capture implements HostedWriter {
     }
   }
 
+  /** The fields held as chunks this record does not name read as `stands` holds them. */
+  stand(stands: Stands): void {
+    this.#stands = stands;
+  }
+
   /** A field held as chunks reads `read` in this record. */
   head(table: string, rowId: string, field: string, read: ConvexValue): void {
     const key = memberKey(table, rowId);
@@ -678,6 +686,8 @@ export class Capture implements HostedWriter {
         ))
           assignField(row, field, held ?? DELETE_FIELD);
         for (const [field, read] of viewed?.get(rowId) ?? []) assignField(row, field, read);
+        for (const [field, read] of this.#stands?.get(table, rowId) ?? [])
+          assignField(row, field, read);
         for (const [field, read] of this.#heads.get(key) ?? []) assignField(row, field, read);
         for (const [field, written] of this.ledger.written(table, rowId))
           assignField(row, field, written === null ? DELETE_FIELD : written);

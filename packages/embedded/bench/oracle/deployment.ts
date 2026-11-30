@@ -31,7 +31,7 @@ const named = (reference: unknown): string => {
 
 export class Deployment {
   /** What `Heads` and `Folds` take of the installation: the component's functions they call, and
-   * the one held field's kind. */
+   * the held fields' kind. */
   readonly installation: {
     readonly component: { readonly chunks: Record<string, unknown> };
     readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
@@ -43,7 +43,8 @@ export class Deployment {
 
   constructor(
     private readonly store: Versions,
-    place: { readonly table: string; readonly name: string },
+    table: string,
+    names: readonly string[],
     kind: Kind,
   ) {
     const chunks = {
@@ -54,7 +55,7 @@ export class Deployment {
     };
     this.installation = {
       component: { chunks },
-      kinds: new Map([[place.table, new Map([[place.name, kind]])]]),
+      kinds: new Map([[table, new Map(names.map((name) => [name, kind] as const))]]),
     };
     const folds: unknown = Reflect.construct(Folds, [this.installation]);
     for (const [reference, registered] of [

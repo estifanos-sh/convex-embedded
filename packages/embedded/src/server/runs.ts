@@ -24,6 +24,7 @@ import { Lineages } from "./lineage";
 import { type Pending, type Ran, type Replayed, type RunRequest } from "./batch";
 import { Mutation } from "./mutation";
 import { type Logging, type Logs, Replays } from "./replays";
+import { Stands } from "./stands";
 import { Transport } from "./transport";
 import type {
   Runs as RunsLaw,
@@ -93,6 +94,7 @@ export class Runs {
     let { named, numbers, unmetered, admission } = common;
     const written = new Set(common.written.map((row) => Runs.#key(row)));
     const woken = new Map(common.woken.map(({ field, job }) => [field, job]));
+    const stood = new Stands();
     let owed: Partial<Usage> = {};
     const reserved = new Set<string>();
     const rendered = new Set<string>();
@@ -182,6 +184,7 @@ export class Runs {
       const own = record.pushed.fields.map((field) => read.get(Runs.#key(field)));
       const holds = (record.pushed.held ?? []).map((held) => read.get(Runs.#key(held)));
       const from = chain.bases(record, own);
+      stood.add(record.stood ?? []);
       try {
         const validating = marks.now();
         const ids = new Lineages(this.ctx, target.installation);
@@ -204,7 +207,7 @@ export class Runs {
             seq: record.seq,
             pushed: record.pushed,
             ...(record.heads === undefined ? {} : { heads: record.heads }),
-            ...(record.stood === undefined ? {} : { stood: record.stood }),
+            stood,
             tails: refs.flatMap((field) => {
               const tail = handed.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];

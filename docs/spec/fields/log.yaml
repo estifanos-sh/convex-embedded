@@ -177,9 +177,11 @@ Reads:
   rule: >-
     A record's run reads what its record names as its device read it: the row's value moved to the
     frontier the record's row carries, over the rows the record's frontier knows and the row does not,
-    and back over the ones the row renders and the frontier does not. A field its record does not name
-    reads as the row holds it; plain fields read the deployment's state.
-  from: [Rendered, fields/merge.Rooted]
+    and back over the ones the row renders and the frontier does not. A field held as chunks reads
+    the head on the push's snapshot as the call's records before it left it, named or not, the one
+    value a record naming it is handed (Prepared; fields/merge.yaml, Reads). Any other field its
+    record does not name reads as the row holds it; plain fields read the deployment's state.
+  from: [Rendered, fields/merge.Rooted, fields/merge.Reads]
 
 Snapshot:
   rule: >-
@@ -1345,12 +1347,19 @@ Prepared:
     reverted, and a later record that names what it minted applies with that part no work
     (fields/conflicts.yaml, Retracted); `S` stands as the record found it for the call's later
     records, and its answer is `replaced` with no correction, on which its device takes the record
-    out of its view (`lean/Embedded/Kept.lean`). A record that reads a held field it does not name,
-    after a record before it in the call moved it, is carried the field's `render(S)` at its turn
-    under the same rule, for the row holds the call's held writes only once the call logs them
-    (Holding): its handler reads the field as the device's records before it left it, as Convex's
-    queued mutations each read what the one before wrote, and a write it makes of that same value
-    authors nothing.
+    out of its view (`lean/Embedded/Kept.lean`). A record that reads a held field it does not name
+    reads the same `S` a record naming it would, the head on the push's snapshot as the call's
+    records before it left it, the first record included, under the same rule: the row is the
+    settle's render and holds neither the writer's rows an earlier call logged and no fold folded
+    yet nor the call's own held writes, which it holds only once the call logs them (Holding). Its
+    handler reads the field as the device's records before it left it, as Convex's queued mutations
+    each read what the one before wrote, and a write it makes of that same value authors nothing.
+    The call opens `S` once for every held field its records name, at its first record; a run of
+    records hands its first record each field whose `render(S)` is not the row's value, and each
+    record after it the fields the records before it moved, one back at its row's value with none,
+    and its replays read them through one table the run keeps: a run hands at most one entry a
+    field and one a field a record names, never one a field for each record
+    (`lean/Embedded/Reads.lean`). A record replayed alone begins its own run.
   from: [Behind, fields/merge.Turn, fields/conflicts.Retracted, principles.Convex, principles.Cost]
 
 Applied:

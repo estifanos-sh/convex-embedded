@@ -35,6 +35,7 @@ import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutation
 import type { Indexed, Moved, Signed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Stands } from "./stands";
 
 /**
  * The wire contract id every request carries ({@link EnvelopeLaw}). Any string here, so a replica
@@ -92,10 +93,11 @@ export const headValidator = () =>
     moved: v.optional(v.literal(true)),
   });
 
-/** A held field a record does not name, as the call's records before it left it, which the
- * record's reads of it answer (`heads.ts`, Prepared). */
+/** A held field a record does not name, as the head on the push's snapshot and the call's records
+ * before it left it, which the record's reads of it answer from it on; none where that is the
+ * row's value (`heads.ts`, Prepared). */
 export const stoodValidator = () =>
-  v.object({ table: v.string(), rowId: v.string(), name: v.string(), read: v.any() });
+  v.object({ table: v.string(), rowId: v.string(), name: v.string(), read: v.optional(v.any()) });
 export type Stood = Infer<ReturnType<typeof stoodValidator>>;
 
 /** What a record's handler left of a field held as chunks, absent when that is its `expected`:
@@ -477,12 +479,14 @@ export type Replay = Infer<ReturnType<typeof replayValidator>>;
 
 /**
  * A record's replay as its run reads it: the rows its call's earlier records wrote, by
- * `table\u0000rowId`, and the job each field they woke runs ({@link Runs}). A shared run holds
- * one of each for all its records and adds to them as each returns.
+ * `table\u0000rowId`, the job each field they woke runs ({@link Runs}), and what each held field it
+ * does not name reads. A shared run holds one of each for all its records and adds to them as each
+ * returns.
  */
-export type Replaying = Omit<Replay, "written" | "woken"> & {
+export type Replaying = Omit<Replay, "written" | "woken" | "stood"> & {
   readonly written: ReadonlySet<string>;
   readonly woken: ReadonlyMap<string, string>;
+  readonly stood: Stands;
 };
 
 const usageValidator = () =>

@@ -60,7 +60,7 @@ export class WokenCheck {
   constructor() {
     const kind = this.#installation.kinds.get("notes")?.get("plain");
     if (kind === undefined) throw new EmbeddedInvariantError("woken: no notes.plain");
-    this.#deployment = new Deployment(this.#store, { table: "notes", name: "plain" }, kind);
+    this.#deployment = new Deployment(this.#store, "notes", ["plain"], kind);
   }
 
   #ctx(): object {

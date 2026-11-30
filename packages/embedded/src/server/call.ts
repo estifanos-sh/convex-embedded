@@ -329,7 +329,7 @@ export class Call {
         return await this.#shared(at, pushed, { fields, rows, authored, limits, began, room });
       shared = false;
       plan.prepared.delete(at);
-      const { record: holdingRecord, preparing, stood } = await this.#holding(pushed);
+      const { record: holdingRecord, preparing, stood } = await this.#holding(pushed, true);
       if (preparing?.kind === "refused") {
         const { error, held } = this.#rejected(holdingRecord);
         await this.#refuse(pushed, error, [], true, held);
@@ -398,7 +398,7 @@ export class Call {
       const record = request.records[next];
       const seen = plan.prepared.get(next)?.seen;
       if (record === undefined || seen === undefined || (next > at && plan.stale(next, at))) break;
-      const { record: holdingRecord, preparing, stood } = await this.#holding(record);
+      const { record: holdingRecord, preparing, stood } = await this.#holding(record, next === at);
       if (preparing?.kind === "refused") {
         if (next === at) unheld = holdingRecord;
         else this.#heads?.drop(holdingRecord);
@@ -791,21 +791,20 @@ export class Call {
     return value;
   }
 
-  /** The record prepared, and what it reads of each held field the call's records before it moved
-   * and it does not name ({@link Heads.stood}). */
+  /** The record prepared, and what it reads of each held field it does not name: every one where
+   * its replay begins a run (`whole`), past that what moved ({@link Heads.reads}). */
   async #holding(
     pushed: Entry,
+    whole: boolean,
   ): Promise<{ record: Entry; preparing?: Preparing; stood?: Stood[] }> {
     const heads = this.#heads;
     if (heads === undefined) return { record: pushed };
-    if (pushed.held === undefined) return { record: pushed, stood: await heads.stood(new Set()) };
+    const before = (place: Place): Promise<Value | undefined> => this.#before(place);
+    if (pushed.held === undefined)
+      return { record: pushed, stood: await heads.reads(new Set(), whole, before) };
     const record = { ...pushed, held: await this.#lineages.bindFields(pushed.held) };
-    const stood = await heads.stood(new Set(record.held.map(({ field }) => field)));
-    return {
-      record,
-      stood,
-      preparing: await heads.prepare(record, (place) => this.#before(place)),
-    };
+    const stood = await heads.reads(new Set(record.held.map(({ field }) => field)), whole, before);
+    return { record, stood, preparing: await heads.prepare(record, before) };
   }
 
   async #judged(record: Entry, replayed: Replayed): Promise<HeldAnswer[] | undefined> {
