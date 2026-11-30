@@ -43,6 +43,12 @@ export const readValidator = () =>
   });
 export type Read = Infer<ReturnType<typeof readValidator>>;
 
+/** Held fields a record writes, and the rows they are of. */
+export interface Counted {
+  readonly fields: number;
+  readonly rows: number;
+}
+
 /** {@link System}, {@link Room} */
 export interface Opened {
   count: number;
@@ -186,26 +192,31 @@ export class Meter {
   }
 
   /**
-   * {@link Replay}: what the push spends for a record writing `fields` fields held as chunks, of
-   * `rows` rows, past its handler: the call's stale row read and check before it, the call's
-   * `chunks/log` and `chunks/hold` after it, each row's ranges its fields share and its settle wake;
-   * with what the call reads and writes once beside its fields where `once`. The device's meter predicts the same terms
-   * for each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
+   * {@link Replay}: what the push spends for a record writing `read.fields` fields held as chunks,
+   * of `read.rows` rows, past its handler: the call's stale row read and check before it, the
+   * call's `chunks/log` and `chunks/hold` after it, each row's ranges its fields share and its
+   * settle wake; and `born.fields` of `born.rows` rows its run inserts, which the check and hold
+   * read nothing of but the row the hold patches ({@link Born}), past their writes and wakes; with what the call reads and
+   * writes once beside its fields where `once`. The device's meter predicts the same terms for
+   * each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
    */
-  static chunks(this: void, fields: number, rows: number, once: boolean): Partial<Usage> {
+  static chunks(this: void, read: Counted, born: Counted, once: boolean): Partial<Usage> {
+    const fields = read.fields + born.fields;
     if (fields === 0) return {};
     const first = once ? 1 : 0;
     return {
       databaseQueries:
         first * LIMITS.heldIndexRanges +
-        rows * LIMITS.heldRowIndexRanges +
-        fields * LIMITS.heldFieldIndexRanges,
-      documentsRead: first * LIMITS.heldDocumentsRead + fields * LIMITS.heldFieldDocumentsRead,
-      bytesRead: first * LIMITS.heldBytesRead + fields * LIMITS.heldFieldBytesRead,
+        read.rows * LIMITS.heldRowIndexRanges +
+        read.fields * LIMITS.heldFieldIndexRanges +
+        born.rows,
+      documentsRead:
+        first * LIMITS.heldDocumentsRead + read.fields * LIMITS.heldFieldDocumentsRead + born.rows,
+      bytesRead: first * LIMITS.heldBytesRead + read.fields * LIMITS.heldFieldBytesRead,
       documentsWritten:
         first * LIMITS.heldDocumentsWritten + fields * LIMITS.heldFieldDocumentsWritten,
       bytesWritten: first * LIMITS.heldBytesWritten + fields * LIMITS.heldFieldBytesWritten,
-      functionsScheduled: rows,
+      functionsScheduled: read.rows + born.rows,
       scheduledFunctionArgsBytes: fields * LIMITS.stepArgumentBytes,
     };
   }

@@ -596,8 +596,15 @@ Born:
     call writes is Holding), and no other transaction can read one before the call commits: nothing the call wrote is visible until it does, a
     concurrent start, push or open that reads the field meets the control document's unique read and
     runs again past the commit, a feed answers only committed rows, and a row the call inserted has
-    an id only the call holds. So the call folds those rows itself, the fold a settle runs (Root), once
-    after its last record, and the wake each record scheduled (Woken) finds them folded and exits. The fold reads the field's rows unbounded, for
+    an id only the call holds. So a field of a row a record of the call inserts holds no document
+    before the call: the push's check and hold read none of its documents, only the writer's once a
+    call and the row the fold writes its value into, and judge its records on the value the insert
+    stored (Unlanded); the head it so takes is the snapshot's, and every record reads as Reads
+    states (`lean/Embedded/Reads.lean`, `born_unread`, `born_served`, `born_split`). A field of a row the call inserts and deletes is dropped: no transaction
+    reads it before the commit and none can after, so the hold folds none of its rows, the log
+    writes and wakes none, and its records count as logged (Behind); where the hold rolls back they
+    are logged for the settle, which collects them (Settled). So the call folds those rows itself, the fold a settle runs (Root), once
+    after its last record, and logs and wakes none of them (Woken). The fold reads the field's rows unbounded, for
     no bound at its snapshot reads its own transaction (Snapshot), and it is one slice, so it takes
     what a record rendered and stops before the first row not shown (Slice): it raises nothing shown,
     moves no value and reads no other writer's row, and a deferred or refused row after it, or the
@@ -648,11 +655,13 @@ Holding:
     conflicts it, and the push runs again past that row, so the call's records fold after every row
     committed before them, in commit order (fields/merge.yaml, Last). The cursor stays
     at the last row at or below the snapshot, so a row committed after the snapshot stays ahead of
-    it for its wake (Woken); the call's own rows are folded and deleted in the same transaction. A
-    fold that does not reach the end leaves the call's records logged for the settle, and the row
-    takes the value the fold reached; a record the fold would flip rolls back the call's folds of
-    every field, one transaction for them all, their rows left logged for the settle to flip
-    (Settled). The push writes the row's value and version
+    it for its wake (Woken); the call's own rows reach the fold in its arguments and are never
+    logged, the log writing the rows of only the fields the fold left, and counting the folded
+    records' counters as logged (Behind). The adoption a row's view derived past the window's log is
+    logged by the fold before it folds (Adopted). A fold that does not reach the end leaves the
+    call's records logged for the settle, and the row takes the value the fold reached; a record the
+    fold would flip rolls back the call's folds of every field, one transaction for them all, their
+    rows logged for the settle to flip (Settled). The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
     Versioned), and its read set gains only the controls of the fields it folds,
     the adoption logs of the row's fields and the writer's dictionary entries of them, each read
@@ -1335,7 +1344,9 @@ Behind:
     Otherwise it reads `S` again in its transaction, whose reads a fold then meets: where the
     counters and the stamp trust the snapshot, only each field that snapshot does not answer (one
     unstarted there, or whose ops name a chunk or entry past it), the rest standing on the snapshot
-    the log's counter and stamp check; where they do not, or no field is trusted, every field. The
+    the log's counter and stamp check, and of a field unstarted there only its control and row, for
+    the writer's own rows and kept state the snapshot held are what the log's counter checks;
+    where they do not, or no field is trusted, every field. The
     check reads the writer's markers and admission once a call, and the fields of one row
     together: each document of a field's control, adoption log, dictionary, kept state and log
     names its row's hosted id, and the check reads each of those once a row (the controls and the
@@ -1428,11 +1439,10 @@ Applied:
 
 Woken:
   rule: >-
-    A record schedules one wake for each application row whose fields it names that its call has not
-    woken yet, before it logs, and each row it logs names that wake's job, as the rows of later
-    records of the call that name the field do, alone or in a run (mutations/replay.yaml, Runs), so a
-    call wakes a field once; scheduled in the record, the wake rolls back with it and its rows. A
-    field the call folds itself (Born) is woken the same way, and its wake finds its rows folded. A
+    A call schedules one wake for each application row with a field whose rows it logs, after its
+    hold and before its log, and each row it logs names that wake's job, so a call wakes a field
+    once; scheduled in the call's transaction, the wake rolls back with it and its rows. A field
+    whose rows the push folded itself (Holding, Born) logs none and is not woken. A
     run no device made wakes each row whose fields it started or logged a row to (Hosted), and an
     open each field it seeded (Seeded); their rows name no wake. The job names the row and the refs
     and names of the fields it wakes; a settle decides each field apart (Exit), folds each that does

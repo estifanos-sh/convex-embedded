@@ -7,7 +7,7 @@
  * otherwise), and the call's rows are logged once at its end, one row a field, each with the wake
  * of its settle.
  */
-import { ConvexError, type Value } from "convex/values";
+import type { Value } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Addressed } from "../component/chunked/addressed";
@@ -24,6 +24,7 @@ import {
 import type { Kept } from "../component/chunked/applied";
 import type { Further } from "../component/chunked/further";
 import { Head } from "../component/chunked/head";
+import type { Logging } from "../component/chunked/log";
 import { type Logged, Records, writerTie } from "../component/chunked/records";
 import { type Snap, Snapshot } from "../component/chunked/snapshot";
 import { type Pair, type Version, digest } from "../component/chunked/version";
@@ -37,7 +38,7 @@ import type { Refused } from "../component/sequenced/answers";
 import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "./batch";
 import type { Landed } from "./batch";
 import { type Checked, Folds, type Place, type Wake } from "./folds";
-import { Settles } from "./settles";
+import { Settles, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import type { Installation } from "./installation";
@@ -45,6 +46,7 @@ import type {
   Adopted,
   Applied,
   Behind,
+  Born,
   Holding,
   Prepared as Carried,
   Reads,
@@ -136,6 +138,9 @@ export interface Written {
 
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
+/** A row of the call's log. */
+type Line = Logging["rows"][number];
+
 export class Heads {
   readonly #fields = new Map<string, Held>();
   /** Each record's rows of a field, decoded once, by field and record counter. */
@@ -164,13 +169,15 @@ export class Heads {
    * its `S`. */
   #opened = false;
 
-  /** `places`: every held field the call's records carry; `held`: each record's entries. */
+  /** `places`: every held field the call's records carry; `held`: each record's entries; `born`:
+   * each row a record the call runs inserts, by table and hosted id. */
   constructor(
     private readonly ctx: Ctx,
     private readonly installation: Installation,
     private readonly call: HeldCall,
     private readonly places: readonly Place[],
     held: readonly (readonly HeldField[])[],
+    private readonly born: ReadonlySet<string> = new Set(),
   ) {
     const own = writerTie(call.writer);
     for (const entries of held)
@@ -248,21 +255,35 @@ export class Heads {
     };
   }
 
+  /** Whether `place`'s row is one a record of the call inserts. */
+  #born(place: Place): boolean {
+    return this.born.has(`${place.table}\u0000${place.rowId}`);
+  }
+
   /** {@link Behind}: every field's `S` in one read on a stale snapshot, trusted when it is at or
    * past the writer's last answered call the device names, if it names one, the call's log then
    * reading the writer's admission again, and read again in the transaction for each field whose
    * stale `S` does not know every chunk the call's rows name; every field read in the transaction
-   * where none is trusted, and for a call sent again whole. */
+   * where none is trusted, and for a call sent again whole. A field of a row a record of the call
+   * inserts is read nowhere: it holds no document and its row no value before the call
+   * ({@link Born}), so the check reads only the writer's documents for it, in the transaction where
+   * no other field's read is trusted. */
   async #view(): Promise<Map<string, Viewed>> {
     if (this.#viewed !== undefined) return this.#viewed;
-    const asking = (places: readonly Place[]) => ({
+    const asking = (places: readonly Place[], unstarted: ReadonlySet<string> = new Set()) => ({
       writer: this.call.writer,
       whole: this.call.whole,
-      fields: places.map((place) => ({ ...place, ops: this.#ops.get(place.field) ?? [] })),
+      fields: places.map((place) => ({
+        ...place,
+        ops: this.#ops.get(place.field) ?? [],
+        ...(unstarted.has(place.field) ? { unstarted: true } : {}),
+      })),
     });
     const viewed = new Map<string, Viewed>();
     const now = this.ctx.meta.getSnapshotTs();
+    let writer: Snap | undefined;
     const take = (places: readonly Place[], checked: Checked): void => {
+      writer = checked.writer;
       for (const [at, { field }] of places.entries()) {
         const each = checked.fields[at];
         if (each !== undefined)
@@ -273,22 +294,53 @@ export class Heads {
           });
       }
     };
-    if (this.call.whole)
-      take(this.places, await this.ctx.runQuery(Folds.CHECK, asking(this.places)));
+    const read = this.places.filter((place) => !this.#born(place));
+    if (this.call.whole || read.length === 0)
+      take(read, await this.ctx.runQuery(Folds.CHECK, asking(read)));
     else {
-      const stale = await this.ctx.runQuery(Folds.CHECK, asking(this.places), {
+      const stale = await this.ctx.runQuery(Folds.CHECK, asking(read), {
         useStaleSnapshot: true,
       });
-      const behind = this.places.filter((_, at) => stale.fields[at]?.snap.behind === true);
+      const behind = read.filter((_, at) => stale.fields[at]?.snap.behind === true);
+      const before = new Map(read.map((place, at) => [place.field, stale.fields[at]] as const));
+      const unstarted = new Set(
+        behind.flatMap(({ field }) => (before.get(field)?.snap.heads.length === 0 ? [field] : [])),
+      );
       const { after } = this.call;
-      if (stale.fields.length > behind.length && (after === undefined || stale.at >= after)) {
+      if (
+        (stale.fields.length > behind.length || unstarted.size > 0) &&
+        (after === undefined || stale.at >= after)
+      ) {
         this.#trusted = {
           logged: (await new Snapshot(stale.writer).admission(this.call.writer))?.logged ?? null,
           stamp: stale.stamp,
         };
-        take(this.places, stale);
-        if (behind.length > 0) take(behind, await this.ctx.runQuery(Folds.CHECK, asking(behind)));
-      } else take(this.places, await this.ctx.runQuery(Folds.CHECK, asking(this.places)));
+        take(read, stale);
+        if (behind.length > 0) {
+          const again = await this.ctx.runQuery(Folds.CHECK, asking(behind, unstarted));
+          take(behind, again);
+          for (const [at, { field }] of behind.entries()) {
+            const stood = before.get(field)?.snap;
+            const read = again.fields[at];
+            const each = viewed.get(field);
+            if (stood === undefined || read === undefined || each === undefined) continue;
+            if (unstarted.has(field) && read.snap.heads.length === 0)
+              viewed.set(field, {
+                ...each,
+                snap: Snapshot.join(Snapshot.again(stood, read.snap), again.writer),
+              });
+          }
+        }
+      } else take(read, await this.ctx.runQuery(Folds.CHECK, asking(read)));
+    }
+    for (const place of this.places) {
+      const kind = this.installation.kinds.get(place.table)?.get(place.name);
+      if (writer === undefined || kind === undefined || !this.#born(place)) continue;
+      viewed.set(place.field, {
+        value: valueOf(null, place.name, kind),
+        snap: Snapshot.join(Snapshot.born(place.field, this.call.writer, now), writer),
+        current: true,
+      });
     }
     this.#viewed = viewed;
     return viewed;
@@ -725,9 +777,7 @@ export class Heads {
 
   /** Whether `error` is a judge's unread throw, which ends the call rolled back whole. */
   static unread(this: void, error: unknown): boolean {
-    return (
-      error instanceof ConvexError && Reflect.get(Object(error.data), "embeddedUnread") === true
-    );
+    return Folds.unread(error);
   }
 
   /** Records prepared that did not run (a handler threw, or a run ended before them): `S` keeps
@@ -842,20 +892,96 @@ export class Heads {
     return left?.written === undefined ? "none" : "other";
   }
 
-  /** The call's rows, one a field it logged, each with its settle's wake; and the markers its
-   * fence made durable. A call that trusted its view and refused a held record logs with no row,
-   * so its view is checked again ({@link Behind}). A field whose row the call's transaction writes
-   * (`holds`) folds in it ({@link Holding}), and answers the chunks of each it showed. A row whose
-   * view adopted an outside write names the control version it stood on and how many of the
-   * window's adoptions, and carries the one its view derived past the window's log, which the log
-   * writes ({@link Adopted}). */
+  /** The call's rows, one a field it logged, and the markers its fence made durable. A field whose
+   * row the call's transaction writes (`holds`) folds in it first ({@link Holding}), its rows
+   * applied there and never logged, and answers the chunks of each it showed; the log writes the
+   * rest, each with its settle's wake, one a row, and counts the held fields' records as logged
+   * ({@link Behind}). A call that trusted its view and refused a held record logs with no row, so
+   * its view is checked again. A row whose view adopted an outside write names the control version
+   * it stood on and how many of the window's adoptions, and carries the one its view derived past
+   * the window's log, which the hold or the log writes ({@link Adopted}). */
   async log(holds: (place: Place) => boolean, identity?: string): Promise<Landed[]> {
-    const rows = [];
-    const logged: Held[] = [];
+    const logged: { holding: Held; last: number; row: Omit<Line, "wake"> }[] = [];
     let deployed: number | undefined;
-    const woken = new Map<string, Wake>();
     for (const holding of this.#fields.values()) {
-      if (holding.logged.length === 0) continue;
+      const last = holding.logged[holding.logged.length - 1];
+      if (last === undefined) continue;
+      deployed = Math.max(deployed ?? 0, holding.head.counter);
+      const kept =
+        holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
+      const { field } = holding.head;
+      const fresh = holding.started ? field.fresh : undefined;
+      const level = field.chain.length;
+      logged.push({
+        holding,
+        last: last.counter,
+        row: {
+          field: holding.place.field,
+          rowId: holding.place.rowId,
+          records: stored(new Records(holding.logged).encode(this.call.writer)),
+          last: last.counter,
+          ...(identity === undefined ? {} : { principal: identity }),
+          ...(holding.pair === undefined ? {} : { pair: holding.pair }),
+          ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
+          ...(kept === undefined ? {} : { kept }),
+          ...(holding.started && field.adopting
+            ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
+            : {}),
+          ...(fresh === undefined
+            ? {}
+            : {
+                adoption: {
+                  index: fresh.index,
+                  writer: fresh.writer.hex,
+                  digest: fresh.digest,
+                  value: fresh.value,
+                },
+              }),
+        },
+      });
+    }
+    if (
+      logged.length === 0 &&
+      this.call.forget.length === 0 &&
+      !(this.#refused && this.#trusted !== undefined)
+    )
+      return [];
+    const { landed, held } = await Folds.hold(
+      this.ctx,
+      this.installation,
+      logged.flatMap(({ holding, row }) => {
+        const { place, kind, pair, grant } = holding;
+        if (!holds(place)) return [];
+        const answer = {
+          writer: this.call.writer,
+          members: this.call.members,
+          ...(pair?.control === undefined ? {} : { version: pair.control }),
+          ...(identity === undefined ? {} : { identity }),
+          ...grant,
+        };
+        const { records, seed, principal, stood, level, adoption } = row;
+        return [
+          {
+            place,
+            kind,
+            own: {
+              writer: this.call.writer,
+              records,
+              ...(seed === undefined ? {} : { seed }),
+              ...(principal === undefined ? {} : { principal }),
+            },
+            ...(this.#born(place) ? { born: true } : {}),
+            ...(stood === undefined ? {} : { stood }),
+            ...(level === undefined ? {} : { level }),
+            ...(adoption === undefined ? {} : { adoption }),
+            answer,
+          },
+        ];
+      }),
+    );
+    const left = logged.filter(({ holding }) => !held.has(holding.place.field));
+    const woken = new Map<string, Wake>();
+    for (const { holding } of left) {
       const { table, rowId, field, name } = holding.place;
       const key = `${table}\u0000${rowId}`;
       const wake = woken.get(key) ?? { table, rowId, fields: [] };
@@ -865,72 +991,23 @@ export class Heads {
     const wakes = new Map<string, string>();
     for (const [key, wake] of woken)
       wakes.set(key, await new Settles(this.ctx.scheduler).row(wake));
-    for (const holding of this.#fields.values()) {
-      const last = holding.logged[holding.logged.length - 1];
-      if (last === undefined) continue;
+    const rows = left.map(({ holding, row }) => {
       const wake = wakes.get(`${holding.place.table}\u0000${holding.place.rowId}`);
       if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
-      deployed = Math.max(deployed ?? 0, holding.head.counter);
-      logged.push(holding);
-      const kept =
-        holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
-      const { field } = holding.head;
-      const fresh = holding.started ? field.fresh : undefined;
-      const level = field.chain.length;
-      rows.push({
-        field: holding.place.field,
-        rowId: holding.place.rowId,
-        records: stored(new Records(holding.logged).encode(this.call.writer)),
-        last: last.counter,
-        wake,
-        ...(identity === undefined ? {} : { principal: identity }),
-        ...(holding.pair === undefined ? {} : { pair: holding.pair }),
-        ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
-        ...(kept === undefined ? {} : { kept }),
-        ...(holding.started && field.adopting
-          ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
-          : {}),
-        ...(fresh === undefined
-          ? {}
-          : {
-              adoption: {
-                index: fresh.index,
-                writer: fresh.writer.hex,
-                digest: fresh.digest,
-                value: fresh.value,
-              },
-            }),
-      });
-    }
-    if (
-      rows.length === 0 &&
-      this.call.forget.length === 0 &&
-      !(this.#refused && this.#trusted !== undefined)
-    )
-      return [];
-    const ids = await this.ctx.runMutation(this.installation.component.chunks.log, {
+      return { ...row, wake };
+    });
+    let folded: number | undefined;
+    for (const { holding, last } of logged)
+      if (held.has(holding.place.field)) folded = Math.max(folded ?? last, last);
+    await this.ctx.runMutation(this.installation.component.chunks.log, {
       writer: this.call.writer,
       rows,
       forget: this.call.forget,
       ...(deployed === undefined ? {} : { deployed }),
+      ...(folded === undefined ? {} : { held: folded }),
       ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
       verdicts: this.#verdicts,
     });
-    return await Folds.hold(
-      this.ctx,
-      this.installation,
-      logged.flatMap(({ place, kind, pair, grant }, at) => {
-        const own = ids[at];
-        if (own === undefined || !holds(place)) return [];
-        const answer = {
-          writer: this.call.writer,
-          members: this.call.members,
-          ...(pair?.control === undefined ? {} : { version: pair.control }),
-          ...(identity === undefined ? {} : { identity }),
-          ...grant,
-        };
-        return [{ place, kind, own, answer }];
-      }),
-    );
+    return landed;
   }
 }

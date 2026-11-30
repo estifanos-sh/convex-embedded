@@ -213,12 +213,12 @@ class Txn {
       this.reads.push({ table: name ?? "", id: id ?? table });
       const held = this.table(name ?? "").get(id ?? table);
       if (held !== undefined) return { ...held };
-      return this.versions.outside(name ?? "", this.version) ?? null;
+      return this.versions.outside(name ?? "", this.version, id ?? table) ?? null;
     },
     normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
     insert: async (table: string, value: Record<string, unknown>) => {
       const created = this.versions.create();
-      const _id = `${table}:${created}`;
+      const _id = typeof value._id === "string" ? value._id : `${table}:${created}`;
       const doc: Doc = { ...value, _id, _creationTime: created };
       this.#mutable(table).set(_id, doc);
       this.written.add(doc);
@@ -227,7 +227,7 @@ class Txn {
     },
     patch: async (table: string, id: string, value: Record<string, unknown>) => {
       const tableOf = this.#mutable(table);
-      const held = tableOf.get(id) ?? this.versions.outside(table, this.version) ?? undefined;
+      const held = tableOf.get(id) ?? this.versions.outside(table, this.version, id) ?? undefined;
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
       const doc: Doc = { ...held };
       for (const [key, next] of Object.entries(value))
@@ -262,8 +262,9 @@ export interface Ctx {
 }
 
 /** Every committed version of the component's tables, oldest first; a table outside them (the
- * application's), `outside` answers at a version until a transaction patches one of its rows,
- * which every later version then holds. */
+ * application's), `outside` answers a row of by its id at a version until a transaction writes it,
+ * which every later version then holds. An insert naming its `_id` takes it, as a row a record
+ * inserts takes the hosted id its device minted. */
 export class Versions {
   readonly #versions: Tables[] = [new Map()];
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
@@ -276,7 +277,8 @@ export class Versions {
   };
 
   constructor(
-    readonly outside: (table: string, version: number) => Doc | null | undefined = () => undefined,
+    readonly outside: (table: string, version: number, id: string) => Doc | null | undefined = () =>
+      undefined,
   ) {}
   readonly #indexed = new Map<string, string[]>();
   #created = 0;

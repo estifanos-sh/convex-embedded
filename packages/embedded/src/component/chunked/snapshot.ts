@@ -8,7 +8,7 @@
  */
 import { ConvexError, type Infer, v } from "convex/values";
 
-import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Behind, Born } from "../../../../../docs/spec/fields/log.yaml";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, Id } from "../server";
@@ -104,6 +104,34 @@ export class Snapshot implements Reads {
       markers: writer.markers,
       admissions: writer.admissions,
       asked: [...writer.asked, ...snap.asked],
+    };
+  }
+
+  /** The snap of `field` on a row a record of the call inserts, as a check would read it at
+   * `snapshot`: no control and no row or kept state of `writer`, for no transaction before the
+   * call holds the row's id ({@link Born}). */
+  static born(this: void, field: string, writer: string, snapshot: bigint): Snap {
+    return {
+      snapshot,
+      heads: [],
+      bodies: [],
+      maps: [],
+      names: [],
+      rows: [],
+      markers: [],
+      admissions: [],
+      asked: [asked("head", field), asked("applied", field, writer), asked("own", field, writer)],
+    };
+  }
+
+  /** {@link Behind}: an unstarted field's snap read again in the transaction, `again`, which
+   * found no control there either, over `stale`, whose writer's rows and kept state it stands
+   * on. */
+  static again(this: void, stale: Snap, again: Snap): Snap {
+    return {
+      ...stale,
+      snapshot: again.snapshot,
+      asked: [...new Set([...stale.asked, ...again.asked])],
     };
   }
 

@@ -18,9 +18,11 @@ import {
   type RegisteredMutation,
   type RegisteredQuery,
 } from "convex/server";
-import { type GenericId, type ObjectType, type Value, v } from "convex/values";
+import { ConvexError, type GenericId, type ObjectType, type Value, v } from "convex/values";
 
+import type { Logging as Adoption } from "../component/chunked/adoptions";
 import type { Driving } from "../component/chunked/answer";
+import type { Owned } from "../component/chunked/fold";
 import { Chain } from "../component/chunked/chain";
 import type { Snap } from "../component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../component/chunked/version";
@@ -33,7 +35,14 @@ import type { Landed } from "./batch";
 import type { Installation } from "./installation";
 import { entryOf, Settles, shows, valueOf } from "./settles";
 import { Transport } from "./transport";
-import type { Exit, Holding, Snapshot, Wedged, Woken } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Born,
+  Exit,
+  Holding,
+  Snapshot,
+  Wedged,
+  Woken,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
@@ -77,7 +86,9 @@ export type Wake = ObjectType<ReturnType<typeof rowArgs>>;
 const checkArgs = () => ({
   writer: v.string(),
   whole: v.boolean(),
-  fields: v.array(v.object({ ...placeArgs(), ops: v.array(v.bytes()) })),
+  fields: v.array(
+    v.object({ ...placeArgs(), ops: v.array(v.bytes()), unstarted: v.optional(v.boolean()) }),
+  ),
 });
 
 export interface Checked {
@@ -164,16 +175,24 @@ export class Folds {
           kind: Kind;
           digest: string;
           ops: ArrayBuffer[];
+          unstarted?: boolean;
         }[] = [];
         const read = new Map<string, GenericDocument | null>();
-        for (const { field, table, rowId, name, ops } of fields) {
+        for (const { field, table, rowId, name, ops, unstarted } of fields) {
           const kind = kindOf({ table, name });
           const key = `${table}\u0000${rowId}`;
           const row = read.has(key) ? (read.get(key) ?? null) : await rowOf(ctx, table, rowId);
           read.set(key, row);
           const value = valueOf(row, name, kind);
           rows.push({ value, entry: entryOf(row, name) });
-          asked.push({ field, rowId, kind, digest: digest(value), ops });
+          asked.push({
+            field,
+            rowId,
+            kind,
+            digest: digest(value),
+            ops,
+            ...(unstarted === undefined ? {} : { unstarted }),
+          });
         }
         const why = Transport.BENCH_WHY;
         const before = why ? await ctx.meta.getTransactionMetrics() : undefined;
@@ -348,32 +367,52 @@ export class Folds {
     return embedded;
   }
 
+  /** Whether `error` is an unread throw, which ends the call rolled back whole. */
+  static unread(this: void, error: unknown): boolean {
+    return (
+      error instanceof ConvexError && Reflect.get(Object(error.data), "embeddedUnread") === true
+    );
+  }
+
   /** {@link Holding}: a push that writes the rows of `fields` folds each in that write, its call's
-   * logged row `own` after the slice. A fold that throws rolls all of them back, leaving each row
-   * to the settle the call woke. Answers the chunks of each field it showed that `answer` asks. */
+   * own row `own` after the slice, which it then never logs. A fold that throws rolls all of them
+   * back, leaving every row to the log and the settle the call wakes. Answers the chunks of each
+   * field it showed that `answer` asks, and the fields whose own rows it folded. Of a row a record
+   * of the call inserted (`born`) only the row is read, which the fold's value is patched into, and
+   * no document of the field: none was written before the call ({@link Born}); where the call
+   * deleted that row too, its fields are dropped, held and never logged, for no transaction can
+   * read them. */
   static async hold(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
-    fields: readonly { place: Place; kind: Kind; own: string; answer?: Asked }[],
-  ): Promise<Landed[]> {
-    const held = [];
+    fields: readonly {
+      place: Place;
+      kind: Kind;
+      own: Owned;
+      born?: true;
+      stood?: number;
+      level?: number;
+      adoption?: Adoption;
+      answer?: Asked;
+    }[],
+  ): Promise<{ landed: Landed[]; held: ReadonlySet<string> }> {
+    const out: { landed: Landed[]; held: Set<string> } = { landed: [], held: new Set() };
+    const holding = [];
     const read = new Map<string, GenericDocument | null>();
-    for (const { place, kind, own, answer } of fields) {
+    for (const { place, ...rest } of fields) {
       const id = ctx.db.normalizeId(place.table, place.rowId);
+      if (id === null) continue;
       const key = `${place.table}\u0000${place.rowId}`;
-      const row = read.has(key)
-        ? (read.get(key) ?? null)
-        : id === null
-          ? null
-          : await ctx.db.get(place.table, id);
+      const row = read.has(key) ? (read.get(key) ?? null) : await ctx.db.get(place.table, id);
       read.set(key, row);
-      if (id !== null && row !== null) held.push({ place, kind, own, answer, id, row });
+      if (row !== null) holding.push({ ...rest, place, id, row });
+      else if (rest.born === true) out.held.add(place.field);
     }
-    if (held.length === 0) return [];
+    if (holding.length === 0) return out;
     const entries = new Map<string, unknown>();
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
-        fields: held.map(({ place, kind, own, answer, row }) => {
+        fields: holding.map(({ place, kind, own, born, stood, level, adoption, answer, row }) => {
           const entry = entryOf(row, place.name);
           return {
             ...place,
@@ -382,25 +421,30 @@ export class Folds {
             rest: Folds.#rest(row, place.name),
             ...(entry === undefined ? {} : { entry }),
             own: [own],
+            ...(born === true ? { born } : {}),
+            ...(stood === undefined ? {} : { stood }),
+            ...(level === undefined ? {} : { level }),
+            ...(adoption === undefined ? {} : { adoption }),
             ...(answer === undefined ? {} : { answer }),
           };
         }),
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (Folds.unread(error)) throw error;
         Transport.why("hold", "rolled");
         return [];
       });
-    const landed: Landed[] = [];
-    for (const [at, { folded, chunks }] of answers.entries()) {
-      const holding = held[at];
-      if (holding === undefined) break;
-      const { place, id, row, kind } = holding;
+    for (const [at, { folded, held, chunks }] of answers.entries()) {
+      const each = holding[at];
+      if (each === undefined) break;
+      const { place, id, row, kind } = each;
       Transport.why(
         "hold",
         `${place.table}.${place.name}`,
         folded.kind,
         folded.kind === "folded" && folded.shown ? "shown" : "unshown",
       );
+      if (held) out.held.add(place.field);
       if (folded.kind === "folded" && folded.shown)
         entries.set(
           id,
@@ -412,8 +456,8 @@ export class Folds {
             folded,
           ),
         );
-      if (chunks !== undefined) landed.push({ field: place.field, chunks });
+      if (chunks !== undefined) out.landed.push({ field: place.field, chunks });
     }
-    return landed;
+    return out;
   }
 }

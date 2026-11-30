@@ -322,14 +322,16 @@ pub(crate) struct Mark {
 }
 
 /// A held field the replay is predicted to log and hold: its row, and whether it was the record's
-/// first, which carried the call's own reads and writes, and its row's first, which carried the
-/// row's wake and the ranges its fields share.
+/// first, which carried the call's own reads and writes, its row's first, which carried the
+/// row's wake and the ranges its fields share, and whether the record's run inserted its row,
+/// which the push reads nothing of but the row (docs/spec/fields/log.yaml, Born).
 struct Hold {
     table: String,
     id: String,
     field: Arc<str>,
     once: bool,
     woke: bool,
+    born: bool,
 }
 
 impl Hold {
@@ -337,20 +339,25 @@ impl Hold {
     /// the field spend (`Meter.chunks`).
     fn cost(&self) -> [(Metric, usize); 7] {
         let (once, woke) = (usize::from(self.once), usize::from(self.woke));
+        let read = usize::from(!self.born);
+        let patched = woke * usize::from(self.born);
         [
             (
                 Metric::DocumentsRead,
-                once * Limits::HELD_DOCUMENTS_READ + Limits::HELD_FIELD_DOCUMENTS_READ,
+                once * Limits::HELD_DOCUMENTS_READ
+                    + read * Limits::HELD_FIELD_DOCUMENTS_READ
+                    + patched,
             ),
             (
                 Metric::BytesRead,
-                once * Limits::HELD_BYTES_READ + Limits::HELD_FIELD_BYTES_READ,
+                once * Limits::HELD_BYTES_READ + read * Limits::HELD_FIELD_BYTES_READ,
             ),
             (
                 Metric::DatabaseQueries,
                 once * Limits::HELD_INDEX_RANGES
-                    + woke * Limits::HELD_ROW_INDEX_RANGES
-                    + Limits::HELD_FIELD_INDEX_RANGES,
+                    + read
+                        * (woke * Limits::HELD_ROW_INDEX_RANGES + Limits::HELD_FIELD_INDEX_RANGES)
+                    + patched,
             ),
             (
                 Metric::DocumentsWritten,
@@ -452,6 +459,9 @@ struct Replay {
     pages: FxHashSet<(String, u64, u64)>,
     /// The id prefixes the record's inserts named, each its `minters` row.
     prefixes: FxHashSet<u64>,
+    /// The rows the record's run inserted, by table and id, whose held fields the push reads
+    /// nothing of (docs/spec/fields/log.yaml, Born).
+    born: FxHashSet<(String, String)>,
     fields: Seen,
     /// The pages the binding's lookup reaches.
     bound: Pages,
@@ -737,6 +747,7 @@ impl Meter {
         }
         let nested = usize::from(replay.frames.len() > 1);
         slot(&mut Self::frame(replay)?.wrote, table)?.insert(id.to_owned());
+        replay.born.insert((table.to_owned(), id.to_owned()));
         let (prefix, counter) = match Minted::decode(id)
             .as_ref()
             .map(|minted| minted.bits.as_chunks::<8>().0)
@@ -857,6 +868,7 @@ impl Meter {
                     field: Arc::clone(field),
                     once: replay.holds.is_empty(),
                     woke: seen.held == 1,
+                    born: replay.born.contains(&(table.to_owned(), id.to_owned())),
                 };
                 let cost = hold.cost();
                 replay.holds.push(hold);

@@ -25,6 +25,9 @@ export interface Asked {
   readonly ops: readonly ArrayBuffer[];
   /** Every chunk, for a push whose correction needed chunks a first check did not read. */
   readonly whole?: boolean;
+  /** Unstarted on the stale snapshot the call trusts, whose writer's rows and kept state stand:
+   * only its control is read again ({@link Behind}). */
+  readonly unstarted?: boolean;
 }
 
 /** {@link Asked}'s documents, read on the check's stale snapshot. */
@@ -60,6 +63,7 @@ export class Check {
     const recorded = new Recorded(this.reads);
     const field = await Field.open(recorded, asked.field, asked.kind);
     if (field === undefined) {
+      if (asked.unstarted === true) return { ...recorded.snap, behind: true };
       const first = { version: FIRST, seed: asked.digest };
       recorded.kept =
         (await new Own(recorded).kept(asked.field, asked.writer, first)) !== undefined;

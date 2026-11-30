@@ -19,7 +19,7 @@ import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 import type { Kind } from "../../sequence/schema";
-import { Field } from "./field";
+import { Field, type Stored } from "./field";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
 import { Records } from "./records";
@@ -115,7 +115,7 @@ export class Answers {
     version?: Version,
     writer?: string,
     members: readonly Asked[] = [],
-    read?: Doc<"chunkHeads">,
+    read?: Stored,
   ): Promise<Chunks> {
     const held = await Field.open(this.reads, field, kind, read);
     if (held === undefined) return { kind: "unstarted" };

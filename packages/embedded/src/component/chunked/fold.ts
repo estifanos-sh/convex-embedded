@@ -24,7 +24,7 @@ import { CHAIN, PRINCIPAL, Rank } from "../../sequence/chunk/rank";
 import type { Kind } from "../../sequence/schema";
 import { Hex } from "../../lib/digest";
 import type { Doc, Id } from "../server";
-import { Field, type Judged, type Written } from "./field";
+import { Field, type Judged, type Stored, type Written } from "./field";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
 import { type Store, stored } from "./store";
@@ -91,8 +91,20 @@ export interface Asked {
   readonly entry?: Version;
   /** The job that runs this fold, which becomes the field's owner when it folds (hybrid.md §3). */
   readonly job?: string;
-  /** The rows the push this fold runs in logged, folded after the slice ({@link Holding}). */
-  readonly own?: readonly Id<"chunkRows">[];
+  /** The rows of the push this fold runs in, folded after the slice and never logged where they
+   * fold ({@link Holding}). */
+  readonly own?: readonly Owned[];
+  /** The field's row is one a record of the push inserted: it holds no document, and no other
+   * transaction logs a row of it ({@link Holding}). */
+  readonly born?: boolean;
+}
+
+/** A row of the push a fold runs in, as its log would write it ({@link Holding}). */
+export interface Owned {
+  readonly writer: string;
+  readonly records: ArrayBuffer;
+  readonly seed?: string;
+  readonly principal?: string;
 }
 
 export type Answer =
@@ -122,17 +134,24 @@ const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
 
 export class Folding {
   #flips = 0;
-  #control: Doc<"chunkHeads"> | undefined;
+  #control: Stored | undefined;
   /** The field started in this fold: its dictionary holds no writer it did not give an index. */
   #born = false;
+  /** The push's own rows folded ({@link Holding}). */
+  #held = false;
   /** Each writer's index, or none where the dictionary has none, read once a fold however many of
    * its rows the slice holds. */
   readonly #named = new Map<string, number | undefined>();
 
   constructor(private readonly store: Store) {}
 
+  /** Whether the fold applied the rows of the push it runs in, which the push then never logs. */
+  get held(): boolean {
+    return this.#held;
+  }
+
   /** The field's control as this fold last wrote it, none before it wrote one. */
-  get control(): Doc<"chunkHeads"> | undefined {
+  get control(): Stored | undefined {
     return this.#control;
   }
 
@@ -177,7 +196,7 @@ export class Folding {
 
   /** {@link Collected} (build4.md §9): the field of a deleted row is collected, and every row it
    * still holds flips whole, a marker each, so a device's pending record ends refused. */
-  async #orphans(asked: Asked, control: Doc<"chunkHeads"> | null): Promise<Answer> {
+  async #orphans(asked: Asked, control: Stored | null): Promise<Answer> {
     if (control !== null) {
       for (const doc of await this.store.bodies(asked.field))
         await this.store.delete("chunkBodies", doc._id);
@@ -205,21 +224,16 @@ export class Folding {
   }
 
   /** Starts an unstarted field from its row's value (build4.md §8), its documents written through
-   * `bodies`. */
-  async #start(asked: Asked, value: Value, bodies: Bodies): Promise<Doc<"chunkHeads">> {
+   * `bodies`: the control as it wrote it, read back from nothing. */
+  async #start(asked: Asked, value: Value, bodies: Bodies): Promise<Stored> {
     const first = Field.first(asked, asked.kind, value);
     const state = await bodies.state(first.state.encode(), undefined);
-    const id: Id<"chunkHeads"> = await this.store.insert("chunkHeads", {
-      ...first.control,
-      ...state,
-    });
+    const control = { ...first.control, ...state };
+    const id: Id<"chunkHeads"> = await this.store.insert("chunkHeads", control);
     for (const body of first.bodies) await bodies.write(body.inc, body.chunk);
     for (const { inc, map } of first.maps)
       await this.store.insert("chunkMaps", { field: asked.field, inc, map: stored(map) });
-    const control = await this.store.control(id);
-    if (control === null)
-      throw new EmbeddedInvariantError("chunked: a started field's control unread");
-    return control;
+    return { ...control, _id: id };
   }
 
   /** `read`: the field's control as this transaction read it, read here when not given; one read
@@ -231,24 +245,24 @@ export class Folding {
    * view stood on it, or at the slice's end, so each row folds on the side of each outside write
    * its view was on; a field this run starts takes them once. The fold deletes the window's log
    * with the control's next version ({@link Adopted}). */
-  async run(asked: Asked, read?: Doc<"chunkHeads"> | null, refused?: Flip): Promise<Answer> {
-    let control = read === undefined ? await this.store.head(asked.field) : read;
+  async run(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
+    let control =
+      asked.born === true ? null : read === undefined ? await this.store.head(asked.field) : read;
     const bodies = new Bodies(this.store, asked.field, control === null);
     let born = false;
-    const own: Doc<"chunkRows">[] = [];
-    for (const id of asked.own ?? []) {
-      const row = await this.store.row(id);
-      if (row !== null) own.push(row);
-    }
+    const own = asked.own ?? [];
     if (control === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
-      if (own.length === 0 && (await this.store.oldest(asked.field, UNFOLDED)) === null)
+      if (
+        own.length === 0 &&
+        (asked.born === true || (await this.store.oldest(asked.field, UNFOLDED)) === null)
+      )
         return { kind: "idle" };
       control = await this.#start(asked, asked.value, bodies);
       born = true;
       this.#born = true;
     }
-    const field = await Field.open(this.store, asked.field, asked.kind, control);
+    const field = await Field.open(this.store, asked.field, asked.kind, control, born);
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
     if (asked.value === undefined) return await this.#orphans(asked, control);
     const given = { n: control.writers };
@@ -272,12 +286,15 @@ export class Folding {
     const narrowed = control.narrowed;
     const limit = narrowed ?? Number.MAX_SAFE_INTEGER;
     const ordered = own.some((row) => !Folding.#commutes(field.kind, row));
-    const rows = await this.store.rows(
-      asked.field,
-      control.cursor,
-      ordered ? END : this.store.snapshot,
-      ROWS,
-    );
+    const rows =
+      asked.born === true
+        ? []
+        : await this.store.rows(
+            asked.field,
+            control.cursor,
+            ordered ? END : this.store.snapshot,
+            ROWS,
+          );
     await this.#read(
       asked.field,
       rows.map((row) => row.writer),
@@ -351,11 +368,11 @@ export class Folding {
       }
     }
     await reapply(again.length);
-    if (!more && narrowed === undefined)
-      for (const row of own) {
-        await this.#own(field, row, given, bound, control.seed);
-        changed = true;
-      }
+    if (!more && narrowed === undefined && own.length > 0) {
+      for (const row of own) await this.#own(field, row, given, bound, control.seed);
+      changed = true;
+      this.#held = true;
+    }
     const outside = !sameVersion(asked.entry, control.row);
     if (!changed && !outside) return { kind: "idle" };
     const doubled =
@@ -392,12 +409,12 @@ export class Folding {
     return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
   }
 
-  /** {@link Holding}: a row of the push this fold runs in, applied after the slice and deleted,
-   * the cursor left at the slice's end. A record the fold would flip throws, so the push logs its
-   * call's rows for the settle, which flips it with its marker. */
+  /** {@link Holding}: a row of the push this fold runs in, applied after the slice, the cursor left
+   * at the slice's end. A record the fold would flip throws, so the push logs its call's rows for
+   * the settle, which flips it with its marker. */
   async #own(
     field: Field,
-    row: Doc<"chunkRows">,
+    row: Owned,
     given: { n: number },
     bound: number,
     seed: string | undefined,
@@ -419,13 +436,12 @@ export class Folding {
           code: refused instanceof ConvexError ? FLIPS.collected : FLIPS.limit,
         });
     }
-    await this.store.delete("chunkRows", row._id);
   }
 
   /** {@link FrontRule}: in a slice that folded every row through its snapshot, the front of each
    * principal whose rows it folded: the least, over the roots registered under it at or below the
    * snapshot, of the greater of the root's base and its writers' lows, read stale. */
-  async #fronts(rows: readonly Doc<"chunkRows">[]): Promise<Front[]> {
+  async #fronts(rows: readonly Pick<Owned, "principal">[]): Promise<Front[]> {
     const fronts: Front[] = [];
     const seen = new Set<string>();
     for (const row of rows) {
@@ -452,7 +468,7 @@ export class Folding {
 
   /** {@link Framed}: the rank of `record` of `row`, a framed record its principal's device logged;
    * none for any other. */
-  static #rank(this: void, row: Doc<"chunkRows">, record: Logged): Rank | undefined {
+  static #rank(this: void, row: Pick<Owned, "principal">, record: Logged): Rank | undefined {
     if (
       record.stamp === undefined ||
       record.stamp >= Number.MAX_SAFE_INTEGER ||
@@ -471,7 +487,7 @@ export class Folding {
   /** Whether every op of `row` folds to one state whatever rows fold before or after it. A row
    * holding another folds after every row committed before it ({@link Last}): its slice reads
    * the log past the snapshot, so a row a concurrent push commits there conflicts this one. */
-  static #commutes(this: void, kind: Kind, row: Doc<"chunkRows">): boolean {
+  static #commutes(this: void, kind: Kind, row: Owned): boolean {
     return Records.decode(row.records, row.writer).records.every((record) =>
       Records.folded(record).every((edited) =>
         edited.ops.every((op) => Folding.#commuting(kind, op)),
@@ -530,7 +546,7 @@ export class Folding {
    * deployment's wedge pair, answered `null`. */
   async narrow(asked: Asked, code: { code: string; digest: string }): Promise<number | null> {
     const field = asked.field;
-    let control = await this.store.head(field);
+    let control: Stored | null = await this.store.head(field);
     if (control === null) {
       if (asked.value === undefined) return null;
       control = await this.#start(asked, asked.value, new Bodies(this.store, field, true));

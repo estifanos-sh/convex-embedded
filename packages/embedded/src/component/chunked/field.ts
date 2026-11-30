@@ -49,7 +49,7 @@ import { Hex } from "../../lib/digest";
 import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
 import { BOUND, Container, type Holding } from "./container";
-import type { Doc } from "../server";
+import type { Doc, Id } from "../server";
 import { Part } from "./part";
 import { Parts } from "./parts";
 import { type Nested, State } from "./state";
@@ -137,6 +137,9 @@ export interface Judged {
 /** A control as a reader holds it, stored or an unstarted field's first state in memory, but its
  * containers' state, which a reader holds decoded. */
 export type Control = Omit<Fields<"chunkHeads">, "state" | "parts">;
+
+/** A control document as a transaction holds it: read, or written by its fold. */
+export type Stored = Fields<"chunkHeads"> & { readonly _id: Id<"chunkHeads"> };
 
 /** Where a field's value renders: its row and field name. */
 export interface Place {
@@ -282,12 +285,14 @@ export class Field {
 
   /** The field's control and its containers' state, its parts at number 0 joined when it has
    * more than one ({@link Parted}), or none for an unstarted field. `read`: the control as the
-   * caller's transaction read it, read here when not given. */
+   * caller's transaction read it, read here when not given; `started` where that transaction
+   * started it, so no adoption is logged over it ({@link Adopted}). */
   static async open(
     store: Reads,
     field: string,
     kind: Kind,
-    read?: Doc<"chunkHeads"> | null,
+    read?: Stored | null,
+    started = false,
   ): Promise<Field | undefined> {
     const control = read === undefined ? await store.head(field) : read;
     if (control === null) return undefined;
@@ -296,7 +301,7 @@ export class Field {
       throw new EmbeddedInvariantError("chunked: a control's state parts unstored");
     const state = State.decode(Parts.decode([{ chunk: control.state }, ...rest]));
     const opened = new Field(control, state, kind, store);
-    const logs = await store.adoptions(field);
+    const logs = started ? [] : await store.adoptions(field);
     const logged: Doc<"chunkAdoptions">[] = [];
     for (const doc of logs)
       if (doc.counter === control.version.counter && doc.index === control.writers + logged.length)

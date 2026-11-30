@@ -1,6 +1,7 @@
 /**
  * The push's log of a call (build3.md §1, build5.md §3, §4.2, wfold.md 6a): one row document a
- * field, insert-only, naming the wake its call scheduled, and its writer's status entry while it is
+ * field its hold did not fold ({@link Holding}), insert-only, naming the wake its call scheduled,
+ * and its writer's status entry while it is
  * the writer's first; the writer's forgotten markers deleted by id, each one the call's stale check
  * saw, so the transaction reads no marker range and meets no fold inserting another; and the
  * deployment's counter for the writer and the newest counter it logged written into its admission
@@ -18,7 +19,7 @@ import { Adoptions, type Logging as Adoption } from "./adoptions";
 import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
-import type { Adopted, Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Applied, Behind, Holding } from "../../../../../docs/spec/fields/log.yaml";
 
 export interface Logging {
   readonly writer: string;
@@ -48,6 +49,9 @@ export interface Logging {
   readonly forget: readonly Id<"chunkMarkers">[];
   /** The deployment's counter after the call's corrections. */
   readonly deployed?: number;
+  /** The newest counter of the call's records whose rows its hold folded, which it never logs
+   * ({@link Holding}): its writer's `logged` counts them as it counts logged rows ({@link Behind}). */
+  readonly held?: number;
   /** The newest counter the writer's admission row named on the stale snapshot the call's view
    * trusted, `null` for none, and the state's stamp there: the transaction reads both again here,
    * and a call whose view predated its writer's last call, or a reset, rolls back whole
@@ -109,7 +113,7 @@ export class Log {
       if (marker !== null && marker.writer === logging.writer)
         await this.store.delete("chunkMarkers", id);
     }
-    let logged: number | undefined;
+    let logged = logging.held;
     for (const row of logging.rows) logged = Math.max(logged ?? row.last, row.last);
     if (logging.deployed === undefined && logged === undefined) return ids;
     const admission = await this.store.admission(logging.writer);

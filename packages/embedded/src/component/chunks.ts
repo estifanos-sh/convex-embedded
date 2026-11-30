@@ -5,11 +5,12 @@
  * Each is one call of its application function: the push calls `check` then `log`, the settle
  * `driving` then `fold`.
  */
-import { type Infer, v } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { EmbeddedInvariantError, hostedError } from "../lib/error";
 import { type Id, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./server";
+import { Adoptions } from "./chunked/adoptions";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
@@ -28,7 +29,7 @@ import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
 import { Stamp } from "./stamp";
-import type { Behind, Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Behind, Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Wait } from "../../../../docs/spec/sync/reclaim.yaml";
@@ -52,10 +53,22 @@ const rowValidator = () =>
     /** How many of the window's logged adoptions that view stood on, where more than one. */
     level: v.optional(v.number()),
     /** The adoption that view derived past the window's log, logged with the row. */
-    adoption: v.optional(
-      v.object({ index: v.number(), writer: v.string(), digest: v.string(), value: v.any() }),
-    ),
+    adoption: v.optional(adoptionValidator()),
   });
+
+/** A row of the push a hold runs in, folded there and never logged ({@link Holding}). */
+const ownedValidator = () =>
+  v.object({
+    writer: v.string(),
+    records: v.bytes(),
+    seed: v.optional(v.string()),
+    principal: v.optional(v.string()),
+  });
+
+/** The adoption a push's view derived past the window's log, logged before its field folds
+ * (docs/spec/fields/log.yaml, Adopted). */
+const adoptionValidator = () =>
+  v.object({ index: v.number(), writer: v.string(), digest: v.string(), value: v.any() });
 
 const askedValidator = () => ({
   field: v.string(),
@@ -67,7 +80,8 @@ const askedValidator = () => ({
   rest: v.number(),
   entry: v.optional(versionValidator()),
   job: v.optional(v.string()),
-  own: v.optional(v.array(v.id("chunkRows"))),
+  own: v.optional(v.array(ownedValidator())),
+  born: v.optional(v.boolean()),
 });
 
 const statusValidator = () => v.object({ counter: v.number(), through: v.optional(v.number()) });
@@ -204,6 +218,7 @@ export const view = query({
           kind: kindValidator(),
           digest: v.string(),
           ops: v.array(v.bytes()),
+          unstarted: v.optional(v.boolean()),
         }),
       ),
     };
@@ -264,6 +279,7 @@ export const log = mutation({
       rows: v.array(rowValidator()),
       forget: v.array(v.id("chunkMarkers")),
       deployed: v.optional(v.number()),
+      held: v.optional(v.number()),
       trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
       /** Each record's held verdicts where one is not applied, kept on its receipt so a resend is
        * answered them. */
@@ -369,15 +385,20 @@ export const attempt = internalMutation({
 });
 
 /** {@link Holding}: every field a push holds in its write, folded in one transaction, in order,
- * the fields of a row read together, and, for a field it showed and the pusher's capability reaches, its chunks at the call's
- * version for it, which the push answers so the device lands its own write without a chunks
- * read. */
+ * the fields of a row read together, each with the push's own rows of it, which its log writes
+ * only where the fold did not apply them, and the adoption its view derived past the window's
+ * log, logged first ({@link Adopted}); and, for a field it showed and the pusher's capability
+ * reaches, its chunks at the call's version for it, which the push answers so the device lands
+ * its own write without a chunks read. */
 export const hold = mutation({
   get args() {
     return {
       fields: v.array(
         v.object({
           ...askedValidator(),
+          stood: v.optional(v.number()),
+          level: v.optional(v.number()),
+          adoption: v.optional(adoptionValidator()),
           answer: v.optional(
             v.object({
               version: v.optional(versionValidator()),
@@ -393,7 +414,13 @@ export const hold = mutation({
     };
   },
   get returns() {
-    return v.array(v.object({ folded: foldedValidator(), chunks: v.optional(shippedValidator()) }));
+    return v.array(
+      v.object({
+        folded: foldedValidator(),
+        held: v.boolean(),
+        chunks: v.optional(shippedValidator()),
+      }),
+    );
   },
   handler: async (ctx, { fields }) => {
     const answers = [];
@@ -401,10 +428,23 @@ export const hold = mutation({
     const reads = new Answers(new ConvexReads(ctx));
     const ready = new Map<string, number | undefined>();
     const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
-    for (const { answer, ...asked } of fields) {
+    const adoptions = new Adoptions(store);
+    for (const { answer, stood, level, adoption, ...asked } of fields) {
+      if (
+        adoption !== undefined &&
+        (stood === undefined ||
+          !(await adoptions.log(
+            { field: asked.field, rowId: asked.rowId },
+            stood,
+            (level ?? 1) - 1,
+            adoption,
+          )))
+      )
+        throw new ConvexError({ embeddedUnread: true });
       const kind = ensureKind(asked.kind);
       const folding = new Folding(store);
       const folded = await folding.run({ ...asked, kind });
+      const held = folding.held;
       const reached =
         answer !== undefined &&
         folded.kind === "folded" &&
@@ -426,7 +466,7 @@ export const hold = mutation({
           )
         : undefined;
       if (chunks?.kind !== "started") {
-        answers.push({ folded });
+        answers.push({ folded, held });
         continue;
       }
       const ship = shipped(chunks);
@@ -437,6 +477,7 @@ export const hold = mutation({
       }
       answers.push({
         folded,
+        held,
         chunks: ship.members === undefined ? ship : { ...ship, members },
       });
     }

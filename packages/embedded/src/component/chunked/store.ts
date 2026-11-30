@@ -91,8 +91,6 @@ export interface Writes {
 }
 
 export interface Store extends Reads, Writes {
-  /** The control `id`, as the transaction holds it. */
-  control(id: Id<"chunkHeads">): Promise<Doc<"chunkHeads"> | null>;
   /** {@link Front}: the writers registered under partition key `identity` at or below the
    * snapshot. Their rows are inserted once and never changed, and a later one commits past the
    * snapshot, outside the range read, so the read meets no concurrent push. */
@@ -120,10 +118,6 @@ export class ConvexStore extends ConvexReads implements Store {
       .query("chunkHeads")
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
-  }
-
-  control(id: Id<"chunkHeads">): Promise<Doc<"chunkHeads"> | null> {
-    return this.writer.db.get("chunkHeads", id);
   }
 
   get commit(): CommitTsPlaceholder {

@@ -176,17 +176,31 @@ const carry = async (): Promise<boolean> => {
       `carry: directions, ${records} record(s), ${fields} field(s) on ${rows} row(s), against one run's ${run.entries} entries ${run.bytes} B: alone handed every field named before it ${against(whole)}; alone by need reading its own row ${against(alone)}; by need reading every row before it ${against(every)}; missing every row before it ${against(missed)} in ${missed.again} replay(s) again; runs beginning every second record ${against(restarts)} (reported, not gated)\n`,
     );
   }
-  for (const started of [false, true])
+  const each = (spent: { ranges: number; gets: number }, by: number): string =>
+    `${spent.ranges} ranges ${spent.gets} gets (${(spent.ranges / by).toFixed(2)} / ${(spent.gets / by).toFixed(2)} each)`;
+  for (const stand of ["unstarted", "started"] as const)
     for (const fields of [1, 10, 100, 1000]) {
       const { check, view, admit, log, hold, reserved, unfolded } = await new Carry(1, fields).wide(
-        started,
+        stand,
       );
       held &&= unfolded === 0;
       const ranges = check.ranges + admit.ranges + log.ranges + hold.ranges;
-      const each = (spent: { ranges: number; gets: number }): string =>
-        `${spent.ranges} ranges ${spent.gets} gets (${(spent.ranges / fields).toFixed(2)} a field)`;
       process.stdout.write(
-        `carry: wide, 1 record naming ${fields} ${started ? "started" : "unstarted"} held field(s) of one row: check ${each(check)}, of it view ${each(view)}; admit ${each(admit)}; log ${each(log)}; hold ${each(hold)}; ${ranges} ranges (${(ranges / fields).toFixed(2)} a field), ${unfolded} row(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)\n`,
+        `carry: wide, 1 record naming ${fields} ${stand} held field(s) of one row: check ${each(check, fields)}, of it view ${each(view, fields)}; admit ${each(admit, fields)}; log ${each(log, fields)}; hold ${each(hold, fields)}; ${ranges} ranges (${(ranges / fields).toFixed(2)} a field), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)\n`,
+      );
+    }
+  for (const stand of ["born", "gone", "unstarted", "started"] as const)
+    for (const rows of stand === "gone" ? [1, 100] : [1, 10, 100, 1000, 10_000]) {
+      const { check, view, admit, log, hold, reserved, unfolded } = await new Carry(
+        1,
+        1,
+        rows,
+      ).wide(stand);
+      held &&= unfolded === 0;
+      const ranges = check.ranges + admit.ranges + log.ranges + hold.ranges;
+      const gets = check.gets + admit.gets + log.gets + hold.gets;
+      process.stdout.write(
+        `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)\n`,
       );
     }
   for (const started of [false, true]) {

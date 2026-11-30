@@ -116,6 +116,8 @@ export class Call {
   readonly #tails = new Map<string, Handed>();
   readonly #woken = new Map<string, string>();
   readonly #born = new Map<string, unknown>();
+  /** {@link Born}: each row a record the call runs inserts, by table and hosted id. */
+  readonly #inserted = new Set<string>();
   /** {@link Answered}: each row this call's records inserted, by hosted id, to the id its device minted. */
   readonly #minted = new Map<string, string>();
   readonly #carried = new Map<number, NonNullable<Ran["refused"]>>();
@@ -205,32 +207,47 @@ export class Call {
   }
 
   /** The call's held fields: every one its records name, each row its records name bound in one
-   * lookup. */
+   * lookup, with the rows its records run insert ({@link Born}). */
   async #open(call: HeldCall): Promise<Heads> {
     const { request, installation } = this;
     const named = request.records.flatMap(({ held }) => held ?? []);
     const rows = [...named, ...request.records.flatMap(({ fields }) => fields)];
-    const bound = await this.#lineages.bindFields(rows);
+    const inserted = request.records
+      .filter(({ counter }) => counter > this.#through)
+      .flatMap(({ inserts }) =>
+        inserts.flatMap(({ table, localId }) =>
+          localId === undefined ? [] : [{ table, rowId: localId }],
+        ),
+      );
+    const bound = await this.#lineages.bindFields<{ table: string; rowId: string }>([
+      ...rows,
+      ...inserted,
+    ]);
+    const hosted = (at: number, rowId: string): string => bound[at]?.rowId ?? rowId;
+    for (const { table, rowId } of bound.slice(rows.length))
+      this.#inserted.add(`${table}\u0000${rowId}`);
     return new Heads(
       this.#guarded,
       installation,
       call,
       Heads.places(
         installation.kinds,
-        bound
-          .slice(0, named.length)
-          .flatMap((place) =>
-            "name" in place
-              ? [{ field: place.field, table: place.table, rowId: place.rowId, name: place.name }]
-              : [],
-          ),
-        bound.map(({ table, rowId }, at) => ({
-          table,
-          rowId,
-          lineage: rows[at]?.rowId ?? rowId,
-        })),
+        named.flatMap((place, at) =>
+          "name" in place
+            ? [
+                {
+                  field: place.field,
+                  table: place.table,
+                  rowId: hosted(at, place.rowId),
+                  name: place.name,
+                },
+              ]
+            : [],
+        ),
+        rows.map(({ table, rowId }, at) => ({ table, rowId: hosted(at, rowId), lineage: rowId })),
       ),
       request.records.map(({ held }) => held ?? []),
+      this.#inserted,
     );
   }
 
@@ -1088,16 +1105,27 @@ export class Call {
   }
 
   /** {@link Replay}: what `pushed`'s held fields add to the call's log and hold, those of its
-   * fields and rows no record the call ran before held. */
+   * fields and rows no record the call ran before held; those of a row it inserts read nothing
+   * ({@link Born}). */
   #holds(pushed: Entry): Partial<Usage> {
-    const fields = new Set<string>();
-    const rows = new Set<string>();
+    const inserted = new Set(
+      pushed.inserts.flatMap(({ table, localId }) =>
+        localId === undefined ? [] : [`${table}\u0000${localId}`],
+      ),
+    );
+    const read = { fields: new Set<string>(), rows: new Set<string>() };
+    const born = { fields: new Set<string>(), rows: new Set<string>() };
     for (const { field, table, rowId } of pushed.held ?? []) {
       const row = `${table}\u0000${rowId}`;
-      if (!this.#logged.fields.has(field)) fields.add(field);
-      if (!this.#logged.rows.has(row)) rows.add(row);
+      const counted = inserted.has(row) ? born : read;
+      if (!this.#logged.fields.has(field)) counted.fields.add(field);
+      if (!this.#logged.rows.has(row)) counted.rows.add(row);
     }
-    return Meter.chunks(fields.size, rows.size, this.#logged.fields.size === 0);
+    return Meter.chunks(
+      { fields: read.fields.size, rows: read.rows.size },
+      { fields: born.fields.size, rows: born.rows.size },
+      this.#logged.fields.size === 0,
+    );
   }
 
   /** {@link Snapshot}: of the rows the call wrote, those `rows` names, the only ones a replay

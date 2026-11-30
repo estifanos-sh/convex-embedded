@@ -546,4 +546,79 @@ theorem starts_alone (n : Nat) : startsTotal 1 n = aloneTotal n := by
 
 example : startsTotal 2 64 = 992 ∧ startsTotal 64 64 = 0 := by decide
 
+/-! ## Rows the call inserts
+
+`docs/spec/fields/log.yaml, Born`: a row a record of the call inserts has an id only the call
+holds, so no transaction before the call wrote a document of its fields, and their head on the
+push's snapshot is the value a field holds before any write (`e`). The check takes that head
+without reading it, and the hold reads none of the field's documents (`fieldReads`), only the row
+it writes into. The head the check so builds is the snapshot's (`born_head`), so every law above
+stands with born rows: a record reads as the rule says (`born_served`), across rows
+(`born_cross`), however the call splits into runs (`born_split`), through the check's `S`
+(`born_checked`). -/
+
+/-- Whether the check or the hold reads `f`'s documents: never a field of a row the call inserts. -/
+def fieldReads (born : Nat → Bool) (ws : List (Wrote σ)) (f : Nat) : Bool :=
+  viewed rowOf ws f && !born (rowOf f)
+
+omit [DecidableEq σ] in
+theorem born_unread (born : Nat → Bool) (ws : List (Wrote σ)) (f : Nat)
+    (h : born (rowOf f) = true) : fieldReads rowOf born ws f = false := by
+  simp [fieldReads, h]
+
+/-- The head the check builds: `e` on a row the call inserts, read on the snapshot elsewhere. -/
+def bornHead (born : Nat → Bool) (e s0 : Nat → σ) : Nat → σ :=
+  fun f => if born (rowOf f) then e f else s0 f
+
+omit [DecidableEq σ] in
+/-- Where no transaction before the call wrote a born row's field, the built head is the
+snapshot's. -/
+theorem born_head (born : Nat → Bool) (e s0 : Nat → σ)
+    (unwritten : ∀ f, born (rowOf f) = true → s0 f = e f) : bornHead rowOf born e s0 = s0 := by
+  funext f
+  unfold bornHead
+  split
+  · next h => exact (unwritten f h).symm
+  · rfl
+
+theorem born_served (born : Nat → Bool) (e row s0 : Nat → σ)
+    (unwritten : ∀ f, born (rowOf f) = true → s0 f = e f) (before : List (Rec σ)) (w : Wrote σ)
+    (f : Nat) :
+    served rowOf row (bornHead rowOf born e s0) before before w f =
+      ruled rowOf row s0 before w f := by
+  rw [born_head rowOf born e s0 unwritten]
+  exact served_ruled rowOf row s0 before w f
+
+omit [DecidableEq σ] in
+theorem born_cross (born : Nat → Bool) (e row s0 : Nat → σ)
+    (unwritten : ∀ f, born (rowOf f) = true → s0 f = e f) (before : List (Rec σ)) (r : Rec σ)
+    (hr : r ∈ before) (w : Wrote σ) (f : Nat) (hf : f ∈ r.names) :
+    ruled rowOf row (bornHead rowOf born e s0) before w f = heads s0 before f := by
+  rw [born_head rowOf born e s0 unwritten]
+  exact cross_row rowOf row s0 before r hr w f hf
+
+theorem born_split (born : Nat → Bool) (e row s0 : Nat → σ)
+    (unwritten : ∀ f, born (rowOf f) = true → s0 f = e f) (as bs : List (Rec σ)) (w : Wrote σ)
+    (f : Nat) :
+    served rowOf row (heads (bornHead rowOf born e s0) as) bs (as ++ bs) w f =
+      served rowOf row s0 (as ++ bs) (as ++ bs) w f := by
+  rw [born_head rowOf born e s0 unwritten]
+  exact served_split rowOf row s0 as bs w f
+
+omit [DecidableEq σ] in
+theorem born_checked (born : Nat → Bool) (e row s0 : Nat → σ)
+    (unwritten : ∀ f, born (rowOf f) = true → s0 f = e f) (ws : List (Wrote σ))
+    (before : List (Rec σ)) (hb : ∀ r ∈ before, ∃ v ∈ ws, v.record = r) (w : Wrote σ)
+    (hw : w ∈ ws) (f : Nat) :
+    ruled rowOf row (checked rowOf row (bornHead rowOf born e s0) ws) before w f =
+      ruled rowOf row s0 before w f := by
+  rw [born_head rowOf born e s0 unwritten]
+  exact checked_ruled rowOf row s0 ws before hb w hw f
+
+/-- At its smallest: field 0 of row 0, which the call inserts, holds 0 before any write; the
+check reads none of its documents, and a record naming it reads the head the check built. -/
+example :
+    fieldReads (σ := Nat) id (fun r => r == 0) [⟨⟨[0], fun _ v => v + 1⟩, [0]⟩] 0 = false ∧
+      bornHead id (fun r => r == 0) (fun _ => 0) (fun _ => 0) 0 = 0 := by decide
+
 end Embedded.Reads

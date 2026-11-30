@@ -178,13 +178,17 @@ export const LIMITS_DECLARATION = {
    * its control alone (`component/chunked/store.ts`), its log past its control's cursor and its
    * containers' documents the fold reads, the chunk a record's ops reach, its logged and applied
    * rows, its fold's documents, the patch of its value into its row, and the wake that settles it
-   * (`stepArgumentBytes`). A record writing one held field spent 93 index ranges past its handler's
-   * own on a cloud deployment (2026-11-30, `ceilings:ends`: 58 in the call's rows and check past
-   * the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`), which the three range terms sum to.
-   * In process (`bench/oracle` `carry: wide`, 2026-11-30) one record naming 1,000 held fields of
-   * one row read 3 ranges a field unstarted and 2 started past 13 and 8 a call and row (the
-   * cloud's module loads and the admit not counted); the per-field term keeps one more for the
-   * chunk its ops reach, not counted. The documents and bytes are counted from the reads
+   * (`stepArgumentBytes`). A held field of a row a record inserts spends none of the row or field
+   * terms but its writes and wake, and one range and document for the row the hold patches
+   * (docs/spec/fields/log.yaml, Born). A record writing one held field spent 93 index ranges past
+   * its handler's own on a cloud deployment (2026-11-30, `ceilings:ends`: 58 in the call's rows and
+   * check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`), which the three range
+   * terms sum to. In process (`bench/oracle` `carry`, 2026-11-30, a point read counted as a range)
+   * one record naming 1,000 held fields of one row read 3 ranges a field unstarted and 2 started
+   * past 13 and 9 a call and row; one naming one held field of each of 1,000 rows read 10 a row
+   * unstarted and 11 started, of them 3 and 2 point reads, past 9 a call, and 1 a row born (the
+   * cloud's module loads and the admit not counted); the row term keeps one more for the chunk a
+   * row's ops reach, not counted. The documents and bytes are counted from the reads
    * `component/chunked/reads.ts` names, not measured.
    */
   startIndexRanges: 17,
@@ -214,12 +218,12 @@ export const LIMITS_DECLARATION = {
   stepArgumentBytes: 256,
   uploadBytesRead: 512,
   insertDocumentsWritten: 1,
-  heldIndexRanges: 71,
+  heldIndexRanges: 81,
   heldDocumentsRead: 5,
   heldBytesRead: 1280,
   heldDocumentsWritten: 2,
   heldBytesWritten: 512,
-  heldRowIndexRanges: 18,
+  heldRowIndexRanges: 8,
   heldFieldIndexRanges: 4,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
