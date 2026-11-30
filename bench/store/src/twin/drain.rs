@@ -79,7 +79,7 @@ fn prefilled(prefill: usize) -> Value {
 }
 
 /// The control version the device's last chunk answer named, none before its first.
-const fn since(device: &Device) -> Option<u32> {
+pub(super) const fn since(device: &Device) -> Option<u32> {
     if device.at == 0 {
         None
     } else {
@@ -88,7 +88,7 @@ const fn since(device: &Device) -> Option<u32> {
 }
 
 /// The device lands the deployment's chunk answer: its refusals.
-fn landed(device: &mut Device, deployment: &Deployment) -> Out<Vec<(i64, Code)>> {
+pub(super) fn landed(device: &mut Device, deployment: &Deployment) -> Out<Vec<(i64, Code)>> {
     let transition = Transition {
         ts: u64::from(deployment.version),
         pages: vec![(NAME.to_owned(), deployment.page())],
@@ -107,7 +107,7 @@ fn landed(device: &mut Device, deployment: &Deployment) -> Out<Vec<(i64, Code)>>
     Ok(refusals(&settled))
 }
 
-fn refusals(settled: &[Settled]) -> Vec<(i64, Code)> {
+pub(super) fn refusals(settled: &[Settled]) -> Vec<(i64, Code)> {
     settled
         .iter()
         .filter_map(|each| match each {
@@ -117,20 +117,20 @@ fn refusals(settled: &[Settled]) -> Vec<(i64, Code)> {
         .collect()
 }
 
-fn none(refused: &[(i64, Code)]) -> Out<()> {
+pub(super) fn none(refused: &[(i64, Code)]) -> Out<()> {
     match refused.first() {
         Some((counter, code)) => Err(format!("#{counter} refused {code:?}")),
         None => Ok(()),
     }
 }
 
-fn broke(index: u32, what: &str, error: &remote::RemoteError) -> String {
+pub(super) fn broke(index: u32, what: &str, error: &remote::RemoteError) -> String {
     format!("d{index}'s {what}: {error}")
 }
 
 /// Keys the device's first unsent records, as its push lane mints them, landing its chunk answer
 /// first when its keys wait on one; `fly` puts them on the wire.
-fn mint(device: &mut Device, deployment: &Deployment, fly: bool) -> Out<Option<Call>> {
+pub(super) fn mint(device: &mut Device, deployment: &Deployment, fly: bool) -> Out<Option<Call>> {
     let index = device.index;
     let keys = |device: &mut Device| {
         device
@@ -197,7 +197,7 @@ fn answered(
     Ok(refusals(&settled))
 }
 
-fn drained(device: &mut Device, deployment: &mut Deployment) -> Out<()> {
+pub(super) fn drained(device: &mut Device, deployment: &mut Deployment) -> Out<()> {
     while !device.queue.is_empty() {
         let call = mint(device, deployment, true)?.ok_or("no call")?;
         none(&answered(device, deployment, &call)?)?;
@@ -257,7 +257,7 @@ fn agreed(
     Ok(())
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(super) fn scratch(name: &str) -> std::path::PathBuf {
     std::env::temp_dir()
         .join("device-harness")
         .join(format!("twin-{name}-{}", std::process::id()))

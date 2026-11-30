@@ -144,6 +144,14 @@ impl Deployment {
         }
     }
 
+    /// The incarnations the field's routers hold.
+    pub(super) fn incarnations(&self) -> usize {
+        self.docs
+            .iter()
+            .map(|docs| docs.router.entries().len())
+            .sum()
+    }
+
     /// The digest of the value the field was born from, once it started.
     pub(super) const fn first(&self) -> Option<u128> {
         self.first

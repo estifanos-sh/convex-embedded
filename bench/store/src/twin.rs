@@ -31,6 +31,7 @@
 mod deployment;
 mod drain;
 mod history;
+mod ids;
 mod model;
 mod pairs;
 mod removed;
@@ -1202,6 +1203,14 @@ pub fn run(args: &[String]) -> ExitCode {
         let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let seed = u32::try_from(number(3, 7)).unwrap_or(7);
         return if drain::drains(number(1, 200), number(2, 200), seed) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("minted") {
+        let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        return if ids::ids(number(1, 40)) {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
