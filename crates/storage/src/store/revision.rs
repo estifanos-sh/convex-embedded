@@ -223,8 +223,8 @@ impl Txn<'_> {
             .is_some())
     }
 
-    /// docs/spec/mutations/revisions.yaml, Denial: each refused write's revision of the row an
-    /// insert's settlement filed under `hosted`, the settling write's and each its fields refuse.
+    /// docs/spec/mutations/revisions.yaml, Denial: the settling write's refused revision of the row an
+    /// insert's settlement filed under `hosted`.
     pub(super) fn rev_refile(
         &self,
         mutation_id: &str,
@@ -232,48 +232,43 @@ impl Txn<'_> {
         minted: &str,
         hosted: &str,
         reroots: &mut [crate::types::RetainedRevision],
-    ) -> Result<Vec<CommitResult>, StorageError> {
-        let writes = [mutation_id.to_owned()];
-        let mut committed = Vec::new();
-        for write in &writes {
-            let from = super::snapshot::refused_rev_id(write, table, minted);
-            let row = RowKey {
-                table: table.to_owned(),
-                document_id: hosted.to_owned(),
-            };
-            let Some(state) = self.read_rev(&RevKey {
-                rev_id: from.clone(),
-                row: row.clone(),
-            })?
-            else {
-                continue;
-            };
-            let to = super::snapshot::refused_rev_id(write, table, hosted);
-            let identity = self.identity_key.read();
-            self.driver
-                .keys(&mut |keys| keys.rev_delete(&identity, &state.key))?;
-            drop(identity);
-            let updated = state.updated_time;
-            self.rev_checkpoint_write(
-                &RevState {
-                    key: RevKey {
-                        rev_id: to.clone(),
-                        row,
-                    },
-                    ..state
+    ) -> Result<Option<CommitResult>, StorageError> {
+        let from = super::snapshot::refused_rev_id(mutation_id, table, minted);
+        let row = RowKey {
+            table: table.to_owned(),
+            document_id: hosted.to_owned(),
+        };
+        let Some(state) = self.read_rev(&RevKey {
+            rev_id: from.clone(),
+            row: row.clone(),
+        })?
+        else {
+            return Ok(None);
+        };
+        let to = super::snapshot::refused_rev_id(mutation_id, table, hosted);
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.rev_delete(&identity, &state.key))?;
+        drop(identity);
+        let updated = state.updated_time;
+        self.rev_checkpoint_write(
+            &RevState {
+                key: RevKey {
+                    rev_id: to.clone(),
+                    row,
                 },
-                updated,
-            )?;
-            for reroot in reroots
-                .iter_mut()
-                .filter(|reroot| reroot.archived_rev_id == from)
-            {
-                reroot.archived_rev_id.clone_from(&to);
-                hosted.clone_into(&mut reroot.local_document_id);
-            }
-            committed.extend(self.rev_relisted(&from, &to, hosted)?);
+                ..state
+            },
+            updated,
+        )?;
+        for reroot in reroots
+            .iter_mut()
+            .filter(|reroot| reroot.archived_rev_id == from)
+        {
+            reroot.archived_rev_id.clone_from(&to);
+            hosted.clone_into(&mut reroot.local_document_id);
         }
-        Ok(committed)
+        self.rev_relisted(&from, &to, hosted)
     }
 
     fn rev_relisted(
