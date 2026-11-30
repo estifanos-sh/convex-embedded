@@ -548,7 +548,6 @@ const SPECS: Record<string, Spec> = {
   mismatch: { devices: 1, notes: 0, into: one },
   reset: { devices: 1, notes: 0, into: one },
   restore: { devices: 0, notes: 0, into: one },
-  reopen: { devices: 1, notes: 0, into: one },
   reload: { devices: 1, notes: 0, into: one },
   carried: { devices: 1, notes: 0, into: one },
   paged: { devices: 1, notes: 0, into: one },

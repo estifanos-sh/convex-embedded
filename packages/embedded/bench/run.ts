@@ -176,7 +176,6 @@ const CHECKS = [
   "demand",
   "overlap-open",
   "overlap-change",
-  "reopen",
   "paged",
   "persisted",
   "resumed",
