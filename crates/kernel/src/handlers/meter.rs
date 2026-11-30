@@ -311,12 +311,60 @@ pub(crate) struct Room {
     pub(crate) written: usize,
 }
 
-/// The metrics a nested mutation's rollback restores: its writes, schedules and files stored, and
-/// whether no seat was pending, as none is once an application call's own seat ran.
+/// The metrics a nested mutation's rollback restores: its writes, schedules and files stored,
+/// whether no seat was pending, as none is once an application call's own seat ran, and how many
+/// held fields the replay was predicted to log and hold.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     written: [u64; 6],
     unseated: bool,
+    holds: usize,
+}
+
+/// A held field the replay is predicted to log and hold: its row, and whether it was the record's
+/// first, which carried the call's own reads and writes, and its row's first, which carried the
+/// row's wake.
+struct Hold {
+    table: String,
+    id: String,
+    field: Arc<str>,
+    once: bool,
+    woke: bool,
+}
+
+impl Hold {
+    /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's check, log and hold of
+    /// the field spend (`Meter.chunks`).
+    fn cost(&self) -> [(Metric, usize); 7] {
+        let (once, woke) = (usize::from(self.once), usize::from(self.woke));
+        [
+            (
+                Metric::DocumentsRead,
+                once * Limits::HELD_DOCUMENTS_READ + Limits::HELD_FIELD_DOCUMENTS_READ,
+            ),
+            (
+                Metric::BytesRead,
+                once * Limits::HELD_BYTES_READ + Limits::HELD_FIELD_BYTES_READ,
+            ),
+            (
+                Metric::DatabaseQueries,
+                once * Limits::HELD_INDEX_RANGES + Limits::HELD_FIELD_INDEX_RANGES,
+            ),
+            (
+                Metric::DocumentsWritten,
+                once * Limits::HELD_DOCUMENTS_WRITTEN + Limits::HELD_FIELD_DOCUMENTS_WRITTEN,
+            ),
+            (
+                Metric::BytesWritten,
+                once * Limits::HELD_BYTES_WRITTEN + Limits::HELD_FIELD_BYTES_WRITTEN,
+            ),
+            (Metric::FunctionsScheduled, woke),
+            (
+                Metric::ScheduledFunctionArgsBytes,
+                Limits::STEP_ARGUMENT_BYTES,
+            ),
+        ]
+    }
 }
 
 /// Rows by table and id, each with the bytes of its document and whether a patch of only its
@@ -351,8 +399,16 @@ type Added = [usize; 3];
 /// What reaches the binding's pages for an id or a value's ids, adding what each new one reads.
 type Reach<'a> = dyn FnMut(&mut Pages, &mut Added) -> Result<(), StorageError> + 'a;
 
+/// The collaborative fields a row's writes set, and how many of them are held as chunks, its
+/// settle's wake once one is.
+#[derive(Default)]
+struct Written {
+    fields: FxHashSet<Arc<str>>,
+    held: usize,
+}
+
 /// The collaborative fields of rows, by table and row.
-type Seen = FxHashMap<String, FxHashMap<String, FxHashSet<Arc<str>>>>;
+type Seen = FxHashMap<String, FxHashMap<String, Written>>;
 
 /// The entry of `map` under `key`, made when it holds none: a key is allocated only on the miss.
 fn slot<'a, V: Default>(
@@ -387,7 +443,8 @@ fn missing() -> StorageError {
 /// starts and a nested mutation returns (docs/spec/mutations/nested.yaml, Seated), but where a
 /// patch of the row's collaborative fields alone already charged the write a seat defers. None of
 /// it is rolled back with a nested call's writes, but the rows a caller holds, which a nested call
-/// that threw drops, and the seats it left pending, which its writes were.
+/// that threw drops, the seats it left pending, which its writes were, and the held fields it
+/// wrote, which the push logs and holds only of the rows its record lands.
 #[derive(Default)]
 struct Replay {
     pages: FxHashSet<(String, u64, u64)>,
@@ -400,10 +457,8 @@ struct Replay {
     looked: FxHashSet<String>,
     /// How many fields `fields` holds that the record writes in their field log.
     placed: usize,
-    /// How many it holds as chunks.
-    held: usize,
-    /// The rows of those, each the wake of its settle.
-    woken: FxHashSet<(String, String)>,
+    /// The fields it holds as chunks, in the order the run wrote them.
+    holds: Vec<Hold>,
     /// The rows the run wrote a collaborative field of since its last seat.
     seats: Seats,
     /// The record's run, then each nested application call it is in, innermost last.
@@ -788,42 +843,22 @@ impl Meter {
             let seat = slot(slot(&mut replay.seats, table)?, id)?;
             *seat = (seat.0.max(size), seat.1 || deferred);
             let seen = slot(slot(&mut replay.fields, table)?, id)?;
-            if seen.contains(&**field) {
+            if seen.fields.contains(&**field) {
                 continue;
             }
-            seen.insert(Arc::clone(field));
+            seen.fields.insert(Arc::clone(field));
             if *held {
-                replay.held += 1;
-                let once = usize::from(replay.held == 1);
-                let woken = usize::from(replay.woken.insert((table.to_owned(), id.to_owned())));
-                self.predict(&[
-                    (
-                        Metric::DocumentsRead,
-                        once * Limits::HELD_DOCUMENTS_READ + Limits::HELD_FIELD_DOCUMENTS_READ,
-                    ),
-                    (
-                        Metric::BytesRead,
-                        once * Limits::HELD_BYTES_READ + Limits::HELD_FIELD_BYTES_READ,
-                    ),
-                    (
-                        Metric::DatabaseQueries,
-                        once * Limits::HELD_INDEX_RANGES + Limits::HELD_FIELD_INDEX_RANGES,
-                    ),
-                    (
-                        Metric::DocumentsWritten,
-                        once * Limits::HELD_DOCUMENTS_WRITTEN
-                            + Limits::HELD_FIELD_DOCUMENTS_WRITTEN,
-                    ),
-                    (
-                        Metric::BytesWritten,
-                        once * Limits::HELD_BYTES_WRITTEN + Limits::HELD_FIELD_BYTES_WRITTEN,
-                    ),
-                    (Metric::FunctionsScheduled, woken),
-                    (
-                        Metric::ScheduledFunctionArgsBytes,
-                        Limits::STEP_ARGUMENT_BYTES,
-                    ),
-                ])?;
+                seen.held += 1;
+                let hold = Hold {
+                    table: table.to_owned(),
+                    id: id.to_owned(),
+                    field: Arc::clone(field),
+                    once: replay.holds.is_empty(),
+                    woke: seen.held == 1,
+                };
+                let cost = hold.cost();
+                replay.holds.push(hold);
+                self.predict(&cost)?;
                 continue;
             }
             replay.placed += 1;
@@ -1262,6 +1297,10 @@ impl Meter {
                 .replay
                 .as_ref()
                 .is_none_or(|replay| replay.seats.is_empty()),
+            holds: self
+                .replay
+                .as_ref()
+                .map_or_default(|replay| replay.holds.len()),
         }
     }
 
@@ -1286,6 +1325,21 @@ impl Meter {
             }
             if let Some(caller) = replay.frames.last_mut() {
                 caller.held.clear();
+            }
+            let kept = mark.holds.min(replay.holds.len());
+            for hold in replay.holds.drain(kept..) {
+                for (metric, cost) in hold.cost() {
+                    let predicted = &mut self.predicted[metric.at()];
+                    *predicted = predicted.saturating_sub(cost as u64);
+                }
+                if let Some(seen) = replay
+                    .fields
+                    .get_mut(&hold.table)
+                    .and_then(|rows| rows.get_mut(&hold.id))
+                {
+                    seen.fields.remove(&hold.field);
+                    seen.held = seen.held.saturating_sub(1);
+                }
             }
         }
     }
