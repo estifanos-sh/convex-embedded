@@ -29,9 +29,10 @@
 
 use std::collections::BTreeSet;
 
+use sequence::chunk::rank::Rank;
 use sequence::{Kind, Writer};
 use serde_json::{Map, Value as Json, json};
-use storage::held::{Mutation, Phase, reindexed};
+use storage::held::{Dot, Draft, Mutation, Phase, reindexed};
 use value::{Object, Value};
 
 use super::heldkinds::Hosted;
@@ -85,6 +86,43 @@ const PAGE_BYTES: [&str; 3] = ["pages: grow", "pages: split", "pages: node copy"
 /// reads the record filed, the pages it copied, and the bytes of growth, splits and node copies.
 const FLOOR: [&str; 4] = ["floorRows", "floorReads", "floorCopies", "floorPages"];
 
+/// The counts a placement adds for a member's one-time table growth (`arch/held-floor.md`, "wheldcut"
+/// and "wfloorgrow"): the bytes its pending tables allocated by growing, and the records the
+/// member's pending peak rose by.
+const GROWN: [&str; 2] = ["floorGrown", "floorPeak"];
+
+/// Bytes of a read index's slot (`Readers::held`, 104 B: `arch/held-floor.md`) and of an unsaved
+/// document's key (`(usize, Doc, Inc)`), neither of which the bench can name.
+const HELD_SLOT: usize = 104;
+const UNSAVED_KEY: usize = 16;
+
+/// The bytes of a hashed table of `capacity` items of `slot` bytes: its buckets (a power of two,
+/// four or eight below eight items, else the capacity's eight sevenths rounded up), each a slot
+/// and a control byte, and a group of 16 control bytes.
+fn table(capacity: usize, slot: usize) -> usize {
+    let buckets = match capacity {
+        0 => return 0,
+        1..4 => 4,
+        4..8 => 8,
+        _ => (capacity * 8 / 7).next_power_of_two(),
+    };
+    buckets * (slot + 1) + 16
+}
+
+/// The bytes of the first leaf an ordered map or set allocates, 11 entries of `entry` bytes, a
+/// parent pointer, an index and a length.
+fn leaf(entry: usize) -> usize {
+    (8 + 11 * entry + 4).next_multiple_of(8)
+}
+
+/// One member's pending tables as the trace has seen them: the capacity of the placed records'
+/// table and the most records it has held at once.
+#[derive(Default)]
+struct Tables {
+    capacity: usize,
+    peak: usize,
+}
+
 /// The four counts of [`FLOOR`] out of one placement's phases.
 fn floored(phased: &[(&'static str, [u64; 3])]) -> [u64; 4] {
     let sum = |labels: &[&str], at: usize| -> u64 {
@@ -125,6 +163,7 @@ struct Session {
     /// byte they allocated.
     written: Vec<(&'static str, [u64; 3])>,
     writes: [u64; 2],
+    tables: Vec<Tables>,
 }
 
 fn count(json: &Json, what: &str) -> Out<usize> {
@@ -250,7 +289,30 @@ impl Session {
             placed: [0, 0],
             written: Vec::new(),
             writes: [0, 0],
+            tables: (0..members).map(|_| Tables::default()).collect(),
         })
+    }
+
+    /// What member `me`'s pending tables grew by since it was last asked: the new tables'
+    /// bytes (the placed records' table, the read index's by the same capacity, and the rank and
+    /// unsaved sets' first leaves with the first record), and the rise of its peak.
+    fn grown(&mut self, me: usize) -> Out<[u64; 2]> {
+        let member = self.members.get_mut(me).ok_or("a member")?;
+        let foreign = &member.containers()?.foreign;
+        let (capacity, length) = (foreign.capacity(), foreign.len());
+        let tables = self.tables.get_mut(me).ok_or("a member")?;
+        let mut bytes = 0;
+        if capacity > tables.capacity {
+            let slot = size_of::<(Dot, Draft)>();
+            bytes += table(capacity, slot) + table(capacity, HELD_SLOT);
+            if tables.capacity == 0 {
+                bytes += leaf(size_of::<Rank>() + size_of::<Dot>()) + leaf(UNSAVED_KEY);
+            }
+            tables.capacity = capacity;
+        }
+        let rise = length.saturating_sub(tables.peak);
+        tables.peak = tables.peak.max(length);
+        Ok([bytes as u64, rise as u64])
     }
 
     fn writer(&self, me: usize) -> Out<Writer> {
@@ -707,6 +769,7 @@ fn take(
             delivered?;
             let phased = bench_trace::phases::peek();
             let floor = floored(&phased);
+            let grown = session.grown(me)?;
             for (label, counts) in phased {
                 match session.phases.iter_mut().find(|(each, _)| *each == label) {
                     Some((_, held)) => (0..3).for_each(|at| held[at] += counts[at]),
@@ -720,7 +783,7 @@ fn take(
             cost.insert("placedBytes".to_owned(), json!(usage.allocated));
             cost.insert("placedBlocks".to_owned(), json!(usage.blocks));
             cost.insert("placedLive".to_owned(), json!(usage.live));
-            for (name, counted) in FLOOR.iter().zip(floor) {
+            for (name, counted) in FLOOR.iter().zip(floor).chain(GROWN.iter().zip(grown)) {
                 cost.insert((*name).to_owned(), json!(counted));
             }
             for ((name, after), before) in FOLDS.iter().zip(session.folds()?).zip(before) {

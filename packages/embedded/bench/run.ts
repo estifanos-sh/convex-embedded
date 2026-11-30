@@ -1066,7 +1066,9 @@ const chunkBytes = 4096;
  * for each document it read (an entry of the readers set, a key in the record's own list, and a
  * B-tree's growth over a split cycle), and each page it was the first to write since a landing
  * copied at `pageBytes` (a half-full page of `Placed`, 7 x 64 B) with the bytes its pages then grew,
- * split and copied nodes for, summed over the placements and divided by them. */
+ * split and copied nodes for, and each member's one-time growth of its pending tables
+ * (`floorGrown`: the tables it allocated as its pending peak rose, `arch/held-floor.md`, "wfloorgrow"),
+ * summed over the placements and divided by them. */
 const readBytes = 80;
 const pageBytes = 448;
 const floorBound = 1.6;
@@ -1074,7 +1076,8 @@ const placedFloor = (cost: Cost): number =>
   ((cost.floorRows ?? 0) +
     readBytes * (cost.floorReads ?? 0) +
     pageBytes * (cost.floorCopies ?? 0) +
-    (cost.floorPages ?? 0)) /
+    (cost.floorPages ?? 0) +
+    (cost.floorGrown ?? 0)) /
   Math.max(1, cost.placements ?? 0);
 
 /** The held costs bounded at n and at 10n alike, per record: what a placement may allocate or hold
