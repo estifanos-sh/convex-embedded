@@ -1,5 +1,7 @@
 import { v } from "convex/values";
 
+import { e } from "@estifanos-sh/convex-embedded/values";
+
 import { replicated } from "./_embedded/lates";
 
 /** Late note `n`, with no note; answers its id. */
@@ -32,9 +34,9 @@ export const one = replicated.query({
   },
 });
 
-/** Late note `n`'s note set to `note`. */
+/** Late note `n`'s note set to `note`, which its argument declares the note's whole value. */
 export const set = replicated.mutation({
-  args: { n: v.number(), note: v.string() },
+  args: { n: v.number(), note: e.text() },
   handler: async (ctx, { n, note }) => {
     const late = await ctx.db
       .query("lates")

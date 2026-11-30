@@ -342,12 +342,14 @@ docs/spec/sync/auth/partitions.yaml, Unpushed,
 card, inserted by the one that goes offline, a hosted client or the other, whose optional note no
 write set; the online one sets the note, its first version the write's own, or sets it empty and
 writes on until the floor passes seq 0; the offline device then sets the note, starting the field
-it holds absent under the reference it derives from the card's lineage, and comes back: its write
-at base 0 under no capability is admitted and merges, so once the other device shows it placed the
-deployment's note holds both texts, no revision is archived, both devices show the deployment's
-note, and from its write on the writer shows its own write until it shows the deployment's note,
-never loading or a note without it; last, its write of a note its run reads a plain tag into,
-which a hosted client set meanwhile, is Head'ed with no follow, and it archives exactly one revision, the deployment's note reading the Head's text (the deployment's writer) before the other device's (docs/spec/fields/ids.yaml, Writer and docs/spec/fields/conflicts.yaml, Siblings), docs/spec/fields/disclosure.yaml, Absent,
+it holds absent on its own seed, its argument declaring the note's whole value, and comes back:
+the deployment runs it at head with that argument rewritten to its edit applied there, so it is
+applied and merges, and once the other device shows it placed the deployment's note holds both
+texts, no revision is archived, both devices show the deployment's note, and from its write on
+the writer shows its own write until it shows the deployment's note, never loading or a note
+without it (docs/spec/fields/log.yaml, Prepared); last, its write of a note its run reads a plain
+tag into, which a hosted client set meanwhile, is replaced by its run at head, both texts then the
+tag, and it archives nothing (docs/spec/fields/merge.yaml, Turn), docs/spec/fields/disclosure.yaml, Absent,
 docs/spec/queries/watches.yaml, OwnWrites and docs/spec/fields/sequencer.yaml, Lag,
 `bench/basezero.ts`), `taken` (one offline Node device shows a note's rich text and writes it
 whole as a typist does: it writes `a`, its main thread blocks until the store thread posted that

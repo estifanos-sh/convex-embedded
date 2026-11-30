@@ -10,9 +10,8 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
 import type { Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
-import type { Siblings } from "../../../docs/spec/fields/conflicts.yaml";
-import type { Writer } from "../../../docs/spec/fields/ids.yaml";
-import type { Deferred, Settled } from "../../../docs/spec/fields/log.yaml";
+import type { Deferred, Prepared, Settled } from "../../../docs/spec/fields/log.yaml";
+import type { Turn } from "../../../docs/spec/fields/merge.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { Rotate } from "../../../docs/spec/sync/reclaim.yaml";
 
@@ -42,13 +41,15 @@ type Case = "absent" | "collected" | "pulled";
  * optional note no write has set. B goes offline; A sets the note, its first version the write's
  * own (`absent`, `pulled`), or first sets it empty, so a version 0 is held, and writes on until
  * the floor passes 0 (`collected`). B, offline, then sets the note, a write at base 0 under no
- * capability, and comes back: the write is admitted and merges, so once A shows it placed
- * ({@link Settled}) the deployment's note holds both writers' text, B archives no revision, and both
- * devices converge on the deployment's note. From its write on, B shows its own write until it
- * shows the deployment's note, never loading or a note without it ({@link OwnWrites}). Last, B
- * writes a note its run reads a plain tag into, which a hosted client set meanwhile, so its write
- * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
- * note, the Head's text (the deployment's writer) before A's ({@link Writer}, {@link Siblings}). Then B holds a late note's row whole offline while only a device-only query reads the
+ * capability, its argument declaring the note's whole value, and comes back: the deployment runs
+ * it at head with that argument rewritten to B's edit applied there ({@link Prepared}), so the
+ * write is applied and merges, and once A shows it placed ({@link Settled}) the deployment's note
+ * holds both writers' text, B archives no revision, and both devices converge on the deployment's
+ * note. From its write on, B shows its own write until it shows the deployment's note, never
+ * loading or a note without it ({@link OwnWrites}). Last, B writes a note its run reads a plain tag
+ * into, which a hosted client set meanwhile, so its run at head writes both writers' text and the
+ * tag, and is replaced by that write as Convex runs it ({@link Turn}): B archives nothing, shows only
+ * notes holding its text, and ends on the deployment's note. Then B holds a late note's row whole offline while only a device-only query reads the
  * note, and comes back: that query shows B's write, then both writers' note, never loading,
  * through its settling and reopened, then its later write's, which is the device's and
  * sends no forward call ({@link Forwarded}), replacing the note it saw once the
@@ -183,12 +184,7 @@ export class BasezeroCheck {
         a.until<unknown>(one, { n }, (answer) => String(note(answer)).includes("world")),
       );
       const deployed = note(await hosted.query(one, { n }));
-      const merged =
-        typeof deployed === "string" &&
-        deployed.length === written.length + "world".length &&
-        deployed.includes("world") &&
-        deployed.replace("world", "") === written;
-      if (!merged)
+      if (!BasezeroCheck.merges(deployed, written))
         failures.push(
           `${held}: the deployment's note is ${JSON.stringify(deployed)}, not ${JSON.stringify(written)} merged with "world"`,
         );
@@ -212,7 +208,7 @@ export class BasezeroCheck {
       const archived = b.retained.slice(retained);
       if (archived.length > 0)
         failures.push(
-          `${held}: B archived ${archived.length} revisions (${JSON.stringify(archived)}), its write Head'ed or was refused`,
+          `${held}: B archived ${archived.length} revisions (${JSON.stringify(archived)}), its write was replaced or refused`,
         );
       for (const release of holds) release();
       const outcomes = b.settled.slice(settled).map((event) => event.outcome);
@@ -272,12 +268,27 @@ export class BasezeroCheck {
       failures.push(`headed: B's tagged write threw ${String(error)}`);
     }
     b.network.raise();
-    await idle(b, "B's Head'ed note to settle");
+    await idle(b, "B's replaced note to settle");
+    await bounded(
+      "the deployment to place B's tagged note",
+      new Promise<true>((resolve) => {
+        const stop = live.onUpdate(one, { n }, (answer) => {
+          const placed = note(answer);
+          if (typeof placed === "string" && placed.includes("world") && placed.endsWith(suffix)) {
+            stop();
+            resolve(true);
+          }
+        });
+      }),
+    );
     const deployed = note(await hosted.query(one, { n }));
-    const head = `world${suffix}`;
-    if (deployed !== `${head}${mine}`)
+    if (
+      typeof deployed !== "string" ||
+      !deployed.endsWith(suffix) ||
+      !BasezeroCheck.merges(deployed.slice(0, -suffix.length), mine)
+    )
       failures.push(
-        `headed: the deployment's note is ${JSON.stringify(deployed)}, not ${JSON.stringify(`${head}${mine}`)}`,
+        `headed: the deployment's note is ${JSON.stringify(deployed)}, not ${JSON.stringify(mine)} merged with "world", then ${JSON.stringify(suffix)}`,
       );
     for (const [name, device] of [
       ["A", a],
@@ -292,9 +303,9 @@ export class BasezeroCheck {
         failures.push(`headed: ${name} never showed ${JSON.stringify(deployed)}`);
     stop();
     const archived = b.retained.slice(retained);
-    if (archived.length !== 1)
+    if (archived.length > 0)
       failures.push(
-        `headed: B archived ${archived.length} revisions, not the one its Head'ed write keeps`,
+        `headed: B archived ${archived.length} revisions (${JSON.stringify(archived)}) of a write its run replaced`,
       );
     const after = shown.slice(shown.indexOf("world"));
     if (after.some((shown) => typeof shown !== "string" || !shown.includes("world")))
@@ -497,6 +508,16 @@ export class BasezeroCheck {
       writeFileSync(at, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** Whether `deployed` is `written` with B's "world" placed once among it. */
+  static merges(deployed: unknown, written: string): boolean {
+    return (
+      typeof deployed === "string" &&
+      deployed.length === written.length + "world".length &&
+      deployed.includes("world") &&
+      deployed.replace("world", "") === written
+    );
   }
 
   /** Copies the store at `from`, with every file its engine keeps beside it, over `to`'s. */

@@ -31,6 +31,12 @@ const CASES: &[Case] = &[
         name: "a text record sent keyed on a moved seed: its char leaves with it",
         replay: r#"{"seed":464,"kind":"text","size":0,"devices":1,"steps":[{"t":"move","pick":0.8774505059700459,"at":0.9729209018405527},{"t":"write","d":0,"pick":0.1971636270172894,"at":0.9549731062725186,"run":0.8121081034187227}],"unstarted":true}"#,
     },
+    // docs/spec/fields/log.yaml, Prepared: a device that never held the field appends offline on
+    // its empty seed while another starts it, and its write lands beside the other's.
+    Case {
+        name: "base zero: an offline append on a field another device started",
+        replay: r#"{"seed":1,"kind":"text","size":0,"devices":2,"steps":[{"t":"offline","d":1},{"t":"write","d":0,"pick":0.5,"at":0.5,"run":0},{"t":"push","d":0},{"t":"settle"},{"t":"write","d":1,"pick":0.5,"at":0.5,"run":0},{"t":"online","d":1},{"t":"push","d":1},{"t":"settle"},{"t":"sync","d":0},{"t":"sync","d":1}],"unstarted":true}"#,
+    },
 ];
 
 /// Each case replayed, and whether every one passed.

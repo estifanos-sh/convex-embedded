@@ -1,5 +1,7 @@
 import { v } from "convex/values";
 
+import { e } from "@estifanos-sh/convex-embedded/values";
+
 import { replicated } from "./_embedded/cards";
 
 /** Card `n`, holding `note` when one is given; answers its id. */
@@ -31,9 +33,9 @@ export const one = replicated.query({
   },
 });
 
-/** Card `n`'s note set to `note`. */
+/** Card `n`'s note set to `note`, which its argument declares the note's whole value. */
 export const note = replicated.mutation({
-  args: { n: v.number(), note: v.string() },
+  args: { n: v.number(), note: e.text() },
   handler: async (ctx, { n, note }) => {
     const card = await ctx.db
       .query("cards")
@@ -57,9 +59,9 @@ export const tag = replicated.mutation({
   },
 });
 
-/** Card `n`'s note set to `note` followed by its tag. */
+/** Card `n`'s note set to `note`, its declared whole value, followed by its tag. */
 export const tagged = replicated.mutation({
-  args: { n: v.number(), note: v.string() },
+  args: { n: v.number(), note: e.text() },
   handler: async (ctx, { n, note }) => {
     const card = await ctx.db
       .query("cards")
