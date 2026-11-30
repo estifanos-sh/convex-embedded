@@ -65,7 +65,8 @@ export class Digests {
 
   /**
    * Row `rowId` of `table` as the run left it, `null` once deleted: the device's own where its
-   * digest names it, else whole.
+   * digest names it, else whole, a row the run inserted without the creation time its device holds
+   * it by.
    */
   change(
     { mergeFields }: Installation,
@@ -76,7 +77,12 @@ export class Digests {
   ): Change {
     const merged = mergeFields.get(table);
     const at = this.#at.get(Hex.encode(this.digest(table, rowId, row, merged?.keys()).print));
-    if (at === undefined) return row === null ? { table, rowId } : { table, rowId, fields: row };
+    if (at === undefined) {
+      if (row === null) return { table, rowId };
+      if (!inserted) return { table, rowId, fields: row };
+      const { _creationTime: _created, ...made } = row;
+      return { table, rowId, fields: made };
+    }
     const collaborative =
       row === null
         ? []
@@ -85,9 +91,6 @@ export class Digests {
           );
     return {
       at,
-      ...(inserted && typeof row?._creationTime === "number"
-        ? { creationTime: row._creationTime }
-        : {}),
       ...(collaborative.length === 0 ? {} : { fields: Object.fromEntries(collaborative) }),
     };
   }

@@ -124,7 +124,8 @@ export const LIMITS_DECLARATION = {
    * and the `contracts` row it reads again (31), and the 2 rows it writes, its secret and the
    * `contracts` row naming the stamp and the first epoch; `replay*`, once a record: the admit's
    * two rows (`start*`), 2 documents of a component row's bytes each, its settle after the
-   * handler reading none, a component call of the module the admit loaded on the admission row
+   * handler reading none, a row the record inserted among them, which it answers from the value
+   * its insert wrote (`docs/spec/sync/push.yaml`, Answered), a component call of the module the admit loaded on the admission row
    * the call holds (`mutations/replay.yaml`, Held), so it starts free and loads and reads nothing,
    * the 2 rows it writes, its receipt and the replica's admission row with its acknowledgement,
    * and a new replica's ancestry besides, one row while no record of the replica was answered,

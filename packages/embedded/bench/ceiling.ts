@@ -12,6 +12,7 @@ import { Meter } from "../src/component/meter";
 import { Limit } from "../src/lib/limit";
 import { LIMITS } from "../src/lib/limits";
 import type { Filed } from "../../../docs/spec/fields/lineage.yaml";
+import type { Answered } from "../../../docs/spec/sync/push.yaml";
 import type {
   Guarded,
   Predicted,
@@ -92,18 +93,18 @@ const PARITY_EPSILON = { patches: 32, collect: 0, join: 32 } as const;
  * collaborative value names, one replicated record lands: each files no `insertions` row
  * ({@link Filed}), only its `mints` page once a page, in the push's transaction, with the
  * replica's `minters` row the record holds back and exactly-once's admission row and receipt,
- * within what plain Convex's `at` documents written leave them; and each is read again by the
- * record's settle, an index range beside its page's and the record's admit and load, within
- * Convex's index ranges.
+ * within what plain Convex's `at` documents written leave them. The record's settle answers each
+ * from the value its insert wrote, reading none again ({@link Answered}), so only the pages, the
+ * `minters` row and the record's admit and load spend index ranges.
  */
 const inserted = (at: number): number => {
   const once = LIMITS.replayDocumentsWritten + 1;
   const ranges = 1 + LIMITS.startIndexRanges + LIMITS.loadIndexRanges;
   const pages = (rows: number) => Math.ceil(rows / LIMITS.mintPage);
-  let rows = Math.min(at, LIMITS.documentsWritten - once, LIMITS.indexRanges - ranges);
+  let rows = Math.min(at, LIMITS.documentsWritten - once);
   while (
     rows + pages(rows) + once > LIMITS.documentsWritten ||
-    rows + pages(rows) + ranges > LIMITS.indexRanges
+    pages(rows) + ranges > LIMITS.indexRanges
   )
     rows -= 1;
   return rows;

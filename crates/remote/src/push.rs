@@ -852,13 +852,9 @@ pub enum AuthoritativeChange {
         row_id: String,
         fields: Option<Value>,
     },
-    /// The record's row `at` as its device holds it, with the creation time the deployment gave
-    /// an insert and the values the row holds of its collaborative fields.
-    Same {
-        at: usize,
-        creation_time: Option<f64>,
-        fields: Option<Value>,
-    },
+    /// The record's row `at` as its device holds it, with the values the row holds of its
+    /// collaborative fields.
+    Same { at: usize, fields: Option<Value> },
 }
 
 /// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
@@ -1171,14 +1167,9 @@ impl AuthoritativeChange {
     fn decode(value: Value) -> RemoteResult<Self> {
         let mut row = Fields::open(value, "authoritative change")?;
         if row.peek("at").is_some() {
-            row.only(&["at", "creationTime", "fields"])?;
+            row.only(&["at", "fields"])?;
             return Ok(Self::Same {
                 at: row.index("at")?,
-                creation_time: match row.present("creationTime") {
-                    None => None,
-                    Some(Value::Float64(time)) => Some(time),
-                    Some(_) => return Err(row.invalid("creationTime", "a number")),
-                },
                 fields: row.present("fields"),
             });
         }

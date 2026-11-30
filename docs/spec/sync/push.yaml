@@ -89,8 +89,14 @@ Answered:
     `null` once deleted), its files and fields left out, which its claim does not name. An id
     inside the image of a row the record writes is the id the device minted for a row the call's
     records inserted so far, as the deployment spells it to compare. Its answer names a row the run left as that digest names it
-    by the digest's place alone, with the creation time the deployment gave an insert and the
-    values the row holds of its collaborative fields, which the image leaves out; the device binds
+    by the digest's place alone, with the values the row holds of its collaborative fields, which
+    the image leaves out. No answer names a creation time: a row the record inserted keeps the one
+    its device gave it, whole or not, until a page answers the row as the deployment holds it
+    (sync/pages.yaml, Applied), since Convex stamps an insert's `_creationTime` from its
+    transaction's start and every insert before it (`CreationTime::increment`), which only a read
+    of the row tells; so the deployment answers a row its run inserted and wrote no more from the
+    value its insert wrote, spending no index range on it, as plain Convex's insert spends none.
+    The device binds
     each minted id inside it to the hosted id the answer's inserts, or the settlement of an earlier
     record of the call, name for it, and hashes it once more only then. Any other row it carries (mutations/settlement.yaml,
     Written) goes whole, a deleted one by its table and id. No hash goes down: the device names
@@ -100,7 +106,7 @@ Answered:
     the hosted id each of the record's inserts took, by its place, `null` for one the run made no
     row for, its table the record's insert's. An answer's `readyThrough` is absent where it is the
     counter of the record it answers, and its rows where it names none.
-  from: [Sent, sync/pages.Lean, principles.Cost]
+  from: [Sent, sync/pages.Lean, sync/pages.Applied, principles.Convex, principles.Cost]
 
 Stub:
   rule: >-

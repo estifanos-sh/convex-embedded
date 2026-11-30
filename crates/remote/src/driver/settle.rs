@@ -215,9 +215,9 @@ fn authoritative_projections(
 }
 
 /// docs/spec/sync/push.yaml, Answered: the row `change` names, by table and hosted id, as the
-/// deployment holds it, and the plain hash the store keeps of it: a row the record left as its
-/// device holds it is the device's own, with the creation time the deployment gave an insert and
-/// the collaborative values it holds, each id it names of a row the record inserted bound to the
+/// deployment holds it, and the plain hash the store keeps of it, a row the record inserted with
+/// the creation time its device gave it: a row the record left as its device holds it is the
+/// device's own, with the collaborative values it holds, each id it names of a row the record inserted bound to the
 /// hosted id `minted` names it by.
 fn answered(
     store: &EmbeddedStore,
@@ -244,19 +244,33 @@ fn answered(
                 .map(|field| field.field.as_str())
                 .collect();
             let plain = AuthoritativeRow::plain(object, &collaborative);
+            let created = answer
+                .inserts
+                .iter()
+                .find(|insert| insert.id == *row_id && insert.table == *table)
+                .and_then(|insert| queued.id_allocations.get(insert.ordinal))
+                .and_then(|local| {
+                    queued
+                        .rows
+                        .iter()
+                        .find(|wrote| wrote.row_id == *local && wrote.table == *table)
+                })
+                .map(|wrote| Value::Float64(wrote.creation_time).encode());
             let row = fields
                 .as_ref()
-                .map(|fields| value::Entries::patched(&fields.encode(), &mut [("_id", None)]))
+                .map(|fields| match &created {
+                    Some(created) => value::Entries::patched(
+                        &fields.encode(),
+                        &mut [("_id", None), ("_creationTime", Some(created))],
+                    ),
+                    None => value::Entries::patched(&fields.encode(), &mut [("_id", None)]),
+                })
                 .transpose()
                 .map_err(|_| RemoteError::protocol("an answered row is not an object"))?
                 .map(|row| value::Shared::new(row.into_boxed_slice()));
             Ok((table.clone(), row_id.clone(), row, plain))
         }
-        AuthoritativeChange::Same {
-            at,
-            creation_time,
-            fields,
-        } => {
+        AuthoritativeChange::Same { at, fields } => {
             let Some(wrote) = queued.rows.get(*at) else {
                 return Err(RemoteError::protocol(
                     "an answer names a row its record did not write",
@@ -281,10 +295,7 @@ fn answered(
                     if bound(&mut row, minted)? {
                         plain = Some(AuthoritativeRow::plain(Some(&row), &[]));
                     }
-                    row.insert(
-                        "_creationTime",
-                        Value::Float64(creation_time.unwrap_or(wrote.creation_time)),
-                    );
+                    row.insert("_creationTime", Value::Float64(wrote.creation_time));
                     match fields {
                         None => {}
                         Some(Value::Object(collaborative)) => {

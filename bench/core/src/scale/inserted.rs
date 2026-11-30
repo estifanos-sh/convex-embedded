@@ -3,8 +3,9 @@
 //! long (docs/spec/runtime/limits/transactions.yaml, Predicted, Replay), against plain Convex,
 //! whose mutation writes its rows alone: a replicated insert writes beside its row only its share of
 //! the `mints` page its counter falls in (docs/spec/fields/lineage.yaml, Filed), so the record
-//! writes at most `1 / mintPage` of a page a row past what it writes once. `10n` stays under the
-//! index ranges each insert's reading again spends.
+//! writes at most `1 / mintPage` of a page a row past what it writes once, and reads no row it
+//! inserted again, so it spends at most `1 / mintPage` of a page's index range a row past what it
+//! reads once, as plain Convex's insert reads none.
 
 use std::process::ExitCode;
 
@@ -32,19 +33,25 @@ pub(crate) fn run() -> ExitCode {
         told(&large)
     );
     let page = Limits::MINT_PAGE as u64;
-    let (written, pass) = match (&small, &large) {
+    let pages = (sizes.1 - sizes.0).div_ceil(page);
+    let (written, ranges, wrote, read) = match (&small, &large) {
         (Ok(small), Ok(large)) => {
             let rows = sizes.1 - sizes.0;
             let grown = large[3].saturating_sub(small[3]);
-            let pages = rows.div_ceil(page);
+            let ranged = large[0].saturating_sub(small[0]);
             println!(
-                "inserted: {grown} documents written past the rows for {rows} more rows: {pages} pages, the rest {}; index ranges {} more",
+                "inserted: {grown} documents written past the rows for {rows} more rows: {pages} pages, the rest {}; {ranged} index ranges more: {pages} pages, the rest {}",
                 grown.saturating_sub(pages),
-                large[0].saturating_sub(small[0]),
+                ranged.saturating_sub(pages),
             );
-            ((small[3], large[3]), grown <= pages)
+            (
+                (small[3], large[3]),
+                (small[0], large[0]),
+                grown <= pages,
+                ranged <= pages,
+            )
         }
-        _ => ((0, 0), false),
+        _ => ((0, 0), (0, 0), false, false),
     };
     println!(
         "{}",
@@ -55,10 +62,22 @@ pub(crate) fn run() -> ExitCode {
             sizes,
             written,
             "<= 1/mintPage of a page a row",
-            pass,
+            wrote,
         )
     );
-    if pass {
+    println!(
+        "{}",
+        super::gate(
+            "D29",
+            "replay index ranges over the rows a record inserts",
+            "index ranges a record",
+            sizes,
+            ranges,
+            "<= 1/mintPage of a page a row",
+            read,
+        )
+    );
+    if wrote && read {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

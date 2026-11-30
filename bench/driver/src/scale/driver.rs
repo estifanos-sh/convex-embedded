@@ -735,10 +735,10 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                             "p".repeat(16)
                         )
                     } else {
-                        format!(r#"{{"at":1,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+                        r#"{"at":1,"fields":{"body":"b"}}"#.to_owned()
                     };
                     format!(
-                        r#"{{"outcome":"none",{through}"rows":[{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}},{second}],"effects":{{"inserts":[{},{}]}}}}"#,
+                        r#"{{"outcome":"none",{through}"rows":[{{"at":0,"fields":{{"body":"b"}}}},{second}],"effects":{{"inserts":[{},{}]}}}}"#,
                         insert(0, &hosted),
                         insert(1, &child)
                     )
@@ -751,7 +751,7 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                             "p".repeat(16)
                         )
                     } else {
-                        format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+                        r#"{"at":0,"fields":{"body":"b"}}"#.to_owned()
                     };
                     format!(
                         r#"{{"outcome":"none",{through}"rows":[{row}],"effects":{{"inserts":[{}]}}}}"#,
@@ -766,7 +766,7 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                             "0".repeat(64)
                         )
                     } else {
-                        format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+                        r#"{"at":0,"fields":{"body":"b"}}"#.to_owned()
                     };
                     let empty = if whole && refers == Refer::Alone {
                         r#","schedules":[],"uploads":[],"revisions":[]"#

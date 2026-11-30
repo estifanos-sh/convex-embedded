@@ -158,7 +158,9 @@ Replay:
     `insertions` row where a collaborative value may name it (fields/lineage.yaml, Filed), so a
     replicated record lands at most what Convex's documents written leave once each insert counts
     once, or twice into a table a collaborative value names, a page once per 32 ids, the prefix's
-    `minters` row, the receipt and the admission row. A record writing fields held as chunks (fields/merge.yaml, Holds) is
+    `minters` row, the receipt and the admission row; its settle reads no row the record's own run
+    inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
+    inserted, so an insert spends an index range only as its `mints` page's share. A record writing fields held as chunks (fields/merge.yaml, Holds) is
     checked on a stale read of its rows and their `S` before its handler, and its call logs and
     holds them after its last record: what that reads and writes once a call, and for each held
     field and row, the push holds back before the record runs, through the call's end, so a record

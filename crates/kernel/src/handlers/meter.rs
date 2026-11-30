@@ -374,8 +374,8 @@ fn missing() -> StorageError {
 
 /// The deployment's replay of a record (`server/replays.ts` `replay`) beyond what its handler's
 /// reads and writes count, as `LIMITS` bounds each part (`contract/limits.ts`): what the push holds
-/// back, once; each insert's lineage row, its reading again, the `mints` pages its ids reach and
-/// the `minters` row of each id prefix they name;
+/// back, once; each insert's lineage row, its reading again where a nested call made it, the
+/// `mints` pages its ids reach and the `minters` row of each id prefix they name;
 /// each stored row a write reads again, unless the run's frame holds it; each
 /// collaborative field written in its field log, its view, its fold and the sequencer's wake at the
 /// first, and each held as chunks, the call's check, log and hold of it and its row's wake; each row
@@ -659,10 +659,12 @@ impl Meter {
         Ok(())
     }
 
-    /// An insert of `id`, a row `size` bytes long, into `table`: its reading again, the prefix's
-    /// `minters` row, the `mints` page of its counter when no earlier insert reached it, and its
-    /// `insertions` row where a collaborative value may name it, `named`
-    /// (docs/spec/fields/lineage.yaml, Filed).
+    /// An insert of `id`, a row `size` bytes long, into `table`: the prefix's `minters` row, the
+    /// `mints` page of its counter when no earlier insert reached it, and its `insertions` row
+    /// where a collaborative value may name it, `named` (docs/spec/fields/lineage.yaml, Filed).
+    /// The record's settle answers a row its own run inserted from the value it wrote, reading
+    /// none, and reads again only one a nested call inserted (docs/spec/sync/push.yaml, Answered);
+    /// a later write of the row reads it as any row the run does not hold.
     pub(crate) fn inserted(
         &mut self,
         table: &str,
@@ -676,9 +678,8 @@ impl Meter {
         if table.starts_with('_') {
             return Ok(());
         }
-        let frame = Self::frame(replay)?;
-        slot(&mut frame.held, table)?.insert(id.to_owned());
-        slot(&mut frame.wrote, table)?.insert(id.to_owned());
+        let nested = usize::from(replay.frames.len() > 1);
+        slot(&mut Self::frame(replay)?.wrote, table)?.insert(id.to_owned());
         let (prefix, counter) = match Minted::decode(id)
             .as_ref()
             .map(|minted| minted.bits.as_chunks::<8>().0)
@@ -694,12 +695,12 @@ impl Meter {
         // row, so each record holds its write back.
         let minter = usize::from(replay.prefixes.insert(prefix));
         self.predict(&[
-            (Metric::DocumentsRead, 1 + minter),
+            (Metric::DocumentsRead, nested + minter),
             (
                 Metric::BytesRead,
-                size + minter * Limits::COMPONENT_ROW_BYTES,
+                nested * size + minter * Limits::COMPONENT_ROW_BYTES,
             ),
-            (Metric::DatabaseQueries, 1 + minter),
+            (Metric::DatabaseQueries, nested + minter),
             (
                 Metric::DocumentsWritten,
                 usize::from(named) * Limits::INSERT_DOCUMENTS_WRITTEN + minter,

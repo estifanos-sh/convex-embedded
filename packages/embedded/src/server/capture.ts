@@ -47,6 +47,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
+import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
@@ -101,6 +102,11 @@ export class Capture implements HostedWriter {
   readonly #touched = new Map<string, Set<string>>();
   #sealed = false;
   readonly #rows = new Map<string, GenericDocument | null>();
+  /**
+   * Each row this capture inserted while its insert is the last write to it, as the insert wrote
+   * it, `_creationTime` aside, which its settlement answers it by without reading it ({@link Answered}).
+   */
+  readonly #inserted = new Map<string, GenericDocument>();
   /** The rows `#rows` holds as the snapshot read them, outside the transaction's read set. */
   readonly #snapshot = new Set<string>();
   readonly lineages: Lineages;
@@ -219,6 +225,10 @@ export class Capture implements HostedWriter {
     const value = Capture.#unversioned(this.installation.mergeFields.get(table), owned(handed));
     bounded(value, this.idLength(table, value));
     const id = await this.turn.after(async () => await this.writer().insert(table, value));
+    this.#inserted.set(
+      memberKey(table, id),
+      Object.fromEntries(Object.entries({ ...value, _id: id }).filter(([, v]) => v !== undefined)),
+    );
     this.ledger.insert(table, id);
     this.recordInitialMerge(table, id, value);
     return id;
@@ -270,6 +280,7 @@ export class Capture implements HostedWriter {
   #wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
     const key = memberKey(table, id);
     this.#snapshot.delete(key);
+    this.#inserted.delete(key);
     if (row === undefined) this.#rows.delete(key);
     else this.#rows.set(key, row);
   }
@@ -810,19 +821,24 @@ export class Capture implements HostedWriter {
     if (rows === undefined) {
       this.#rows.clear();
       this.#snapshot.clear();
+      this.#inserted.clear();
     } else
       for (const { table, rowId } of rows) {
         this.#rows.delete(memberKey(table, rowId));
         this.#snapshot.delete(memberKey(table, rowId));
+        this.#inserted.delete(memberKey(table, rowId));
       }
   }
 
-  /** The rows a mutation's answer carries ({@link Written}), each named by `digests`. */
+  /**
+   * The rows a mutation's answer carries ({@link Written}), each named by `digests`; a row the run
+   * inserted and wrote no more is the value its insert wrote, read again by no index range.
+   */
   async changes(digests: Digests): Promise<Change[]> {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
       const key = memberKey(table, id);
-      const current = await this.known(table, id);
+      const current = this.#inserted.get(key) ?? (await this.known(table, id));
       if (
         current === null ? inserted : !inserted && (this.#read.has(key) || !this.#replaced.has(key))
       )
