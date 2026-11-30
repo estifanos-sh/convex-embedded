@@ -10,7 +10,10 @@
 //! of `a` it never pushed, under a token naming `b`: the push goes before the identity answers,
 //! is answered `unbound` and files nothing, and lands once `a` signs in again (E6); and against a
 //! deployment of another contract answering that push after the identity read, it lands once a
-//! deploy accepts, on the same socket (E7).
+//! deploy accepts, on the same socket (E7). Last, a signed-out store meeting such a deployment at
+//! its start, a mutation of the deployment's own answered and a write committed while it stands, its
+//! network lost and found, then a deploy: the write lands and a mutation called after it answers
+//! (E8).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -105,6 +108,9 @@ enum Fault {
     /// docs/spec/sync/replication.yaml, Waiting: a deployment of another wire contract, whose
     /// identity answer names it and which refuses each push typed.
     Foreign,
+    /// docs/spec/sync/replication.yaml, Mismatch: the identity read refused typed, naming the
+    /// contract the deployment expects, as a deployment of another wire contract refuses it.
+    Refused,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,6 +155,8 @@ struct Deployment {
     /// Records a push carries as failed.
     failed: u64,
     connects: u64,
+    /// Whether a mutation of the deployment's own is answered, committed at the next transition.
+    answering: bool,
 }
 
 impl Deployment {
@@ -184,6 +192,7 @@ impl Deployment {
             refused: 0,
             failed: 0,
             connects: 0,
+            answering: false,
         }
     }
 
@@ -196,7 +205,7 @@ impl Deployment {
         let records = request["records"].as_array().into_iter().flatten();
         self.failed += records.filter(|record| !record["x"].is_null()).count() as u64;
         let refusal = match self.fault {
-            Fault::Foreign => Some(
+            Fault::Foreign | Fault::Refused => Some(
                 r#""result":"mismatch","errorData":{"code":"EMBEDDED_PROTOCOL_MISMATCH","message":"mismatch"}"#,
             ),
             Fault::Apart => {
@@ -293,6 +302,14 @@ impl Deployment {
                     ));
                     return Ok(());
                 }
+                if self.fault == Fault::Refused {
+                    self.updates.push(format!(
+                        r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"Embedded identity request has no supported wire contract.","logLines":[],"errorData":{{"code":"EMBEDDED_PROTOCOL_MISMATCH","expected":["{}"],"message":"Embedded identity request has no supported wire contract.","received":["{}"]}}}}"#,
+                        "0".repeat(64),
+                        storage::CURRENT_WIRE_CONTRACT_ID
+                    ));
+                    return Ok(());
+                }
                 if self.fault == Fault::Foreign {
                     self.user
                         .identity()
@@ -346,6 +363,13 @@ impl Deployment {
                         .push(frame["udfPath"].as_str().unwrap_or_default().to_owned());
                 }
                 self.push(&frame);
+                if self.answering && frame["udfPath"] != "embedded:push" {
+                    self.responses.push(format!(
+                        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":null,"ts":"{}"}}"#,
+                        super::driver::timestamp(self.clock + 1),
+                    ));
+                    self.dirty = true;
+                }
             }
             Some("ModifyQuerySet") => {
                 self.next.0 = frame["newVersion"].as_u64().unwrap_or(0);
@@ -1077,6 +1101,140 @@ fn refuted_by(pack: &str, dir: &Path, fault: Fault, name: &str) -> Result<bool, 
     Ok(held)
 }
 
+struct Waited {
+    early: u64,
+    marked: bool,
+    connects: u64,
+    steps: u64,
+    admitted: u64,
+    landed: u64,
+    queued: u64,
+    answered: bool,
+}
+
+fn mark(driven: &mut Driven) -> Result<u32, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "sequencer:mark",
+            &Value::Object(Object::new()),
+        ),
+    }])?;
+    Ok(call)
+}
+
+/// docs/spec/sync/replication.yaml, Mismatch, Waiting: a signed-out store meets a deployment of
+/// another contract at its start, as the `mismatch` check's device does, calls a mutation of the
+/// deployment's own and then commits a write while it stands, loses its network and finds it again,
+/// and the deployment then comes to the device's contract on that socket, where a mutation of the
+/// deployment's own is called again.
+fn waited(pack: &str, dir: &Path, fault: Fault) -> Result<Waited, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    let schema = super::device::schema(&super::device::place(pack, &dir.join("laid"))?)?;
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::Nobody);
+    deployment.token = None;
+    deployment.pushing = Pushing::InOrder;
+    deployment.fault = fault;
+    deployment.answering = true;
+    let inputs = start(&mut driven, &root)?;
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let call = mark(&mut driven)?;
+    deployment.settle(&mut driven)?;
+    let marked = driven.settled(call).is_some();
+    let seed = Value::Object(
+        [
+            ("run", Value::String(RUN.to_owned())),
+            ("count", Value::Float64(1.0)),
+            ("bytes", Value::Float64(4.0)),
+            ("from", Value::Float64(f64::from(FLIGHT))),
+        ]
+        .into_iter()
+        .fold(Object::new(), |mut object, (name, value)| {
+            object.insert(name, value);
+            object
+        }),
+    );
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "watch:seed", &seed),
+    }])?;
+    deployment.settle(&mut driven)?;
+    let early = deployment.refused + deployment.admitted;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.settle(&mut driven)?;
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    deployment.settle(&mut driven)?;
+    deployment.deploy(&mut driven)?;
+    let call = mark(&mut driven)?;
+    deployment.settle(&mut driven)?;
+    let steps = admitted(&mut deployment, &mut driven)?;
+    let answered = driven.settled(call).is_some();
+    let landed = settlements(&mut driven);
+    drop(driven);
+    Ok(Waited {
+        early,
+        marked,
+        connects: deployment.connects,
+        steps,
+        admitted: deployment.admitted,
+        landed,
+        queued: queued(&db, &schema)?,
+        answered,
+    })
+}
+
+fn rotated(pack: &str, dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for (fault, name) in [
+        (Fault::Foreign, "an identity answer naming another contract"),
+        (Fault::Refused, "an identity read refused typed"),
+    ] {
+        pass &= rotated_by(pack, &dir.join(name.replace(' ', "-")), fault, name)?;
+    }
+    Ok(pass)
+}
+
+fn rotated_by(pack: &str, dir: &Path, fault: Fault, name: &str) -> Result<bool, String> {
+    let waited = waited(pack, dir, fault)?;
+    let held = waited.early == 0
+        && waited.marked
+        && waited.steps == 0
+        && waited.admitted == 1
+        && waited.landed == 1
+        && waited.queued == 0
+        && waited.answered;
+    println!(
+        "{}",
+        super::gate(
+            "E8",
+            &format!(
+                "{name}: a mutation of the deployment's own and a write, the network lost and found, then a deploy"
+            ),
+            "records admitted",
+            (1, 1),
+            (waited.admitted, waited.admitted),
+            &format!(
+                "= 1, {} pushes before the deploy (= 0), the first mutation answered {} (= true), {} sockets, {} reconnect clock steps (= 0), {} settled (= 1), {} still queued (= 0), the mutation after the deploy answered {} (= true)",
+                waited.early,
+                waited.marked,
+                waited.connects,
+                waited.steps,
+                waited.landed,
+                waited.queued,
+                waited.answered
+            ),
+            held
+        )
+    );
+    Ok(held)
+}
+
 fn flown(pack: &str, dir: &Path) -> Result<bool, String> {
     let flown = flight(pack, dir)?;
     let held = flown.early == 1
@@ -1205,7 +1363,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     );
     pass &= held;
     pass &= flown(pack, &dir.join("flight"))?;
-    pass &= refuted(pack, &dir.join("crossed"))?;
+    pass &= refuted(pack, &dir.join("crossed"))? & rotated(pack, &dir.join("rotated"))?;
     let rounds = established(pack, &dir.join("rounds"))?.rounds;
     pass &= super::one(
         "E3",
