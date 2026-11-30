@@ -89,6 +89,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | {
             adopted: boolean;
             chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+            clock?: number;
             control: { counter: number; nonce: string };
             directory?: ArrayBuffer;
             kind: "started";
