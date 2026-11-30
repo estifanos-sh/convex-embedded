@@ -3,12 +3,11 @@
 
 use std::rc::Rc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::key::Run;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::count;
-use value::Value;
 
 use super::Chars;
 use super::record::{Delete, Phase, Target};
@@ -18,8 +17,7 @@ use crate::error::StorageError;
 /// The fewest symbols' deletes and inserts that take one sequence to another, by Myers'
 /// bisection in linear space (Myers, "An O(ND) Difference Algorithm and Its Variations", 1986,
 /// §4b, as diff-match-patch's `diff_bisect` runs it): its cost is the two sequences' length times
-/// the symbols they differ by, and its memory their length. A symbol is a text's char, or a list's
-/// item by the class [`Classes`] gives it.
+/// the symbols they differ by, and its memory their length. A symbol is a text's char.
 #[derive(Default)]
 pub(super) struct Snakes {
     forward: Vec<isize>,
@@ -182,89 +180,6 @@ impl Snakes {
         matched.sort_unstable();
         matched
     }
-}
-
-/// Each item's class among the items of two lists or trees, equal where the two values hold one
-/// item alike (docs/spec/fields/kinds.yaml, Diff): by its natural key where the two have one, a
-/// field every item of both holds as a string no two items of one side share, else by its
-/// fields but `_id` and `parent`, so an object a value named by no `_id` is told by what it
-/// holds.
-#[derive(Default)]
-pub(super) struct Classes {
-    by: FxHashMap<Vec<u8>, u32>,
-    key: Option<String>,
-}
-
-impl Classes {
-    /// The classes of the items of `ours` and `theirs`, the key they share named where there is
-    /// one: of the fields that are, the one the most items of both sides hold alike, the first
-    /// by name between equals.
-    pub(super) fn new(ours: &[Value], theirs: &[Value]) -> Self {
-        let mut candidates: Vec<&str> = match ours.first().or_else(|| theirs.first()) {
-            Some(Value::Object(fields)) => fields
-                .iter()
-                .map(|(key, _)| key)
-                .filter(|key| *key != "_id" && *key != "parent")
-                .collect(),
-            _ => Vec::new(),
-        };
-        candidates.sort_unstable();
-        let mut best: Option<(&str, usize)> = None;
-        for key in candidates {
-            let (Some(mine), Some(log)) = (unique(ours, key), unique(theirs, key)) else {
-                continue;
-            };
-            let alike = mine.iter().filter(|held| log.contains(*held)).count();
-            if best.is_none_or(|(_, most)| alike > most) {
-                best = Some((key, alike));
-            }
-        }
-        Self {
-            by: FxHashMap::default(),
-            key: best.map(|(key, _)| key.to_owned()),
-        }
-    }
-
-    /// Whether items are told by a natural key, which no two items of one side share, so no two
-    /// items it tells apart are written over one another.
-    pub(super) const fn keyed(&self) -> bool {
-        self.key.is_some()
-    }
-
-    /// The class of `item`.
-    pub(super) fn of(&mut self, item: &Value) -> u32 {
-        let held = match (item, &self.key) {
-            (Value::Object(fields), Some(key)) => {
-                fields.get(key).map_or_else(Vec::new, value::Value::encode)
-            }
-            (Value::Object(fields), None) => {
-                let mut held = value::Object::with_capacity(fields.len());
-                for (key, field) in fields.iter() {
-                    if key != "_id" && key != "parent" {
-                        held.insert(key, field.clone());
-                    }
-                }
-                Value::Object(held).encode()
-            }
-            (other, _) => other.encode(),
-        };
-        let next = u32::try_from(self.by.len()).unwrap_or(u32::MAX);
-        *self.by.entry(held).or_insert(next)
-    }
-}
-
-/// The strings `items` hold at `key`, when every one holds one and no two the same.
-fn unique<'a>(items: &'a [Value], key: &str) -> Option<FxHashSet<&'a str>> {
-    let mut held = FxHashSet::default();
-    for item in items {
-        let Some(Value::String(text)) = item.get(key) else {
-            return None;
-        };
-        if !held.insert(text.as_str()) {
-            return None;
-        }
-    }
-    Some(held)
 }
 
 impl Chars {

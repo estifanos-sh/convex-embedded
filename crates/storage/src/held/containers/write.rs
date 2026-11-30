@@ -1,29 +1,22 @@
 //! A client's write and jump, and the re-key of records a seed held.
 
-use std::rc::Rc;
-
 use crate::error::StorageError;
 use crate::held::fine::Reading;
 use crate::held::flush::{Doc, relaid};
 use crate::held::record::{Mutation, Phase};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::Writer;
-use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who};
-use sequence::chunk::map::{Map, Maps};
-use sequence::chunk::mint::{Minted, mint};
+use sequence::chunk::key::{Author, Inc, Tie};
+use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
-use sequence::chunk::pages::Pages;
-use sequence::chunk::router::Router;
-use sequence::chunk::text::{Seg, Span, Text, count};
 use sequence::chunk::values::Valued;
-use value::{Domain, Hasher, Hex, Value};
+use value::Value;
 
+use super::rekey::{Rekey, Theirs};
 use super::{Containers, Docs, Draft, Head, Landed, Seed, Shown, Traces, undeclared};
-use crate::held::align::{Classes, Snakes};
+use crate::held::align::Snakes;
 
 impl Containers {
     /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
@@ -105,15 +98,16 @@ impl Containers {
     /// docs/spec/fields/log.yaml, Unlanded: the first chunk answer of a field another device
     /// started lands on the seed this device keyed its records against, which the log never
     /// held. The answer lands as a clean jump and each unsent record is keyed again on it, in
-    /// counter order, keeping its counter, which its queued push names: its write becomes the one
-    /// it would have been on the landed log, the value that log renders taken as one write over
-    /// the seed before every record, so what others wrote since the value the device seeded from
-    /// stands beside what it wrote. A log `foreign`, born from another value than the seed's,
-    /// holds none of the seed's keys and ids: the alignment of the two values places what it
-    /// keeps ([`Containers::realigned`]). A record the re-key refuses, by the fold or past a
-    /// record's commands (docs/spec/fields/kinds.yaml, Commands), leaves the field and is
-    /// answered, the others keyed without it; one refused once the answer stands as the head
-    /// takes each later record with it, every one of them keyed over what it wrote.
+    /// counter order, keeping its counter, which its queued push names: its ops are rewritten
+    /// through one map from the seed to the landed log ([`Rekey`]), each key or id they name taken
+    /// to its image on the log and each key they minted minted again where it lands, so what
+    /// others wrote since the value the device seeded from stands beside what it wrote. A log
+    /// `foreign`, born from another value than the seed's, holds none of the seed's keys and
+    /// ids: an item stands for its own on the log only where the two values hold it alike, and a
+    /// record naming one they do not is refused. A record the re-key refuses, by its map, by the
+    /// fold or past a record's commands (docs/spec/fields/kinds.yaml, Commands), leaves the field
+    /// and is answered, the others keyed without it; one refused once the answer stands as the
+    /// head takes each later record with it, every one of them keyed over what it wrote.
     pub fn reseed(
         &mut self,
         mut heads: Vec<(Vec<String>, Head)>,
@@ -131,6 +125,11 @@ impl Containers {
             self.jump(heads, own)?;
             return Ok(Vec::new());
         }
+        if self.own.is_none()
+            && let Some(own) = own
+        {
+            self.owned(own);
+        }
         let answered: Vec<Vec<String>> = heads.iter().map(|(address, _)| address.clone()).collect();
         let maps: Vec<Vec<Map>> = heads
             .iter_mut()
@@ -138,33 +137,37 @@ impl Containers {
             .collect();
         let mut landed = Self::empty(self.kind.clone())?;
         landed.jump(heads, own)?;
+        let records = unsent
+            .iter()
+            .map(|counter| self.records.get(counter).ok_or_else(|| lost("record")))
+            .collect::<Result<Vec<&Draft>, StorageError>>()?;
         let mut snakes = Snakes::default();
-        let mut value = landed.read()?;
-        let names = if foreign {
-            self.realigned(&mut value, &mut snakes)?
-        } else {
-            FxHashMap::default()
-        };
         let theirs = Theirs {
-            value,
             field: &landed,
             addresses: &answered,
             maps: &maps,
             foreign,
         };
-        let rebased = self.rebased(&theirs, &unsent, &mut snakes);
+        let rekey = Rekey::new(self, &theirs, &records, &mut snakes);
         let Snakes { counted, .. } = snakes;
+        let mut rekey = rekey?;
+        let (author, mut offs) = (self.author(), self.offs);
+        let mut rewritten = Vec::with_capacity(records.len());
+        let mut refused = Vec::new();
+        for (at, record) in records.iter().enumerate() {
+            match rekey.record(record, author, &mut offs) {
+                Ok(edits) => rewritten.push((at, edits)),
+                Err(refusal) => refused.push((at, refusal)),
+            }
+        }
+        drop(rekey);
+        self.offs = offs;
         self.folds.aligned += counted.aligned;
         self.folds.keyed += counted.keyed;
         self.folds.span += counted.span;
         self.folds.edits += counted.edits;
         self.folds.steps += counted.steps;
-        let (mut images, mut unkeyed) = rebased?;
-        if !names.is_empty() {
-            for (_, image) in &mut images {
-                self.name_as(image, &names);
-            }
-        }
+        let seed = self.head.clone();
         let heads = landed.answered(answered, maps)?;
         let mut taken = Vec::with_capacity(unsent.len());
         for counter in &unsent {
@@ -177,28 +180,34 @@ impl Containers {
         }
         self.stale = true;
         self.jump(heads, own)?;
-        let mut images = images.into_iter().peekable();
         let mut broke: Option<StorageError> = None;
-        for record in taken {
-            let Some((_, image)) = images.next_if(|(counter, _)| *counter == record.counter) else {
-                continue;
-            };
+        for (at, edits) in rewritten {
+            let record = taken.get(at).ok_or_else(|| lost("record"))?;
             let refusal = match &broke {
                 Some(first) => Some(again(first)),
-                None => self.rekey(&record, &image).err(),
+                None => self.lay(
+                    record.counter,
+                    record.mutation.clone(),
+                    record.client,
+                    record.stamp,
+                    edits,
+                )?,
             };
             if let Some(refusal) = refusal {
                 broke.get_or_insert_with(|| again(&refusal));
-                unkeyed.push(Unkeyed {
-                    counter: record.counter,
-                    mutation: record.mutation,
-                    shown: image,
-                    refusal,
-                });
+                refused.push((at, refusal));
             }
         }
-        unkeyed.sort_by_key(|unkeyed| unkeyed.counter);
-        Ok(unkeyed)
+        if refused.is_empty() {
+            return Ok(Vec::new());
+        }
+        refused.sort_by_key(|(at, _)| *at);
+        let mut before = Self::empty(self.kind.clone())?;
+        before.head = seed;
+        before.own = self.own;
+        before.session = self.session;
+        before.tie = self.tie;
+        before.unkeyed(&taken.iter().collect::<Vec<&Draft>>(), refused)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: an answer that the field is unstarted names the digest
@@ -233,298 +242,6 @@ impl Containers {
                 .iter()
                 .any(|item| matches!(item.get("_id"), Some(Value::String(_))))
         })
-    }
-
-    /// docs/spec/fields/log.yaml, Unlanded: a log born from another value than the seed's
-    /// names its items by ids that value's places minted, the seed's by its own value's, so an id
-    /// either holds names no item of the other. Each item of a list or tree of `theirs` that the
-    /// alignment of the two values keeps takes the id the seed holds it by, and every other one a
-    /// stand-in no writer mints (the deployment's under the last index), each `parent` naming
-    /// one with it; the answer is each id so taken with the log's. The alignment is the fewest
-    /// items deleted and inserted between the two ([`Snakes`], items told apart by a natural key
-    /// or by what they hold, [`Classes`]); told by what they hold, between two it keeps, runs of
-    /// one length on each side pair by place, an item written over where it stands.
-    fn realigned(
-        &self,
-        theirs: &mut Value,
-        snakes: &mut Snakes,
-    ) -> Result<FxHashMap<String, String>, StorageError> {
-        let mut names = FxHashMap::default();
-        if self.sequences().next().is_none() {
-            return Ok(names);
-        }
-        let seed = fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?;
-        let id = |item: &Value| match item.get("_id") {
-            Some(Value::String(id)) => Some(id.clone()),
-            _ => None,
-        };
-        let stand = Author::deployment(Who::Index(u32::MAX));
-        let mut taken: FxHashMap<String, String> = FxHashMap::default();
-        for (address, _) in self.sequences() {
-            let (ours, landed) = (items(&seed, address), items(theirs, address));
-            let mut classes = Classes::new(ours, landed);
-            let mine: Vec<u32> = ours.iter().map(|item| classes.of(item)).collect();
-            let log: Vec<u32> = landed.iter().map(|item| classes.of(item)).collect();
-            let mut paired: Vec<Option<usize>> = vec![None; landed.len()];
-            let (mut s, mut n) = (0, 0);
-            for (from, at, len) in snakes
-                .whole(&mine, &log)
-                .into_iter()
-                .chain(std::iter::once((mine.len(), log.len(), 0)))
-            {
-                if from < s || at < n {
-                    continue;
-                }
-                let gap = if from - s == at - n && !classes.keyed() {
-                    from - s
-                } else {
-                    0
-                };
-                for k in (0..gap)
-                    .map(|k| (s + k, n + k))
-                    .chain((0..len).map(|k| (from + k, at + k)))
-                {
-                    if let Some(slot) = paired.get_mut(k.1) {
-                        *slot = Some(k.0);
-                    }
-                }
-                (s, n) = (from + len, at + len);
-            }
-            for (item, pair) in landed.iter().zip(paired) {
-                let Some(logged) = id(item) else {
-                    continue;
-                };
-                let seeded = if let Some(seeded) = pair.and_then(|from| ours.get(from)).and_then(id)
-                {
-                    seeded
-                } else {
-                    let counter = i64::try_from(taken.len()).map_err(|_| lost("an item"))?;
-                    ItemId {
-                        author: stand,
-                        counter,
-                    }
-                    .text()
-                };
-                names.insert(seeded.clone(), logged.clone());
-                taken.insert(logged, seeded);
-            }
-        }
-        self.name_as(theirs, &taken);
-        Ok(names)
-    }
-
-    /// `value` with each list's and tree's item `names` holds an id of under the id it names,
-    /// and each `parent` naming one.
-    fn name_as(&self, value: &mut Value, names: &FxHashMap<String, String>) {
-        if names.is_empty() {
-            return;
-        }
-        for (address, _) in self.sequences() {
-            let Some(Value::Array(items)) = reached_mut(value, address) else {
-                continue;
-            };
-            for item in items {
-                let Value::Object(fields) = item else {
-                    continue;
-                };
-                for key in ["_id", "parent"] {
-                    let to = match fields.get(key) {
-                        Some(Value::String(id)) => names.get(id),
-                        _ => None,
-                    };
-                    if let Some(to) = to {
-                        fields.insert(key, Value::String(to.clone()));
-                    }
-                }
-            }
-        }
-    }
-
-    /// The record keyed again on the head as the write of `image`, or its refusal. An item of
-    /// `image` the view does not hold, which a record of the device placed over the seed, keeps
-    /// the id it rendered under ([`Containers::placing`]).
-    fn rekey(&mut self, record: &Draft, image: &Value) -> Result<(), StorageError> {
-        self.fresh()?;
-        let unplaced = self.unplacing(&self.shown(&self.view), image)?;
-        let written = unplaced.as_ref().map_or(image, |(written, _)| written);
-        let mut edits = self.edits(written, self.sequence, record.client)?;
-        if let Some((_, placed)) = unplaced {
-            let (own, unindexed) = (Who::Index(self.own_index()), self.own.is_none());
-            let swap = |edits: &mut [Edited], from: Who, to: Who| {
-                for edited in edits {
-                    for op in &mut edited.ops {
-                        crate::held::session::rename(op, &mut |who| {
-                            if who == from { to } else { who }
-                        });
-                    }
-                }
-            };
-            if unindexed {
-                swap(&mut edits, Who::OWN, own);
-            }
-            edits = self.placing(&self.view, edits, placed, image)?;
-            if unindexed {
-                swap(&mut edits, own, Who::OWN);
-            }
-        }
-        let commands: usize = edits.iter().map(|edited| edited.ops.len()).sum();
-        if commands > value::Limits::RECORD_COMMANDS {
-            return Err(crowded());
-        }
-        let laid = self.lay(
-            record.counter,
-            record.mutation.clone(),
-            record.client,
-            record.stamp,
-            edits,
-        )?;
-        laid.map_or(Ok(()), Err)
-    }
-
-    /// The value the seed shows once each of the records `unsent` folds over it after `theirs`,
-    /// the landed log, taken as one outside write over the seed (merge.yaml, Born): the fold's own
-    /// merge of what others wrote since the value the device seeded from and what this device
-    /// wrote on it. A record the fold refuses is answered with what the seed showed once it held
-    /// it, the rest folded without it; every record is, when the outside write is.
-    fn rebased(
-        &self,
-        theirs: &Theirs<'_>,
-        unsent: &[i64],
-        snakes: &mut Snakes,
-    ) -> Result<Rebased, StorageError> {
-        let records = unsent
-            .iter()
-            .map(|counter| self.records.get(counter).ok_or_else(|| lost("record")))
-            .collect::<Result<Vec<&Draft>, StorageError>>()?;
-        let mut over = vec![Docs::default(); self.head.len()];
-        let mut traced = Traces::default();
-        let outside = match self.outside(theirs, &mut over, &mut traced, snakes) {
-            Ok(outside) => outside,
-            Err(refusal) => {
-                let refused = (0..records.len()).map(|at| (at, again(&refusal))).collect();
-                return Ok((Vec::new(), self.unkeyed(&records, refused)?));
-            }
-        };
-        let mut accepted: Vec<&Draft> = vec![&outside];
-        let mut images = Vec::with_capacity(records.len());
-        let mut refused = Vec::new();
-        for (at, record) in records.iter().enumerate() {
-            let image = folded(self.fold_into(&[], &[], &mut over, &[*record], &mut traced))
-                .and_then(|()| {
-                    fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)
-                });
-            match image {
-                Ok(image) => {
-                    accepted.push(record);
-                    images.push((record.counter, image));
-                }
-                Err(refusal) => {
-                    refused.push((at, refusal));
-                    over = vec![Docs::default(); self.head.len()];
-                    traced = Traces::default();
-                    folded(self.fold_into(&[], &[], &mut over, &accepted, &mut traced))?;
-                }
-            }
-        }
-        Ok((images, self.unkeyed(&records, refused)?))
-    }
-
-    /// What `theirs` renders as one write over the seed, folded into `over`
-    /// ([`Containers::adopting`]), under the index the dictionary gives next past the seed's 0, as
-    /// the deployment's adoption of an outside write takes it (`Field.adopted`): an id it mints
-    /// never names one of the seed's items (fields/merge.yaml, Born) before
-    /// [`Containers::placing`] renames it. A text keeps each char the log holds under the seed's
-    /// own key ([`kept`]), as a list keeps each item it holds by `_id`, so a record keyed against
-    /// the seed's chars names those the log does.
-    fn outside(
-        &self,
-        theirs: &Theirs<'_>,
-        over: &mut [Docs],
-        traced: &mut Traces,
-        snakes: &mut Snakes,
-    ) -> Result<Draft, StorageError> {
-        let mut hasher = Hasher::new(Domain::PLAIN);
-        hasher.value(&theirs.value);
-        let digest = Hex::encode(&hasher.finish());
-        let writer = Writer::adopt("", (0, ""), digest.get(..32).unwrap_or(&digest));
-        let author = (Author::device(Who::Index(1)), writer.tie());
-        let mut counter = 0;
-        let mut edits = self.adopting(&theirs.value, author, &mut counter)?;
-        let retie = if theirs.foreign {
-            None
-        } else {
-            self.ties(theirs)
-        };
-        for (at, (address, content)) in self.addresses.iter().zip(&self.contents).enumerate() {
-            if *content != Content::Text {
-                continue;
-            }
-            edits.retain(|edited| edited.address != *address);
-            let (Some(seed), Some(now)) = (self.head.get(at), theirs.field.head.get(at)) else {
-                return Err(lost("container"));
-            };
-            let ours = joined(seed);
-            let keyed = retie
-                .map(|(from, to)| retied(&ours, from, to))
-                .transpose()?;
-            let mut through = seed.maps.clone();
-            for map in theirs
-                .addresses
-                .iter()
-                .zip(theirs.maps)
-                .filter(|(held, _)| *held == address)
-                .flat_map(|(_, maps)| maps)
-            {
-                through.insert(map.clone());
-            }
-            let ops = kept(
-                &ours,
-                (!theirs.foreign).then(|| keyed.as_ref().unwrap_or(&ours)),
-                &joined(now),
-                &through,
-                &seed.router,
-                author,
-                &mut counter,
-                snakes,
-            )?;
-            if !ops.is_empty() {
-                edits.push(Edited {
-                    address: address.clone(),
-                    ops,
-                });
-            }
-        }
-        let outside = Draft::new(0, Mutation::default(), 0, 0, edits);
-        folded(self.fold_into(&[], &[], over, &[&outside], traced))?;
-        Ok(outside)
-    }
-
-    /// The seed's keys as the log's first state keys them (docs/spec/fields/merge.yaml, Born):
-    /// the tie the seed's own adoption minted under and the tie of the writer at the dictionary's
-    /// index 0, which the log's first state adopts the row under, where they differ; none where
-    /// they agree or either holds no char of that index. A seed of a row the first state rendered
-    /// digests that row, its items' `_id`s with it, not the value the deployment adopted, so only
-    /// the log names that writer's tie. A first state is a pure function of its value and that
-    /// tie, which only the place its adoption mints reads, so the same value born under the other
-    /// tie cuts its chunks alike and keys each char as the seed does under that place minted
-    /// again ([`retied`]).
-    fn ties(&self, theirs: &Theirs<'_>) -> Option<(Tie, Tie)> {
-        let (own, first) = (self.first_tie()?, theirs.field.first_tie()?);
-        (own != first).then_some((own, first))
-    }
-
-    /// The tie of the writer at the dictionary's index 0, as a key of a text holds it.
-    fn first_tie(&self) -> Option<Tie> {
-        let first = Author::device(Who::Index(0));
-        self.contents
-            .iter()
-            .zip(&self.head)
-            .filter(|(content, _)| **content == Content::Text)
-            .flat_map(|(_, docs)| docs.chunks.values())
-            .flat_map(|chunk| chunk.text.segs.iter())
-            .flat_map(|seg| seg.run.iter())
-            .find(|el| el.author() == Some(first))
-            .and_then(El::tie)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: the ops that take the head to `value` as one outside
@@ -881,22 +598,8 @@ pub struct Unkeyed {
     pub refusal: StorageError,
 }
 
-/// The landed log a re-key reads: its value, its containers, and the maps its answer carried by
-/// address.
-struct Theirs<'a> {
-    value: Value,
-    field: &'a Containers,
-    addresses: &'a [Vec<String>],
-    maps: &'a [Vec<Map>],
-    /// Born from another value than the seed's, so it holds none of the seed's keys.
-    foreign: bool,
-}
-
 /// A value with the items a view does not hold written new, and their ids by container.
 type Unplaced = Option<(Value, Vec<Vec<Option<String>>>)>;
-
-/// Each record's image over the seed, by its counter, and each record the fold refused.
-type Rebased = (Vec<(i64, Value)>, Vec<Unkeyed>);
 
 /// A fold's refusal and its failure alike.
 fn folded(fold: Result<Option<StorageError>, StorageError>) -> Result<(), StorageError> {
@@ -924,7 +627,7 @@ fn again(refusal: &StorageError) -> StorageError {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn crowded() -> StorageError {
+pub(super) fn crowded() -> StorageError {
     StorageError::Inadmissible(
         crate::types::Refusal::LimitExceeded,
         format!(
@@ -1031,300 +734,4 @@ fn renaming(op: &mut Op, name: &dyn Fn(&mut ItemId)) {
         Op::Ahead(inner) => renaming(inner, name),
         Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } | Op::Keyed { .. } => {}
     }
-}
-
-/// A container's text in its router's order.
-fn joined(docs: &Docs) -> Text {
-    let chunks: Vec<&Chunk> = docs
-        .router
-        .entries()
-        .iter()
-        .filter_map(|entry| docs.chunks.get(&entry.inc))
-        .collect();
-    Text {
-        segs: Pages::joined(chunks.iter().map(|chunk| &chunk.text.segs)),
-    }
-}
-
-/// docs/spec/fields/log.yaml, Unlanded: the ops that take the seed's text `seed` to the landed
-/// text `now` as one outside write minted under `author`'s `counter`. Each char `now` holds under
-/// the key `keyed`, the seed as the log's first state keys it, holds the char at its place by,
-/// through `maps`, stands where it is the same character; between two that stand, the fewest
-/// chars deleted and inserted take the seed's to `now`'s ([`Snakes`]), across the whole text where
-/// the log holds none of those keys, as a log born from another value than the seed's (`keyed`
-/// none) holds none. The write law's one window (docs/spec/fields/kinds.yaml,
-/// Diff) would write anew every char between two edits others made apart, and a record keyed on
-/// one of them would delete or anchor on a char the log no longer shows.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one container's texts, its keys and the outside write's author, all read together"
-)]
-fn kept(
-    seed: &Text,
-    keyed: Option<&Text>,
-    now: &Text,
-    maps: &Maps,
-    router: &Router,
-    author: (Author, Tie),
-    counter: &mut i64,
-    snakes: &mut Snakes,
-) -> Result<Vec<Op>, StorageError> {
-    let engine = crate::fields::engine;
-    let segs: Vec<&Seg> = seed.segs.iter().collect();
-    let ours: Vec<u32> = seed.render().chars().map(u32::from).collect();
-    let theirs: Vec<u32> = now.render().chars().map(u32::from).collect();
-    let same = |from: usize, landed: usize| {
-        ours.get(from)
-            .is_some_and(|char| theirs.get(landed) == Some(char))
-    };
-    let held = match keyed {
-        Some(keyed) => {
-            let lookup: Vec<&Seg> = keyed.segs.iter().collect();
-            self::shared(&lookup, now, maps)?
-        }
-        None => Vec::new(),
-    };
-    let mut shared = Vec::new();
-    for (landed, from, len) in held {
-        let mut at = 0;
-        while at < len {
-            let start = at;
-            while at < len && same(from + at, landed + at) {
-                at += 1;
-            }
-            if at > start {
-                shared.push((landed + start, from + start, at - start));
-            }
-            while at < len && !same(from + at, landed + at) {
-                at += 1;
-            }
-        }
-    }
-    let mut matched = Vec::with_capacity(shared.len());
-    snakes.counted.aligned += 1;
-    let (mut s, mut n) = (0, 0);
-    for (landed, from, len) in
-        shared
-            .into_iter()
-            .chain(std::iter::once((theirs.len(), ours.len(), 0)))
-    {
-        if landed < n || from < s {
-            continue;
-        }
-        snakes.align(
-            (ours.get(s..from).unwrap_or_default(), s),
-            (theirs.get(n..landed).unwrap_or_default(), n),
-            &mut matched,
-        );
-        matched.push((from, landed, len));
-        snakes.counted.keyed += len as u64;
-        (s, n) = (from + len, landed + len);
-    }
-    matched.sort_unstable();
-    let mut keys = Keys {
-        segs: &segs,
-        at: 0,
-        start: 0,
-    };
-    let mut ops = Vec::new();
-    let (mut s, mut n) = (0, 0);
-    for (from, landed, len) in matched {
-        if from > s {
-            ops.push(Op::Delete {
-                spans: keys.spans(s, from),
-            });
-        }
-        if landed > n {
-            let text: String = theirs
-                .get(n..landed)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|symbol| char::from_u32(*symbol))
-                .collect();
-            let left = s.checked_sub(1).and_then(|at| keys.at(at));
-            let right = keys.at(from);
-            let len = landed - n;
-            let Minted { run, off } = mint(
-                left.as_ref()
-                    .map(|span| Key::char(&span.run, span.off))
-                    .as_ref(),
-                right
-                    .as_ref()
-                    .map(|span| Key::char(&span.run, span.off))
-                    .as_ref(),
-                len,
-                author,
-                counter,
-                router,
-            )
-            .map_err(engine)?;
-            ops.push(Op::Insert {
-                spans: vec![Span { run, off, len }],
-                text,
-            });
-        }
-        (s, n) = (from + len, landed + len);
-    }
-    Ok(ops)
-}
-
-/// Each stretch of chars `now` holds under the keys the seed's `segs` hold them by, through
-/// `maps`: the log's char, the seed's, and its length, in the log's order.
-fn shared(
-    segs: &[&Seg],
-    now: &Text,
-    maps: &Maps,
-) -> Result<Vec<(usize, usize, usize)>, StorageError> {
-    let mut held: FxHashMap<Run, Vec<(i64, usize, usize)>> = FxHashMap::default();
-    let mut through = FxHashSet::default();
-    let mut at = 0;
-    for seg in segs {
-        let span = Span {
-            run: Run::clone(&seg.run),
-            off: seg.off,
-            len: seg.len,
-        };
-        let pieces = maps
-            .current(&span, u32::MAX, &mut through)
-            .map_err(crate::fields::engine)?;
-        if pieces.iter().map(|piece| piece.len).sum::<usize>() == seg.len {
-            let mut from = at;
-            for piece in pieces {
-                held.entry(piece.run)
-                    .or_default()
-                    .push((piece.off, piece.len, from));
-                from += piece.len;
-            }
-        }
-        at += seg.len;
-    }
-    for ranges in held.values_mut() {
-        ranges.sort_unstable();
-    }
-    let mut shared = Vec::new();
-    let mut at = 0;
-    for seg in &now.segs {
-        if let Some(ranges) = held.get(&seg.run) {
-            let first = ranges.partition_point(|(off, len, _)| off + count(*len) <= seg.off);
-            for (off, len, from) in ranges.get(first..).unwrap_or_default() {
-                if *off >= seg.end() {
-                    break;
-                }
-                let (lo, hi) = ((*off).max(seg.off), (off + count(*len)).min(seg.end()));
-                let gap = |a: i64, b: i64| usize::try_from(b - a).map_err(|_| lost("a char key"));
-                shared.push((at + gap(seg.off, lo)?, from + gap(*off, lo)?, gap(lo, hi)?));
-            }
-        }
-        at += seg.len;
-    }
-    shared.sort_unstable();
-    Ok(shared)
-}
-
-/// The seed's char keys by visible position, read by a cursor that moves a segment at a time, so
-/// the stretches of one text, read in order, walk its segments once.
-struct Keys<'a> {
-    segs: &'a [&'a Seg],
-    at: usize,
-    start: usize,
-}
-
-impl Keys<'_> {
-    /// Moves the cursor to the segment holding position `index`, or past the last.
-    fn seek(&mut self, index: usize) {
-        while self.start > index && self.at > 0 {
-            self.at -= 1;
-            self.start -= self.segs.get(self.at).map_or_default(|seg| seg.len);
-        }
-        while let Some(seg) = self.segs.get(self.at)
-            && self.start + seg.len <= index
-        {
-            self.start += seg.len;
-            self.at += 1;
-        }
-    }
-
-    /// The char at position `index`, as a span of one.
-    fn at(&mut self, index: usize) -> Option<Span> {
-        self.seek(index);
-        let seg = self.segs.get(self.at)?;
-        Some(Span {
-            run: Run::clone(&seg.run),
-            off: seg.off + count(index - self.start),
-            len: 1,
-        })
-    }
-
-    /// The chars at positions `from` to `to`, a span for each segment they cross.
-    fn spans(&mut self, from: usize, to: usize) -> Vec<Span> {
-        let mut out = Vec::new();
-        if from >= to {
-            return out;
-        }
-        self.seek(from);
-        let (mut at, mut start) = (self.at, self.start);
-        while let Some(seg) = self.segs.get(at)
-            && start < to
-        {
-            let (lo, hi) = (from.max(start), to.min(start + seg.len));
-            if lo < hi {
-                out.push(Span {
-                    run: Run::clone(&seg.run),
-                    off: seg.off + count(lo - start),
-                    len: hi - lo,
-                });
-            }
-            start += seg.len;
-            at += 1;
-        }
-        out
-    }
-}
-
-/// `text` with the place its adoption minted under the tie `from` minted under `to` instead: the
-/// keys of the same value born under `to` ([`Containers::ties`]). A first state adopts a text
-/// into its empty container as one run minted between no chars, whose place is the only one of
-/// the writer at the dictionary's index 0, so it is that place minted again under the other tie
-/// that each run holding it takes. The segments that share a run share its copy.
-fn retied(text: &Text, from: Tie, to: Tie) -> Result<Text, StorageError> {
-    let author = Author::device(Who::Index(0));
-    let router = Router::new(vec![sequence::chunk::router::Entry {
-        inc: 1,
-        version: 0,
-        chars: 0,
-    }]);
-    let placed = |tie: Tie| -> Result<Option<El>, StorageError> {
-        let minted =
-            mint(None, None, 1, (author, tie), &mut 0, &router).map_err(crate::fields::engine)?;
-        Ok(minted.run.last().cloned())
-    };
-    let (Some(was), Some(now)) = (placed(from)?, placed(to)?) else {
-        return Err(lost("a minted place"));
-    };
-    let mut last: Option<(Run, Run)> = None;
-    let segs = text
-        .segs
-        .iter()
-        .map(|seg| {
-            let run = match &last {
-                Some((before, after)) if Rc::ptr_eq(before, &seg.run) => Run::clone(after),
-                _ => {
-                    let after: Run = seg
-                        .run
-                        .iter()
-                        .map(|el| if *el == was { now.clone() } else { el.clone() })
-                        .collect();
-                    last = Some((Run::clone(&seg.run), Run::clone(&after)));
-                    after
-                }
-            };
-            Seg {
-                run,
-                off: seg.off,
-                len: seg.len,
-                text: seg.text.clone(),
-            }
-        })
-        .collect();
-    Ok(Text { segs })
 }

@@ -1,5 +1,6 @@
-//! `bench-store twin [count] [from] [all]`, `twin seed <n>`, `twin replay '<json>'`: the
-//! whole-system oracle's device side. A history (`twin/history.rs`, the TypeScript oracle's draw
+//! `bench-store twin [count] [from] [all]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
+//! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
+//! `twin/pairs.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
 //! written whole, keyed, landed, re-keyed) stored in its own store under
@@ -29,6 +30,7 @@
 mod deployment;
 mod history;
 mod model;
+mod pairs;
 mod values;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,13 +192,21 @@ struct Kept {
     /// The deployment's version whose commit folded it.
     folded: Option<u32>,
     fate: Fate,
-    /// A refusal by its device's re-key, its tree parent gone (docs/spec/fields/log.yaml,
-    /// Unlanded).
-    orphaned: bool,
-    /// Refused as a restored pair: its push came keyed on a seed of a value the row of a field
-    /// not started no longer held, its device not having landed the answer naming the new one
-    /// (docs/spec/fields/log.yaml, Unlanded).
-    restored: bool,
+    /// A refusal the model does not apply it past, none where it applies.
+    excused: Option<Excused>,
+}
+
+/// A record's refusal the model does not apply (docs/spec/fields/log.yaml, Unlanded).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Excused {
+    /// By its device's re-key, its tree parent gone.
+    Orphaned,
+    /// As a restored pair: its push came keyed on a seed of a value the row of a field not
+    /// started no longer held, its device not having landed the answer naming the new one.
+    Restored,
+    /// By its device's re-key of a seed of another value than the field was born from: it names
+    /// an item the two values do not hold alike.
+    Unpaired,
 }
 
 struct Device {
@@ -263,12 +273,22 @@ impl Device {
         Ok(device)
     }
 
-    /// The texts its field's seeded re-keys aligned so far, which a landing that re-keys moves.
+    /// The containers its field's seeded re-keys mapped so far, which a landing that re-keys
+    /// moves.
     fn rekeyed(&mut self) -> u64 {
         match self.field() {
             Ok(Field::Kinds(held)) => held.folds.aligned,
             _ => 0,
         }
+    }
+
+    /// Whether the field's seed is of another value than the one of digest `first` the field was
+    /// born from, once it started.
+    fn foreign(&mut self, first: Option<u128>) -> Out<bool> {
+        Ok(match first {
+            Some(first) => self.field()?.foreign(first),
+            None => false,
+        })
     }
 
     fn field(&mut self) -> Out<&mut Field> {
@@ -288,13 +308,19 @@ impl Device {
         self.field()?.read().map_err(held)
     }
 
-    /// The records that left pending: the refused ones named. A started answer landing on a seed
-    /// of another value than the field was born from keys its records again through the
-    /// alignment of the two values, as one born from the same value does, and refuses none of
-    /// them for it (docs/spec/fields/log.yaml, Unlanded).
-    fn take(&mut self, settled: Vec<Settled>, kind: Kind, row: &Value) -> Vec<String> {
+    /// The records that left pending: the refused ones named, and how many of them the re-key of
+    /// a seed `foreign`, of another value than the field was born from, refused as naming an item
+    /// the two values do not hold alike (docs/spec/fields/log.yaml, Unlanded).
+    fn take(
+        &mut self,
+        settled: Vec<Settled>,
+        kind: Kind,
+        row: &Value,
+        foreign: bool,
+    ) -> (Vec<String>, u64) {
         let standing = shown(kind, row);
         let mut refused = Vec::new();
+        let mut unpaired = 0;
         for each in settled {
             let (counter, fate) = match each {
                 Settled::Folded { counter, .. } => (counter, Fate::Folded),
@@ -303,17 +329,23 @@ impl Device {
             if let Some(kept) = self.records.iter_mut().find(|kept| kept.counter == counter) {
                 if let Fate::Refused(code) = fate {
                     refused.push(format!("#{counter} {code:?}"));
-                    kept.orphaned = kept
+                    let orphaned = kept
                         .intent
                         .parent
                         .as_ref()
                         .is_some_and(|parent| !standing.contains(parent));
+                    kept.excused = if foreign && code == Code::Rejected {
+                        unpaired += 1;
+                        Some(Excused::Unpaired)
+                    } else {
+                        orphaned.then_some(Excused::Orphaned)
+                    };
                     self.queue.retain(|queued| *queued != counter);
                 }
                 kept.fate = fate;
             }
         }
-        refused
+        (refused, unpaired)
     }
 
     /// The process ends (`close` false: without closing its store) and the store opens again:
@@ -398,6 +430,8 @@ struct Aligned {
     steps: u64,
     /// The landings that re-keyed, and what they allocated: blocks and bytes.
     landings: u64,
+    /// The records those landings refused as naming an item the two values do not hold alike.
+    unpaired: u64,
     blocks: u64,
     bytes: u64,
 }
@@ -410,6 +444,7 @@ impl Aligned {
         self.edits += other.edits;
         self.steps += other.steps;
         self.landings += other.landings;
+        self.unpaired += other.unpaired;
         self.blocks += other.blocks;
         self.bytes += other.bytes;
     }
@@ -423,7 +458,7 @@ impl Aligned {
     fn line(self) -> String {
         let each = |n: u64| n.checked_div(self.landings).unwrap_or(0);
         format!(
-            "{} texts re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}; {} re-keying landings, {} allocations {} B each",
+            "{} containers re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}; {} re-keying landings, {} allocations {} B each; {} records refused unpaired",
             self.texts,
             self.keyed,
             self.span,
@@ -431,7 +466,8 @@ impl Aligned {
             self.steps,
             self.landings,
             each(self.blocks),
-            each(self.bytes)
+            each(self.bytes),
+            self.unpaired
         )
     }
 }
@@ -663,8 +699,7 @@ impl<'a> System<'a> {
             handler,
             folded: None,
             fate: Fate::Unsent,
-            orphaned: false,
-            restored: false,
+            excused: None,
         });
         self.say(format!("d{} #{counter} {}", d + 1, intent.words));
         if refuse {
@@ -691,6 +726,7 @@ impl<'a> System<'a> {
             chunks: vec![(NAME.to_owned(), chunks)],
             ..Transition::default()
         };
+        let foreign = device.foreign(self.deployment.first())?;
         let was = device.rekeyed();
         let (usage, settled) =
             bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
@@ -698,7 +734,9 @@ impl<'a> System<'a> {
         if device.rekeyed() > was {
             self.aligned.landed(usage);
         }
-        let refused = device.take(settled, self.history.kind, &self.deployment.value);
+        let (refused, unpaired) =
+            device.take(settled, self.history.kind, &self.deployment.value, foreign);
+        self.aligned.unpaired += unpaired;
         device.persist()?;
         if !refused.is_empty() {
             self.say(format!(
@@ -841,6 +879,7 @@ impl<'a> System<'a> {
             (&more, version),
         )?;
         let chunks = self.deployment.chunks(device.writer, device.index)?;
+        let foreign = device.foreign(self.deployment.first())?;
         let was = device.rekeyed();
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             device.held.answer(
@@ -862,7 +901,8 @@ impl<'a> System<'a> {
             .map(|(_, counter, _)| *counter)
             .collect();
         device.queue.retain(|counter| !sent.contains(counter));
-        let refused = device.take(settled, kind, &self.deployment.value);
+        let (refused, unpaired) = device.take(settled, kind, &self.deployment.value, foreign);
+        self.aligned.unpaired += unpaired;
         let mut said = said;
         if !refused.is_empty() {
             said.push(format!("settled refused {}", refused.join(", ")));
@@ -942,7 +982,7 @@ impl<'a> System<'a> {
                             self.fail("invariant", format!("{name} refused EMBEDDED_INVARIANT"))
                         );
                     }
-                    Fate::Refused(code) if !kept.refuse && !kept.orphaned && !kept.restored => {
+                    Fate::Refused(code) if !kept.refuse && kept.excused.is_none() => {
                         return Err(self.fail(
                             "refused",
                             format!("{name} refused {code:?}, which the model applies"),
@@ -999,7 +1039,9 @@ fn judged(
                 }
             }
             Verdict::Retracted => kept.fate = Fate::Retracted,
-            Verdict::Refused(Code::Rejected) if !kept.refuse => kept.restored = true,
+            Verdict::Refused(Code::Rejected) if !kept.refuse => {
+                kept.excused = Some(Excused::Restored);
+            }
             _ => {}
         }
     }
@@ -1185,12 +1227,50 @@ pub fn run(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             };
         }
+        Some("pairs") => {
+            return match pairs::pairs() {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(error) => {
+                    println!("pairs: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("rekey") => {
+            let size = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(400);
+            let records = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(8);
+            let foreign = args.iter().any(|arg| arg == "foreign");
+            return match pairs::rekey(size, records, foreign) {
+                Ok(usage) => {
+                    println!(
+                        "rekey: {size} items, {records} records{}: {} allocations, {} B",
+                        if foreign { ", foreign" } else { "" },
+                        usage.blocks,
+                        usage.allocated
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    println!("rekey: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some("seed") => {
             let seed = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
-            let history = History::draw(seed);
+            let mut history = History::draw(seed);
+            if let Some(size) = args.get(2).and_then(|n| n.parse().ok()) {
+                history.size = size;
+                println!("seed {seed} at size {size}: {}", history.encode());
+            }
             let failed = report(&history, &mut model, began).is_some();
             if !failed {
                 println!("seed {seed}: pass ({})", history.kind.name());
+                println!(
+                    "seed {seed}: {}",
+                    ran(&history, &mut model, false).0.aligned.line()
+                );
             }
             return if failed {
                 ExitCode::FAILURE

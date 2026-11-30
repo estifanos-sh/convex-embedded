@@ -1564,9 +1564,10 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
 }
 
 /// A chunk answer lands on the field: an unstarted field stands at its seed; a started one whose
-/// head is still this device's own seed keys its unsent records again on the answer, through the
-/// alignment of the two values where the answer names another value than the seed's as the one
-/// the field was born from (docs/spec/fields/log.yaml, Unlanded); a started one
+/// head is still this device's own seed keys its unsent records again on the answer, through one
+/// map from the seed to the log, its items paired by exact identity where the answer names another
+/// value than the seed's as the one the field was born from (docs/spec/fields/log.yaml,
+/// Unlanded); a started one
 /// takes the writer's index when the answer names it first, re-keys what the maps moved, then
 /// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
 /// leaves the head, and a key the answer holds that the view's head lacks is placed. One the
@@ -1901,8 +1902,9 @@ pub fn cut(cells: impl IntoIterator<Item = (Run, i64)>) -> Vec<Span> {
 
 /// Any other kind's answer lands as a clean jump: each container's router and shelves the
 /// answer's, each document it carries placed in the container that names it, each map in the
-/// container whose head held its incarnation; on a seed, its records keyed again, through the
-/// alignment of the two values where the answer is `foreign` ([`Containers::reseed`]).
+/// container whose head held its incarnation; on a seed, its records keyed again through one map
+/// from the seed to the log, by exact identity where the answer is `foreign`
+/// ([`Containers::reseed`]).
 fn land_containers(
     field: &mut Containers,
     own: Option<u32>,

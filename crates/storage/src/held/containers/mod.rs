@@ -55,6 +55,7 @@ mod folds;
 mod named;
 mod peer;
 mod read;
+mod rekey;
 mod send;
 mod stored;
 mod write;
@@ -512,8 +513,8 @@ pub struct Folds {
     pub asked: u64,
     pub reads: u64,
     pub sharing: u64,
-    /// A seeded re-key's texts (docs/spec/fields/log.yaml, Unlanded): the containers it took to
-    /// the log's, the chars it kept by key, the chars its alignment compared (N + M), the chars
+    /// A seeded re-key (docs/spec/fields/log.yaml, Unlanded): the containers it mapped to the
+    /// log's, the chars of its texts it kept by key, the chars its alignment compared (N + M), the chars
     /// that alignment deleted and inserted (D), and the steps it took.
     pub aligned: u64,
     pub keyed: u64,

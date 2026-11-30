@@ -142,6 +142,11 @@ impl Deployment {
         }
     }
 
+    /// The digest of the value the field was born from, once it started.
+    pub(super) const fn first(&self) -> Option<u128> {
+        self.first
+    }
+
     /// The field's first state, the seed of the row's value (docs/spec/fields/merge.yaml, Born),
     /// its adoption at index 0.
     pub(super) fn start(&mut self) -> Out<()> {

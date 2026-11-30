@@ -1723,8 +1723,8 @@ Unlanded:
     since stands: that write is unlanded anew, and a bound the read already answered applies that answer again at once, for no other
     will come. A held field (fields/merge.yaml, Holds) lands no log: a write of one whose
     chunks the device has not landed commits on its own seed of the row's value, each item the
-    value names by an `_id`, which the log placed, keeping that id in the seed as the outside
-    write below keeps one, so the application writes back the ids it read, and its record
+    value names by an `_id`, which the log placed, keeping that id in the seed, which the re-key
+    below maps to the log's item of that id, so the application writes back the ids it read, and its record
     waits, with every record after it, for a chunk answer of the field, asked for meanwhile, whose
     landing ends the wait, as the read's refusal does, the record then going as it stands for the
     deployment to judge; a device that reopens asks at once for every field with an unsent record,
@@ -1746,33 +1746,40 @@ Unlanded:
     answer names the 16 B digest of the value the field was born from (its control's seed). One
     naming another digest than the seed's, landing on a seed, stood or not, of a value that named
     none of its items by the `_id`s the log placed, whose keys and ids are that value's positions
-    and so name none of the log's, keys each unsent write again as below, on the alignment of the
-    two values in place of their keys: the fewest chars, and list and tree items, deleted and
-    inserted between the seed's value and the value the log renders, an item told by a natural key
-    the two share (a field every item of both holds as a string no two items of one side share),
-    else by its fields but `_id` and `parent`, a run of one length on each side between two kept
-    items pairing by place. Each char or item it keeps takes the log's key or id, and one it does
-    not leaves the seed, so a write's delete of it is a delete of nothing and an insert after it
-    follows the nearest cell before it that stands, as the re-key of a write over a char others
-    deleted lands; no write is refused for the value it was keyed on, and one sent keyed on the
-    seed is the push's to judge, above.
+    and so name none of the log's, keys each unsent write again as below, a list's or a tree's
+    item paired with the log's by exact identity alone: the one item of the log whose whole value
+    but `_id` and `parent` equals its own, where no other item of either value holds that value. No
+    natural key and no place pairs two items, for an edit applied to another item than the one it
+    was written on is lost unseen (principles.NoLoss); a write naming an item with no such pair (a
+    drop, a move, a set, or the parent a node is placed under) is refused `EMBEDDED_REJECTED`,
+    kept as a `rejected` revision of what it showed (Settled). A text's chars, which hold nothing
+    but their place and glyph, pair on the alignment of the two texts, the fewest chars deleted and
+    inserted between the seed's text and the log's. One sent keyed on the seed is the push's to
+    judge, above.
     A started answer
     that landed before the seed is asked for again from no version; and a started answer landing
     on the seed lays its chunks as the head and keys each unsent write again on them, in counter
-    order under its own counter, the value they render taken as one outside write over the seed
-    before every write, so what others wrote since the value the device seeded from stands beside
-    what it wrote; a text in that outside write keeps each char the log holds, as the same
-    character, under the key the seed holds it by as the log's first state keys it (fields/merge.yaml,
-    Born): a seed adopted under another tie than the writer at the dictionary's index 0, as a
+    order under its own counter, through one map from the seed's cells to the log's read once
+    for the field, at the cost of the two values' lengths and what they differ by: each write's
+    ops are rewritten through it at the logarithm of the field's length an op, with no fold or
+    render of the field a write, so what others wrote since the value the device seeded from
+    stands beside what it wrote. A list's or a tree's item maps to the log's of its id (or, the log
+    foreign, its pair above), and the longest run of those pairs the log keeps in order anchors
+    what is placed among them; a text's char maps to the char the log holds, as the same
+    character, under the key the seed holds it by as the log's first state keys it
+    (fields/merge.yaml, Born): a seed adopted under another tie than the writer at the dictionary's index 0, as a
     seed of a row the first state rendered is (its items' `_id`s enter the digest its writer is
     drawn from, which the value the deployment adopted lacked), is keyed for the lookup by the one
     place its adoption minted, minted again under that writer's tie, each char keeping its offset,
-    which is the seed born again from its value under that tie, at the cost of the texts it keys
-    and no fold; between two such chars the fewest chars deleted and inserted take the
+    which is the seed born again from its value under that tie; between two such chars the fewest chars deleted and inserted take the
     seed's to the log's, not the write law's one window (fields/kinds.yaml, Diff), which would delete and write anew every char between two others wrote apart and so
-    lose a write keyed on one of them; an item that outside write holds and the seed does not keeps
-    the id the log holds it by, written new and its minted id renamed to that one in every op, a tree's node
-    under such an item naming it by its place in the write. A write the re-key refuses, by the fold or past a record's commands
+    lose a write keyed on one of them; a delete or a mark of a char or item with no image is
+    one of nothing. A key a write minted (an insert, a placed item, a move, a node hung) is
+    minted again on the log under the device's own writer, between the nearest key before it and
+    the nearest after it that hold an image, a seed's anchor or a key an earlier write took, so it
+    follows the nearest standing neighbour before it, as the re-key of a write over a char others
+    deleted lands; an id a write minted keeps itself. A write the re-key refuses, by its map, by
+    the fold or past a record's commands
     (fields/kinds.yaml, Commands), leaves the field and is refused with its code, kept as a `rejected` revision of
     what it showed (Settled), and its push goes as its stub, which the deployment refuses unrun;
     the field's other writes are keyed without it, and the answer lands. One refused once the
