@@ -1621,9 +1621,9 @@ fn land(
 /// moved the row since, a page answer named that value, and the field holds no record: the head
 /// becomes that value's seed, the deployment's first state (fields/merge.yaml, Born), so a later
 /// write is keyed on it. A record keyed on the old seed goes on it, carrying its digest, and the
-/// push refuses it as a restored pair, never applied to a value it was not keyed on: a seed's
-/// keys and ids are its value's positions, so two seeds of different values name different chars
-/// and items alike.
+/// push runs it at head with its ops dropped, never applied to a value they were not keyed on: a
+/// seed's keys and ids are its value's positions, so two seeds of different values name different
+/// chars and items alike.
 fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
     let (Some((None, answered)), Some(origin)) = (holding.answered, field.origin()) else {
         return Ok(());

@@ -157,7 +157,7 @@ export class Call {
   }
 
   async run(): Promise<BatchAnswer> {
-    const { ctx, request, installation } = this;
+    const { request, installation } = this;
     this.#identity = (await Principal.open(this.#guarded))?.key;
     const key = this.#identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
@@ -183,7 +183,7 @@ export class Call {
       request.held === undefined
         ? undefined
         : new Heads(
-            ctx,
+            this.#guarded,
             installation,
             request.held,
             [

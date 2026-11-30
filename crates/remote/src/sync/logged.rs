@@ -92,8 +92,11 @@ impl Heard {
     }
 
     /// Names the lines: a call's own path, or for a protocol call the application functions its
-    /// request carries. A batch's lines go to the record that wrote each, `page` names the
-    /// function and retained result of a held page.
+    /// request carries. A batch's lines go to the record that wrote each, a line no record's tag
+    /// names (Convex's own: its log overflow notice, a limit's warning) to the record whose line
+    /// it follows, or the batch's first, as Convex's client prints every line of its call
+    /// (docs/spec/sync/hosted.yaml, Logs); `page` names the function and retained result of a
+    /// held page.
     #[must_use]
     pub fn named(self, page: &dyn Fn(&str) -> Option<(String, String)>) -> Vec<Named> {
         let path = self.path.get();
@@ -124,35 +127,58 @@ impl Heard {
             };
             return vec![whole(path, None, self.lines)];
         }
+        let kind = self.function;
+        let record = |(id, function): &(String, String)| Named {
+            logged: Logged {
+                function: kind,
+                path: function.clone(),
+                lines: Vec::new(),
+            },
+            mutation: Some(id.clone()),
+            page: None,
+        };
         let mut grouped: Vec<Named> = Vec::new();
-        let mut rest = Vec::new();
+        let mut lead = Vec::new();
+        let mut last: Option<usize> = None;
         for line in self.lines {
-            let Some((id, line)) = Self::untagged(&line) else {
-                rest.push(line);
+            let tagged = Self::untagged(&line).and_then(|(id, plain)| {
+                request
+                    .records
+                    .iter()
+                    .find(|(held, _)| *held == id)
+                    .map(|sent| (sent, plain))
+            });
+            let Some((sent, line)) = tagged else {
+                match last.and_then(|at| grouped.get_mut(at)) {
+                    Some(named) => named.logged.lines.push(line),
+                    None => lead.push(line),
+                }
                 continue;
             };
-            let Some((_, function)) = request.records.iter().find(|(held, _)| *held == id) else {
-                rest.push(line);
-                continue;
-            };
-            match grouped
-                .iter_mut()
-                .find(|named| named.mutation.as_deref() == Some(id))
-            {
-                Some(named) => named.logged.lines.push(line),
-                None => grouped.push(Named {
-                    logged: Logged {
-                        function: self.function,
-                        path: function.clone(),
-                        lines: vec![line],
-                    },
-                    mutation: Some(id.to_owned()),
-                    page: None,
-                }),
+            let at = grouped
+                .iter()
+                .position(|named| named.mutation.as_ref() == Some(&sent.0))
+                .unwrap_or_else(|| {
+                    grouped.push(record(sent));
+                    grouped.len() - 1
+                });
+            if let Some(named) = grouped.get_mut(at) {
+                named.logged.lines.push(line);
             }
+            last = Some(at);
         }
-        if !rest.is_empty() {
-            grouped.push(whole(request.functions.join(", "), None, rest));
+        if let Some(first) = request.records.first().filter(|_| !lead.is_empty()) {
+            if let Some(named) = grouped
+                .iter_mut()
+                .find(|named| named.mutation.as_ref() == Some(&first.0))
+            {
+                lead.append(&mut named.logged.lines);
+                named.logged.lines = lead;
+            } else {
+                let mut named = record(first);
+                named.logged.lines = lead;
+                grouped.insert(0, named);
+            }
         }
         grouped
     }

@@ -1,5 +1,6 @@
 //! `printed`: the console lines a push's answer carries for the records it replayed reach the
-//! client that authored each record, untagged, as Convex's client prints a mutation's lines
+//! client that authored each record, untagged, as Convex's client prints a mutation's lines, and
+//! a line no record's tag names (Convex's overflow notice) with the record whose line it follows
 //! (docs/spec/sync/hosted.yaml, Logs).
 
 use std::path::Path;
@@ -13,6 +14,9 @@ use super::driver::{entered, prepare, queue, store, timestamp};
 use crate::fixture::device::schema;
 
 const RECORDS: usize = 2;
+
+/// Convex's own line past a call tree's 256, which no record's tag names.
+const OVERFLOW: &str = "[ERROR] Log overflow (maximum 256). Remaining log lines omitted.";
 
 /// What the deployment's run of `seed` writes, tagged as `server/tagged.ts` tags it, beside the
 /// lines Convex's client prints for it.
@@ -81,6 +85,7 @@ fn printed(dir: &Path) -> Result<(usize, usize), String> {
     let carried = seeds
         .iter()
         .flat_map(|seed| lines(seed).map(|(tagged, _)| tagged))
+        .chain(std::iter::once(OVERFLOW.to_owned()))
         .collect::<Vec<_>>();
     let carried = serde_json::to_string(&carried).map_err(|error| error.to_string())?;
     let printed_before = deployment.printed;
@@ -93,8 +98,12 @@ fn printed(dir: &Path) -> Result<(usize, usize), String> {
     deployment.drain()?;
     let own = seeds
         .iter()
-        .map(|seed| {
-            let expected = lines(seed).map(|(_, plain)| plain);
+        .enumerate()
+        .map(|(at, seed)| {
+            let mut expected = lines(seed).map(|(_, plain)| plain).to_vec();
+            if at + 1 == seeds.len() {
+                expected.push(OVERFLOW.to_owned());
+            }
             deployment
                 .logged
                 .iter()
@@ -114,7 +123,7 @@ fn printed(dir: &Path) -> Result<(usize, usize), String> {
 /// The gate over [`printed`], its line printed.
 pub fn gate(dir: &Path) -> Result<bool, String> {
     let (own, every) = printed(dir)?;
-    let owed = 3 * RECORDS;
+    let owed = 3 * RECORDS + 1;
     let holds = own == owed && every == owed;
     println!(
         "{}",

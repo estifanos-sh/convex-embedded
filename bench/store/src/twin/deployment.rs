@@ -75,8 +75,8 @@ pub(super) struct Deployment {
     /// The row's value: the seed until the field starts, the head's render after.
     pub value: Value,
     started: bool,
-    /// The digest of the value the field started from, which a pair keyed on another seed is
-    /// refused against as the deployment's `Head.restored` does.
+    /// The digest of the value the field started from, which a pair keyed on another seed runs
+    /// at head against, as the deployment's `Head.moved` does.
     first: Option<u128>,
     addresses: Vec<Vec<String>>,
     contents: Vec<Content>,
@@ -100,9 +100,10 @@ pub(super) struct Deployment {
     /// Records answered replaced and retracted.
     pub replaced: u64,
     pub retracted: u64,
-    /// Records refused as a restored pair: keyed on a seed of a value the row no longer held
-    /// when their push came (docs/spec/fields/log.yaml, Unlanded).
-    pub restored: u64,
+    /// Records keyed on a seed of a value the row no longer held when their push came, run at
+    /// head (docs/spec/fields/log.yaml, Unlanded); and each such record by its writer's index.
+    pub moved: u64,
+    pub unkeyed: BTreeSet<(u32, i64)>,
 }
 
 /// What a replayed handler leaves: its record's value, another the twin draws over what the
@@ -138,7 +139,8 @@ impl Deployment {
             receipted: 0,
             replaced: 0,
             retracted: 0,
-            restored: 0,
+            moved: 0,
+            unkeyed: BTreeSet::new(),
         }
     }
 
@@ -494,8 +496,11 @@ impl Deployment {
     /// A call of the writer at `index` (tie `tie`), keyed against `pairs`: each record its
     /// receipt answers, refused where `refused` names it (its handler threw), or logged as
     /// `handler` says its handler wrote ([`Ran`]), `more` drawing what one that writes more writes
-    /// over its ops' render. A call keyed on a seed of a value the row of a field not started no
-    /// longer holds is refused whole as a restored pair (`Head.restored`), starting nothing.
+    /// over its ops' render. A call keyed on a seed of a value the field's first state is not the
+    /// seed of runs at head (`Head.moved`, docs/spec/fields/log.yaml, Unlanded): its ops dropped,
+    /// a handler that leaves the field or writes it as it read it retracted, one that writes more
+    /// replaced by the correction from `S` to what it wrote, each to `unkeyed`; such a call that
+    /// logs nothing starts nothing, as no row of it is logged.
     pub(super) fn push(
         &mut self,
         (index, tie): (u32, Tie),
@@ -503,32 +508,20 @@ impl Deployment {
         (refused, handler): (&BTreeSet<i64>, &dyn Fn(i64) -> Ran),
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Vec<Verdict>> {
-        {
-            let first = if self.started {
-                self.first
-            } else {
-                Some(storage::held::digest(&self.value))
-            };
-            let restored = pairs.iter().any(|(_, pair)| {
-                pair.control.is_none() && pair.seed.is_some_and(|seed| Some(seed) != first)
-            });
-            if restored {
-                let mut verdicts = Vec::with_capacity(records.len());
-                for (_, counter, _) in records {
-                    let verdict = self
-                        .receipts
-                        .entry((index, *counter))
-                        .or_insert_with(|| {
-                            self.restored += 1;
-                            Verdict::Refused(Code::Rejected)
-                        })
-                        .clone();
-                    verdicts.push(verdict);
-                }
-                return Ok(verdicts);
-            }
+        let first = if self.started {
+            self.first
+        } else {
+            Some(storage::held::digest(&self.value))
+        };
+        let moved = pairs.iter().any(|(_, pair)| {
+            pair.control.is_none() && pair.seed.is_some_and(|seed| Some(seed) != first)
+        });
+        let logs = records.iter().any(|(_, counter, _)| {
+            !self.receipts.contains_key(&(index, *counter)) && !refused.contains(counter)
+        });
+        if !moved || logs {
+            self.start()?;
         }
-        self.start()?;
         let mut verdicts = Vec::with_capacity(records.len());
         let mut folding = Vec::new();
         let mut logged = false;
@@ -544,6 +537,31 @@ impl Deployment {
                 continue;
             }
             logged = true;
+            if moved {
+                self.unkeyed.insert((index, *counter));
+                self.moved += 1;
+                let correction = match handler(*counter) {
+                    Ran::As | Ran::Kept => Vec::new(),
+                    Ran::More => {
+                        let next = more(*counter, &self.value);
+                        let mut offs = self.corrected.get(&index).copied().unwrap_or(1);
+                        let author = (Author::deployment(Who::Index(index)), tie);
+                        let correction = self.correction(&next, author, &mut offs)?;
+                        self.corrected.insert(index, offs);
+                        correction
+                    }
+                };
+                if correction.is_empty() {
+                    self.retracted += 1;
+                    verdicts.push(Verdict::Retracted);
+                } else {
+                    self.version = version;
+                    self.fold(&[(index, *counter, correction)], false)?;
+                    self.replaced += 1;
+                    verdicts.push(Verdict::Replaced);
+                }
+                continue;
+            }
             match handler(*counter) {
                 Ran::As => {
                     folding.push((index, *counter, edits.clone()));

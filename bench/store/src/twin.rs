@@ -204,9 +204,6 @@ struct Kept {
 enum Excused {
     /// By its device's re-key, its tree parent gone.
     Orphaned,
-    /// As a restored pair: its push came keyed on a seed of a value the row of a field not
-    /// started no longer held, its device not having landed the answer naming the new one.
-    Restored,
     /// By its device's re-key of a seed of another value than the field was born from: it writes
     /// onto an item the two values do not hold alike.
     Unpaired,
@@ -314,7 +311,7 @@ impl Device {
     /// The records that left pending: the refused ones named, and how many of them the re-key of
     /// a seed `foreign`, of another value than the field was born from, refused as writing onto
     /// an item the two values do not hold alike (docs/spec/fields/log.yaml, Unlanded). A refusal
-    /// the push already excused as a restored pair ([`judged`]) keeps that excuse.
+    /// already excused keeps that excuse.
     fn take(
         &mut self,
         settled: Vec<Settled>,
@@ -485,7 +482,7 @@ struct Ran {
     /// Records the deployment answered replaced and retracted.
     replaced: u64,
     retracted: u64,
-    restored: u64,
+    moved: u64,
 }
 
 impl<'a> System<'a> {
@@ -532,7 +529,7 @@ impl<'a> System<'a> {
             aligned: self.aligned,
             replaced: self.deployment.replaced,
             retracted: self.deployment.retracted,
-            restored: self.deployment.restored,
+            moved: self.deployment.moved,
         }
     }
 
@@ -755,8 +752,9 @@ impl<'a> System<'a> {
     }
 
     /// Device `d` stands at the deployment's state at `version` unless that is a field not
-    /// started whose row its seed is not of, its records keyed on the seed until their push is
-    /// refused (docs/spec/fields/log.yaml, Unlanded): its view is then still its last landing's.
+    /// started whose row its seed is not of, its records keyed on the seed until their push runs
+    /// them at head (docs/spec/fields/log.yaml, Unlanded): its view is then still its last
+    /// landing's.
     fn took(&mut self, d: usize, version: u32) -> Out<()> {
         let page = self.deployment.page();
         let device = self.devices.get_mut(d).ok_or("no device")?;
@@ -882,7 +880,7 @@ impl<'a> System<'a> {
             (d, device, &mut *self.model),
             &call.records,
             &verdicts,
-            (&more, version),
+            (&more, &self.deployment.unkeyed, version),
         )?;
         let chunks = self.deployment.chunks(device.writer, device.index, None)?;
         let foreign = device.foreign(self.deployment.first())?;
@@ -1011,12 +1009,13 @@ impl<'a> System<'a> {
 }
 
 /// Each record's verdict as device `d` takes it, and the model with it: applied or replaced, its
-/// intent committed, and a replaced one's handler write after it; retracted, nothing.
+/// intent committed, unless it ran at head (`unkeyed`: its ops dropped), and a replaced one's
+/// handler write after it; retracted, nothing.
 fn judged(
     (d, device, model): (usize, &mut Device, &mut Model),
     records: &[(String, i64, Vec<sequence::chunk::fold::Edited>)],
     verdicts: &[Verdict],
-    (more, version): (&BTreeMap<i64, Intent>, u32),
+    (more, unkeyed, version): (&BTreeMap<i64, Intent>, &BTreeSet<(u32, i64)>, u32),
 ) -> Out<Vec<String>> {
     let mut said = Vec::with_capacity(verdicts.len());
     for ((_, counter, _), verdict) in records.iter().zip(verdicts) {
@@ -1036,7 +1035,11 @@ fn judged(
                 kept.folded = Some(version);
                 kept.fate = Fate::Sent;
                 let owner = format!("d{}.{counter}", d + 1);
-                model.send(&format!("apply main {owner} {}", kept.intent.words))?;
+                if unkeyed.contains(&(device.index, *counter)) {
+                    said.push("ran at head, its ops dropped".to_owned());
+                } else {
+                    model.send(&format!("apply main {owner} {}", kept.intent.words))?;
+                }
                 if *verdict == Verdict::Replaced
                     && let Some(intent) = more.get(counter)
                 {
@@ -1045,9 +1048,6 @@ fn judged(
                 }
             }
             Verdict::Retracted => kept.fate = Fate::Retracted,
-            Verdict::Refused(Code::Rejected) if !kept.refuse => {
-                kept.excused = Some(Excused::Restored);
-            }
             _ => {}
         }
     }
@@ -1331,7 +1331,7 @@ pub fn run(args: &[String]) -> ExitCode {
         commits += u64::from(ran.commits);
         answered[0] += ran.replaced;
         answered[1] += ran.retracted;
-        answered[2] += ran.restored;
+        answered[2] += ran.moved;
         aligned.add(ran.aligned);
         let Some(failure) = ran.failure else {
             continue;
@@ -1368,7 +1368,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} restored, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],

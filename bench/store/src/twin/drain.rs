@@ -11,8 +11,9 @@
 //!
 //! Then the same landing with records on the seed: a device keyed records on the seed of an
 //! unstarted field, one call of them on the wire and the rest minted, when a plain write moves the
-//! row and the field starts from it. The call is refused as a restored pair; the minted ones key
-//! again on the log and fold.
+//! row and the field starts from it. The call runs at head, its ops dropped and each record
+//! retracted, out of the view at its answer (docs/spec/fields/log.yaml, Unlanded); the minted ones
+//! key again on the log and fold.
 
 use std::collections::BTreeSet;
 
@@ -328,7 +329,7 @@ fn drain(keystrokes: usize, prefill: usize, seed: u32, landed_first: bool) -> Ou
 }
 
 /// Records on the seed of an unstarted field when a plain write moves the row and the field
-/// starts from it: one call on the wire, refused as a restored pair, and the rest minted, keyed
+/// starts from it: one call on the wire, run at head and retracted, and the rest minted, keyed
 /// again on the log.
 fn minted(keystrokes: usize, prefill: usize) -> Out<String> {
     let dir = scratch("minted");
@@ -368,17 +369,19 @@ fn minted(keystrokes: usize, prefill: usize) -> Out<String> {
     bulk(&mut deployment)?;
     none(&landed(&mut returning, &deployment)?)?;
     if let Some(call) = call {
+        let retracted = deployment.retracted;
         let refused = answered(&mut returning, &mut deployment, &call)?;
-        if refused.len() != call.records.len()
-            || refused.iter().any(|(_, code)| *code != Code::Rejected)
+        let ran = deployment.retracted - retracted;
+        let shown = marks(&returning.read()?);
+        let kept = shown.intersection(&sent).count();
+        if !refused.is_empty() || usize::try_from(ran).ok() != Some(call.records.len()) || kept > 0
         {
             return Err(format!(
-                "the call on the seed: {} of {} records refused EMBEDDED_REJECTED",
-                refused
-                    .iter()
-                    .filter(|(_, code)| *code == Code::Rejected)
-                    .count(),
-                call.records.len()
+                "the call on the seed: {} of {} records retracted, {} refused; {kept} of its {} marks still in the view",
+                ran,
+                call.records.len(),
+                refused.len(),
+                sent.len()
             ));
         }
     }
@@ -389,7 +392,7 @@ fn minted(keystrokes: usize, prefill: usize) -> Out<String> {
     drop((typist, returning));
     std::fs::remove_dir_all(&dir).ok();
     Ok(format!(
-        "{} refused as a restored pair, {} keyed again and folded",
+        "{} ran at head and retracted, out of the view at the answer, {} keyed again and folded",
         sent.len(),
         unsent.len()
     ))
