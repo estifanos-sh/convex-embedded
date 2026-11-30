@@ -22,7 +22,10 @@
 //!
 //! The twin runs every kind the TypeScript oracle draws: a text (held as `storage::held::Chars`,
 //! keyed at mint), a list, a tree, a map, and an object (a map of a text, a list, a tree and a
-//! nested map with a text of its own: several containers a field). A write's replayed handler is
+//! nested map with a text of its own: several containers a field), and two of its own: a rich
+//! text and a paper (a rich title, blocks naming their rows by `ref`, plain keys). A paper's
+//! replayed handler names each row its record minted by the id the deployment files it under,
+//! answered replaced (docs/spec/storage/ids.md, Named). A write's replayed handler is
 //! drawn as the TypeScript oracle draws it, so a push is answered applied, replaced (its handler
 //! wrote more, the deployment's correction in the chunks the answer carries) or retracted (its
 //! handler kept what it read, the record out of the view at once; docs/spec/fields/log.yaml,
@@ -55,7 +58,7 @@ use value::Value;
 use deployment::{Deployment, Ran as Wrote, held};
 use history::{Handler, History, SIZES, Step};
 use model::Model;
-use values::{Intent, Tokens, observe, shown};
+use values::{By, Intent, Tokens, hosted, observe, shown};
 
 type Out<T> = Result<T, String>;
 
@@ -68,6 +71,14 @@ pub enum Kind {
     Tree,
     Map,
     Object,
+    /// A rich text, `{ text, marks }` (docs/spec/fields/kinds.yaml, Rich): the Lean model's text,
+    /// each character's mark its `v`.
+    Rich,
+    /// A paper as the `minted` check writes one: a rich title, a list of blocks each naming its
+    /// row by `ref`, the id a device minted until the deployment's handler renames it to the id
+    /// the row is filed under, and plain keys; the Lean model's object, its title, `items` and
+    /// `top` parts.
+    Paper,
 }
 
 impl Kind {
@@ -78,6 +89,17 @@ impl Kind {
             Self::Tree => "tree",
             Self::Map => "map",
             Self::Object => "object",
+            Self::Rich => "rich",
+            Self::Paper => "paper",
+        }
+    }
+
+    /// The Lean model's kind it is held to.
+    const fn model(self) -> &'static str {
+        match self {
+            Self::Rich => "text",
+            Self::Paper => "object",
+            _ => self.name(),
         }
     }
 
@@ -99,6 +121,11 @@ impl Kind {
                     "meta".to_owned(),
                     Schema::Map(vec![("note".to_owned(), Schema::Text)]),
                 ),
+            ]),
+            Self::Rich => Schema::Rich,
+            Self::Paper => Schema::Map(vec![
+                ("title".to_owned(), Schema::Rich),
+                ("blocks".to_owned(), Schema::List(item())),
             ]),
         }
     }
@@ -424,6 +451,8 @@ struct System<'a> {
     step: usize,
     log: Option<Vec<String>>,
     aligned: Aligned,
+    /// Block refs a device minted that a replayed handler renamed to the hosted id.
+    renamed: u64,
 }
 
 /// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
@@ -439,6 +468,8 @@ struct Aligned {
     landings: u64,
     /// The records those landings refused as naming an item the two values do not hold alike.
     unpaired: u64,
+    /// Those landings of a field started from another value than the device's seed.
+    foreign: u64,
     blocks: u64,
     bytes: u64,
 }
@@ -452,6 +483,7 @@ impl Aligned {
         self.steps += other.steps;
         self.landings += other.landings;
         self.unpaired += other.unpaired;
+        self.foreign += other.foreign;
         self.blocks += other.blocks;
         self.bytes += other.bytes;
     }
@@ -465,13 +497,14 @@ impl Aligned {
     fn line(self) -> String {
         let each = |n: u64| n.checked_div(self.landings).unwrap_or(0);
         format!(
-            "{} containers re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}; {} re-keying landings, {} allocations {} B each; {} records refused unpaired",
+            "{} containers re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}; {} re-keying landings ({} of a foreign start), {} allocations {} B each; {} records refused unpaired",
             self.texts,
             self.keyed,
             self.span,
             self.edits,
             self.steps,
             self.landings,
+            self.foreign,
             each(self.blocks),
             each(self.bytes),
             self.unpaired
@@ -487,6 +520,7 @@ struct Ran {
     replaced: u64,
     retracted: u64,
     moved: u64,
+    renamed: u64,
 }
 
 impl<'a> System<'a> {
@@ -505,6 +539,7 @@ impl<'a> System<'a> {
             step: 0,
             log: log.then(Vec::new),
             aligned: Aligned::default(),
+            renamed: 0,
         }
     }
 
@@ -534,6 +569,7 @@ impl<'a> System<'a> {
             replaced: self.deployment.replaced,
             retracted: self.deployment.retracted,
             moved: self.deployment.moved,
+            renamed: self.renamed,
         }
     }
 
@@ -577,7 +613,7 @@ impl<'a> System<'a> {
         let kind = self.history.kind;
         let seed = self.tokens.seed(kind, self.history.size);
         self.deployment = Deployment::new(self.kind.clone(), NAME, seed.clone());
-        self.model.send(&format!("new main {}", kind.name()))?;
+        self.model.send(&format!("new main {}", kind.model()))?;
         self.model
             .send(&format!("seed main {}", observe(kind, &seed)))?;
         if !self.history.unstarted {
@@ -610,7 +646,7 @@ impl<'a> System<'a> {
             Step::Push { d, .. } => self.push(d, false),
             Step::Reconnect { d } => self.push(d, true),
             Step::Hosted { pick, at, .. } => self.outside(pick, at, false),
-            Step::Plain { pick, at } => self.outside(pick, at, true),
+            Step::Plain { pick, at } | Step::Move { pick, at } => self.outside(pick, at, true),
             Step::Settle => self.settle("the row after a settle"),
             Step::Sync { d } => self.sync(d),
             Step::Offline { d } | Step::Online { d } => {
@@ -653,7 +689,7 @@ impl<'a> System<'a> {
         let checked: Out<Option<String>> = (|| {
             self.model.send(&format!("copy at{d} view"))?;
             for words in &pending {
-                self.model.send(&format!("apply view - {words}"))?;
+                self.model.apply("view", "-", words)?;
             }
             self.model.differs("view", &observe(kind, &shown))
         })();
@@ -679,7 +715,7 @@ impl<'a> System<'a> {
         let device = self.device(d)?;
         let view = device.read();
         let view = self.guard(view)?;
-        let (next, intent) = self.tokens.write(kind, &view, pick, at);
+        let (next, intent) = self.tokens.write(kind, &view, (pick, at), By::Device);
         let device = self.device(d)?;
         let wrote: Out<Option<i64>> = (|| {
             let field = device.field()?;
@@ -740,6 +776,7 @@ impl<'a> System<'a> {
         let settled = settled.map_err(|error| format!("its landing: {error}"))?;
         if device.rekeyed() > was {
             self.aligned.landed(usage);
+            self.aligned.foreign += u64::from(foreign);
         }
         let (refused, unpaired) =
             device.take(settled, self.history.kind, &self.deployment.value, foreign);
@@ -857,16 +894,16 @@ impl<'a> System<'a> {
         let handler = |counter: i64| match handlers.get(&counter) {
             Some(Handler::Kept) => Wrote::Kept,
             Some(Handler::More { .. }) => Wrote::More,
+            _ if kind == Kind::Paper => Wrote::More,
             _ => Wrote::As,
         };
-        let tokens = &mut self.tokens;
+        let (tokens, count) = (&mut self.tokens, &mut self.renamed);
         let mut more: BTreeMap<i64, Intent> = BTreeMap::new();
         let mut draw = |counter: i64, expected: &Value| {
-            let Some(Handler::More { pick, at }) = handlers.get(&counter) else {
-                return expected.clone();
-            };
-            let (next, intent) = tokens.write(kind, expected, *pick, *at);
-            more.insert(counter, intent);
+            let (next, intent) = handled(kind, handlers.get(&counter), (tokens, count), expected);
+            if let Some(intent) = intent {
+                more.insert(counter, intent);
+            }
             next
         };
         let whom = (device.index, device.writer.tie());
@@ -902,6 +939,7 @@ impl<'a> System<'a> {
         let settled = settled.map_err(|error| format!("its answer: {error}"))?;
         if device.rekeyed() > was {
             self.aligned.landed(usage);
+            self.aligned.foreign += u64::from(foreign);
         }
         let sent: BTreeSet<i64> = call
             .records
@@ -927,7 +965,7 @@ impl<'a> System<'a> {
         let tokens = &mut self.tokens;
         let mut intent = None;
         let mut write = |read: &Value| {
-            let (next, drawn) = tokens.write(kind, read, pick, at);
+            let (next, drawn) = tokens.write(kind, read, (pick, at), By::Deployment);
             intent = Some(drawn);
             next
         };
@@ -938,7 +976,7 @@ impl<'a> System<'a> {
         };
         self.guard(done.map_err(|error| format!("an outside write: {error}")))?;
         if let Some(intent) = intent {
-            let applied = self.model.send(&format!("apply main - {}", intent.words));
+            let applied = self.model.apply("main", "-", &intent.words);
             self.guard(applied)?;
             self.say(format!("outside {}", intent.words));
         }
@@ -1012,6 +1050,31 @@ impl<'a> System<'a> {
     }
 }
 
+/// What a replayed handler writes over `expected`, its record's ops rendered at head: a paper's
+/// minted refs hosted, then more where it writes more; and the model's words for what it changed.
+fn handled(
+    kind: Kind,
+    handler: Option<&Handler>,
+    (tokens, count): (&mut Tokens, &mut u64),
+    expected: &Value,
+) -> (Value, Option<Intent>) {
+    let (renamed, mut words) = hosted(kind, expected);
+    *count += words.len() as u64;
+    let next = match handler {
+        Some(Handler::More { pick, at }) => {
+            let (next, intent) = tokens.write(kind, &renamed, (*pick, *at), By::Deployment);
+            words.push(intent.words);
+            next
+        }
+        _ => renamed,
+    };
+    let intent = (!words.is_empty()).then(|| Intent {
+        words: words.join(" | "),
+        parent: None,
+    });
+    (next, intent)
+}
+
 /// Each record's verdict as device `d` takes it, and the model with it: applied or replaced, its
 /// intent committed, unless it ran at head (`unkeyed`: its ops dropped), and a replaced one's
 /// handler write after it; retracted, nothing.
@@ -1042,13 +1105,13 @@ fn judged(
                 if unkeyed.contains(&(device.index, *counter)) {
                     said.push("ran at head, its ops dropped".to_owned());
                 } else {
-                    model.send(&format!("apply main {owner} {}", kept.intent.words))?;
+                    model.apply("main", &owner, &kept.intent.words)?;
                 }
                 if *verdict == Verdict::Replaced
                     && let Some(intent) = more.get(counter)
                 {
                     said.push(format!("its handler wrote {}", intent.words));
-                    model.send(&format!("apply main {owner} {}", intent.words))?;
+                    model.apply("main", &owner, &intent.words)?;
                 }
             }
             Verdict::Retracted => kept.fate = Fate::Retracted,
@@ -1343,7 +1406,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
     let (mut runs, mut commits) = (0, 0u64);
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
-    let mut answered = [0u64; 3];
+    let mut answered = [0u64; 4];
     let mut aligned = Aligned::default();
     let mut first = None;
     for seed in from..from.saturating_add(count) {
@@ -1358,6 +1421,7 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[0] += ran.replaced;
         answered[1] += ran.retracted;
         answered[2] += ran.moved;
+        answered[3] += ran.renamed;
         aligned.add(ran.aligned);
         let Some(failure) = ran.failure else {
             continue;
@@ -1394,11 +1458,12 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} minted refs renamed, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],
         answered[2],
+        answered[3],
         classes.len(),
         f64::from(runs) / wall,
         model.lines,

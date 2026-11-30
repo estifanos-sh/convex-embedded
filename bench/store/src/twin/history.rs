@@ -2,7 +2,12 @@
 //! the same splitmix32 stream and the same draw, so a seed names the same history on both sides,
 //! and the same replay JSON. The twin's own steps (`crash`, `reopen`, `reconnect`) are drawn
 //! after, from a second stream of the same seed, between the drawn steps: the TypeScript oracle
-//! has no device store to crash, and its histories are the twin's with those removed.
+//! has no device store to crash, and its histories are the twin's with those removed. A third
+//! stream of the seed turns half the texts rich and half the objects papers (`Kind::Rich`,
+//! `Kind::Paper`), which the TypeScript oracle does not draw: their histories are the TypeScript's
+//! of a text or an object, half of them unstarted. Half the unstarted histories take a `move` in
+//! their first third, a plain write the twin draws, so the field starts from a value the devices'
+//! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Unlanded).
 
 use serde_json::{Value as Json, json};
 
@@ -84,6 +89,12 @@ pub(super) enum Step {
     Reconnect {
         d: usize,
     },
+    /// A plain mutation's write, as `Plain`, the twin draws so a field not started starts from
+    /// a value the devices' seeds are not of.
+    Move {
+        pick: f64,
+        at: f64,
+    },
 }
 
 impl Step {
@@ -98,7 +109,7 @@ impl Step {
             | Self::Crash { d }
             | Self::Reopen { d }
             | Self::Reconnect { d } => Some(*d),
-            Self::Hosted { .. } | Self::Plain { .. } | Self::Settle => None,
+            Self::Hosted { .. } | Self::Plain { .. } | Self::Move { .. } | Self::Settle => None,
         }
     }
 
@@ -115,6 +126,7 @@ impl Step {
             Self::Reconnect { .. } => Self::Reconnect { d },
             Self::Hosted { pick, at, stale } => Self::Hosted { pick, at, stale },
             Self::Plain { pick, at } => Self::Plain { pick, at },
+            Self::Move { pick, at } => Self::Move { pick, at },
             Self::Settle => Self::Settle,
         }
     }
@@ -143,6 +155,7 @@ impl Step {
                 format!("hosted pick={} at={} stale={stale}", f(*pick), f(*at))
             }
             Self::Plain { pick, at } => format!("plain pick={} at={}", f(*pick), f(*at)),
+            Self::Move { pick, at } => format!("move pick={} at={}", f(*pick), f(*at)),
             Self::Settle => "settle".to_owned(),
             Self::Sync { d } => format!("sync d{}", d + 1),
             Self::Offline { d } => format!("offline d{}", d + 1),
@@ -164,6 +177,7 @@ impl Step {
                 json!({"t": "hosted", "pick": pick, "at": at, "stale": stale})
             }
             Self::Plain { pick, at } => json!({"t": "plain", "pick": pick, "at": at}),
+            Self::Move { pick, at } => json!({"t": "move", "pick": pick, "at": at}),
             Self::Settle => json!({"t": "settle"}),
             Self::Sync { d } => json!({"t": "sync", "d": d}),
             Self::Offline { d } => json!({"t": "offline", "d": d}),
@@ -194,6 +208,7 @@ impl Step {
             "push" => Self::Push { d, stale },
             "hosted" => Self::Hosted { pick, at, stale },
             "plain" => Self::Plain { pick, at },
+            "move" => Self::Move { pick, at },
             "settle" => Self::Settle,
             "sync" => Self::Sync { d },
             "offline" => Self::Offline { d },
@@ -244,6 +259,16 @@ pub(super) struct History {
 
 pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
 const KINDS: [Kind; 5] = [Kind::Text, Kind::List, Kind::Tree, Kind::Map, Kind::Object];
+/// Every kind a replay names: the TypeScript's and the twin's own.
+const NAMED: [Kind; 7] = [
+    Kind::Text,
+    Kind::List,
+    Kind::Tree,
+    Kind::Map,
+    Kind::Object,
+    Kind::Rich,
+    Kind::Paper,
+];
 const STALE: [u32; 5] = [0, 0, 1, 2, 4];
 /// The twin's own steps: one before a drawn step this often.
 const DEVICE_STEPS: f64 = 0.15;
@@ -295,7 +320,14 @@ impl History {
                 Step::Online { d }
             });
         }
-        let unstarted = random.next() < 0.25;
+        let mut unstarted = random.next() < 0.25;
+        let mut third = Random::new(seed ^ 0x7269_6300);
+        let turned = third.next() < 0.5;
+        let kind = match kind {
+            Kind::Text if turned => Kind::Rich,
+            Kind::Object if turned => Kind::Paper,
+            kind => kind,
+        };
         let mut own = Random::new(seed ^ 0x7417_0000);
         let mut steps = Vec::with_capacity(length + length / 4);
         for step in drawn {
@@ -311,6 +343,14 @@ impl History {
                 });
             }
             steps.push(step);
+        }
+        if matches!(kind, Kind::Rich | Kind::Paper) {
+            unstarted |= third.next() < 0.5;
+        }
+        if unstarted && third.next() < 0.5 {
+            let at = third.below(steps.len() / 3 + 1);
+            let (pick, place) = (third.next(), third.next());
+            steps.insert(at, Step::Move { pick, at: place });
         }
         Self {
             seed,
@@ -339,7 +379,7 @@ impl History {
         reason = "a replay's small counts"
     )]
     pub(super) fn decode(input: &Json) -> Option<Self> {
-        let kind = KINDS
+        let kind = NAMED
             .into_iter()
             .find(|kind| Some(kind.name()) == input.get("kind").and_then(Json::as_str))?;
         Some(Self {

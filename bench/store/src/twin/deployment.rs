@@ -284,6 +284,10 @@ impl Deployment {
             let mut shelves = Bytes::new();
             match self.contents.get(at) {
                 Some(Content::Keyed) => docs.directory.write(&mut shelves),
+                Some(Content::Marks) => {
+                    docs.valued.write(&mut shelves);
+                    Ok(())
+                }
                 _ => docs.index.write(&mut shelves),
             }
             .map_err(|e| e.to_string())?;
@@ -309,6 +313,9 @@ impl Deployment {
             }
             for slots in docs.slots.values() {
                 encoded.push((slots.number, slots.encode()));
+            }
+            for values in docs.values.values() {
+                encoded.push((values.number, values.encode()));
             }
         }
         Ok(Chunks::Started {

@@ -3,7 +3,11 @@
 //! and the tokens a value read back shows, each as the words the Lean model reads
 //! (`lean/Oracle/Tokens.lean`). Text tokens are single characters from U+4E00, list and tree
 //! tokens an item's `k`, map values `m<n>`, each minted once a history; an object's parts
-//! ([`PARTS`]) are each written and read as their own kind.
+//! ([`PARTS`]) are each written and read as their own kind. The twin's own kinds: a rich text is
+//! a text whose characters each show their `b` mark as their `v` (0 unmarked), one character
+//! marked a write; a paper is an object whose title is rich and whose `items` part is its
+//! `blocks`, each block's `ref` the model's key of its token (`asg`), minted `m<n>` by a device and
+//! hosted `h<n>` by the deployment.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +31,26 @@ pub(super) const PARTS: [(&str, Kind); 6] = [
 
 /// The object's nested keys: the rest of its keys, and of its `meta`'s, are plain.
 const NESTED: [&str; 4] = ["title", "items", "nodes", "meta"];
+
+/// The paper's parts a write draws among, each a part of the Lean model's object: its blocks
+/// half the time, as the `minted` check writes them.
+const PAPER: [(&str, Kind); 4] = [
+    ("title", Kind::Rich),
+    ("items", Kind::List),
+    ("items", Kind::List),
+    ("top", Kind::Map),
+];
+
+/// The mark key a rich text's writes set.
+const MARK: &str = "b";
+
+/// Who writes: a device, which mints a new block's row id, or the deployment, whose handlers and
+/// server mutations name it by the id the row is filed under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    Device,
+    Deployment,
+}
 
 /// A write as its author meant it, in the model's words.
 #[derive(Clone, Debug)]
@@ -67,6 +91,140 @@ fn word(token: Option<&str>) -> &str {
 /// A token or id as one word of the model's line: nothing the line splits on.
 fn clean(text: &str) -> String {
     text.replace([' ', ',', ':'], "_")
+}
+
+/// A rich text's characters and each one's `b` mark (`marks.rs`, `written`): the view of no rich
+/// value holds none.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a mark's offsets, nonnegative integers"
+)]
+fn rich(value: &Value) -> (Vec<char>, Vec<Option<f64>>) {
+    let chars: Vec<char> = match value.get("text") {
+        Some(Value::String(text)) => text.chars().collect(),
+        _ => Vec::new(),
+    };
+    let mut marked = vec![None; chars.len()];
+    if let Some(Value::Array(marks)) = value.get("marks") {
+        for mark in marks {
+            let (Some(Value::String(key)), Some(Value::Float64(from)), Some(Value::Float64(to))) =
+                (mark.get("key"), mark.get("from"), mark.get("to"))
+            else {
+                continue;
+            };
+            if key != MARK {
+                continue;
+            }
+            let v = match mark.get("value") {
+                Some(Value::Float64(v)) => Some(*v),
+                _ => None,
+            };
+            for at in (*from as usize)..(*to as usize).min(chars.len()) {
+                if let Some(slot) = marked.get_mut(at) {
+                    *slot = v;
+                }
+            }
+        }
+    }
+    (chars, marked)
+}
+
+/// A rich text of `chars`, each run of one mark a mark.
+#[expect(clippy::cast_precision_loss, reason = "an offset, far below 2^52")]
+fn written(chars: &[char], marked: &[Option<f64>]) -> Value {
+    let mut marks = Vec::new();
+    let mut at = 0;
+    while at < marked.len() {
+        let Some(Some(v)) = marked.get(at).copied() else {
+            at += 1;
+            continue;
+        };
+        let mut to = at + 1;
+        while marked.get(to).copied().flatten() == Some(v) {
+            to += 1;
+        }
+        let mut mark = Object::with_capacity(4);
+        mark.insert("from", Value::Float64(at as f64));
+        mark.insert("key", Value::String(MARK.to_owned()));
+        mark.insert("to", Value::Float64(to as f64));
+        mark.insert("value", Value::Float64(v));
+        marks.push(Value::Object(mark));
+        at = to;
+    }
+    let mut out = Object::with_capacity(2);
+    out.insert("marks", Value::Array(marks));
+    out.insert("text", Value::String(chars.iter().collect()));
+    Value::Object(out)
+}
+
+/// A paper's part `name`: its rich title, its blocks as the model's `items`, and its plain keys
+/// as `top`; it has no other.
+fn paper(value: &Value, name: &str) -> Value {
+    let held = object(Some(value));
+    match name {
+        "title" => held
+            .get("title")
+            .cloned()
+            .unwrap_or_else(|| written(&[], &[])),
+        "items" => held
+            .get("blocks")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new())),
+        "top" => Value::Object(without(&held, &|key| {
+            matches!(key, "_id" | "title" | "blocks")
+        })),
+        _ => Value::Null,
+    }
+}
+
+/// `value` with its paper part `name` replaced by `next`.
+fn papered(value: &Value, name: &str, next: Value) -> Value {
+    let mut held = object(Some(value));
+    match name {
+        "items" => {
+            held.insert("blocks", next);
+        }
+        "top" => {
+            held = without(&held, &|key| !matches!(key, "title" | "blocks"));
+            for (key, value) in object(Some(&next)).iter() {
+                held.insert(key, value.clone());
+            }
+        }
+        _ => {
+            held.insert(name, next);
+        }
+    }
+    Value::Object(held)
+}
+
+/// `value` with every block `ref` a device minted named by the id the deployment files its row
+/// under, as a replayed handler's `ctx.db.insert` returns it, and the model's words for each
+/// (docs/spec/storage/ids.md, Named); any other kind's value as it is.
+pub(super) fn hosted(kind: Kind, value: &Value) -> (Value, Vec<String>) {
+    if kind != Kind::Paper {
+        return (value.clone(), Vec::new());
+    }
+    let mut words = Vec::new();
+    let blocks = items(&paper(value, "items"))
+        .into_iter()
+        .map(|block| {
+            let mut block = block.clone();
+            if let Some(minted) = text(&block, "ref").and_then(|id| id.strip_prefix('m')) {
+                let id = format!("h{minted}");
+                words.push(format!(
+                    "part items asg {} {id}",
+                    clean(text(&block, "k").unwrap_or("?"))
+                ));
+                block.insert("ref", Value::String(id));
+            }
+            Value::Object(block)
+        })
+        .collect();
+    if words.is_empty() {
+        return (value.clone(), words);
+    }
+    (papered(value, "items", Value::Array(blocks)), words)
 }
 
 fn item(token: &str, v: f64, parent: Option<Value>) -> Value {
@@ -165,7 +323,7 @@ impl Tokens {
     fn mint(&mut self, kind: Kind) -> String {
         self.next += 1;
         match kind {
-            Kind::Text => u32::try_from(self.next)
+            Kind::Text | Kind::Rich => u32::try_from(self.next)
                 .ok()
                 .and_then(|n| char::from_u32(0x4e00 + n))
                 .map_or_else(|| "?".to_owned(), String::from),
@@ -190,6 +348,25 @@ impl Tokens {
                 Value::Object(out)
             }
             Kind::Text => Value::String((0..size).map(|_| self.mint(kind)).collect()),
+            Kind::Rich => {
+                let chars: Vec<char> = (0..size)
+                    .flat_map(|_| self.mint(kind).chars().collect::<Vec<_>>())
+                    .collect();
+                written(&chars, &vec![None; chars.len()])
+            }
+            Kind::Paper => {
+                let mut out = object(Some(&self.seed(Kind::Map, size)));
+                out.insert("title", self.seed(Kind::Rich, size.min(40)));
+                let blocks = (0..size)
+                    .map(|_| {
+                        let token = self.mint(Kind::List);
+                        self.next += 1;
+                        block(&token, 0.0, &format!("h{}", self.next))
+                    })
+                    .collect();
+                out.insert("blocks", Value::Array(blocks));
+                Value::Object(out)
+            }
             Kind::List => Value::Array(
                 (0..size)
                     .map(|_| item(&self.mint(kind), 0.0, None))
@@ -213,13 +390,14 @@ impl Tokens {
         }
     }
 
-    /// A write over `view` at fractions `pick` (what) and `at` (where).
+    /// A write over `view` at fractions `pick` (what) and `at` (where), `by` a device or the
+    /// deployment.
     pub(super) fn write(
         &mut self,
         kind: Kind,
         view: &Value,
-        pick: f64,
-        at: f64,
+        (pick, at): (f64, f64),
+        by: By,
     ) -> (Value, Intent) {
         match kind {
             Kind::Object => self.object(view, pick, at),
@@ -227,7 +405,139 @@ impl Tokens {
             Kind::List => self.list(view, pick, at),
             Kind::Tree => self.tree(view, pick, at),
             Kind::Map => self.map(view, pick, at),
+            Kind::Rich => self.rich(view, pick, at),
+            Kind::Paper => self.paper(view, pick, at, by),
         }
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a fraction scaled to the parts' count"
+    )]
+    fn paper(&mut self, view: &Value, pick: f64, at: f64, by: By) -> (Value, Intent) {
+        let scaled = pick * PAPER.len() as f64;
+        let index = (PAPER.len() - 1).min(scaled.floor() as usize);
+        let (name, inner) = PAPER.get(index).copied().unwrap_or(("top", Kind::Map));
+        let pick = scaled - index as f64;
+        let read = paper(view, name);
+        let (next, intent) = if inner == Kind::List {
+            self.blocks(&read, pick, at, by)
+        } else {
+            self.write(inner, &read, (pick, at), by)
+        };
+        let words = intent
+            .words
+            .split(" | ")
+            .map(|words| format!("part {name} {words}"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        (
+            papered(view, name, next),
+            Intent {
+                words,
+                parent: None,
+            },
+        )
+    }
+
+    /// A paper's blocks written as a list's items are, a new block naming its row by the id its
+    /// writer has for it and a gone one its `ref` with it.
+    fn blocks(&mut self, view: &Value, pick: f64, at: f64, by: By) -> (Value, Intent) {
+        let held = items(view);
+        if pick < 0.5 || held.is_empty() {
+            let index = place(at, held.len() + 1);
+            let token = self.mint(Kind::List);
+            self.next += 1;
+            let id = match by {
+                By::Device => format!("m{}", self.next),
+                By::Deployment => format!("h{}", self.next),
+            };
+            let mut next: Vec<Value> = held
+                .iter()
+                .map(|item| Value::Object((*item).clone()))
+                .collect();
+            next.insert(index.min(next.len()), block(&token, 0.0, &id));
+            let words = format!(
+                "ins {token} {} {} ~ 0 | asg {token} {id}",
+                word(k(index.checked_sub(1).and_then(|i| held.get(i))).as_deref()),
+                word(k(held.get(index)).as_deref())
+            );
+            return (
+                Value::Array(next),
+                Intent {
+                    words,
+                    parent: None,
+                },
+            );
+        }
+        let (next, intent) = self.list(view, pick, at);
+        let gone = intent
+            .words
+            .strip_prefix("del ")
+            .map(|token| format!(" | asg {token} -"));
+        (
+            next,
+            Intent {
+                words: format!("{}{}", intent.words, gone.unwrap_or_default()),
+                parent: None,
+            },
+        )
+    }
+
+    /// A rich text written: characters inserted unmarked or one deleted as a text's are, or one
+    /// character marked with a value no write set before, or its mark taken off.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a minted count, and a fraction of five as values.ts draws it"
+    )]
+    fn rich(&mut self, view: &Value, pick: f64, at: f64) -> (Value, Intent) {
+        let (mut chars, mut marked) = rich(view);
+        let plain = |words: String| Intent {
+            words,
+            parent: None,
+        };
+        let unit = |chars: &[char], at: Option<usize>| {
+            at.and_then(|at| chars.get(at)).map(char::to_string)
+        };
+        if pick < 0.45 || chars.is_empty() {
+            let index = place(at, chars.len() + 1).min(chars.len());
+            let count = 1 + ((pick * 5.0).floor() as usize) % 3;
+            let tokens: Vec<String> = (0..count).map(|_| self.mint(Kind::Rich)).collect();
+            let words = format!(
+                "ins {} {} {} ~ 0",
+                tokens.join(","),
+                word(unit(&chars, index.checked_sub(1)).as_deref()),
+                word(unit(&chars, Some(index)).as_deref())
+            );
+            for (offset, token) in tokens.iter().flat_map(|token| token.chars()).enumerate() {
+                chars.insert(index + offset, token);
+                marked.insert(index + offset, None);
+            }
+            return (written(&chars, &marked), plain(words));
+        }
+        let index = (chars.len() - 1).min(place(at, chars.len()));
+        let token = unit(&chars, Some(index)).unwrap_or_default();
+        if pick < 0.7 {
+            chars.remove(index);
+            marked.remove(index);
+            return (written(&chars, &marked), plain(format!("del {token}")));
+        }
+        let unmark = pick >= 0.9 && marked.get(index).copied().flatten().is_some();
+        let v = if unmark {
+            None
+        } else {
+            self.next += 1;
+            Some(self.next as f64)
+        };
+        if let Some(slot) = marked.get_mut(index) {
+            *slot = v;
+        }
+        let words = format!("set {token} {}", v.map_or(0, |v| v as i64));
+        (written(&chars, &marked), plain(words))
     }
 
     #[expect(
@@ -240,7 +550,12 @@ impl Tokens {
         let scaled = pick * PARTS.len() as f64;
         let index = (PARTS.len() - 1).min(scaled.floor() as usize);
         let (name, inner) = PARTS.get(index).copied().unwrap_or(("top", Kind::Map));
-        let (next, intent) = self.write(inner, &part(view, name), scaled - index as f64, at);
+        let (next, intent) = self.write(
+            inner,
+            &part(view, name),
+            (scaled - index as f64, at),
+            By::Device,
+        );
         (
             placed(view, name, next),
             Intent {
@@ -427,6 +742,36 @@ impl Tokens {
     }
 }
 
+fn block(token: &str, v: f64, id: &str) -> Value {
+    let mut block = Object::with_capacity(3);
+    block.insert("k", Value::String(token.to_owned()));
+    block.insert("ref", Value::String(id.to_owned()));
+    block.insert("v", Value::Float64(v));
+    Value::Object(block)
+}
+
+/// A paper's blocks as the model's list, each block's `ref` its token's key.
+fn blocks(value: &Value) -> String {
+    let refs: Vec<String> = items(value)
+        .iter()
+        .filter_map(|block| {
+            Some(format!(
+                "{}:{}",
+                clean(text(block, "k")?),
+                clean(text(block, "ref")?)
+            ))
+        })
+        .collect();
+    let list = observe(Kind::List, value);
+    let kept = list
+        .rsplit_once(' ')
+        .map_or(list.as_str(), |(kept, _)| kept);
+    if refs.is_empty() {
+        return format!("{kept} .");
+    }
+    format!("{kept} {}", refs.join(","))
+}
+
 /// What a reader can tell of `value`, as the model's four words a container (an object's six
 /// parts' in [`PARTS`] order).
 #[expect(
@@ -448,6 +793,26 @@ pub(super) fn observe(kind: Kind, value: &Value) -> String {
             .map(|(name, inner)| observe(*inner, &part(value, name)))
             .collect::<Vec<_>>()
             .join(" "),
+        Kind::Paper => PARTS
+            .iter()
+            .map(|(name, inner)| match *name {
+                "title" => observe(Kind::Rich, &paper(value, name)),
+                "items" => blocks(&paper(value, name)),
+                "top" => observe(Kind::Map, &paper(value, name)),
+                _ => observe(*inner, &Value::Null),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        Kind::Rich => {
+            let (chars, marked) = rich(value);
+            let order = chars.iter().map(char::to_string).collect();
+            let v = chars
+                .iter()
+                .zip(&marked)
+                .map(|(c, v)| format!("{c}:{}", v.map_or(0, |v| v as i64)))
+                .collect();
+            format!("{} {} . .", joined(order), joined(v))
+        }
         Kind::Text => {
             let order = match value {
                 Value::String(text) => text.chars().map(String::from).collect(),

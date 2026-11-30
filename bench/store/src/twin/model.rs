@@ -66,6 +66,15 @@ impl Model {
             .map_err(|error| format!("the oracle: {error}"))
     }
 
+    /// `words`, one intent or several joined by ` | ` (a paper's block insert and the `ref` it
+    /// writes), applied to `slot` in order under `owner`.
+    pub(super) fn apply(&mut self, slot: &str, owner: &str, words: &str) -> Out<()> {
+        for intent in words.split(" | ") {
+            self.send(&format!("apply {slot} {owner} {intent}"))?;
+        }
+        Ok(())
+    }
+
     /// How `observed` differs from the model in `slot`, or none where it does not.
     pub(super) fn differs(&mut self, slot: &str, observed: &str) -> Out<Option<String>> {
         self.send(&format!("differs {slot} {observed}"))?;
