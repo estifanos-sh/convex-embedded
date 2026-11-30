@@ -15,8 +15,8 @@ use super::Txn;
 use crate::data::put_path;
 use crate::error::StorageError;
 use crate::fields::{
-    Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Refused, Renames, Retired,
-    Tail, Typed, Unlanded, Unshown, engine,
+    Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Renames, Retired, Tail,
+    Typed, Unlanded, Unshown, engine,
 };
 use crate::keyspace::Keys;
 use crate::keyspace::fields::{FieldPlace, Place};
@@ -2390,19 +2390,6 @@ impl Txn<'_> {
                 if held.refused && holds {
                     return Err(refused_settled());
                 }
-                let refused = meta
-                    .refused
-                    .iter()
-                    .position(|refused| refused.names(&row.writer, row.counter));
-                if let Some(refused) = refused {
-                    let refused = meta.refused.remove(refused);
-                    if !held.refused {
-                        let after = meta.after(writer, row);
-                        committed.extend(self.fields_unrefuse(place, &refused, row, after)?);
-                        moved = true;
-                    }
-                    continue;
-                }
                 if holds || held.refused {
                     continue;
                 }
@@ -2501,7 +2488,7 @@ impl Txn<'_> {
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
         if render && !tail.more {
-            committed.extend(self.fields_render(place, &kind, flipped)?);
+            committed.extend(self.fields_render(place, &kind)?);
         }
         if answered {
             self.fields_unfollow(&place.0, &place.1)?;
@@ -2686,7 +2673,6 @@ impl Txn<'_> {
                 crate::types::Rejection::Rejected,
                 &mut flipped,
             )?;
-            self.fields_disown(&deferred.mutation_id, &place.0, &place.1)?;
             self.store()
                 .flipped
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3047,17 +3033,12 @@ impl Txn<'_> {
         let (Some(retired), Some(own)) = (&meta.retired, own) else {
             return Ok(());
         };
-        let refused = meta
-            .refused
-            .iter()
-            .any(|refused| refused.writer == own && refused.counter <= retired.through);
         let first = self
             .driver
             .keys(&mut |keys| keys.field_own_after(at, &own, 0, 1))?;
-        if !refused
-            && first
-                .first()
-                .is_none_or(|(counter, _)| *counter > retired.through)
+        if first
+            .first()
+            .is_none_or(|(counter, _)| *counter > retired.through)
         {
             meta.retired = None;
         }
@@ -3129,7 +3110,6 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         kind: &Kind,
-        flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let (table, id, field) = place;
         let identity = self.fields_identity();
@@ -3146,10 +3126,6 @@ impl Txn<'_> {
         #[cfg(feature = "counters")]
         let folded = crate::Phase::enter("render: the fold's value");
         let rendered = self.fields_fold(place, kind, &mut |fold| shown(field, fold.value(None)))?;
-        let rendered = match rendered {
-            Some(value) => Some(value),
-            None => self.fields_deep(place, kind, &mut committed, flipped)?,
-        };
         let Some(mut value) = rendered else {
             return Ok(committed);
         };
@@ -3184,107 +3160,6 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// docs/spec/fields/log.yaml, Deep
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn fields_deep(
-        &self,
-        place: &FieldPlace,
-        kind: &Kind,
-        committed: &mut Vec<CommitResult>,
-        flipped: &mut Vec<RetainedRevision>,
-    ) -> Result<Option<Value>, StorageError> {
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        let writer = self.fields_replica()?.writer;
-        let (held, stored) = self.driver.keys(&mut |keys| {
-            let held = match &writer {
-                Some(writer) => keys.field_own_after(at, writer, 0, usize::MAX)?,
-                None => Vec::new(),
-            };
-            Ok((held, keys.field_meta_read(at)?))
-        })?;
-        let (Some(writer), Some(mut meta), Some((first, _))) = (writer, stored, held.first())
-        else {
-            return Ok(None);
-        };
-        let base = self.fields_fold(place, kind, &mut |fold| Ok(fold.frontier()))?;
-        if self.fields_deep_at(place, kind, &view(&base, writer, first.saturating_sub(1)))? {
-            return Ok(None);
-        }
-        let mut records = None;
-        for (counter, ordinal) in held {
-            if !self.fields_deep_at(place, kind, &view(&base, writer, counter))? {
-                continue;
-            }
-            let Some(Logged::Held(mine)) = self
-                .driver
-                .keys(&mut |keys| keys.field_row_read(at, ordinal))?
-            else {
-                return Err(corrupt("a held row's entry names no held row"));
-            };
-            let deferred = self
-                .driver
-                .keys(&mut |keys| keys.field_deferred_read(at, &writer, counter))?;
-            let deferred = if let Some(deferred) = deferred {
-                deferred
-            } else {
-                if records.is_none() {
-                    records = Some(self.fields_records()?);
-                }
-                records
-                    .as_ref()
-                    .and_then(|records| records.get(&counter))
-                    .cloned()
-                    .ok_or_else(|| corrupt("a held row names no queued record"))?
-            };
-            let sole = self.fields_sole(place, &deferred.mutation_id)?;
-            let refused =
-                crate::types::Rejection::Inadmissible(crate::types::Refusal::LimitExceeded);
-            committed
-                .extend(self.fields_flip_archive(place, kind, &mine, &deferred, refused, flipped)?);
-            self.fields_replaced(place, (writer, counter), false, Some(&Logged::Held(mine)))?;
-            self.driver.keys(&mut |keys| {
-                keys.field_row_write(at, ordinal, &Logged::Spent(writer, counter))?;
-                keys.field_own_delete(at, &writer, counter)?;
-                keys.field_shown_delete(at, &writer, counter)?;
-                keys.field_deferred_delete(at, &writer, counter)
-            })?;
-            self.fields_heard(writer, counter)?;
-            meta.refused.push(Refused {
-                writer,
-                counter,
-                ordinal,
-                mutation_id: deferred.mutation_id,
-                sole,
-            });
-            self.fields_fold(place, kind, &mut |fold| {
-                fold.replace(&writer, counter, None).map_err(engine)?;
-                fold.spend(&writer, counter).map_err(engine)
-            })?;
-        }
-        self.driver
-            .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-        self.fields_unreplaced(place)?;
-        self.fields_rendering();
-        self.fields_fold(place, kind, &mut |fold| shown(&place.2, fold.value(None)))
-    }
-
-    fn fields_deep_at(
-        &self,
-        place: &FieldPlace,
-        kind: &Kind,
-        view: &Frontier,
-    ) -> Result<bool, StorageError> {
-        self.fields_rendering();
-        self.fields_fold(place, kind, &mut |fold| match fold.value(Some(view)) {
-            Ok(value) => Ok(overnested(&place.2, &value)),
-            Err(sequence::Error::Limit(_)) => Ok(true),
-            Err(error) => Err(engine(error)),
-        })
-    }
-
     fn fields_records(&self) -> Result<FxHashMap<u64, Deferred>, StorageError> {
         let mut records = FxHashMap::default();
         for id in self.fields_queued()? {
@@ -3299,125 +3174,6 @@ impl Txn<'_> {
             }
         }
         Ok(records)
-    }
-
-    /// docs/spec/fields/log.yaml, Deep
-    fn fields_unrefuse(
-        &self,
-        place: &FieldPlace,
-        refused: &Refused,
-        row: &Row,
-        after: Frontier,
-    ) -> Result<Option<CommitResult>, StorageError> {
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        let logged = Logged::Settled(row.clone(), after);
-        let key = self.driver.keys(&mut |keys| {
-            keys.field_row_write(at, refused.ordinal, &logged)?;
-            Ok(keys
-                .place(crate::keyspace::table::Table::FieldMeta, at)?
-                .into_bytes())
-        })?;
-        self.store().fields.lock().folds.remove(&key);
-        if !refused.sole
-            || self.fields_peers(place, &|other| other.mutation_id == refused.mutation_id)?
-        {
-            return Ok(None);
-        }
-        self.rev_refused_remove(&refused.mutation_id, &place.0, &place.1)
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Kept
-    fn fields_sole(&self, place: &FieldPlace, mutation_id: &str) -> Result<bool, StorageError> {
-        if !self.rev_refused_held(mutation_id, &place.0, &place.1)? {
-            return Ok(true);
-        }
-        self.fields_peers(place, &|other| {
-            other.mutation_id == mutation_id && other.sole
-        })
-    }
-
-    fn fields_peers(
-        &self,
-        place: &FieldPlace,
-        test: &dyn Fn(&Refused) -> bool,
-    ) -> Result<bool, StorageError> {
-        let identity = self.fields_identity();
-        let (table, id, field) = place;
-        let runtime = self.store().runtime(table)?;
-        for def in &runtime.def.merge_fields {
-            if def.field == *field {
-                continue;
-            }
-            let other = (table.clone(), id.clone(), def.field.clone());
-            let held = self
-                .driver
-                .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &other)))?
-                .is_some_and(|meta| meta.refused.iter().any(test));
-            if held {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// The writes a field of row `row` refuses (docs/spec/fields/log.yaml, Deep).
-    pub(super) fn fields_refusers(
-        &self,
-        table: &str,
-        row: &str,
-    ) -> Result<Vec<String>, StorageError> {
-        let identity = self.fields_identity();
-        let runtime = self.store().runtime(table)?;
-        let mut writes = Vec::new();
-        for def in &runtime.def.merge_fields {
-            let at = Place {
-                identity: &identity,
-                table,
-                row,
-                field: &def.field,
-            };
-            if let Some(meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? {
-                writes.extend(meta.refused.into_iter().map(|refused| refused.mutation_id));
-            }
-        }
-        Ok(writes)
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Kept
-    pub(super) fn fields_disown(
-        &self,
-        mutation_id: &str,
-        table: &str,
-        row: &str,
-    ) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        let runtime = self.store().runtime(table)?;
-        for def in &runtime.def.merge_fields {
-            let at = Place {
-                identity: &identity,
-                table,
-                row,
-                field: &def.field,
-            };
-            self.driver.keys(&mut |keys| {
-                let Some(mut meta) = keys.field_meta_read(at)? else {
-                    return Ok(());
-                };
-                let mut owned = false;
-                for refused in &mut meta.refused {
-                    if refused.mutation_id == mutation_id && refused.sole {
-                        refused.sole = false;
-                        owned = true;
-                    }
-                }
-                if owned {
-                    keys.field_meta_write(at, &meta)?;
-                }
-                Ok(())
-            })?;
-        }
-        Ok(())
     }
 
     /// The landed collaborative fields of the row `id` keep what the device's document holds of
@@ -3540,33 +3296,6 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_own_read(at, &writer, dot))?
             else {
-                let answered = match resolved {
-                    SettledRows::Refused { .. } => true,
-                    SettledRows::Stamped { named, .. } => named.iter().any(|answer| {
-                        answer.row.is_none()
-                            && answer.field == super::reference(&place.0, &place.1, &place.2)
-                    }),
-                };
-                let before = meta.refused.len();
-                let deep = meta
-                    .refused
-                    .iter()
-                    .find(|refused| reclaimed && refused.names(&writer, dot))
-                    .map(|refused| refused.ordinal);
-                meta.refused
-                    .retain(|refused| !(answered && refused.names(&writer, dot)));
-                if let Some(ordinal) = deep {
-                    let kind = self.fields_kind(&place.0, &place.2)?;
-                    self.fields_reclaim(&place, &kind, &mut meta, wrote, (&writer, dot))?;
-                    let key = self.fields_key(&place)?;
-                    self.driver
-                        .keys(&mut |keys| keys.field_row_delete(at, ordinal))?;
-                    self.store().fields.lock().leave(&key);
-                }
-                if meta.refused.len() < before {
-                    self.driver
-                        .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                }
                 continue;
             };
             let kind = self.fields_kind(&place.0, &place.2)?;
@@ -3610,7 +3339,7 @@ impl Txn<'_> {
                                 fold.replace(&writer, dot, Some(&head)).map_err(engine)
                             })?;
                         }
-                        moved.extend(self.fields_render(&place, &kind, flips)?);
+                        moved.extend(self.fields_render(&place, &kind)?);
                     }
                 }
                 Err(flipped) => {
@@ -3626,7 +3355,6 @@ impl Txn<'_> {
                             crate::types::Rejection::Rejected,
                             flips,
                         )?);
-                        self.fields_disown(&deferred.mutation_id, &place.0, &place.1)?;
                         self.store()
                             .flipped
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3663,7 +3391,7 @@ impl Txn<'_> {
                         })?;
                     }
                     self.fields_unreplaced(&place)?;
-                    moved.extend(self.fields_render(&place, &kind, flips)?);
+                    moved.extend(self.fields_render(&place, &kind)?);
                 }
             }
         }
@@ -3686,12 +3414,7 @@ impl Txn<'_> {
                             follow.row.clone(),
                             follow.field.clone(),
                         );
-                        moved.extend(self.fields_written(
-                            &place,
-                            answer,
-                            (&writer, &deferred),
-                            flips,
-                        )?);
+                        moved.extend(self.fields_written(&place, answer, (&writer, &deferred))?);
                     }
                 }
             }
@@ -3823,7 +3546,6 @@ impl Txn<'_> {
         place: &FieldPlace,
         answer: &crate::types::FieldAnswer,
         (replica, deferred): (&Writer, &Deferred),
-        flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -3856,7 +3578,7 @@ impl Txn<'_> {
         }
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-        self.fields_render(place, &kind, flipped)
+        self.fields_render(place, &kind)
     }
 
     /// What each row of `push` shows of its fields, the value its device showed: read before the
@@ -3879,31 +3601,6 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_own_read(at_place(&identity, &place), &writer, dot))?
             else {
-                let refused = self
-                    .driver
-                    .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &place)))?
-                    .is_some_and(|meta| {
-                        meta.refused
-                            .iter()
-                            .any(|refused| refused.names(&writer, dot))
-                    });
-                let kept = if refused {
-                    self.rev_refused_value(&push.mutation_id, &place.0, &place.1)?
-                } else {
-                    None
-                };
-                if let Some(Value::Object(kept)) = kept
-                    && let Some(value) = at_path(&kept, &place.2)
-                {
-                    images.push((
-                        (
-                            wrote.table.clone(),
-                            wrote.row_id.clone(),
-                            wrote.field.clone(),
-                        ),
-                        value.clone(),
-                    ));
-                }
                 continue;
             };
             let Some(Logged::Held(authored)) = self
@@ -4183,13 +3880,9 @@ impl Txn<'_> {
                 let filed = meta.filed(&from);
                 let stood = meta.stood(&from);
                 meta.stood.retain(|(by, _)| *by != from);
-                let refused = meta
-                    .refused
-                    .iter_mut()
-                    .find(|refused| refused.names(&from, old));
-                if ordinal.is_none() && refused.is_none() {
+                let Some(ordinal) = ordinal else {
                     continue;
-                }
+                };
                 let mut moved = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
                 let bound = if let Some(bound) = settled.get(&place) {
                     *bound
@@ -4204,31 +3897,21 @@ impl Txn<'_> {
                 renames.row(&mut moved, bound);
                 moved.counter = new;
                 wrote.row = moved.encode();
-                if let Some(refused) = refused {
-                    refused.writer = to;
-                    refused.counter = new;
-                    let spent = refused.ordinal;
-                    self.driver.keys(&mut |keys| {
-                        keys.field_row_write(at, spent, &Logged::Spent(to, new))
-                    })?;
+                let retired = meta.retired.get_or_insert_with(Retired::default);
+                retired.through = new;
+                if !retired.writers.iter().any(|(by, _)| *by == from) {
+                    retired.writers.push((from, filed));
                 }
-                if let Some(ordinal) = ordinal {
-                    let retired = meta.retired.get_or_insert_with(Retired::default);
-                    retired.through = new;
-                    if !retired.writers.iter().any(|(by, _)| *by == from) {
-                        retired.writers.push((from, filed));
+                self.driver.keys(&mut |keys| {
+                    if let Some(kept) = keys.field_shown_read(at, &from, old)? {
+                        keys.field_shown_delete(at, &from, old)?;
+                        keys.field_shown_write(at, &to, new, &kept)?;
                     }
-                    self.driver.keys(&mut |keys| {
-                        if let Some(kept) = keys.field_shown_read(at, &from, old)? {
-                            keys.field_shown_delete(at, &from, old)?;
-                            keys.field_shown_write(at, &to, new, &kept)?;
-                        }
-                        keys.field_own_delete(at, &from, old)?;
-                        keys.field_own_write(at, &to, new, ordinal)?;
-                        keys.field_row_write(at, ordinal, &Logged::Held(moved.clone()))
-                    })?;
-                    self.fields_flipped(&place)?;
-                }
+                    keys.field_own_delete(at, &from, old)?;
+                    keys.field_own_write(at, &to, new, ordinal)?;
+                    keys.field_row_write(at, ordinal, &Logged::Held(moved.clone()))
+                })?;
+                self.fields_flipped(&place)?;
                 meta.known.raise(to, new);
                 self.driver
                     .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
@@ -4420,7 +4103,7 @@ fn view(base: &Frontier, writer: Writer, counter: u64) -> Frontier {
     Frontier::new(named)
 }
 
-/// docs/spec/fields/log.yaml, Deep
+/// docs/spec/runtime/limits/fields.yaml, Depth
 fn shown(
     field: &str,
     rendered: Result<Value, sequence::Error>,

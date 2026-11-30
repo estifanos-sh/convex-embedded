@@ -35,8 +35,8 @@ pub struct Placed {
     /// the member does not hold yet.
     pub fields: usize,
     pub waits: usize,
-    /// The rows, `(table, id)`, whose field the filed rows moved, and the revisions a field past
-    /// Depth kept (docs/spec/fields/log.yaml, Deep).
+    /// The rows, `(table, id)`, whose field the filed rows moved, and the revisions the rows the
+    /// log flipped kept (docs/spec/fields/log.yaml, Flipped).
     pub rendered: Vec<(String, String)>,
     pub flipped: Vec<crate::types::RetainedRevision>,
     /// The held records placed, each pending on its author's push (docs/spec/sync/peers.yaml,

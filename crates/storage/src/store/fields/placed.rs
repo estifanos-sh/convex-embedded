@@ -71,10 +71,7 @@ impl Txn<'_> {
         }
         for place in moved {
             let kind = self.fields_kind(&place.0, &place.2)?;
-            if !self
-                .fields_render(&place, &kind, &mut placed.flipped)?
-                .is_empty()
-            {
+            if !self.fields_render(&place, &kind)?.is_empty() {
                 placed.rendered.push((place.0, place.1));
             }
         }
@@ -488,7 +485,7 @@ impl Txn<'_> {
             committed.extend(listed);
             flipped.extend(kept);
             if meta.landed {
-                committed.extend(self.fields_render(&asked.place, &kind, flipped)?);
+                committed.extend(self.fields_render(&asked.place, &kind)?);
             }
         }
         Ok(committed)
@@ -627,7 +624,6 @@ impl Txn<'_> {
                     .insert((row.writer, row.counter));
             }
         }
-        let mut flipped = Vec::new();
         for (place, dots) in places {
             let at = at_place(&identity, &place);
             let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
@@ -656,7 +652,7 @@ impl Txn<'_> {
             if dropped {
                 self.driver
                     .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                self.fields_render(&place, &kind, &mut flipped)?;
+                self.fields_render(&place, &kind)?;
             }
         }
         Ok(())

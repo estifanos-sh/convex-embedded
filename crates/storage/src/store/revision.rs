@@ -183,7 +183,7 @@ impl Txn<'_> {
         .map(Some)
     }
 
-    /// docs/spec/fields/log.yaml, Deep
+    /// docs/spec/mutations/revisions.yaml, Kept
     pub(super) fn rev_refused_value(
         &self,
         mutation_id: &str,
@@ -223,47 +223,6 @@ impl Txn<'_> {
             .is_some())
     }
 
-    /// docs/spec/fields/log.yaml, Deep
-    pub(super) fn rev_refused_remove(
-        &self,
-        mutation_id: &str,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<CommitResult>, StorageError> {
-        let rev_id = super::snapshot::refused_rev_id(mutation_id, table, local_id);
-        let identity = self.identity_key.read();
-        let key = RevKey {
-            rev_id: rev_id.clone(),
-            row: RowKey {
-                table: table.to_owned(),
-                document_id: local_id.to_owned(),
-            },
-        };
-        self.driver
-            .keys(&mut |keys| keys.rev_delete(&identity, &key))?;
-        if self.store().def(REVISIONS).is_err() {
-            return Ok(None);
-        }
-        let id = self.rev_local_id(&rev_id)?;
-        if self.doc_before(REVISIONS, &id)?.is_none() {
-            return Ok(None);
-        }
-        self.commit(
-            WriteBatch {
-                deletes: vec![crate::types::DeleteIn {
-                    table: REVISIONS.to_owned(),
-                    id,
-                }],
-                ..WriteBatch::default()
-            },
-            &CommitOptions {
-                source: CommitSource::Remote,
-                ..CommitOptions::default()
-            },
-        )
-        .map(Some)
-    }
-
     /// docs/spec/mutations/revisions.yaml, Denial: each refused write's revision of the row an
     /// insert's settlement filed under `hosted`, the settling write's and each its fields refuse.
     pub(super) fn rev_refile(
@@ -274,10 +233,7 @@ impl Txn<'_> {
         hosted: &str,
         reroots: &mut [crate::types::RetainedRevision],
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let mut writes = self.fields_refusers(table, hosted)?;
-        writes.push(mutation_id.to_owned());
-        writes.sort_unstable();
-        writes.dedup();
+        let writes = [mutation_id.to_owned()];
         let mut committed = Vec::new();
         for write in &writes {
             let from = super::snapshot::refused_rev_id(write, table, minted);
@@ -742,9 +698,6 @@ impl Txn<'_> {
             || super::snapshot::archive_rev_id(&current.snapshot),
             |write| super::snapshot::refused_rev_id(write, table, local_id),
         );
-        if let Some(write) = write {
-            self.fields_disown(write, table, local_id)?;
-        }
         self.rev_checkpoint_write(
             &RevState {
                 key: RevKey {

@@ -20,4 +20,4 @@ pub mod pages;
 pub mod scale;
 pub mod trace;
 
-use bench_trace::{HEAP, KEY, fixture, nested};
+use bench_trace::{HEAP, KEY, fixture};

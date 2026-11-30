@@ -41,8 +41,6 @@ pub(crate) struct Meta {
     /// docs/spec/fields/base.yaml, Landed: the landing the store stood at when the document last
     /// showed what the fold renders.
     pub(crate) shown: u64,
-    /// docs/spec/fields/log.yaml, Deep
-    pub(crate) refused: Vec<Refused>,
     /// docs/spec/sync/reclaim.yaml, Reclaimed
     pub(crate) stood: Vec<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Filed
@@ -58,23 +56,6 @@ pub(crate) struct Meta {
 pub(crate) struct Retired {
     pub(crate) through: u64,
     pub(crate) writers: Vec<(Writer, u64)>,
-}
-
-/// docs/spec/fields/log.yaml, Deep
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Refused {
-    pub(crate) writer: Writer,
-    pub(crate) counter: u64,
-    pub(crate) ordinal: u64,
-    pub(crate) mutation_id: String,
-    /// docs/spec/mutations/revisions.yaml, Kept
-    pub(crate) sole: bool,
-}
-
-impl Refused {
-    pub(crate) fn names(&self, writer: &Writer, counter: u64) -> bool {
-        self.writer == *writer && self.counter == counter
-    }
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: writes of a field whose log the device does not hold.
@@ -192,14 +173,6 @@ impl Meta {
         });
         out.bool(self.unrendered);
         out.u64(self.shown);
-        out.count(self.refused.len());
-        for refused in &self.refused {
-            out.raw(&refused.writer.0);
-            out.u64(refused.counter);
-            out.u64(refused.ordinal);
-            out.str(&refused.mutation_id);
-            out.bool(refused.sole);
-        }
         out.count(self.stood.len());
         for (writer, counter) in &self.stood {
             out.raw(&writer.0);
@@ -251,17 +224,6 @@ impl Meta {
         let unrendered = reader.bool()?;
         let shown = reader.u64()?;
         let count = reader.count()?;
-        let mut refused = Vec::with_capacity(count.min(1024));
-        for _ in 0..count {
-            refused.push(Refused {
-                writer: Writer(reader.array::<WRITER>()?),
-                counter: reader.u64()?,
-                ordinal: reader.u64()?,
-                mutation_id: reader.str()?,
-                sole: reader.bool()?,
-            });
-        }
-        let count = reader.count()?;
         let mut stood = Vec::with_capacity(count.min(16));
         for _ in 0..count {
             stood.push((Writer(reader.array::<WRITER>()?), reader.u64()?));
@@ -295,7 +257,6 @@ impl Meta {
             unlanded,
             unrendered,
             shown,
-            refused,
             stood,
             passed,
             spent,
