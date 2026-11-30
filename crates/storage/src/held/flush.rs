@@ -60,9 +60,10 @@ impl Doc {
     }
 }
 
-/// What a held field's head holds: which representation, the writer's index and counters, and
-/// whether the head is still the device's own seed no chunk answer confirmed
-/// (docs/spec/fields/log.yaml, Unlanded).
+/// What a held field's head holds: which representation, the writer's index and counters,
+/// whether the head is still the device's own seed no chunk answer confirmed, and the digest of
+/// the value it was seeded from while no started answer laid it (docs/spec/fields/log.yaml,
+/// Unlanded).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Writing {
     pub containers: bool,
@@ -70,6 +71,7 @@ pub struct Writing {
     pub counter: i64,
     pub offs: i64,
     pub seeded: bool,
+    pub origin: Option<u128>,
 }
 
 impl Writing {
@@ -81,6 +83,9 @@ impl Writing {
         out.i64(self.counter);
         out.i64(self.offs);
         out.byte(u8::from(self.seeded));
+        out.option(self.origin.as_ref(), &mut |out, origin| {
+            out.raw(&origin.to_be_bytes());
+        });
         out.finish()
     }
 
@@ -92,6 +97,7 @@ impl Writing {
             let counter = reader.i64()?;
             let offs = reader.i64()?;
             let seeded = reader.bool()?;
+            let origin = reader.option(&mut |reader| reader.array().map(u128::from_be_bytes))?;
             reader.finish()?;
             Ok(Self {
                 containers,
@@ -99,6 +105,7 @@ impl Writing {
                 counter,
                 offs,
                 seeded,
+                origin,
             })
         };
         read(&mut reader).map_err(|refusal| unread("a held field's head", &refusal))
@@ -305,6 +312,7 @@ impl Chars {
             counter: self.counter,
             offs: self.offs,
             seeded: false,
+            origin: self.origin,
         }
         .encode()
     }
@@ -454,6 +462,7 @@ impl Saved {
             counter: writing.counter,
             own: writing.own,
             raw,
+            origin: writing.origin,
         })
     }
 }

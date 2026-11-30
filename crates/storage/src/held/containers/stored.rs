@@ -30,9 +30,13 @@ impl Containers {
     pub fn seed(kind: Kind, value: &Value, field: &str) -> Result<Self, StorageError> {
         let mut hasher = Hasher::new(Domain::PLAIN);
         hasher.value(value);
-        let digest = Hex::encode(&hasher.finish());
+        let digest = hasher.finish();
+        let origin = digest.first_chunk().copied().map(u128::from_be_bytes);
+        let digest = Hex::encode(&digest);
         let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
-        Self::born(kind, value, (Author::device(Who::Index(0)), adopter.tie()))
+        let mut seeded = Self::born(kind, value, (Author::device(Who::Index(0)), adopter.tie()))?;
+        seeded.origin = origin;
+        Ok(seeded)
     }
 
     /// The first state of a field of `kind` whose row holds `value`, adopted under `author`
@@ -291,6 +295,7 @@ impl Containers {
                 counter: self.counter,
                 offs: self.offs,
                 seeded: self.seed == Seed::Own,
+                origin: self.origin,
             }
             .encode(),
             ..Flush::default()
@@ -371,6 +376,7 @@ impl Containers {
         field.own = writing.own;
         field.counter = writing.counter;
         field.offs = writing.offs;
+        field.origin = writing.origin;
         field.seed = if writing.seeded {
             Seed::Own
         } else {

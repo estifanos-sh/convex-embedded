@@ -5,7 +5,7 @@
 
 use sequence::chunk::fold::Edited;
 use sequence::{Kind, Writer};
-use value::Value;
+use value::{Domain, Hasher, Value};
 
 use super::flush::{Flush, Stored, Writing};
 use super::record::{Dot, Mutation, Pair, Phase};
@@ -35,11 +35,20 @@ impl Field {
     /// first state builds it. A value its kind does not take seeds the field raw
     /// (docs/spec/fields/log.yaml, Raw).
     pub fn seed(kind: &Kind, value: Option<&Value>, field: &str) -> Result<Self, StorageError> {
+        let origin = |value: Option<&Value>| match value {
+            Some(value) => digest(value),
+            None => digest(&kind.empty().unwrap_or(Value::Null)),
+        };
         match (kind, value) {
-            (Kind::Text, Some(Value::String(text))) => Ok(Self::Text(Box::new(Chars::seed(text)?))),
+            (Kind::Text, Some(Value::String(text))) => {
+                let mut chars = Chars::seed(text)?;
+                chars.origin = Some(origin(value));
+                Ok(Self::Text(Box::new(chars)))
+            }
             (Kind::Text, raw) => {
                 let mut chars = Chars::seed("")?;
                 chars.raw_as(raw.cloned());
+                chars.origin = Some(origin(raw));
                 Ok(Self::Text(Box::new(chars)))
             }
             (_, Some(value)) => Ok(Self::Kinds(Box::new(Containers::seed(
@@ -50,8 +59,27 @@ impl Field {
             (_, None) => {
                 let mut empty = Containers::empty(kind.clone())?;
                 empty.seed = crate::held::containers::Seed::Own;
+                empty.origin = Some(origin(None));
                 Ok(Self::Kinds(Box::new(empty)))
             }
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the 16 B digest of the value the head was seeded from,
+    /// while no started answer laid it: what a record keyed on the seed carries in its pair.
+    #[must_use]
+    pub const fn origin(&self) -> Option<u128> {
+        match self {
+            Self::Text(chars) => chars.origin,
+            Self::Kinds(containers) => containers.origin,
+        }
+    }
+
+    /// A started answer laid the head: no record keys against a seed from then on.
+    pub const fn started(&mut self) {
+        match self {
+            Self::Text(chars) => chars.origin = None,
+            Self::Kinds(containers) => containers.origin = None,
         }
     }
 
@@ -639,4 +667,17 @@ impl Field {
             Self::Kinds(containers) => containers.flush(),
         }
     }
+}
+
+/// The 16 B digest of `value` as the deployment answers it beside a chunk answer's row version:
+/// its encoding's under [`Domain::PLAIN`].
+#[must_use]
+pub fn digest(value: &Value) -> u128 {
+    let mut hasher = Hasher::new(Domain::PLAIN);
+    hasher.value(value);
+    hasher
+        .finish()
+        .first_chunk()
+        .copied()
+        .map_or_default(u128::from_be_bytes)
 }

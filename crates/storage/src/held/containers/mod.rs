@@ -799,6 +799,9 @@ pub struct Containers {
     /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
     pub raw: Option<Box<Value>>,
     pub(crate) seed: Seed,
+    /// docs/spec/fields/log.yaml, Unlanded: the 16 B digest of the value the head was seeded
+    /// from, while no started answer laid it, which a record keyed on it carries in its pair.
+    pub origin: Option<u128>,
     /// What changed since the last flush: each doc by container, kind and number, each
     /// container's shape, each record.
     unsaved_docs: BTreeSet<(usize, Doc, Inc)>,
@@ -929,6 +932,7 @@ impl Containers {
             folds: Box::default(),
             raw: None,
             seed: Seed::Landed,
+            origin: None,
             unsaved_docs: BTreeSet::new(),
             unsaved_shapes: (0..head_len).collect(),
             unsaved_directories: (0..head_len).collect(),

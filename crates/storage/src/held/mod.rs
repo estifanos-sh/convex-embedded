@@ -37,7 +37,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Containers, Docs, Draft, Folds, Head, Unkeyed};
-pub use field::{Field, Recorded};
+pub use field::{Field, Recorded, digest};
 pub use flush::{
     Doc, Flush, Stored, Unsaved, Writing, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
 };
@@ -124,6 +124,9 @@ pub struct Chars {
     pub unsaved: Unsaved,
     /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
     pub raw: Option<Box<value::Value>>,
+    /// docs/spec/fields/log.yaml, Unlanded: the 16 B digest of the value the head was seeded
+    /// from, while no started answer laid it, which a record keyed on it carries in its pair.
+    pub origin: Option<u128>,
     #[cfg(feature = "counters")]
     pub controls: Controls,
 }
@@ -138,6 +141,16 @@ impl Chars {
 
     /// [`Chars::seed`] under the bound the deployment's first state is cut by.
     pub fn born(value: &str, bound: &Bound) -> Result<Self, StorageError> {
+        let (router, chunks, _) = Self::first(value, bound)?;
+        Self::install(router, &chunks, Maps::default())
+    }
+
+    /// The first state [`Chars::born`] builds of `value` as an answer carries it: its router, its
+    /// chunks in router order, and the maps of the fold's re-key under `bound`.
+    pub fn first(
+        value: &str,
+        bound: &Bound,
+    ) -> Result<(Router, Vec<Chunk>, Vec<Map>), StorageError> {
         let run: Run = Rc::from([El::inc(1)].as_slice());
         let segs = if value.is_empty() {
             Vec::new()
@@ -161,7 +174,7 @@ impl Chars {
             .map_err(crate::fields::engine)?;
         let mut chunks = folded.chunks;
         chunks.sort_by_key(|chunk| folded.router.rank(chunk.inc).unwrap_or(usize::MAX));
-        Self::install(folded.router, &chunks, maps)
+        Ok((folded.router, chunks, folded.maps))
     }
 
     /// The field as an answer's chunks, in router order.
@@ -183,6 +196,7 @@ impl Chars {
             acks: BTreeMap::new(),
             unsaved: Unsaved::default(),
             raw: None,
+            origin: None,
             #[cfg(feature = "counters")]
             controls: Controls::default(),
         };

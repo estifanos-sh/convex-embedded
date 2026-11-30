@@ -48,6 +48,8 @@ pub struct Saved {
     pub counter: i64,
     pub own: Option<u32>,
     pub raw: Option<value::Value>,
+    /// The digest of the value the head was seeded from ([`Chars::origin`]).
+    pub origin: Option<u128>,
 }
 
 impl Chars {
@@ -165,6 +167,7 @@ impl Chars {
             counter: self.counter,
             own: self.own,
             raw: self.raw.as_deref().cloned(),
+            origin: self.origin,
         })
     }
 
@@ -190,6 +193,7 @@ impl Chars {
         field.counter = saved.counter;
         field.own = saved.own;
         field.raw = saved.raw.clone().map(Box::new);
+        field.origin = saved.origin;
         for kept in &saved.records {
             let mut record = Record::new(kept.counter, kept.mutation.clone());
             match &kept.row {

@@ -190,6 +190,9 @@ pub struct Next {
 pub struct Transition {
     pub ts: u64,
     pub pages: Vec<(String, Page)>,
+    /// The value a page answer named of a held field, beside its digest, where the field's read
+    /// named a seed of another value (docs/spec/fields/log.yaml, Unlanded).
+    pub rows: Vec<(String, u128, Value)>,
     pub chunks: Vec<(String, Chunks)>,
     /// Each status read's answer: the writer's status of the field, and what a read for a
     /// member's placed record names beside it.
@@ -386,6 +389,9 @@ struct Holding {
     pending: BTreeMap<Dot, Pending>,
     /// A refusal asked for the chunks again (§2.5).
     ask: bool,
+    /// docs/spec/fields/log.yaml, Unlanded: the row's value a page answer last named, beside its
+    /// digest, while it is not the value the field's head was seeded from.
+    row: Option<(u128, Value)>,
 }
 
 /// What the status of a placed record's author shows: folded where the writer's first unfolded
@@ -447,12 +453,15 @@ impl Holding {
         }
     }
 
-    fn pair(&self) -> Pair {
+    /// docs/spec/fields/log.yaml, Unlanded: what a record of `held` keys against: the last applied
+    /// chunk answer's control and row versions and, while it named no control, the digest of the
+    /// value the head was seeded from, which the push judges the field's first state by.
+    fn pair(&self, held: &Field) -> Pair {
         self.answered
             .map_or_else(Pair::default, |(control, page)| Pair {
                 control,
                 row: page.row,
-                seed: control.is_none().then_some(page.digest),
+                seed: control.is_none().then(|| held.origin()).flatten(),
             })
     }
 }
@@ -632,6 +641,7 @@ impl Held {
                 landed: None,
                 pending: BTreeMap::new(),
                 ask: false,
+                row: None,
             },
         );
     }
@@ -670,14 +680,6 @@ impl Held {
         self.fields.contains_key(name)
     }
 
-    /// The pair the field's last applied chunk answer read.
-    #[must_use]
-    pub fn pair(&self, name: &str) -> Option<Pair> {
-        self.fields
-            .get(name)
-            .and_then(|holding| holding.answered.is_some().then(|| holding.pair()))
-    }
-
     /// Whether the field's chunks are the page's.
     #[must_use]
     pub fn current(&self, name: &str) -> bool {
@@ -712,8 +714,10 @@ impl Held {
         let keyed = match holding.answered {
             _ if holding.refused => true,
             Some(_) if !held.seeded() => true,
-            Some((None, _)) if Self::agrees(holding) || holding.chunked > holding.paged => {
-                held.stand();
+            Some((None, page)) if Self::agrees(holding) || holding.chunked > holding.paged => {
+                if held.origin() == Some(page.digest) {
+                    held.stand();
+                }
                 true
             }
             Some((Some(_), _)) => {
@@ -892,8 +896,13 @@ impl Held {
         }
         let mut fence = false;
         for (name, count) in &counts {
-            let pair = self.fields.get(name).ok_or_else(|| broken("field"))?.pair();
-            let minted = field(fields, name)?.mint(*count, self.writer, pair)?;
+            let held = field(fields, name)?;
+            let pair = self
+                .fields
+                .get(name)
+                .ok_or_else(|| broken("field"))?
+                .pair(held);
+            let minted = held.mint(*count, self.writer, pair)?;
             fence |= !minted.is_empty();
         }
         let mut cut = chosen.len();
@@ -950,7 +959,7 @@ impl Held {
             limit
         };
         *cursor = Some((counter, limit));
-        let pair = self.holding(name)?.pair();
+        let pair = self.holding(name)?.pair(held);
         let minted = held.mint(limit, self.writer, pair)?;
         let (pair, stamp) = held
             .record(counter)
@@ -1028,7 +1037,7 @@ impl Held {
                 .iter()
                 .next_back()
                 .and_then(|last| held.record(*last))
-                .map_or_else(|| holding.pair(), |record| record.pair);
+                .map_or_else(|| holding.pair(held), |record| record.pair);
             pairs.push((name.clone(), pair));
         }
         let mut records = Vec::new();
@@ -1196,6 +1205,9 @@ impl Held {
                     (ts, at),
                 )?;
                 settled.extend(self.unkeyed(&name, unkeyed));
+            }
+            if let Some(holding) = self.fields.get_mut(&name) {
+                rebirth(holding, field(fields, &name)?, &name)?;
                 done.insert(name);
             }
         }
@@ -1287,6 +1299,15 @@ impl Held {
             }
             holding.page = Some(*page);
         }
+        for (name, digest, value) in transition.rows {
+            let Some(holding) = self.fields.get_mut(&name) else {
+                continue;
+            };
+            let origin = field(fields, &name)?.origin();
+            holding.row = origin
+                .filter(|origin| *origin != digest)
+                .map(|_| (digest, value));
+        }
         for name in &transition.refused {
             mark(&mut self.dirty, name);
             if let Some(holding) = self.fields.get_mut(name) {
@@ -1318,6 +1339,7 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
+            rebirth(holding, field(fields, name)?, name)?;
             let pending = holding.pending.len();
             settled.extend(forget_folded(name, holding, field(fields, name)?)?);
             if holding.pending.len() != pending {
@@ -1578,10 +1600,51 @@ fn land(
                 }
             }
             field.raw_as(raw);
+            field.started();
             holding.answered = Some((Some(control), page));
         }
     }
     Ok(unkeyed)
+}
+
+/// docs/spec/fields/log.yaml, Unlanded: the last chunk answer says the field is unstarted and
+/// names the digest of another value than the one its head was seeded from, a plain write having
+/// moved the row since, a page answer named that value, and the field holds no record: the head
+/// becomes that value's seed, the deployment's first state (fields/merge.yaml, Born), so a later
+/// write is keyed on it. A record keyed on the old seed goes on it, carrying its digest, and the
+/// push refuses it as a restored pair, never applied to a value it was not keyed on: a seed's
+/// keys and ids are its value's positions, so two seeds of different values name different chars
+/// and items alike, and no re-key carries a record from one to the other.
+fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
+    let (Some((None, answered)), Some(origin)) = (holding.answered, field.origin()) else {
+        return Ok(());
+    };
+    if origin == answered.digest {
+        holding.row = None;
+        return Ok(());
+    }
+    if field.pending() {
+        return Ok(());
+    }
+    let Some((digest, value)) = holding
+        .row
+        .take_if(|(digest, _)| *digest == answered.digest)
+    else {
+        return Ok(());
+    };
+    let own = field.own();
+    match field {
+        Field::Text(chars) => {
+            let (Value::String(text), None) = (&value, &chars.raw) else {
+                return Ok(());
+            };
+            let (router, chunks, maps) = Chars::first(text, &storage::held::BOUND)?;
+            lay_text(chars, own, router, &chunks, maps)?;
+            chars.origin = Some(digest);
+        }
+        Field::Kinds(containers) => containers.rebirth(&value, name, own)?,
+    }
+    Ok(())
 }
 
 /// Lands a chunk answer read at `ts` in the transition or answer `at`: the device's records its
@@ -1729,16 +1792,27 @@ fn land_text(
 ) -> Out<()> {
     let [root] =
         <[Shape; 1]>::try_from(containers).map_err(|_| broken("a text answered as containers"))?;
-    let router = root.router;
     let mut chunks = Vec::with_capacity(docs.len());
     for (inc, bytes) in docs {
         chunks.push(Chunk::decode(bytes, *inc).map_err(|_| broken("a chunk"))?);
     }
+    lay_text(field, own, root.router, &chunks, maps)
+}
+
+/// A text's head moved to `chunks` under `router`, the maps `maps` joined: each answered chunk
+/// becomes the answer's ([`land_text`]).
+fn lay_text(
+    field: &mut Chars,
+    own: Option<u32>,
+    router: Router,
+    chunks: &[Chunk],
+    maps: Vec<Map>,
+) -> Out<()> {
     {
         {
             field.apply(&[], maps, router.clone(), own)?;
             let mut ops = Vec::new();
-            for chunk in &chunks {
+            for chunk in chunks {
                 let mut had: Vec<(Run, i64)> = Vec::new();
                 let mut shows: HashMap<(Run, i64), char> = HashMap::new();
                 for (handle, run, off, len) in field.view.of(chunk.inc)? {

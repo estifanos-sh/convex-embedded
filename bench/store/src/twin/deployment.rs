@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use std::rc::Rc;
 
-use remote::held::{Chunks, Code, Page, Shape, Verdict, Version};
+use remote::held::{Chunks, Code, Page, Pair, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self as folds, Bound, Chunks as _, Content, Edited, Fold, View};
 use sequence::chunk::items::Ids;
@@ -39,6 +39,9 @@ use storage::held::{Containers, Docs, Head, Mutation};
 use value::{Value, Writer as Bytes};
 
 use super::Out;
+
+/// A pushed record: its field, its counter and its ops.
+type Pushed = (String, i64, Vec<Edited>);
 
 /// The deployment's bound on a chunk: small, so a 400-item seed re-keys within a history.
 const BOUND: Bound = Bound {
@@ -72,6 +75,9 @@ pub(super) struct Deployment {
     /// The row's value: the seed until the field starts, the head's render after.
     pub value: Value,
     started: bool,
+    /// The digest of the value the field started from, which a pair keyed on another seed is
+    /// refused against as the deployment's `Head.restored` does.
+    first: Option<u128>,
     addresses: Vec<Vec<String>>,
     contents: Vec<Content>,
     kinds: Vec<Kind>,
@@ -94,6 +100,9 @@ pub(super) struct Deployment {
     /// Records answered replaced and retracted.
     pub replaced: u64,
     pub retracted: u64,
+    /// Records refused as a restored pair: keyed on a seed of a value the row no longer held
+    /// when their push came (docs/spec/fields/log.yaml, Unlanded).
+    pub restored: u64,
 }
 
 /// What a replayed handler leaves: its record's value, another the twin draws over what the
@@ -112,6 +121,7 @@ impl Deployment {
             name: name.to_owned(),
             value,
             started: false,
+            first: None,
             addresses: Vec::new(),
             contents: Vec::new(),
             kinds: Vec::new(),
@@ -128,6 +138,7 @@ impl Deployment {
             receipted: 0,
             replaced: 0,
             retracted: 0,
+            restored: 0,
         }
     }
 
@@ -137,6 +148,7 @@ impl Deployment {
         if self.started {
             return Ok(());
         }
+        self.first = Some(storage::held::digest(&self.value));
         if matches!(self.kind, Kind::Text) {
             return self.born();
         }
@@ -232,7 +244,7 @@ impl Deployment {
         if !self.started {
             return Page {
                 row: None,
-                digest: 0,
+                digest: storage::held::digest(&self.value),
             };
         }
         Page {
@@ -351,6 +363,18 @@ impl Deployment {
         row.read().map_err(held)
     }
 
+    /// A plain mutation's write of the whole field, `write` drawn over the row: one of a field not
+    /// started moves the row and starts nothing (docs/spec/fields/log.yaml, Hosted); one of a
+    /// started field folds as a server mutation's does.
+    pub(super) fn plain(&mut self, write: &mut dyn FnMut(&Value) -> Value) -> Out<()> {
+        if self.started {
+            return self.outside(write);
+        }
+        self.value = write(&self.value);
+        self.version += 1;
+        Ok(())
+    }
+
     /// A server mutation's write of the whole field, `write` drawn over the head's render: the
     /// component diffs the render to it under the outside writer's index and folds it.
     pub(super) fn outside(&mut self, write: &mut dyn FnMut(&Value) -> Value) -> Out<()> {
@@ -446,16 +470,43 @@ impl Deployment {
         folds::diff(&self.kind, &views, written, author, counter).map_err(|e| e.to_string())
     }
 
-    /// A call of the writer at `index` (tie `tie`): each record its receipt answers, refused
-    /// where `refused` names it (its handler threw), or logged as `handler` says its handler
-    /// wrote ([`Ran`]), `more` drawing what one that writes more writes over its ops' render.
+    /// A call of the writer at `index` (tie `tie`), keyed against `pairs`: each record its
+    /// receipt answers, refused where `refused` names it (its handler threw), or logged as
+    /// `handler` says its handler wrote ([`Ran`]), `more` drawing what one that writes more writes
+    /// over its ops' render. A call keyed on a seed of a value the row of a field not started no
+    /// longer holds is refused whole as a restored pair (`Head.restored`), starting nothing.
     pub(super) fn push(
         &mut self,
         (index, tie): (u32, Tie),
-        records: &[(String, i64, Vec<Edited>)],
+        (records, pairs): (&[Pushed], &[(String, Pair)]),
         (refused, handler): (&BTreeSet<i64>, &dyn Fn(i64) -> Ran),
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Vec<Verdict>> {
+        {
+            let first = if self.started {
+                self.first
+            } else {
+                Some(storage::held::digest(&self.value))
+            };
+            let restored = pairs.iter().any(|(_, pair)| {
+                pair.control.is_none() && pair.seed.is_some_and(|seed| Some(seed) != first)
+            });
+            if restored {
+                let mut verdicts = Vec::with_capacity(records.len());
+                for (_, counter, _) in records {
+                    let verdict = self
+                        .receipts
+                        .entry((index, *counter))
+                        .or_insert_with(|| {
+                            self.restored += 1;
+                            Verdict::Refused(Code::Rejected)
+                        })
+                        .clone();
+                    verdicts.push(verdict);
+                }
+                return Ok(verdicts);
+            }
+        }
         self.start()?;
         let mut verdicts = Vec::with_capacity(records.len());
         let mut folding = Vec::new();

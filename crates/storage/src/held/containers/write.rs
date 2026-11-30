@@ -1,5 +1,7 @@
 //! A client's write and jump, and the re-key of records a seed held.
 
+use std::rc::Rc;
+
 use crate::error::StorageError;
 use crate::held::fine::Reading;
 use crate::held::flush::{Doc, relaid};
@@ -183,6 +185,31 @@ impl Containers {
         Ok(unkeyed)
     }
 
+    /// docs/spec/fields/log.yaml, Unlanded: an answer that the field is unstarted names the digest
+    /// of `value`, which a plain write moved the row to after the value this device seeded from,
+    /// and the field holds no record: the deployment's first state is the seed of `value`
+    /// (fields/merge.yaml, Born), which the head becomes, so a later write is keyed on it. A
+    /// `value` its kind does not take leaves the field as it stands.
+    pub fn rebirth(
+        &mut self,
+        value: &Value,
+        field: &str,
+        own: Option<u32>,
+    ) -> Result<(), StorageError> {
+        let first = Self::seed(self.kind.clone(), value, field)?;
+        if first.raw.is_some() {
+            return Ok(());
+        }
+        let origin = first.origin;
+        let addresses = first.addresses.clone();
+        let maps = vec![Vec::new(); addresses.len()];
+        let heads = first.answered(addresses, maps)?;
+        self.stand();
+        self.jump(heads, own)?;
+        self.origin = origin;
+        Ok(())
+    }
+
     /// The record keyed again on the head as the write of `image`, or its refusal. An item of
     /// `image` the view does not hold, which a record of the device placed over the seed, keeps
     /// the id it rendered under ([`Containers::placing`]).
@@ -293,21 +320,20 @@ impl Containers {
         let author = (Author::device(Who::Index(1)), writer.tie());
         let mut counter = 0;
         let mut edits = self.adopting(&theirs.value, author, &mut counter)?;
-        let reborn = self.reborn(theirs)?;
-        let keying = reborn.as_ref().unwrap_or(self);
+        let retie = self.ties(theirs);
         for (at, (address, content)) in self.addresses.iter().zip(&self.contents).enumerate() {
             if *content != Content::Text {
                 continue;
             }
             edits.retain(|edited| edited.address != *address);
-            let (Some(seed), Some(keyed), Some(now)) = (
-                self.head.get(at),
-                keying.head.get(at),
-                theirs.field.head.get(at),
-            ) else {
+            let (Some(seed), Some(now)) = (self.head.get(at), theirs.field.head.get(at)) else {
                 return Err(lost("container"));
             };
-            let mut through = keyed.maps.clone();
+            let ours = joined(seed);
+            let keyed = retie
+                .map(|(from, to)| retied(&ours, from, to))
+                .transpose()?;
+            let mut through = seed.maps.clone();
             for map in theirs
                 .addresses
                 .iter()
@@ -318,8 +344,8 @@ impl Containers {
                 through.insert(map.clone());
             }
             let ops = kept(
-                &joined(seed),
-                &joined(keyed),
+                &ours,
+                keyed.as_ref().unwrap_or(&ours),
                 &joined(now),
                 &through,
                 &seed.router,
@@ -334,32 +360,23 @@ impl Containers {
                 });
             }
         }
-        drop(reborn);
         let outside = Draft::new(0, Mutation::default(), 0, 0, edits);
         folded(self.fold_into(&[], &[], over, &[&outside], traced))?;
         Ok(outside)
     }
 
-    /// The seed as the log's first state keys it: born again from the seed's value under the tie
-    /// of the writer at the dictionary's index 0, which the log's first state adopts the row under
-    /// (docs/spec/fields/merge.yaml, Born), where the seed's own adoption minted under another;
-    /// none where they agree or either holds no char of that index. A seed of a row the first
-    /// state rendered digests that row, its items' `_id`s with it, not the value the deployment
-    /// adopted, so only the log names that writer's tie.
-    fn reborn(&self, theirs: &Theirs<'_>) -> Result<Option<Self>, StorageError> {
-        let (Some(own), Some(first)) = (self.first_tie(), theirs.field.first_tie()) else {
-            return Ok(None);
-        };
-        if own == first {
-            return Ok(None);
-        }
-        let seeded = fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?;
-        Self::born(
-            self.kind.clone(),
-            &seeded,
-            (Author::device(Who::Index(0)), first),
-        )
-        .map(Some)
+    /// The seed's keys as the log's first state keys them (docs/spec/fields/merge.yaml, Born):
+    /// the tie the seed's own adoption minted under and the tie of the writer at the dictionary's
+    /// index 0, which the log's first state adopts the row under, where they differ; none where
+    /// they agree or either holds no char of that index. A seed of a row the first state rendered
+    /// digests that row, its items' `_id`s with it, not the value the deployment adopted, so only
+    /// the log names that writer's tie. A first state is a pure function of its value and that
+    /// tie, which only the place its adoption mints reads, so the same value born under the other
+    /// tie cuts its chunks alike and keys each char as the seed does under that place minted
+    /// again ([`retied`]).
+    fn ties(&self, theirs: &Theirs<'_>) -> Option<(Tie, Tie)> {
+        let (own, first) = (self.first_tie()?, theirs.field.first_tie()?);
+        (own != first).then_some((own, first))
     }
 
     /// The tie of the writer at the dictionary's index 0, as a key of a text holds it.
@@ -1270,4 +1287,52 @@ impl Keys<'_> {
         }
         out
     }
+}
+
+/// `text` with the place its adoption minted under the tie `from` minted under `to` instead: the
+/// keys of the same value born under `to` ([`Containers::ties`]). A first state adopts a text
+/// into its empty container as one run minted between no chars, whose place is the only one of
+/// the writer at the dictionary's index 0, so it is that place minted again under the other tie
+/// that each run holding it takes. The segments that share a run share its copy.
+fn retied(text: &Text, from: Tie, to: Tie) -> Result<Text, StorageError> {
+    let author = Author::device(Who::Index(0));
+    let router = Router::new(vec![sequence::chunk::router::Entry {
+        inc: 1,
+        version: 0,
+        chars: 0,
+    }]);
+    let placed = |tie: Tie| -> Result<Option<El>, StorageError> {
+        let minted =
+            mint(None, None, 1, (author, tie), &mut 0, &router).map_err(crate::fields::engine)?;
+        Ok(minted.run.last().cloned())
+    };
+    let (Some(was), Some(now)) = (placed(from)?, placed(to)?) else {
+        return Err(lost("a minted place"));
+    };
+    let mut last: Option<(Run, Run)> = None;
+    let segs = text
+        .segs
+        .iter()
+        .map(|seg| {
+            let run = match &last {
+                Some((before, after)) if Rc::ptr_eq(before, &seg.run) => Run::clone(after),
+                _ => {
+                    let after: Run = seg
+                        .run
+                        .iter()
+                        .map(|el| if *el == was { now.clone() } else { el.clone() })
+                        .collect();
+                    last = Some((Run::clone(&seg.run), Run::clone(&after)));
+                    after
+                }
+            };
+            Seg {
+                run,
+                off: seg.off,
+                len: seg.len,
+                text: seg.text.clone(),
+            }
+        })
+        .collect();
+    Ok(Text { segs })
 }

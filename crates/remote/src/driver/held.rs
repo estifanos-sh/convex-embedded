@@ -59,12 +59,14 @@ pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
     }
 }
 
-/// A held field of a row the page answers name: the row's field, the held name, and the digest
-/// of what a row without it reads as.
+/// A held field of a row the page answers name: the row's field, the held name, the digest of
+/// what a row without it reads as, and the digest of the value the field's head was seeded from
+/// while no started answer laid it (docs/spec/fields/log.yaml, Unlanded).
 struct Placed {
     field: String,
     name: String,
     unwritten: u128,
+    origin: Option<u128>,
 }
 
 /// The page answers' side of the held fields (docs/spec/fields/merge.yaml, Behind): each row a
@@ -74,6 +76,9 @@ struct Placed {
 pub(crate) struct Paged {
     rows: BTreeMap<String, BTreeMap<String, Vec<Placed>>>,
     pages: BTreeMap<String, Page>,
+    /// The value each answer named of a held field whose head was seeded from another, beside
+    /// its digest, which the held state re-seeds the field from.
+    values: BTreeMap<String, (u128, ::value::Value)>,
     /// The pairs taken from page answers, which the gates count.
     pub(crate) taken: u64,
 }
@@ -112,10 +117,16 @@ impl Paged {
             let fields = ::value::Entries::new(row.bytes())
                 .map_err(|_| RemoteError::protocol("a pulled row is no object"))?;
             for held in placed {
-                let digest = fields
-                    .clone()
-                    .find(|(name, _)| *name == held.field)
-                    .map_or(held.unwritten, |(_, value)| digest(value));
+                let value = fields.clone().find(|(name, _)| *name == held.field);
+                let digest = value.map_or(held.unwritten, |(_, value)| digest(value));
+                if held.origin.is_some_and(|origin| origin != digest) {
+                    let value = match value {
+                        Some((_, bytes)) => ::value::Value::decode(bytes)
+                            .map_err(|_| RemoteError::protocol("a pulled row's held value"))?,
+                        None => ::value::Value::Null,
+                    };
+                    self.values.insert(held.name.clone(), (digest, value));
+                }
                 let entry = change
                     .entries
                     .as_ref()
@@ -230,6 +241,10 @@ impl Watch {
         let mut transition = Transition {
             ts,
             pages: std::mem::take(&mut paged.pages).into_iter().collect(),
+            rows: std::mem::take(&mut paged.values)
+                .into_iter()
+                .map(|(name, (digest, value))| (name, digest, value))
+                .collect(),
             ..Transition::default()
         };
         let results = session.base.latest_results();
@@ -502,14 +517,13 @@ impl Watch {
         let place = session.store.read(|store| {
             let (place, _) = store.fields().held(&[], |holds| {
                 Ok(holds.places.get(name).cloned().map(|place| {
-                    let unwritten = holds
-                        .fields
-                        .get(name)
-                        .and_then(storage::held::Field::unwritten);
-                    (place, unwritten)
+                    let field = holds.fields.get(name);
+                    let unwritten = field.and_then(storage::held::Field::unwritten);
+                    let origin = field.and_then(storage::held::Field::origin);
+                    (place, unwritten, origin)
                 }))
             })?;
-            let Some((place, unwritten)) = place else {
+            let Some((place, unwritten, origin)) = place else {
                 return Ok(None);
             };
             let row = super::dispatch::hosted_id_of(store, &place.table, &place.row)?
@@ -517,9 +531,9 @@ impl Watch {
             let grant = store
                 .fields()
                 .grant(&place.table, &place.row, &place.name)?;
-            Ok(Some((place, row, grant, unwritten)))
+            Ok(Some((place, row, grant, unwritten, origin)))
         })?;
-        let Some((place, row, grant, unwritten)) = place else {
+        let Some((place, row, grant, unwritten, origin)) = place else {
             return Ok(None);
         };
         paged.place(
@@ -529,6 +543,7 @@ impl Watch {
                 field: place.name.clone(),
                 name: name.to_owned(),
                 unwritten: digest(&unwritten.as_ref().unwrap_or(&Value::Null).encode()),
+                origin,
             },
         );
         let field = storage::reference(&place.table, &row, &place.name);

@@ -1730,10 +1730,16 @@ Unlanded:
     deployment to judge; a device that reopens asks at once for every field with an unsent record,
     and one whose push stops at a waiting record asks in that turn for every field the records
     queued behind it write.
-    An answer that the field is unstarted, while the page agrees with it or landed after the page
-    last moved (the row deleted, or no page holding it since), confirms the seed as the
-    deployment's first state (fields/merge.yaml, Born), and each record keyed on it carries in its
-    pair that answer's 16 B digest of the row's value. The push judges it in its transaction: a
+    Each record keyed on the seed carries in its pair the 16 B digest of the value the seed was
+    taken from, never an answer's, so a plain write that moved the row before the first answer
+    leaves the record naming the value it was keyed on. An answer that the field is unstarted
+    naming that digest, while the page agrees with it or landed after the page last moved (the
+    row deleted, or no page holding it since), confirms the seed as the deployment's first state
+    (fields/merge.yaml, Born); one naming another digest, a plain write having moved the row
+    since, beside a page answer that named the value of that digest, while the field holds no
+    record, takes that value's seed as the head, its digest the one later records carry, for a
+    seed's keys and ids are its value's positions and no re-key carries a record from one value's
+    seed to another's. The push judges it in its transaction: a
     field whose first state is not the seed of that value (a plain write replaced it after the
     answer and before the push commits, or another push started the field from another value)
     refuses the record `EMBEDDED_REJECTED` as a restored pair (fields/merge.yaml, Versioned), kept as
@@ -1746,8 +1752,10 @@ Unlanded:
     character, under the key the seed holds it by as the log's first state keys it (fields/merge.yaml,
     Born): a seed adopted under another tie than the writer at the dictionary's index 0, as a
     seed of a row the first state rendered is (its items' `_id`s enter the digest its writer is
-    drawn from, which the value the deployment adopted lacked), is born again from its value under
-    that writer's tie for the lookup; between two such chars the fewest chars deleted and inserted take the
+    drawn from, which the value the deployment adopted lacked), is keyed for the lookup by the one
+    place its adoption minted, minted again under that writer's tie, each char keeping its offset,
+    which is the seed born again from its value under that tie, at the cost of the texts it keys
+    and no fold; between two such chars the fewest chars deleted and inserted take the
     seed's to the log's, not the write law's one window (fields/kinds.yaml, Diff), which would delete and write anew every char between two others wrote apart and so
     lose a write keyed on one of them; an item that outside write holds and the seed does not keeps
     the id the log holds it by, written new and its minted id renamed to that one in every op, a tree's node

@@ -193,6 +193,10 @@ struct Kept {
     /// A refusal by its device's re-key, its tree parent gone (docs/spec/fields/log.yaml,
     /// Unlanded).
     orphaned: bool,
+    /// Refused as a restored pair: its push came keyed on a seed of a value the row of a field
+    /// not started no longer held, its device not having landed the answer naming the new one
+    /// (docs/spec/fields/log.yaml, Unlanded).
+    restored: bool,
 }
 
 struct Device {
@@ -257,6 +261,14 @@ impl Device {
         };
         device.persist()?;
         Ok(device)
+    }
+
+    /// The texts its field's seeded re-keys aligned so far, which a landing that re-keys moves.
+    fn rekeyed(&mut self) -> u64 {
+        match self.field() {
+            Ok(Field::Kinds(held)) => held.folds.aligned,
+            _ => 0,
+        }
     }
 
     fn field(&mut self) -> Out<&mut Field> {
@@ -381,6 +393,10 @@ struct Aligned {
     span: u64,
     edits: u64,
     steps: u64,
+    /// The landings that re-keyed, and what they allocated: blocks and bytes.
+    landings: u64,
+    blocks: u64,
+    bytes: u64,
 }
 
 impl Aligned {
@@ -390,12 +406,29 @@ impl Aligned {
         self.span += other.span;
         self.edits += other.edits;
         self.steps += other.steps;
+        self.landings += other.landings;
+        self.blocks += other.blocks;
+        self.bytes += other.bytes;
+    }
+
+    const fn landed(&mut self, usage: heap::Usage) {
+        self.landings += 1;
+        self.blocks += usage.blocks;
+        self.bytes += usage.allocated;
     }
 
     fn line(self) -> String {
+        let each = |n: u64| n.checked_div(self.landings).unwrap_or(0);
         format!(
-            "{} texts re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}",
-            self.texts, self.keyed, self.span, self.edits, self.steps
+            "{} texts re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}; {} re-keying landings, {} allocations {} B each",
+            self.texts,
+            self.keyed,
+            self.span,
+            self.edits,
+            self.steps,
+            self.landings,
+            each(self.blocks),
+            each(self.bytes)
         )
     }
 }
@@ -407,6 +440,7 @@ struct Ran {
     /// Records the deployment answered replaced and retracted.
     replaced: u64,
     retracted: u64,
+    restored: u64,
 }
 
 impl<'a> System<'a> {
@@ -453,6 +487,7 @@ impl<'a> System<'a> {
             aligned: self.aligned,
             replaced: self.deployment.replaced,
             retracted: self.deployment.retracted,
+            restored: self.deployment.restored,
         }
     }
 
@@ -482,6 +517,7 @@ impl<'a> System<'a> {
                     span: std::mem::take(&mut folds.span),
                     edits: std::mem::take(&mut folds.edits),
                     steps: std::mem::take(&mut folds.steps),
+                    ..Aligned::default()
                 });
             }
         }
@@ -527,7 +563,8 @@ impl<'a> System<'a> {
             }
             Step::Push { d, .. } => self.push(d, false),
             Step::Reconnect { d } => self.push(d, true),
-            Step::Hosted { pick, at, .. } | Step::Plain { pick, at } => self.outside(pick, at),
+            Step::Hosted { pick, at, .. } => self.outside(pick, at, false),
+            Step::Plain { pick, at } => self.outside(pick, at, true),
             Step::Settle => self.settle("the row after a settle"),
             Step::Sync { d } => self.sync(d),
             Step::Offline { d } | Step::Online { d } => {
@@ -624,6 +661,7 @@ impl<'a> System<'a> {
             folded: None,
             fate: Fate::Unsent,
             orphaned: false,
+            restored: false,
         });
         self.say(format!("d{} #{counter} {}", d + 1, intent.words));
         if refuse {
@@ -638,18 +676,26 @@ impl<'a> System<'a> {
         let version = self.deployment.version;
         let device = self.devices.get_mut(d).ok_or("no device")?;
         let chunks = self.deployment.chunks(device.writer, device.index)?;
+        let rows = if page.row.is_none() {
+            vec![(NAME.to_owned(), page.digest, self.deployment.value.clone())]
+        } else {
+            Vec::new()
+        };
         let transition = Transition {
             ts: u64::from(version),
             pages: vec![(NAME.to_owned(), page)],
+            rows,
             chunks: vec![(NAME.to_owned(), chunks)],
             ..Transition::default()
         };
-        let settled = device
-            .held
-            .transition(&mut device.fields, transition)
-            .map_err(|error| format!("its landing: {error}"))?;
+        let was = device.rekeyed();
+        let (usage, settled) =
+            bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
+        let settled = settled.map_err(|error| format!("its landing: {error}"))?;
+        if device.rekeyed() > was {
+            self.aligned.landed(usage);
+        }
         let refused = device.take(settled, self.history.kind, &self.deployment.value);
-        device.at = version;
         device.persist()?;
         if !refused.is_empty() {
             self.say(format!(
@@ -658,6 +704,20 @@ impl<'a> System<'a> {
                 refused.join(", ")
             ));
         }
+        self.took(d, version)
+    }
+
+    /// Device `d` stands at the deployment's state at `version` unless that is a field not
+    /// started whose row its seed is not of, its records keyed on the seed until their push is
+    /// refused (docs/spec/fields/log.yaml, Unlanded): its view is then still its last landing's.
+    fn took(&mut self, d: usize, version: u32) -> Out<()> {
+        let page = self.deployment.page();
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        if page.row.is_none() && device.field()?.origin() != Some(page.digest) {
+            self.say(format!("d{} holds its own seed of another value", d + 1));
+            return Ok(());
+        }
+        device.at = version;
         self.model.send(&format!("copy main at{d}"))
     }
 
@@ -761,13 +821,14 @@ impl<'a> System<'a> {
             next
         };
         let whom = (device.index, device.writer.tie());
-        let mut verdicts =
-            self.deployment
-                .push(whom, &call.records, (&refused, &handler), &mut draw)?;
+        let sent = (call.records.as_slice(), call.pairs.as_slice());
+        let mut verdicts = self
+            .deployment
+            .push(whom, sent, (&refused, &handler), &mut draw)?;
         if lost {
-            verdicts =
-                self.deployment
-                    .push(whom, &call.records, (&refused, &handler), &mut draw)?;
+            verdicts = self
+                .deployment
+                .push(whom, sent, (&refused, &handler), &mut draw)?;
         }
         let version = self.deployment.version;
         let said = judged(
@@ -777,9 +838,9 @@ impl<'a> System<'a> {
             (&more, version),
         )?;
         let chunks = self.deployment.chunks(device.writer, device.index)?;
-        let settled = device
-            .held
-            .answer(
+        let was = device.rekeyed();
+        let (usage, settled) = bench_trace::HEAP.measure(|| {
+            device.held.answer(
                 &mut device.fields,
                 Answer::Ran {
                     ts: u64::from(version),
@@ -787,7 +848,11 @@ impl<'a> System<'a> {
                     chunks: vec![(NAME.to_owned(), chunks)],
                 },
             )
-            .map_err(|error| format!("its answer: {error}"))?;
+        });
+        let settled = settled.map_err(|error| format!("its answer: {error}"))?;
+        if device.rekeyed() > was {
+            self.aligned.landed(usage);
+        }
         let sent: BTreeSet<i64> = call
             .records
             .iter()
@@ -799,22 +864,28 @@ impl<'a> System<'a> {
         if !refused.is_empty() {
             said.push(format!("settled refused {}", refused.join(", ")));
         }
-        device.at = version;
         device.persist()?;
-        self.model.send(&format!("copy main at{d}"))?;
+        self.took(d, version)?;
         Ok(said.join(", "))
     }
 
-    fn outside(&mut self, pick: f64, at: f64) -> Result<(), Failure> {
+    /// A write from outside the replicated functions: a server mutation's, or with `plain` a
+    /// plain mutation's, which starts no field.
+    fn outside(&mut self, pick: f64, at: f64, plain: bool) -> Result<(), Failure> {
         let kind = self.history.kind;
         let tokens = &mut self.tokens;
         let mut intent = None;
-        let wrote = self.deployment.outside(&mut |read| {
+        let mut write = |read: &Value| {
             let (next, drawn) = tokens.write(kind, read, pick, at);
             intent = Some(drawn);
             next
-        });
-        self.guard(wrote.map_err(|error| format!("an outside write: {error}")))?;
+        };
+        let done = if plain {
+            self.deployment.plain(&mut write)
+        } else {
+            self.deployment.outside(&mut write)
+        };
+        self.guard(done.map_err(|error| format!("an outside write: {error}")))?;
         if let Some(intent) = intent {
             let applied = self.model.send(&format!("apply main - {}", intent.words));
             self.guard(applied)?;
@@ -868,7 +939,7 @@ impl<'a> System<'a> {
                             self.fail("invariant", format!("{name} refused EMBEDDED_INVARIANT"))
                         );
                     }
-                    Fate::Refused(code) if !kept.refuse && !kept.orphaned => {
+                    Fate::Refused(code) if !kept.refuse && !kept.orphaned && !kept.restored => {
                         return Err(self.fail(
                             "refused",
                             format!("{name} refused {code:?}, which the model applies"),
@@ -925,6 +996,7 @@ fn judged(
                 }
             }
             Verdict::Retracted => kept.fate = Fate::Retracted,
+            Verdict::Refused(Code::Rejected) if !kept.refuse => kept.restored = true,
             _ => {}
         }
     }
@@ -1131,7 +1203,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
     let (mut runs, mut commits) = (0, 0u64);
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
-    let mut answered = [0u64; 2];
+    let mut answered = [0u64; 3];
     let mut aligned = Aligned::default();
     let mut first = None;
     for seed in from..from.saturating_add(count) {
@@ -1145,6 +1217,7 @@ pub fn run(args: &[String]) -> ExitCode {
         commits += u64::from(ran.commits);
         answered[0] += ran.replaced;
         answered[1] += ran.retracted;
+        answered[2] += ran.restored;
         aligned.add(ran.aligned);
         let Some(failure) = ran.failure else {
             continue;
@@ -1181,10 +1254,11 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} restored, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],
+        answered[2],
         classes.len(),
         f64::from(runs) / wall,
         model.lines,
