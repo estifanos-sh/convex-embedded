@@ -148,12 +148,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          born?: boolean;
           entry?: { counter: number; nonce: string };
           field: string;
           job?: string;
           kind: any;
           name: string;
-          own?: Array<string>;
+          own?: Array<{
+            principal?: string;
+            records: ArrayBuffer;
+            seed?: string;
+            writer: string;
+          }>;
           rest: number;
           rowId: string;
           table: string;
@@ -177,6 +183,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           fields: Array<{
+            adoption?: {
+              digest: string;
+              index: number;
+              value: any;
+              writer: string;
+            };
             answer?: {
               cap?: string;
               identity?: string;
@@ -185,14 +197,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               version?: { counter: number; nonce: string };
               writer: string;
             };
+            born?: boolean;
             entry?: { counter: number; nonce: string };
             field: string;
             job?: string;
             kind: any;
+            level?: number;
             name: string;
-            own?: Array<string>;
+            own?: Array<{
+              principal?: string;
+              records: ArrayBuffer;
+              seed?: string;
+              writer: string;
+            }>;
             rest: number;
             rowId: string;
+            stood?: number;
             table: string;
             value?: any;
           }>;
@@ -244,6 +264,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 version: { counter: number; nonce: string };
               }
             | { flipped: number; kind: "collected"; more: boolean };
+          held: boolean;
         }>,
         Name
       >;
@@ -277,6 +298,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           deployed?: number;
           forget: Array<string>;
+          held?: number;
           rows: Array<{
             adoption?: {
               digest: string;
@@ -339,6 +361,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          born?: boolean;
           code: string;
           digest: string;
           entry?: { counter: number; nonce: string };
@@ -346,7 +369,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           job?: string;
           kind: any;
           name: string;
-          own?: Array<string>;
+          own?: Array<{
+            principal?: string;
+            records: ArrayBuffer;
+            seed?: string;
+            writer: string;
+          }>;
           rest: number;
           rowId: string;
           table: string;
@@ -390,6 +418,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             kind: any;
             ops: Array<ArrayBuffer>;
             rowId: string;
+            unstarted?: boolean;
           }>;
           whole: boolean;
           writer: string;
