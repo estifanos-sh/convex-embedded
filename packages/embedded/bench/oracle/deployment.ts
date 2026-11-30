@@ -94,6 +94,11 @@ export class Deployment {
     };
   }
 
+  /** The jobs every function's context scheduled. */
+  get jobs(): number {
+    return this.#jobs;
+  }
+
   /** `ctx` as a function's context: its stale reads at `stale`. */
   ctx(ctx: Ctx, stale: number): object {
     return {

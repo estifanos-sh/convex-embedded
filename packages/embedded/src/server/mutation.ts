@@ -206,7 +206,7 @@ export class Mutation {
         wakes.set(key, wake);
       }
     }
-    for (const wake of wakes.values()) await new Settles(ctx.scheduler).row(wake);
+    await new Settles(ctx.scheduler).rows([...wakes.values()]);
     return renders;
   }
 

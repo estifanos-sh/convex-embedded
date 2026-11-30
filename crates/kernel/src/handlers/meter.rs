@@ -322,8 +322,8 @@ pub(crate) struct Mark {
 }
 
 /// A held field the replay is predicted to log and hold: its row, and whether it was the record's
-/// first, which carried the call's own reads and writes, its row's first, which carried the
-/// row's wake and the ranges its fields share, and whether the record's run inserted its row,
+/// first, which carried the call's own reads and writes and its one wake of the rows it logs, its
+/// row's first, which carried the ranges its fields share, and whether the record's run inserted its row,
 /// which the push reads nothing of but the row (docs/spec/fields/log.yaml, Born).
 struct Hold {
     table: String,
@@ -361,13 +361,18 @@ impl Hold {
             ),
             (
                 Metric::DocumentsWritten,
-                once * Limits::HELD_DOCUMENTS_WRITTEN + Limits::HELD_FIELD_DOCUMENTS_WRITTEN,
+                once * Limits::HELD_DOCUMENTS_WRITTEN
+                    + if self.born {
+                        Limits::HELD_BORN_DOCUMENTS_WRITTEN
+                    } else {
+                        Limits::HELD_FIELD_DOCUMENTS_WRITTEN
+                    },
             ),
             (
                 Metric::BytesWritten,
                 once * Limits::HELD_BYTES_WRITTEN + Limits::HELD_FIELD_BYTES_WRITTEN,
             ),
-            (Metric::FunctionsScheduled, woke),
+            (Metric::FunctionsScheduled, once),
             (
                 Metric::ScheduledFunctionArgsBytes,
                 Limits::STEP_ARGUMENT_BYTES,
@@ -443,7 +448,7 @@ fn missing() -> StorageError {
 /// `mints` pages its ids reach and the `minters` row of each id prefix they name;
 /// each stored row a write reads again, unless the run's frame holds it; each
 /// collaborative field written in its field log, its view, its fold and the sequencer's wake at the
-/// first, and each held as chunks, the call's check, log and hold of it and its row's wake; each row
+/// first, and each held as chunks, the call's check, log and hold of it and the call's one wake; each row
 /// with collaborative fields deleted, and each of its fields detached; each lineage lookup a
 /// revision's create, retain or list makes of its row and the ids its value holds; the binding's
 /// lookup of the ids the arguments hold and of the rows whose fields the record writes; and each
@@ -832,7 +837,7 @@ impl Meter {
     /// lists and trees its kind declares, and what settling the record refused reads of the row (a
     /// stale read once a record, as `Meter.gone` holds it back, which reads no row in its
     /// transaction); for one held as chunks, the call's check, log and hold of it, what they spend
-    /// once at the record's first, and its row's wake (`Meter.chunks`).
+    /// once at the record's first, the call's one wake among them (`Meter.chunks`).
     pub(crate) fn merged(
         &mut self,
         table: &str,

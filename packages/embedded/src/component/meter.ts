@@ -194,10 +194,9 @@ export class Meter {
   /**
    * {@link Replay}: what the push spends for a record writing `read.fields` fields held as chunks,
    * of `read.rows` rows, past its handler: the call's stale row read and check before it, the
-   * call's `chunks/log` and `chunks/hold` after it, each row's ranges its fields share and its
-   * settle wake; and `born.fields` of `born.rows` rows its run inserts, which the check and hold
+   * call's `chunks/log` and `chunks/hold` after it, and each row's ranges its fields share; and `born.fields` of `born.rows` rows its run inserts, which the check and hold
    * read nothing of but the row the hold patches ({@link Born}), past their writes and wakes; with what the call reads and
-   * writes once beside its fields where `once`. The device's meter predicts the same terms for
+   * writes once beside its fields where `once`, the one wake of every row it logs among them. The device's meter predicts the same terms for
    * each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
    */
   static chunks(this: void, read: Counted, born: Counted, once: boolean): Partial<Usage> {
@@ -214,9 +213,11 @@ export class Meter {
         first * LIMITS.heldDocumentsRead + read.fields * LIMITS.heldFieldDocumentsRead + born.rows,
       bytesRead: first * LIMITS.heldBytesRead + read.fields * LIMITS.heldFieldBytesRead,
       documentsWritten:
-        first * LIMITS.heldDocumentsWritten + fields * LIMITS.heldFieldDocumentsWritten,
+        first * LIMITS.heldDocumentsWritten +
+        read.fields * LIMITS.heldFieldDocumentsWritten +
+        born.fields * LIMITS.heldBornDocumentsWritten,
       bytesWritten: first * LIMITS.heldBytesWritten + fields * LIMITS.heldFieldBytesWritten,
-      functionsScheduled: read.rows + born.rows,
+      functionsScheduled: first,
       scheduledFunctionArgsBytes: fields * LIMITS.stepArgumentBytes,
     };
   }

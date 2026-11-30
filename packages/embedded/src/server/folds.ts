@@ -75,13 +75,18 @@ export const placeArgs = () => ({
 });
 export type Place = ObjectType<ReturnType<typeof placeArgs>>;
 
-/** A settle's job: a row and the held fields of it the job folds, each its ref and its name. */
-const rowArgs = () => ({
+const wakeArgs = () => ({
   table: v.string(),
   rowId: v.string(),
   fields: v.array(v.object({ field: v.string(), name: v.string() })),
 });
-export type Wake = ObjectType<ReturnType<typeof rowArgs>>;
+/** A row and the held fields of it a settle folds, each its ref and its name. */
+export type Wake = ObjectType<ReturnType<typeof wakeArgs>>;
+
+/** A settle's job: its row, and the rows of the same wake past it, which it hands on in place of
+ * settling any ({@link Woken}). */
+const rowArgs = () => ({ ...wakeArgs(), rest: v.optional(v.array(v.object(wakeArgs()))) });
+export type Job = ObjectType<ReturnType<typeof rowArgs>>;
 
 const checkArgs = () => ({
   writer: v.string(),
@@ -154,7 +159,7 @@ export class Folds {
   >;
   /** A wake or a link of a row's held fields: each one's stale decision, then the fold of each
    * that does not exit, and the row written once ({@link Woken}). */
-  readonly settle: RegisteredMutation<"internal", Wake, Promise<null>>;
+  readonly settle: RegisteredMutation<"internal", Job, Promise<null>>;
 
   constructor(installation: Pick<Installation, "component" | "kinds">) {
     const { component } = installation;
@@ -258,7 +263,11 @@ export class Folds {
       get args() {
         return rowArgs();
       },
-      handler: async (ctx: Mutation, { table, rowId, fields }) => {
+      handler: async (ctx: Mutation, { table, rowId, fields, rest = [] }) => {
+        if (rest.length > 0) {
+          await new Settles(ctx.scheduler).hand([{ table, rowId, fields }, ...rest]);
+          return null;
+        }
         const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
         if (job === null) return null;
         const refs = fields.map(({ field }) => field);

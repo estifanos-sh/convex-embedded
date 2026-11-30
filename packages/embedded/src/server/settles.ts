@@ -4,7 +4,7 @@ import type { GenericId, Value } from "convex/values";
 import type { Version } from "../component/chunked/version";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
-import type { Wake } from "./folds";
+import type { Job, Wake } from "./folds";
 import { Transport } from "./transport";
 import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
@@ -33,12 +33,32 @@ export class Settles {
     });
   }
 
-  /** {@link Woken}: one wake of a row's held fields, scheduled by the call that logged their rows. */
+  /** {@link Woken}: one wake of a row's held fields. */
   async row(wake: Wake): Promise<GenericId<"_scheduled_functions">> {
+    return await this.#job({ ...wake, rest: [] });
+  }
+
+  /** {@link Woken}: one wake of every row of `wakes`, none for none, whose job settles its one
+   * row or {@link hand}s its many on. */
+  async rows(wakes: readonly Wake[]): Promise<GenericId<"_scheduled_functions"> | undefined> {
+    const [first, ...rest] = wakes;
+    return first === undefined ? undefined : await this.#job({ ...first, rest });
+  }
+
+  /** {@link Woken}: the rows a job of many hands on, in two wakes of half each, so a job
+   * schedules at most two, a row's arguments travel once a level of a tree as deep as the
+   * logarithm of the call's rows, and a settle that fails fails its own row alone. */
+  async hand(rest: readonly Wake[]): Promise<void> {
+    const half = Math.ceil(rest.length / 2);
+    await this.rows(rest.slice(0, half));
+    await this.rows(rest.slice(half));
+  }
+
+  async #job(job: Job): Promise<GenericId<"_scheduled_functions">> {
     return await this.scheduler.runAfter(
       0,
-      makeFunctionReference<"mutation", Wake, null>(`${MODULE}:settle`),
-      wake,
+      makeFunctionReference<"mutation", Job, null>(`${MODULE}:settle`),
+      job,
     );
   }
 }

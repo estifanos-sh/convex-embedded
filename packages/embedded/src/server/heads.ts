@@ -51,6 +51,7 @@ import type {
   Prepared as Carried,
   Reads,
   Unlanded,
+  Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
@@ -895,7 +896,7 @@ export class Heads {
   /** The call's rows, one a field it logged, and the markers its fence made durable. A field whose
    * row the call's transaction writes (`holds`) folds in it first ({@link Holding}), its rows
    * applied there and never logged, and answers the chunks of each it showed; the log writes the
-   * rest, each with its settle's wake, one a row, and counts the held fields' records as logged
+   * rest, each naming the call's one wake of their rows ({@link Woken}), and counts the held fields' records as logged
    * ({@link Behind}). A call that trusted its view and refused a held record logs with no row, so
    * its view is checked again. A row whose view adopted an outside write names the control version
    * it stood on and how many of the window's adoptions, and carries the one its view derived past
@@ -988,11 +989,8 @@ export class Heads {
       wake.fields.push({ field, name });
       woken.set(key, wake);
     }
-    const wakes = new Map<string, string>();
-    for (const [key, wake] of woken)
-      wakes.set(key, await new Settles(this.ctx.scheduler).row(wake));
-    const rows = left.map(({ holding, row }) => {
-      const wake = wakes.get(`${holding.place.table}\u0000${holding.place.rowId}`);
+    const wake = await new Settles(this.ctx.scheduler).rows([...woken.values()]);
+    const rows = left.map(({ row }) => {
       if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
       return { ...row, wake };
     });

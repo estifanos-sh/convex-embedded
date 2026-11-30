@@ -178,8 +178,11 @@ export const LIMITS_DECLARATION = {
    * its control alone (`component/chunked/store.ts`), its log past its control's cursor and its
    * containers' documents the fold reads, the chunk a record's ops reach, its logged and applied
    * rows, its fold's documents, the patch of its value into its row, and the wake that settles it
-   * (`stepArgumentBytes`). A held field of a row a record inserts spends none of the row or field
-   * terms but its writes and wake, and one range and document for the row the hold patches
+   * (`stepArgumentBytes`); the call's one wake of every row it logs is the once term's. A held
+   * field of a row a record inserts spends none of the row or field terms, but one range and
+   * document for the row the hold patches and `heldBornDocumentsWritten` (its control, its
+   * writer's dictionary entry and the container its records' ops write; `bench/oracle` `carry
+   * rows`, 2026-11-30: 3 a field at 1 to 10,000 rows, past the row its insert wrote)
    * (docs/spec/fields/log.yaml, Born). A record writing one held field spent 93 index ranges past
    * its handler's own on a cloud deployment (2026-11-30, `ceilings:ends`: 58 in the call's rows and
    * check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`), which the three range
@@ -229,6 +232,7 @@ export const LIMITS_DECLARATION = {
   heldFieldBytesRead: 4096,
   heldFieldDocumentsWritten: 7,
   heldFieldBytesWritten: 2048,
+  heldBornDocumentsWritten: 3,
   /**
    * The sequenced protocol's bound on one record: the edits it carries across its fields.
    */

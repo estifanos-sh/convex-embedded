@@ -189,18 +189,22 @@ const carry = async (): Promise<boolean> => {
         `carry: wide, 1 record naming ${fields} ${stand} held field(s) of one row: check ${each(check, fields)}, of it view ${each(view, fields)}; admit ${each(admit, fields)}; log ${each(log, fields)}; hold ${each(hold, fields)}; ${ranges} ranges (${(ranges / fields).toFixed(2)} a field), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)\n`,
       );
     }
-  for (const stand of ["born", "gone", "unstarted", "started"] as const)
+  const documents = (written: Readonly<Record<string, number>>, rows: number): string => {
+    const all = Object.values(written).reduce((sum, n) => sum + n, 0);
+    const tables = Object.entries(written)
+      .map(([table, n]) => `${table} ${n}`)
+      .join(", ");
+    return `${all} documents (${(all / rows).toFixed(2)} a row: ${tables})`;
+  };
+  for (const stand of ["born", "gone", "deferred", "unstarted", "started"] as const)
     for (const rows of stand === "gone" ? [1, 100] : [1, 10, 100, 1000, 10_000]) {
-      const { check, view, admit, log, hold, reserved, unfolded } = await new Carry(
-        1,
-        1,
-        rows,
-      ).wide(stand);
+      const { check, view, admit, log, hold, reserved, unfolded, written, scheduled } =
+        await new Carry(1, 1, rows).wide(stand);
       held &&= unfolded === 0;
       const ranges = check.ranges + admit.ranges + log.ranges + hold.ranges;
       const gets = check.gets + admit.gets + log.gets + hold.gets;
       process.stdout.write(
-        `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)\n`,
+        `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated); wrote ${documents(written, rows)}, ${scheduled} job(s) scheduled\n`,
       );
     }
   for (const started of [false, true]) {

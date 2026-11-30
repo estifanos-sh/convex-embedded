@@ -1439,17 +1439,23 @@ Applied:
 
 Woken:
   rule: >-
-    A call schedules one wake for each application row with a field whose rows it logs, after its
+    A call schedules one wake of every application row with a field whose rows it logs, after its
     hold and before its log, and each row it logs names that wake's job, so a call wakes a field
-    once; scheduled in the call's transaction, the wake rolls back with it and its rows. A field
-    whose rows the push folded itself (Holding, Born) logs none and is not woken. A
-    run no device made wakes each row whose fields it started or logged a row to (Hosted), and an
-    open each field it seeded (Seeded); their rows name no wake. The job names the row and the refs
+    once and schedules one function whatever its rows (Convex's 1,000 a mutation bound none of
+    it); scheduled in the call's transaction, the wake rolls back with it and its rows. A job of
+    many rows settles none: it hands them on in two wakes of half each, so every row is settled by
+    a job of one row of its call's wake's tree, a settle that fails fails its own row alone, a job
+    schedules at most two functions besides a settle's link, and a row's name travels once a level
+    of a tree as deep as the logarithm of the call's rows. A job of the tree is not the job its rows name, which has ended, so a later wake
+    of the field does not exit for it and may fold the row first; the tree's job then finds it
+    folded. A field whose rows the push folded itself (Holding, Born) logs none and is not woken. A
+    run no device made wakes every row whose fields it started or logged a row to in one such wake
+    (Hosted), and an open each field it seeded (Seeded); their rows name no wake. The job names the row and the refs
     and names of the fields it wakes; a settle decides each field apart (Exit), folds each that does
     not exit, and writes the row once, so one fold a row renders every field it folds, and the
     fields of one row never settle against each other. Its link names the fields it folded. A wake
-    is never skipped: no push's row enters a settle's read set (Control), so only its own wake, or a
-    link whose bound covers it, folds it.
+    is never skipped: no push's row enters a settle's read set (Control), so only its own wake's
+    tree, or a link whose bound covers it, folds it.
   from: [Control, Started, Hosted, Seeded]
 
 Settled:

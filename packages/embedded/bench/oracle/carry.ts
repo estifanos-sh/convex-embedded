@@ -102,8 +102,9 @@ export interface Siblings {
 
 /** How the rows a wide record names stand before it: holding no chunk (`unstarted`), started by a
  * call before it that named every field and held it (`started`), inserted by the record's own run
- * (`born`), so no chunk document of theirs exists, or inserted and deleted by it (`gone`). */
-export type Stand = "unstarted" | "started" | "born" | "gone";
+ * (`born`), so no chunk document of theirs exists, or inserted and deleted by it (`gone`); or
+ * unstarted rows the push leaves alone (`deferred`), so it logs every field for its settle. */
+export type Stand = "unstarted" | "started" | "born" | "gone" | "deferred";
 
 /** One record naming every held field of each of its rows: what the call spends on them by phase,
  * in index ranges and point reads, and what the meters reserve for them. */
@@ -122,11 +123,16 @@ export interface Wide {
   readonly log: Spent;
   /** The fold of every field in the call's write: its rows' reads and `chunks/hold`. */
   readonly hold: Spent;
+  /** The documents the call wrote, by table, each counted once as Convex counts them. */
+  readonly written: Readonly<Record<string, number>>;
+  /** The jobs the call scheduled. */
+  readonly scheduled: number;
   /** The index ranges `Meter.chunks` reserves for the record's held fields. */
   readonly reserved: number;
   /** The fields left unfolded after the call, logged for the settle or holding no control: none
    * where its hold folded every field; of `gone` rows, every one logged or holding a control,
-   * none where the hold dropped them (docs/spec/fields/log.yaml, Born). */
+   * none where the hold dropped them (docs/spec/fields/log.yaml, Born); of `deferred` rows, every
+   * one not logged, none where the log wrote each. */
   readonly unfolded: number;
 }
 
@@ -353,7 +359,9 @@ export class Carry {
     });
     const call = async (
       counter: number,
-    ): Promise<Omit<Wide, "fields" | "rows" | "stand" | "reserved" | "unfolded">> =>
+    ): Promise<
+      Omit<Wide, "fields" | "rows" | "stand" | "reserved" | "unfolded" | "written" | "scheduled">
+    > =>
       await store.write(async (ctx) => {
         const entries = held(counter);
         const heads: Heads = Reflect.construct(Heads, [
@@ -387,7 +395,7 @@ export class Carry {
         else this.#unborn.clear();
         await heads.judge(pushed, () => undefined);
         const admitted = spent();
-        await heads.log(() => true);
+        await heads.log(() => stand !== "deferred");
         const logged = less(spent(), admitted);
         const none = { ranges: 0, gets: 0 };
         const log = deployment.spent.get("chunks:log") ?? none;
@@ -410,11 +418,22 @@ export class Carry {
     });
     if (stand === "started") await call(1);
     if (born) for (const rowId of rowIds) this.#unborn.add(rowId);
+    const jobs = deployment.jobs;
+    const phases = await call(stand === "started" ? 2 : 1);
+    const written: Record<string, number> = {};
+    for (const key of new Set(
+      store.footprint.writes.map(({ table, id }) => `${table}\u0000${id}`),
+    )) {
+      const table = key.slice(0, key.indexOf("\u0000"));
+      written[table] = (written[table] ?? 0) + 1;
+    }
     return {
       fields: this.fields,
       rows: this.rows,
       stand,
-      ...(await call(stand === "started" ? 2 : 1)),
+      ...phases,
+      written,
+      scheduled: deployment.jobs - jobs,
       reserved:
         Meter.chunks(
           born ? NONE : { fields: this.fields * this.rows, rows: this.rows },
@@ -424,8 +443,10 @@ export class Carry {
       unfolded:
         stand === "gone"
           ? store.count("chunkRows") + store.count("chunkHeads")
-          : store.count("chunkRows") +
-            Math.max(0, this.fields * this.rows - store.count("chunkHeads")),
+          : stand === "deferred"
+            ? this.fields * this.rows - store.count("chunkRows")
+            : store.count("chunkRows") +
+              Math.max(0, this.fields * this.rows - store.count("chunkHeads")),
     };
   }
 
