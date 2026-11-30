@@ -41,6 +41,7 @@ import type {
   Faithful,
   Fence,
   Inserted,
+  Prepared,
   Removed,
   Rendered,
   Snapshot,
@@ -76,7 +77,7 @@ export class Capture implements HostedWriter {
   /** What a read of each field held as chunks answers in a device's record: `render(S)`, by row. */
   readonly #heads = new Map<string, Map<string, ConvexValue>>();
   /** What a read of each field held as chunks the record does not name answers, its run's. */
-  #stands: Stands | undefined;
+  #stands: { readonly stands: Stands; readonly rows: ReadonlySet<string> } | undefined;
   /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
   readonly #before = new Map<string, Map<string, unknown>>();
   /** The fields `store` wrote, by row and field. */
@@ -534,9 +535,16 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /** The fields held as chunks this record does not name read as `stands` holds them. */
-  stand(stands: Stands): void {
-    this.#stands = stands;
+  /** The fields held as chunks this record does not name read as `stands` holds them, for a record
+   * naming `rows`: every field of its rows, and elsewhere the fields a record of the call named;
+   * any other reads as stored ({@link Prepared}). */
+  stand(stands: Stands, rows: ReadonlySet<string>): void {
+    this.#stands = { stands, rows };
+  }
+
+  /** What `stand` holds of a row's fields for this record. */
+  stood(table: string, rowId: string): ReadonlyMap<string, ConvexValue> | undefined {
+    return this.#stands?.stands.get(table, rowId, this.#stands.rows);
   }
 
   /** A field held as chunks reads `read` in this record. */
@@ -686,8 +694,7 @@ export class Capture implements HostedWriter {
         ))
           assignField(row, field, held ?? DELETE_FIELD);
         for (const [field, read] of viewed?.get(rowId) ?? []) assignField(row, field, read);
-        for (const [field, read] of this.#stands?.get(table, rowId) ?? [])
-          assignField(row, field, read);
+        for (const [field, read] of this.stood(table, rowId) ?? []) assignField(row, field, read);
         for (const [field, read] of this.#heads.get(key) ?? []) assignField(row, field, read);
         for (const [field, written] of this.ledger.written(table, rowId))
           assignField(row, field, written === null ? DELETE_FIELD : written);

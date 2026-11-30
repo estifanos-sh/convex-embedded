@@ -27,9 +27,10 @@ Reads:
   rule: >-
     The run reads a field at the seq the device read it: the record's `B` if written, the push's if
     only read, the head on the push's snapshot if unnamed (the call's own if the call started it);
-    a field held as chunks reads that head as the call's records before it left it whether the
-    record names it or not, never the row (fields/log.yaml, Prepared); plain reads answer the
-    deployment's state.
+    a field held as chunks of a row the record names, or one a record of the call before it named,
+    reads that head as the call's records before it left it whether the record names the field or
+    not, never the row, and any other held field reads the row (fields/log.yaml, Prepared); plain
+    reads answer the deployment's state.
   from: []
 
 Merged:
@@ -348,12 +349,16 @@ Seed:
 
 Both:
   rule: >-
-    Two writers rewriting the same stretch of a field concurrently keep both: each record's ops are
-    applied at head as authored, so a handler that rewrites the whole value from its read
-    (`note.body.toUpperCase()`), run by several writers together, leaves each writer's rewrite
-    beside the others' rather than one of them. This is the one place a held field differs from a
-    plain Convex column, where the last committed write would stand alone; no write is lost and none
-    is refused for it.
+    Two writers rewriting the same stretch of a field concurrently keep both where their handler
+    takes the field as its declared argument (`e.text()`, `e.list()`): each record's ops are applied
+    at head as authored, its argument rewritten to `render(S + edit)`, so a handler that rewrites
+    the whole value it takes (`body.toUpperCase()`), run by several writers together, leaves each
+    writer's rewrite beside the others' rather than one of them. This is a place a held field
+    differs from a plain Convex column, where the last committed write would stand alone; no write
+    is lost and none is refused for it. A handler that takes the value as an undeclared argument
+    (`note: v.string()`) writes it whole, as a plain column's last committed write stands: the
+    deployment's answer replaces the record (Turn), and its device's view swaps to it, the named
+    difference of fields/log.yaml, Prepared.
   from: [principles.NoLoss, principles.Deterministic]
 
 Last:
@@ -384,7 +389,12 @@ Turn:
     after it, in order, as Convex runs a client's queued mutations each in turn, each prepared again
     on the field as the replacement left it and judged as its own record. A later record whose
     arguments came from the replaced record's effect is judged the same way, and its correction
-    reaches the device with its own answer.
+    reaches the device with its own answer. A record whose handler takes the field as an undeclared
+    argument (`note: v.string()`) is replaced so whenever another write landed before it, its
+    correction the handler's whole write; its device shows the record re-keyed over the landed
+    head until that answer arrives, then the answer, the one swap of a shown value Principle 4
+    allows (principles.yaml, Deterministic; fields/log.yaml, Prepared), which declaring the
+    argument (`e.text()`, `e.list()`) removes.
   from: [principles.Convex, principles.NoLoss]
 
 Verdicts:

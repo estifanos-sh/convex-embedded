@@ -11,6 +11,7 @@ import { ConvexError, type Value } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Addressed } from "../component/chunked/addressed";
+import { Lineage } from "../component/sequenced/lineage";
 import {
   Admit,
   type Cause,
@@ -112,6 +113,12 @@ interface Held {
   /** Opened for the records that do not name it before any record named it: the first that does
    * opens it again where the call's records wrote its row since. */
   eager?: true;
+  /** Its read moved since the run's records were last handed it. */
+  moved: boolean;
+  /** A record of the call named it, so every later record reads it as `S`, whatever its rows. */
+  named?: true;
+  /** The run whose table last took its read: none, or an earlier run, where the table holds none. */
+  handed?: number;
 }
 
 /** A row a record of the call names, by its hosted id and by the id its device names it by. */
@@ -139,8 +146,13 @@ export class Heads {
   readonly #causes = new Map<number, string>();
   /** Each record's admission, by its counter. */
   readonly #admits = new Map<number, Admit>();
-  /** The fields whose read moved since the last {@link Heads.reads} handed them. */
-  readonly #moved = new Set<Held>();
+  /** Each row's held fields the call reads, by row. */
+  readonly #rows = new Map<string, Set<string>>();
+  /** The run the records are handed in, one more each time a run begins. */
+  #run = 0;
+  /** The fields a record of the call named, and those of them moved since they were handed. */
+  readonly #named = new Set<Held>();
+  readonly #dirty = new Set<Held>();
   /** Every held field the call's records name is open, so a record that does not name it reads
    * its `S`. */
   #opened = false;
@@ -167,14 +179,51 @@ export class Heads {
       }
   }
 
-  /** {@link Behind}: the held fields the call's check reads, each one its records name. */
+  /** {@link Behind}, {@link Carried}: the held fields the call's check reads, every held field of
+   * each row its records name, one its records name as they name it and any other as its device
+   * names it (`Lineage.ref`). */
   static places(
     this: void,
-    _kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>,
+    kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>,
     named: readonly Place[],
-    _rows: readonly Written[],
+    rows: readonly Written[],
   ): Place[] {
-    return [...new Map(named.map((place) => [place.field, place] as const)).values()];
+    const out = new Map<string, Place>();
+    for (const place of named) {
+      const key = Heads.#at(place.table, place.rowId, place.name);
+      if (!out.has(key)) out.set(key, place);
+    }
+    for (const { table, rowId, lineage } of new Map(
+      rows.map((row) => [`${row.table}\u0000${row.rowId}`, row] as const),
+    ).values())
+      for (const [name, kind] of kinds.get(table) ?? []) {
+        const key = Heads.#at(table, rowId, name);
+        if (HeldKind.decode(kind) !== undefined && !out.has(key))
+          out.set(key, { field: Lineage.ref(table, lineage, name), table, rowId, name });
+      }
+    return [...out.values()];
+  }
+
+  static #at(this: void, table: string, rowId: string, name: string): string {
+    return `${table}\u0000${rowId}\u0000${name}`;
+  }
+
+  /** `holding` as the call holds it, and its read to be handed again. */
+  #hold(holding: Held): void {
+    const { table, rowId, field } = holding.place;
+    this.#fields.set(field, holding);
+    const key = `${table}\u0000${rowId}`;
+    const fields = this.#rows.get(key) ?? new Set<string>();
+    fields.add(field);
+    this.#rows.set(key, fields);
+    this.#move(holding);
+  }
+
+  /** `holding`'s read moved: handed again to the next record of its rows, and to every next
+   * record once a record named it. */
+  #move(holding: Held): void {
+    holding.moved = true;
+    if (holding.named === true) this.#dirty.add(holding);
   }
 
   static #key(this: void, field: string, counter: number): string {
@@ -260,6 +309,7 @@ export class Heads {
       logged: [],
       pending: [],
       ahead: 0,
+      moved: true,
     };
   }
 
@@ -296,7 +346,7 @@ export class Heads {
     holding.shown = undefined;
     holding.pending.splice(0, holding.pending.length, ...kept);
     holding.ahead = 0;
-    this.#moved.add(holding);
+    this.#move(holding);
   }
 
   /** `S` without the records prepared ahead that did not run. */
@@ -329,7 +379,7 @@ export class Heads {
       const holding = this.#fields.get(held.field);
       if (holding === undefined) continue;
       holding.ahead -= 1;
-      this.#moved.add(holding);
+      this.#move(holding);
       holding.pair = held.pair;
       if (held.cap !== undefined && held.upTo !== undefined)
         holding.grant = { upTo: held.upTo, cap: held.cap };
@@ -372,14 +422,18 @@ export class Heads {
     return Heads.#stored(holding, read) ? undefined : read;
   }
 
-  /** {@link Carried}: what the next record reads of each held field it does not name, the head on
-   * the push's snapshot as the call's records before it left it, the same `S` a record naming it
-   * reads. `whole` where a run begins: every field whose read is not its row's value; otherwise
-   * the fields moved since the last record was handed, one with no read back at its row's value.
-   * The call opens every held field its records name once, at its first record. */
+  /** {@link Carried}: what the next record reads of each held field it does not name of `rows`, the
+   * rows it names, and of each field a record of the call named, whatever its row: the head on the
+   * push's snapshot as the call's records before it left it, the same `S` a record naming it
+   * reads; any other field it reads as stored. `whole` where a run begins, its table holding none:
+   * each such field whose read is not its row's value; otherwise each field its table does not hold
+   * yet, and each moved since the table took it, one with no read back at its row's value, a field
+   * a record named marked `named` for every later record. The call opens every held field it reads
+   * once, at its first record. */
   async reads(
     named: ReadonlySet<string>,
     whole: boolean,
+    rows: ReadonlySet<string>,
     value: (place: Place) => Promise<Value | undefined>,
   ): Promise<Stood[]> {
     if (!this.#opened && this.places.length > 0) {
@@ -391,19 +445,34 @@ export class Heads {
           continue;
         const holding = await this.#open(place, kind, value);
         holding.eager = true;
-        this.#fields.set(place.field, holding);
-        this.#moved.add(holding);
+        this.#hold(holding);
       }
     }
+    if (whole) this.#run += 1;
     const out: Stood[] = [];
-    for (const holding of whole ? [...this.#fields.values()] : [...this.#moved]) {
-      const { table, rowId, name, field } = holding.place;
-      if (named.has(field)) continue;
-      this.#moved.delete(holding);
+    const seen = new Set<Held>();
+    const hand = async (holding: Held | undefined): Promise<void> => {
+      if (holding === undefined || seen.has(holding)) return;
+      seen.add(holding);
+      const fresh = holding.handed !== this.#run;
+      if (named.has(holding.place.field) || !(fresh || holding.moved)) return;
+      holding.moved = false;
+      holding.handed = this.#run;
+      this.#dirty.delete(holding);
       const read = await Heads.#read(holding);
-      if (whole && read === undefined) continue;
-      out.push({ table, rowId, name, ...(read === undefined ? {} : { read }) });
-    }
+      if (fresh && read === undefined) return;
+      const { table, rowId, name } = holding.place;
+      out.push({
+        table,
+        rowId,
+        name,
+        ...(read === undefined ? {} : { read }),
+        ...(holding.named === true ? { named: true as const } : {}),
+      });
+    };
+    for (const row of rows)
+      for (const field of this.#rows.get(row) ?? []) await hand(this.#fields.get(field));
+    for (const holding of whole ? [...this.#named] : [...this.#dirty]) await hand(holding);
     return out;
   }
 
@@ -444,17 +513,20 @@ export class Heads {
         return await this.#done(record, unheld, touched);
       }
       let holding = this.#fields.get(held.field);
+      const handed = holding?.handed;
       if (holding?.eager === true) {
         delete holding.eager;
-        if ((await value(holding.place)) !== undefined) {
-          this.#moved.delete(holding);
-          holding = undefined;
-        }
+        if ((await value(holding.place)) !== undefined) holding = undefined;
       }
       if (holding === undefined) {
         holding = await this.#open(held, kind, value);
-        this.#fields.set(held.field, holding);
-        this.#moved.add(holding);
+        if (handed !== undefined) holding.handed = handed;
+        this.#hold(holding);
+      }
+      if (holding.named !== true) {
+        holding.named = true;
+        this.#named.add(holding);
+        this.#move(holding);
       }
       if (holding.head.restored(held.pair, holding.checked.entry)) {
         const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
@@ -476,7 +548,7 @@ export class Heads {
       const unkeyed = checked.effects.some((effect) => effect.kind === "unkeyed");
       const expected = await holding.head.render();
       holding.shown = expected;
-      this.#moved.add(holding);
+      this.#move(holding);
       if (held.edit !== undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a declared argument's edit apart from its row");
       holding.pair = held.pair;
@@ -626,7 +698,7 @@ export class Heads {
   unrun(): void {
     for (const holding of this.#fields.values()) {
       holding.ahead = holding.pending.length;
-      this.#moved.add(holding);
+      this.#move(holding);
     }
     for (const [counter, admit] of this.#admits)
       this.#admits.set(counter, new Admit(admit.step({ kind: "unrun" }).state));
@@ -710,7 +782,7 @@ export class Heads {
             if (next === undefined)
               throw hostedError("EMBEDDED_INVARIANT", "a held record corrected unwritten");
             minted = await holding.head.correct(next);
-            this.#moved.add(holding);
+            this.#move(holding);
             effects.push(...this.#step(record, { kind: "corrected" }).effects);
             break;
           }

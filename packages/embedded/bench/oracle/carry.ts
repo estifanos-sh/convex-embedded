@@ -2,9 +2,9 @@
  * `carry`: what one push call hands its records' replays of the held fields they do not name
  * (docs/spec/fields/log.yaml, Prepared; docs/spec/fields/merge.yaml, Reads), counted through
  * `server/heads.ts`'s `Heads` over the deployment's call path at 1 and 10 records and 1 and 10
- * fields of one row. Each field is an unstarted list whose row holds items without ids, so
+ * fields of one row, and 10 records on 10 rows of one field each. Each field is an unstarted list whose row holds items without ids, so
  * `render(S)`, which stamps them, is never the row's value and every field is handed; record `k`
- * names field `k mod fields` with no ops. A run hands its records' rows whole to its first record
+ * names field `k mod fields` of row `k mod rows` with no ops. A run hands its records' rows whole to its first record
  * and to each later one the fields the records before it moved (`lean/Embedded/Reads.lean`,
  * `handed`); a record replayed alone is handed its own rows whole. `unnamed` counts the fields of
  * a row the call writes that its check does not read, which a record reading them reads as the row;
@@ -20,11 +20,12 @@ import { DocumentSize } from "../../src/lib/size";
 import type { HeldCall, HeldField, Pushed } from "../../src/server/batch";
 import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
+import { Stands } from "../../src/server/stands";
+import { Values } from "../../src/sequence/values";
 import { Deployment } from "./deployment";
 import { type Doc, Versions } from "./store";
 
 const TABLE = "notes";
-const ROW = "notes:1";
 const WRITER = "c1".repeat(16);
 const ITEMS: Value = [
   { k: "t1", v: 0 },
@@ -43,11 +44,12 @@ interface Count {
 export interface Carried {
   readonly records: number;
   readonly fields: number;
+  readonly rows: number;
   /** A run of every record. */
   readonly run: Count;
   /** Each record replayed alone. */
   readonly alone: Count;
-  /** Fields of the row the call writes that its check does not read, and their head's bytes. */
+  /** Fields of the rows the call writes that its check does not read, and their head's bytes. */
   readonly unnamed: { readonly fields: number; readonly bytes: number };
 }
 
@@ -55,7 +57,12 @@ export class Carry {
   constructor(
     private readonly records: number,
     private readonly fields: number,
+    private readonly rows = 1,
   ) {}
+
+  static #row(this: void, at: number): string {
+    return `${TABLE}:${at + 1}`;
+  }
 
   get #names(): string[] {
     return Array.from({ length: this.fields }, (_, at) => `f${at}`);
@@ -64,11 +71,12 @@ export class Carry {
   get #entries(): HeldField[] {
     return Array.from({ length: this.records }, (_, at) => {
       const name = `f${at % this.fields}`;
+      const rowId = Carry.#row(at % this.rows);
       return {
         table: TABLE,
-        rowId: ROW,
+        rowId,
         name,
-        field: Lineage.ref(TABLE, ROW, name),
+        field: Lineage.ref(TABLE, rowId, name),
         counter: at + 1,
         rows: [],
         pair: { seed: digest(ITEMS) },
@@ -79,7 +87,7 @@ export class Carry {
   #outside(table: string): Doc | null | undefined {
     if (table !== TABLE) return undefined;
     return {
-      _id: ROW,
+      _id: Carry.#row(0),
       _creationTime: 0,
       ...Object.fromEntries(this.#names.map((name) => [name, ITEMS])),
     };
@@ -108,10 +116,11 @@ export class Carry {
   async run(): Promise<Carried> {
     return await withEntropy(
       1_700_000_000_000,
-      EntropyStream.seeded(`carry:${this.records}:${this.fields}`),
+      EntropyStream.seeded(`carry:${this.records}:${this.fields}:${this.rows}`),
       async () => ({
         records: this.records,
         fields: this.fields,
+        rows: this.rows,
         run: await this.#pass(false),
         alone: await this.#pass(true),
         unnamed: await this.#unnamed(),
@@ -156,6 +165,7 @@ export class Carry {
         const handed = await heads.reads(
           new Set([entry.field]),
           alone || at === 0,
+          new Set([`${TABLE}\u0000${entry.rowId}`]),
           async () => undefined,
         );
         entries += handed.length;
@@ -171,7 +181,63 @@ export class Carry {
     });
   }
 
-  /** The row's fields the call's check does not read whose head is not the row. */
+  /** The cross-row read: the call's second record, on its own row, reads the first record's field
+   * of the first row as `S`, in one run and alone, not as the row holds it. */
+  async cross(): Promise<{ readonly run: boolean; readonly alone: boolean }> {
+    const head = await this.#head(Carry.#row(0), "f0");
+    const read = async (alone: boolean): Promise<boolean> => {
+      const { store, deployment } = this.#open();
+      return await store.write(async (ctx) => {
+        const held = this.#entries;
+        const heads: Heads = Reflect.construct(Heads, [
+          deployment.ctx(ctx, store.now),
+          deployment.installation,
+          CALL,
+          Carry.#places(deployment, held),
+          held.map((entry) => [entry]),
+        ]);
+        let stands = new Stands();
+        let seen: Value | undefined;
+        for (const [at, entry] of held.entries()) {
+          const rows = new Set([`${TABLE}\u0000${entry.rowId}`]);
+          const handed = await heads.reads(
+            new Set([entry.field]),
+            alone || at === 0,
+            rows,
+            async () => undefined,
+          );
+          if (alone) stands = new Stands(handed);
+          else stands.add(handed);
+          if (at === 1) seen = stands.get(TABLE, Carry.#row(0), rows).get("f0") ?? ITEMS;
+          const pushed = Carry.#pushed(entry);
+          if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+            throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
+          await heads.judge(pushed, () => undefined);
+        }
+        return seen !== undefined && Values.equal(seen, head);
+      });
+    };
+    return { run: await read(false), alone: await read(true) };
+  }
+
+  /** `name` of `rowId` as a record naming it reads it. */
+  async #head(rowId: string, name: string): Promise<Value> {
+    const { store, deployment } = this.#open();
+    return await store.write(async (ctx) => {
+      const heads: Heads = Reflect.construct(Heads, [
+        deployment.ctx(ctx, store.now),
+        deployment.installation,
+        CALL,
+        [{ field: Lineage.ref(TABLE, rowId, name), table: TABLE, rowId, name }],
+        [],
+      ]);
+      const rows = new Set([`${TABLE}\u0000${rowId}`]);
+      const stood = await heads.reads(new Set(), true, rows, async () => undefined);
+      return stood.find((entry) => entry.name === name)?.read ?? ITEMS;
+    });
+  }
+
+  /** The written rows' fields the call's check does not read whose head is not the row. */
   async #unnamed(): Promise<Carried["unnamed"]> {
     const { store, deployment } = this.#open();
     return await store.write(async (ctx) => {
@@ -180,16 +246,21 @@ export class Carry {
         deployment.ctx(ctx, store.now),
         deployment.installation,
         CALL,
-        this.#names.map((name) => ({
-          field: Lineage.ref(TABLE, ROW, name),
-          table: TABLE,
-          rowId: ROW,
-          name,
-        })),
+        Array.from({ length: this.rows }, (_, at) => Carry.#row(at)).flatMap((rowId) =>
+          this.#names.map((name) => ({
+            field: Lineage.ref(TABLE, rowId, name),
+            table: TABLE,
+            rowId,
+            name,
+          })),
+        ),
         [],
       ]);
-      const unread = (await every.reads(new Set(), true, async () => undefined)).filter(
-        ({ name }) => !viewed.some((place) => place.name === name),
+      const rows = new Set(
+        Array.from({ length: this.rows }, (_, at) => `${TABLE}\u0000${Carry.#row(at)}`),
+      );
+      const unread = (await every.reads(new Set(), true, rows, async () => undefined)).filter(
+        ({ rowId, name }) => !viewed.some((place) => place.rowId === rowId && place.name === name),
       );
       return { fields: unread.length, bytes: DocumentSize.value(unread) };
     });

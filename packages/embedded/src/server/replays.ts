@@ -39,7 +39,7 @@ import {
 import { Lineage } from "../component/sequenced/lineage";
 import { Stands } from "./stands";
 import { Bases } from "./bases";
-import type { Capture, Render } from "./capture";
+import { type Capture, memberKey, type Render } from "./capture";
 import type { Installation } from "./installation";
 import { Digests } from "./digests";
 import { HeldKind } from "./held";
@@ -323,7 +323,14 @@ export class Replays {
         head.name,
         head.read === undefined ? await this.#stored(ctx, run.capture, head) : head.read,
       );
-    run.capture.stand(replay.stood);
+    run.capture.stand(
+      replay.stood,
+      new Set(
+        [...(replay.heads ?? []), ...pushed.fields].map(({ table, rowId }) =>
+          memberKey(table, rowId),
+        ),
+      ),
+    );
     const handed = this.handed(authored, replay.heads, pushed.fields);
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     await Tagged.run(pushed.randomSeed, async () => {
@@ -353,7 +360,7 @@ export class Replays {
       (replay.heads ?? []).map(({ table, rowId, name }) => Lineage.ref(table, rowId, name)),
     );
     const unheld = (await author.entries()).filter(({ table, rowId, field, ref, kind, value }) => {
-      const stood = replay.stood.get(table, rowId)?.get(field);
+      const stood = capture.stood(table, rowId)?.get(field);
       return (
         HeldKind.decode(kind) !== undefined &&
         !holding.has(ref) &&

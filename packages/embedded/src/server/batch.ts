@@ -95,9 +95,16 @@ export const headValidator = () =>
 
 /** A held field a record does not name, as the head on the push's snapshot and the call's records
  * before it left it, which the record's reads of it answer from it on; none where that is the
- * row's value (`heads.ts`, Prepared). */
+ * row's value; `named` where a record of the call named it, so every later record reads it,
+ * whatever its rows (`heads.ts`, Prepared). */
 export const stoodValidator = () =>
-  v.object({ table: v.string(), rowId: v.string(), name: v.string(), read: v.optional(v.any()) });
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
+    read: v.optional(v.any()),
+    named: v.optional(v.literal(true)),
+  });
 export type Stood = Infer<ReturnType<typeof stoodValidator>>;
 
 /** What a record's handler left of a field held as chunks, absent when that is its `expected`:

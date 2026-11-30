@@ -127,21 +127,29 @@ const drawn = (seed: number): History => {
   };
 };
 
-/** {@link Carry} at 1 and 10 records and fields of one row: a run hands each field of the rows
- * its records write once and each record the fields it moved, at most `fields + records` entries;
- * a record replayed alone at most the fields of its own rows; and the call reads every field of a
- * row it writes. */
+/** {@link Carry} at 1 and 10 records and fields of one row, and 10 records on 10 rows: a run hands
+ * each field of the rows its records write once and each record the fields it moved, at most
+ * `fields x rows + records` entries; a record replayed alone at most the fields of its own row and
+ * one a field the call's records before it named, 63 at most under the 64-context push bound; the
+ * call reads every field of a row it writes; and a record reads a field an earlier record named on
+ * another row as `S`. */
 const carry = async (): Promise<boolean> => {
   const sizes = [1, 10];
   const counted: Carried[] = [];
   for (const records of sizes)
     for (const fields of sizes) counted.push(await new Carry(records, fields).run());
-  let held = true;
-  for (const { records, fields, run, alone, unnamed } of counted) {
-    const bound = fields + records;
-    held &&= run.entries <= bound && alone.most <= fields && unnamed.fields === 0;
+  counted.push(await new Carry(10, 1, 10).run());
+  counted.push(await new Carry(64, 1, 64).run());
+  const cross = await new Carry(2, 1, 2).cross();
+  process.stdout.write(
+    `carry: cross-row, a record reading a field the call's record before it named on another row reads it as S: run ${cross.run}, alone ${cross.alone}\n`,
+  );
+  let held = cross.run && cross.alone;
+  for (const { records, fields, rows, run, alone, unnamed } of counted) {
+    const bound = fields * rows + records;
+    held &&= run.entries <= bound && alone.most <= fields + records - 1 && unnamed.fields === 0;
     process.stdout.write(
-      `carry: ${records} record(s), ${fields} field(s): run ${run.entries} entries ${run.bytes} B (bound ${bound}), ${run.calls} call(s); each record alone ${alone.entries} entries ${alone.bytes} B, at most ${alone.most} a record (bound ${fields}), ${alone.calls} call(s); unread ${unnamed.fields} field(s) of a written row (${unnamed.bytes} B of head)\n`,
+      `carry: ${records} record(s), ${fields} field(s) on ${rows} row(s): run ${run.entries} entries ${run.bytes} B (bound ${bound}), ${run.calls} call(s); each record alone ${alone.entries} entries ${alone.bytes} B, at most ${alone.most} a record (bound ${fields + records - 1}), ${alone.calls} call(s); unread ${unnamed.fields} field(s) of a written row (${unnamed.bytes} B of head)\n`,
     );
   }
   process.stdout.write(`carry: ${held ? "within" : "past"} its bounds\n`);

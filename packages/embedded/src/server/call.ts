@@ -342,7 +342,7 @@ export class Call {
         return await this.#shared(at, pushed, { fields, rows, authored, limits, began, room });
       shared = false;
       plan.prepared.delete(at);
-      const { record: holdingRecord, preparing, stood } = await this.#holding(pushed, true);
+      const { record: holdingRecord, preparing, stood } = await this.#holding(pushed, true, fields);
       if (preparing?.kind === "refused") {
         const { error, held } = this.#rejected(holdingRecord);
         await this.#refuse(pushed, error, [], true, held);
@@ -411,14 +411,18 @@ export class Call {
       const record = request.records[next];
       const seen = plan.prepared.get(next)?.seen;
       if (record === undefined || seen === undefined || (next > at && plan.stale(next, at))) break;
-      const { record: holdingRecord, preparing, stood } = await this.#holding(record, next === at);
+      const fields = next === at ? first.fields : await lineages.bindFields(record.fields);
+      const {
+        record: holdingRecord,
+        preparing,
+        stood,
+      } = await this.#holding(record, next === at, fields);
       if (preparing?.kind === "refused") {
         if (next === at) unheld = holdingRecord;
         else this.#heads?.drop(holdingRecord);
         break;
       }
       const { args: given, ...other } = record;
-      const fields = next === at ? first.fields : await lineages.bindFields(record.fields);
       const rows = next === at ? first.rows : this.#rows(record);
       const heads = preparing?.held;
       const entry: RunRequest["records"][number] = {
@@ -804,19 +808,22 @@ export class Call {
     return value;
   }
 
-  /** The record prepared, and what it reads of each held field it does not name: every one where
-   * its replay begins a run (`whole`), past that what moved ({@link Heads.reads}). */
+  /** The record prepared, and what it reads of each held field it does not name of the rows it
+   * names, `fields` its fields bound: every one where its replay begins a run (`whole`), past that
+   * what moved ({@link Heads.reads}). */
   async #holding(
     pushed: Entry,
     whole: boolean,
+    fields: readonly { table: string; rowId: string }[],
   ): Promise<{ record: Entry; preparing?: Preparing; stood?: Stood[] }> {
     const heads = this.#heads;
     if (heads === undefined) return { record: pushed };
     const before = (place: Place): Promise<Value | undefined> => this.#before(place);
-    if (pushed.held === undefined)
-      return { record: pushed, stood: await heads.reads(new Set(), whole, before) };
-    const record = { ...pushed, held: await this.#lineages.bindFields(pushed.held) };
-    const stood = await heads.reads(new Set(record.held.map(({ field }) => field)), whole, before);
+    const held = pushed.held === undefined ? [] : await this.#lineages.bindFields(pushed.held);
+    const rows = new Set([...fields, ...held].map(({ table, rowId }) => `${table}\u0000${rowId}`));
+    const stood = await heads.reads(new Set(held.map(({ field }) => field)), whole, rows, before);
+    if (pushed.held === undefined) return { record: pushed, stood };
+    const record = { ...pushed, held };
     return { record, stood, preparing: await heads.prepare(record, before) };
   }
 

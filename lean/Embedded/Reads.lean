@@ -249,4 +249,135 @@ record naming the field reads the head. -/theorem stood_first (row s0 : Nat → 
 example : stood (σ := Nat) (fun _ => 1) (fun _ => 2) [] 0 0 ≠ named (fun _ => 2) [] 0 0 := by
   decide
 
+/-! ## The rows a push writes
+
+Owner ruling 2026-11-30 (option C): the push's one check reads `S` for every held field of each
+row its records write (`viewed`, `checked`), not only the fields they name. A record reads a held
+field as `S` before it where the field's row is one it writes or a record of the call before it
+named the field, as Convex's queued mutations each read what the one before wrote, and any other
+field as the row holds it (`ruled`). What a record is handed is the run's overlays on its rows and
+on the fields named before it (`served`): the same as the rule (`served_ruled`), across rows
+(`cross_row`), whatever split of the call into runs (`served_split`), and whether the check read
+`S` for every field or only those of the rows the call writes and the fields it names
+(`checked_ruled`). A record replayed alone is handed its own rows' entries and those of the fields
+named before it, and no other (`alone_off`), which read as `S` (`alone_ruled`): under the 64-context
+push bound at most 63 records named before it. -/
+
+/-- A record with the rows it writes. -/
+structure Wrote (σ : Type) where
+  record : Rec σ
+  rows : List Nat
+
+variable (rowOf : Nat → Nat)
+
+/-- Whether a record of `before` named `f`. -/
+def seen (before : List (Rec σ)) (f : Nat) : Bool := before.any (fun r => decide (f ∈ r.names))
+
+/-- Whether a record after `before` reads `f` as `S`: a field of a row it writes, or one a record
+before it named. -/
+def shows (before : List (Rec σ)) (w : Wrote σ) (f : Nat) : Bool :=
+  decide (rowOf f ∈ w.rows) || seen before f
+
+/-- The rule: a record reads a field it shows as `S` past the call's records `before` it, and any
+other as the row holds it. -/
+def ruled (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (f : Nat) : σ :=
+  if shows rowOf before w f then heads s0 before f else row f
+
+/-- What a record of a run that began at `s` is handed: the overlays past the run's records `ran`
+on the fields it shows past the call's records `before` it, the row elsewhere
+(`server/stands.ts`, `get`). -/
+def served (row s : Nat → σ) (ran before : List (Rec σ)) (w : Wrote σ) (f : Nat) : σ :=
+  if shows rowOf before w f then look row (run row s ran).2 f else row f
+
+theorem served_ruled (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (f : Nat) :
+    served rowOf row s0 before before w f = ruled rowOf row s0 before w f := by
+  unfold served ruled
+  split
+  · exact stands_look row s0 before f
+  · rfl
+
+/-- A run that begins after the call's records `as` reads as one run over them all. -/
+theorem served_split (row s0 : Nat → σ) (as bs : List (Rec σ)) (w : Wrote σ) (f : Nat) :
+    served rowOf row (heads s0 as) bs (as ++ bs) w f =
+      served rowOf row s0 (as ++ bs) (as ++ bs) w f := by
+  unfold served
+  split
+  · exact split_run row s0 as bs f
+  · rfl
+
+omit [DecidableEq σ] in
+/-- A record reads a field a record before it named on another row as `S`, that record's write
+included. -/
+theorem cross_row (row s0 : Nat → σ) (before : List (Rec σ)) (r : Rec σ) (hr : r ∈ before)
+    (w : Wrote σ) (f : Nat) (hf : f ∈ r.names) :
+    ruled rowOf row s0 before w f = heads s0 before f := by
+  have : seen before f = true := List.any_eq_true.mpr ⟨r, hr, by simp [hf]⟩
+  simp [ruled, shows, this]
+
+/-- Whether a record of the call writes `f`'s row or names `f`: the fields its check reads. -/
+def viewed (ws : List (Wrote σ)) (f : Nat) : Bool :=
+  ws.any (fun w => decide (rowOf f ∈ w.rows) || decide (f ∈ w.record.names))
+
+/-- `S` as the call's check reads it: the head on the push's snapshot for a field it views; any
+other field it never reads, here its row. -/
+def checked (row s0 : Nat → σ) (ws : List (Wrote σ)) : Nat → σ :=
+  fun f => if viewed rowOf ws f then s0 f else row f
+
+omit [DecidableEq σ] in
+/-- `S` past records depends on a field's own start alone. -/
+theorem heads_point (rs : List (Rec σ)) :
+    ∀ (s s' : Nat → σ) (f : Nat), s f = s' f → heads s rs f = heads s' rs f := by
+  induction rs with
+  | nil => intro s s' f h; exact h
+  | cons r rs ih =>
+    intro s s' f h
+    exact ih (step s r) (step s' r) f (by simp only [step]; split <;> simp [h])
+
+omit [DecidableEq σ] in
+/-- A record of the call reads the same through the check's `S` as through the head on every
+field: every field it shows is one the check viewed, for the records before it are the call's. -/
+theorem checked_ruled (row s0 : Nat → σ) (ws : List (Wrote σ)) (before : List (Rec σ))
+    (hb : ∀ r ∈ before, ∃ v ∈ ws, v.record = r) (w : Wrote σ) (hw : w ∈ ws) (f : Nat) :
+    ruled rowOf row (checked rowOf row s0 ws) before w f = ruled rowOf row s0 before w f := by
+  unfold ruled
+  split
+  · next h =>
+    apply heads_point
+    have : viewed rowOf ws f = true := by
+      simp only [shows, Bool.or_eq_true, decide_eq_true_eq] at h
+      rcases h with h | h
+      · exact List.any_eq_true.mpr ⟨w, hw, by simp [h]⟩
+      · obtain ⟨r, hr, hf⟩ := List.any_eq_true.mp h
+        obtain ⟨v, hv, rfl⟩ := hb r hr
+        exact List.any_eq_true.mpr ⟨v, hv, by simp_all⟩
+    simp [checked, this]
+  · rfl
+
+/-- The table a record replayed alone is handed: the entries of the fields it shows. -/
+def alone (row s : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) : Stands σ :=
+  fun f => if shows rowOf before w f then entry (row f) (s f) else none
+
+theorem alone_off (row s : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (f : Nat)
+    (h : shows rowOf before w f = false) : alone rowOf row s before w f = none := by
+  simp [alone, h]
+
+/-- A record alone at its place in the call reads as the rule says. -/
+theorem alone_ruled (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (f : Nat) :
+    (if shows rowOf before w f then look row (alone rowOf row (heads s0 before) before w) f
+      else row f) = ruled rowOf row s0 before w f := by
+  unfold ruled
+  split
+  · next h => simp [look, alone, h, look_entry]
+  · rfl
+
+/-- At its smallest: record A names field 0 of row 0 and moves it from 2 to 3; record B, writing
+row 1 alone, reads field 0 as 3, A's write, where the row holds 1; and field 2, of row 2, which
+no record writes or names, as the row. -/
+example :
+    ruled (σ := Nat) id (fun _ => 1) (fun _ => 2) [⟨[0], fun _ _ => 3⟩] ⟨⟨[1], fun _ s => s⟩, [1]⟩
+        0 = 3 ∧
+      ruled (σ := Nat) id (fun _ => 1) (fun _ => 2) [⟨[0], fun _ _ => 3⟩]
+        ⟨⟨[1], fun _ s => s⟩, [1]⟩ 2 = 1 := by
+  decide
+
 end Embedded.Reads

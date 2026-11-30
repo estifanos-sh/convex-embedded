@@ -54,6 +54,8 @@ import { Tokens } from "./values";
 const PLACE = { table: "notes", rowId: "notes:1", name: "body" };
 /** The field as a device names it (`Lineage.ref`), which a push derives for a row it writes. */
 const FIELD = Lineage.ref(PLACE.table, PLACE.rowId, PLACE.name);
+/** The rows a push's record names. */
+const ROWS: ReadonlySet<string> = new Set([`${PLACE.table}\u0000${PLACE.rowId}`]);
 const STARTER = "5e".repeat(16);
 const EPOCH = 1_700_000_000_000;
 const SHAPES: Record<Kind, Shape> = {
@@ -749,8 +751,8 @@ export class System {
       const held = fields[at];
       if (held === undefined) continue;
       const pushed = System.#pushed(record, held);
-      stands.add(await heads.reads(new Set(), at === 0, async () => undefined));
-      const unnamed = stands.get(PLACE.table, PLACE.rowId)?.get(PLACE.name) ?? this.#row.value;
+      stands.add(await heads.reads(new Set(), at === 0, ROWS, async () => undefined));
+      const unnamed = stands.get(PLACE.table, PLACE.rowId, ROWS).get(PLACE.name) ?? this.#row.value;
       const preparing = await heads.prepare(pushed, async () => undefined);
       const named = preparing.kind === "ready" ? preparing.held[0] : undefined;
       if (named !== undefined && !Values.equal(unnamed, named.read ?? this.#row.value))
@@ -829,7 +831,10 @@ export class System {
    * field's row reads the head, and one that writes no row of it reads the row. */
   async #unnamed(ctx: Ctx, call: HeldCall, stale: number): Promise<void> {
     const { kinds } = this.#deployment.installation;
-    const read = async (places: readonly Place[]): Promise<Value | undefined> => {
+    const read = async (
+      places: readonly Place[],
+      rows: ReadonlySet<string>,
+    ): Promise<Value | undefined> => {
       const heads: Heads = Reflect.construct(Heads, [
         this.#deployment.ctx(ctx, stale),
         this.#deployment.installation,
@@ -837,13 +842,13 @@ export class System {
         places,
         [],
       ]);
-      const stood = await heads.reads(new Set(), true, async () => undefined);
+      const stood = await heads.reads(new Set(), true, rows, async () => undefined);
       return stood.find(({ name }) => name === PLACE.name)?.read ?? this.#row.value;
     };
     const row = { table: PLACE.table, rowId: PLACE.rowId, lineage: PLACE.rowId };
-    const written = await read(Heads.places(kinds, [], [row]));
-    const head = await read([{ field: FIELD, ...PLACE }]);
-    const unwritten = await read(Heads.places(kinds, [], []));
+    const written = await read(Heads.places(kinds, [], [row]), ROWS);
+    const head = await read([{ field: FIELD, ...PLACE }], ROWS);
+    const unwritten = await read(Heads.places(kinds, [], []), new Set());
     if (Values.equal(written, head) && Values.equal(unwritten, this.#row.value)) return;
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
