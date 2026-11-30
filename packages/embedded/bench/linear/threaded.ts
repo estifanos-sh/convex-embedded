@@ -110,7 +110,7 @@ export interface Instruments {
   readonly withheld?: (url: string) => void;
   /** Each upload the withholding device sent, and whether it garbled it. */
   readonly sent?: (garbled: boolean) => void;
-  /** Counts the `watches` messages the store thread posts, which `Threaded.posted` waits on. */
+  /** Counts the `watches` frames the store thread posts, which `Threaded.posted` waits on. */
   readonly watched?: SharedArrayBuffer;
   /** Hears every span the client publishes and every call of its OpenTelemetry mirror. */
   readonly recorded?: Recorded;

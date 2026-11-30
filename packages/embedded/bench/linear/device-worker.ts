@@ -119,7 +119,7 @@ export interface DeviceWorkerData {
   readonly throws?: boolean;
   /** The URL upload reservations name instead (`Tamper.uploads`). */
   readonly uploads?: string;
-  /** Counts the `watches` messages posted to the page, its waiters woken at each (`Threaded.posted`). */
+  /** Counts the `watches` frames posted to the page, its waiters woken at each (`Threaded.posted`). */
   readonly watched?: SharedArrayBuffer;
 }
 
@@ -132,7 +132,7 @@ class Crossings implements ThreadPort {
   readonly totals = { messages: 0, watches: 0, answers: 0 };
   messages = 0;
   bytes = 0;
-  /** The `watches` messages posted to the page, each one transition, and the answers they carry. */
+  /** The `watches` frames posted to the page, each one transition, and the answers they carry. */
   watches = 0;
   answers = 0;
 
@@ -151,21 +151,25 @@ class Crossings implements ThreadPort {
     });
   }
 
+  /** A transition's posts reach the page as one `frames` message, each frame counted as its own. */
   postMessage(response: WorkerResponse): void {
-    this.holds?.response(response);
+    const frames = response.op === "frames" ? response.frames : [response];
+    for (const frame of frames) this.holds?.response(frame);
     this.count(response);
     this.totals.messages += 1;
-    if (response.op === "watches") {
+    let watches = 0;
+    for (const frame of frames) {
+      if (frame.op !== "watches") continue;
+      watches += 1;
       this.totals.watches += 1;
-      this.totals.answers += response.answers.length;
-    }
-    if (this.counting && response.op === "watches") {
+      this.totals.answers += frame.answers.length;
+      if (!this.counting) continue;
       this.watches += 1;
-      this.answers += response.answers.length;
+      this.answers += frame.answers.length;
     }
     this.port.postMessage(response);
-    if (this.watched !== undefined && response.op === "watches") {
-      Atomics.add(this.watched, 0, 1);
+    if (this.watched !== undefined && watches > 0) {
+      Atomics.add(this.watched, 0, watches);
       Atomics.notify(this.watched, 0);
     }
   }
