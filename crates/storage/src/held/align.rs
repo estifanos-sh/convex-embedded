@@ -192,8 +192,11 @@ impl Chars {
     /// record saw it. A record minted on the seed and unsent goes back to its anchors (C6), one
     /// on the wire keeps its row for the push to judge, the chars of both local again, and a
     /// gap's key leaves as a char the alignment does not keep: no key of the seed stays, and the
-    /// view takes `router`, so every key it holds is of an incarnation its router ranks. The
-    /// answer then lands as on a seed of its own value.
+    /// view takes `router`, so every key it holds is of an incarnation its router ranks. A seed
+    /// key and a log key can be one key naming different chars, so every record's row is written
+    /// again with the head, its anchors and deletes naming the log's keys: a reopen places them on
+    /// the chars the view held (docs/spec/principles.yaml, `NoLoss`). The answer then lands as on a
+    /// seed of its own value.
     pub fn realign(&mut self, router: &Router, chunks: &[Chunk]) -> Result<(), StorageError> {
         let minted: Vec<(i64, Phase)> = self
             .records
@@ -283,11 +286,13 @@ impl Chars {
         for chunk in &ordered {
             self.unsaved.changed(chunk.inc);
         }
-        if gone.is_empty() {
-            return Ok(());
+        if !gone.is_empty() {
+            cells.extend(gaps);
+            self.unhold(&cells, &gone)?;
         }
-        cells.extend(gaps);
-        self.unhold(&cells, &gone)
+        self.unsaved
+            .records_from(self.records.values().map(|record| record.counter));
+        Ok(())
     }
 
     /// The chars of the record `counter`, on the wire keyed on the seed, local again where they
@@ -391,8 +396,6 @@ impl Chars {
                 insert.after = after;
             }
         }
-        self.unsaved
-            .records_from(self.records.values().map(|record| record.counter));
         Ok(())
     }
 }

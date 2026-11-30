@@ -1,4 +1,5 @@
-//! `bench-store twin [count] [from] [all]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
+//! `bench-store twin [count] [from] [all]`, `twin seed <n> [size]`, `twin replay '<json>'`, `twin
+//! cases` (the replays a seed once failed on, by name, `twin/cases.rs`): the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
 //! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
@@ -28,6 +29,7 @@
 //! Prepared). A failure is shrunk as the TypeScript shrinker does: devices, the seed's size, each
 //! write's handler drawn plain, then steps by halves.
 
+mod cases;
 mod deployment;
 mod drain;
 mod history;
@@ -1256,6 +1258,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             } else {
                 ExitCode::SUCCESS
+            };
+        }
+        Some("cases") => {
+            return if cases::cases(&mut model) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
             };
         }
         Some("pairs") => {

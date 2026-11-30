@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store scale store | cipher | search | order | seal | lsm | outbox | bench-store twin [count] [from] [all] | seed <n> | replay <json>"
+                "usage: bench-store scale store | cipher | search | order | seal | lsm | outbox | bench-store twin [count] [from] [all] | seed <n> | replay <json> | cases"
             );
             ExitCode::FAILURE
         }
