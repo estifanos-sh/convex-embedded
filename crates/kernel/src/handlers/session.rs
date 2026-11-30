@@ -1232,11 +1232,15 @@ impl<'a, 'e> Session<'a, 'e> {
                 .map_err(typed)?;
         }
         self.state.meter.write(written.written).map_err(typed)?;
+        let named = match write {
+            RunWrite::Insert { .. } => self.env.store.named(&def.name),
+            _ => false,
+        };
         let meter = &mut self.state.meter;
         match write {
             RunWrite::Insert { id, .. } => {
                 meter
-                    .inserted(&def.name, id, written.written)
+                    .inserted(&def.name, id, written.written, named)
                     .map_err(typed)?;
                 meter.merged(&def.name, id, written.written, &written.merged, false)
             }

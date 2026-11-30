@@ -154,10 +154,11 @@ Replay:
     later record. The writes a push makes once are predicted only where the device's state leaves them
     possible: the stamp's while its pushes name no epoch, a new replica's ancestry, and the reads of
     its root's last ancestry row by its bind and both settles, while no record of its replica was
-    answered. Each insert of a minted id files its `insertions` row and its `mints` page in the
-    same transaction, so a replicated record lands at most what Convex's documents written leave
-    once each insert counts twice, a page once per 32 ids, the prefix's `minters` row, the receipt
-    and the admission row. A record writing fields held as chunks (fields/merge.yaml, Holds) is
+    answered. Each insert of a minted id files its `mints` page in the same transaction, and its
+    `insertions` row where a collaborative value may name it (fields/lineage.yaml, Filed), so a
+    replicated record lands at most what Convex's documents written leave once each insert counts
+    once, or twice into a table a collaborative value names, a page once per 32 ids, the prefix's
+    `minters` row, the receipt and the admission row. A record writing fields held as chunks (fields/merge.yaml, Holds) is
     checked on a stale read of its rows and their `S` before its handler, and its call logs and
     holds them after its last record: what that reads and writes once a call, and for each held
     field and row, the push holds back before the record runs, through the call's end, so a record

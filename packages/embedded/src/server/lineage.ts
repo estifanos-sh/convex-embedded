@@ -12,6 +12,7 @@ import type { Installation } from "./installation";
 import { Numbers } from "./numbers";
 import { Value } from "../client/value";
 import type {
+  Filed,
   Lineage,
   Rendered,
   Shared,
@@ -204,12 +205,18 @@ export class Lineages {
     this.#expected.push(...rows);
   }
 
-  /** The lineage id of each hosted row `references` names, looking up only those not yet known. */
+  /**
+   * The lineage id of each hosted row `references` names, looking up only those not yet known of
+   * a table whose rows keep their lineage ({@link Filed}): any other row is its own lineage once
+   * no pair of the call names it.
+   */
   async #named(
     references: readonly { table: string; id: string }[],
   ): Promise<(reference: { table: string; id: string }) => string> {
-    const asked = this.#unknown(references);
-    const pending = asked.length === 0 ? [] : this.#unknown([...asked, ...this.#expected]);
+    const kept = ({ table: owner }: { table: string }) => this.installation.named.has(owner);
+    const asked = this.#unknown(references).filter(kept);
+    const pending =
+      asked.length === 0 ? [] : this.#unknown([...asked, ...this.#expected]).filter(kept);
     const found =
       pending.length === 0
         ? []
@@ -542,6 +549,7 @@ export class Lineages {
       pending.forEach(({ table, lineage }, at) => {
         const named = found[at];
         this.#find(`${table}\u0000${lineage}`, typeof named === "string" ? named : null);
+        if (typeof named === "string") this.#lineage(`${table}\u0000${named}`, lineage);
       });
     }
     return this.#found;

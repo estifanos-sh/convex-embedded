@@ -89,6 +89,17 @@ impl Walk {
         &self.tables
     }
 
+    /// Every table an id anywhere inside this shape may name, added to `out`.
+    pub(crate) fn every<'s>(&'s self, out: &mut Vec<&'s str>) {
+        out.extend(self.tables.iter().map(String::as_str));
+        for (_, child) in &self.fields {
+            child.every(out);
+        }
+        for inner in [&self.items, &self.values].into_iter().flatten() {
+            inner.every(out);
+        }
+    }
+
     /// The shapes a value inside one of this shape takes, in the order [`Self::rewrite`] applies
     /// them: under an object's field `name`, the field it declares, then its record's values;
     /// under `None`, an array's items.

@@ -486,6 +486,17 @@ impl EmbeddedStore {
             .map(|runtime| runtime.walk.as_ref().map(Arc::clone))
     }
 
+    /// docs/spec/fields/lineage.yaml, Filed: whether a collaborative value may name a row of
+    /// `table`, so the deployment files the lineage of each row a replay inserts into it; a table
+    /// the schema does not declare (a system one) is never named.
+    #[must_use]
+    pub fn named(&self, table: &str) -> bool {
+        self.tables
+            .lock()
+            .get(table)
+            .is_some_and(|runtime| runtime.named)
+    }
+
     /// Every table's definition, in ascending order of name.
     #[must_use]
     pub fn tables(&self) -> Vec<Arc<crate::types::TableDef>> {

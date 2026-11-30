@@ -8,7 +8,7 @@ import { Pointer } from "../../lib/pointer";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, QueryCtx } from "../server";
 import type { Cut } from "./cut";
-import type { Rendered, Row, Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Filed, Rendered, Row, Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Calls } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md";
 
@@ -17,8 +17,9 @@ import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md"
  * row a replica inserted offline is named by the id that replica minted for it, every other row
  * by its hosted id, and a collaborative field by its `fieldRef`, the lineage key of its table,
  * its row's lineage id and its name, which never changes for the field's life. Each insert of a
- * replica-minted id files its row, and binds the id's prefix to the root of the replica that
- * minted it, which a reclaim's fresh replica keeps, so the records it moves still insert there.
+ * replica-minted id files its row in its `mints` page, and its lineage where a collaborative value
+ * may name it ({@link Filed}), and binds the id's prefix to the root of the replica that minted
+ * it, which a reclaim's fresh replica keeps, so the records it moves still insert there.
  */
 export class Lineage {
   /** The documents `hosted` reads for a minted id at most: a page of two between a range's ends. */
@@ -208,26 +209,12 @@ export class Lineage {
         );
       }),
     );
-    const key = ({ table, lineage }: { table: string; lineage: string }) => {
+    return rows.map(({ table, lineage }) => {
       const parts = Lineage.minted(lineage);
       return parts === undefined
-        ? `${table}\u0000${lineage}`
-        : `${table}\u0000${parts.prefix}\u0000${parts.counter}`;
-    };
-    await Promise.all(
-      rows
-        .filter((row) => Lineage.minted(row.lineage) === undefined && !found.has(key(row)))
-        .map(async (row) => {
-          const insertion = await this.db
-            .query("insertions")
-            .withIndex("by_table_and_lineage", (q) =>
-              q.eq("table", row.table).eq("lineage", row.lineage),
-            )
-            .unique();
-          if (insertion !== null) found.set(key(row), insertion.rowId);
-        }),
-    );
-    return rows.map((row) => found.get(key(row)) ?? null);
+        ? null
+        : (found.get(`${table}\u0000${parts.prefix}\u0000${parts.counter}`) ?? null);
+    });
   }
 
   /** {@link Rendered}: the values `cuts` place, where a lineage id can sit; a text or presence cut places none. */

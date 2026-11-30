@@ -11,6 +11,7 @@ import { Verdict, type Row } from "./verdict";
 import { Meter } from "../src/component/meter";
 import { Limit } from "../src/lib/limit";
 import { LIMITS } from "../src/lib/limits";
+import type { Filed } from "../../../docs/spec/fields/lineage.yaml";
 import type {
   Guarded,
   Predicted,
@@ -87,20 +88,22 @@ const PARITY: { op: "inserts" | "patches" | "collect" | "join"; n: number; m: nu
 const PARITY_EPSILON = { patches: 32, collect: 0, join: 32 } as const;
 
 /**
- * {@link Predicted}: the most of `at` inserts of minted ids one replicated record lands, each
- * filing its `insertions` row beside it and its `mints` page once a page, in the push's
- * transaction, with the replica's `minters` row the record holds back and exactly-once's
- * admission row and receipt: what plain Convex's `at` documents written leaves them.
+ * {@link Predicted}: the most of `at` inserts of minted ids into `ceilings`, a table no
+ * collaborative value names, one replicated record lands: each files no `insertions` row
+ * ({@link Filed}), only its `mints` page once a page, in the push's transaction, with the
+ * replica's `minters` row the record holds back and exactly-once's admission row and receipt,
+ * within what plain Convex's `at` documents written leave them; and each is read again by the
+ * record's settle, an index range beside its page's and the record's admit and load, within
+ * Convex's index ranges.
  */
 const inserted = (at: number): number => {
   const once = LIMITS.replayDocumentsWritten + 1;
-  let rows = Math.min(
-    at,
-    Math.floor((LIMITS.documentsWritten - once) / (1 + LIMITS.insertDocumentsWritten)),
-  );
+  const ranges = 1 + LIMITS.startIndexRanges + LIMITS.loadIndexRanges;
+  const pages = (rows: number) => Math.ceil(rows / LIMITS.mintPage);
+  let rows = Math.min(at, LIMITS.documentsWritten - once, LIMITS.indexRanges - ranges);
   while (
-    rows * (1 + LIMITS.insertDocumentsWritten) + Math.ceil(rows / LIMITS.mintPage) + once >
-    LIMITS.documentsWritten
+    rows + pages(rows) + once > LIMITS.documentsWritten ||
+    rows + pages(rows) + ranges > LIMITS.indexRanges
   )
     rows -= 1;
   return rows;

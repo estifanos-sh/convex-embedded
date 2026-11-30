@@ -31,6 +31,12 @@ pub(crate) fn meter_fielded(
 ) -> Result<[u64; 4], storage::StorageError> {
     meter::Meter::fielded(rows, size, held)
 }
+
+/// `meter_inserted` in `lib.rs`.
+#[cfg(feature = "counters")]
+pub(crate) fn meter_inserted(rows: usize, size: usize) -> Result<[u64; 4], storage::StorageError> {
+    meter::Meter::inserting(rows, size)
+}
 mod nest;
 mod query;
 pub(crate) mod registry;

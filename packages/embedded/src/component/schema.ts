@@ -279,9 +279,9 @@ export default defineSchema({
     .index("by_storageid", ["storageId"]),
 
   /**
-   * A row a replica inserted offline: the id
-   * the replica minted for it, its lineage id, which names it inside collaborative values and names
-   * its fields, the root of the replica whose record's run inserted it, and that record's counter.
+   * A row a replica inserted offline that a collaborative value may name: the id the replica minted
+   * for it, its lineage id, which names it inside collaborative values, the root of the replica
+   * whose record's run inserted it, and that record's counter.
    */
   insertions: defineTable({
     table: v.string(),
@@ -290,9 +290,7 @@ export default defineSchema({
     counter: v.number(),
     ordinal: v.number(),
     lineage: v.string(),
-  })
-    .index("by_table_and_rowid", ["table", "rowId"])
-    .index("by_table_and_lineage", ["table", "lineage"]),
+  }).index("by_table_and_rowid", ["table", "rowId"]),
 
   /**
    * The rows one replica minted ids for, a page of counters at a time: the ids it mints are its

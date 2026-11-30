@@ -130,9 +130,10 @@ export const LIMITS_DECLARATION = {
    * and a new replica's ancestry besides, one row while no record of the replica was answered,
    * within the bytes, and the one job it schedules to retire the receipts that acknowledgement
    * passed (`stepArgumentBytes`); `insertDocumentsWritten` and `insertBytesWritten`, the row each
-   * insert of a minted id files beyond the row itself, its `insertions` row
-   * (`component/sequenced/insertions.ts`), which the record's `fields/push` writes in the push's
-   * transaction, besides four copies of its table's name, and, once a record for each id prefix
+   * insert of a minted id into a table a collaborative value may name files beyond the row itself,
+   * its `insertions` row (`component/sequenced/insertions.ts`, `docs/spec/fields/lineage.yaml`,
+   * Filed), which the record's `fields/push` writes in the push's transaction, besides four copies
+   * of its table's name; an insert into any other table files none; and, for every insert, once a record for each id prefix
    * its inserts name, the prefix's `minters` row, read, and written where no record filed it
    * before, a component row; `mintBytes`, one whole `mints` page of 32 ids, read and written once for each page a
    * record's inserts reach, besides two copies of the table's name; `field*`, each collaborative

@@ -28,6 +28,9 @@ pub(super) struct TableRuntime {
     pub(super) members: Vec<Option<value::Validator>>,
     /// Each collaborative field's kind, beside `def.merge_fields`.
     pub(super) kinds: Vec<Kind>,
+    /// docs/spec/fields/lineage.yaml, Filed: whether a collaborative field of any table types an
+    /// id of this one, so its rows keep the lineage a replica minted them under.
+    pub(super) named: bool,
 }
 
 impl TableRuntime {
@@ -35,11 +38,36 @@ impl TableRuntime {
     pub(super) fn all(
         schema: &crate::types::StoreSchema,
     ) -> Result<FxHashMap<String, Arc<Self>>, StorageError> {
-        schema
+        let mut built = schema
             .tables
             .iter()
-            .map(|table| Ok((table.name.clone(), Arc::new(Self::new(Arc::clone(table))?))))
-            .collect()
+            .map(|table| Ok((table.name.clone(), Self::new(Arc::clone(table))?)))
+            .collect::<Result<FxHashMap<String, Self>, StorageError>>()?;
+        let mut named: Vec<String> = Vec::new();
+        for runtime in built.values() {
+            let Some(walk) = &runtime.walk else {
+                continue;
+            };
+            if runtime.def.placement != crate::types::TablePlacement::Replicated {
+                continue;
+            }
+            let mut tables = Vec::new();
+            for field in &runtime.merged {
+                if let Some(inside) = walk.field(field) {
+                    inside.every(&mut tables);
+                }
+            }
+            named.extend(tables.into_iter().map(str::to_owned));
+        }
+        for table in named {
+            if let Some(runtime) = built.get_mut(&table) {
+                runtime.named = true;
+            }
+        }
+        Ok(built
+            .into_iter()
+            .map(|(name, runtime)| (name, Arc::new(runtime)))
+            .collect())
     }
 
     /// Builds what reads and writes of `def` need from its validators, each built from its
@@ -89,6 +117,7 @@ impl TableRuntime {
             validator,
             members,
             kinds,
+            named: false,
         })
     }
 }

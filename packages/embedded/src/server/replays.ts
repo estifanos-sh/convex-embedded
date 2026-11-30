@@ -395,7 +395,9 @@ export class Replays {
         revisions: run.revisions.named(),
       },
       inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
-        localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
+        localId === undefined
+          ? []
+          : [{ table, id, ordinal, lineage: localId, named: this.installation.named.has(table) }],
       ),
       seq: replay.seq,
       fields: await Promise.all(

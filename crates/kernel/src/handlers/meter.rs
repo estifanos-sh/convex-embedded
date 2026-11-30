@@ -659,13 +659,16 @@ impl Meter {
         Ok(())
     }
 
-    /// An insert of `id`, a row `size` bytes long, into `table`: its lineage rows, its reading
-    /// again, and the `mints` page of its counter when no earlier insert reached it.
+    /// An insert of `id`, a row `size` bytes long, into `table`: its reading again, the prefix's
+    /// `minters` row, the `mints` page of its counter when no earlier insert reached it, and its
+    /// `insertions` row where a collaborative value may name it, `named`
+    /// (docs/spec/fields/lineage.yaml, Filed).
     pub(crate) fn inserted(
         &mut self,
         table: &str,
         id: &str,
         size: usize,
+        named: bool,
     ) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
@@ -699,12 +702,11 @@ impl Meter {
             (Metric::DatabaseQueries, 1 + minter),
             (
                 Metric::DocumentsWritten,
-                Limits::INSERT_DOCUMENTS_WRITTEN + minter,
+                usize::from(named) * Limits::INSERT_DOCUMENTS_WRITTEN + minter,
             ),
             (
                 Metric::BytesWritten,
-                Limits::INSERT_BYTES_WRITTEN
-                    + 4 * table.len()
+                usize::from(named) * (Limits::INSERT_BYTES_WRITTEN + 4 * table.len())
                     + minter * Limits::COMPONENT_ROW_BYTES,
             ),
         ])?;
@@ -1190,6 +1192,41 @@ impl Meter {
         }];
         for at in 0..rows {
             replay.merged("notes", &format!("notes:{at}"), size, &merged, false)?;
+        }
+        let spent = |metric: Metric| replay.predicted[metric.at()];
+        Ok([
+            spent(Metric::DatabaseQueries),
+            spent(Metric::DocumentsRead),
+            spent(Metric::BytesRead),
+            spent(Metric::DocumentsWritten),
+        ])
+    }
+
+    /// What a fresh replay is predicted to spend once its record inserted `rows` rows of a table
+    /// no collaborative value names, each `size` bytes long, under one minted prefix, for the
+    /// scale gates.
+    #[cfg(feature = "counters")]
+    pub(crate) fn inserting(rows: usize, size: usize) -> Result<[u64; 4], StorageError> {
+        const TABLE: &str = "ceilings";
+        let mut replay = Self::new(true);
+        replay.replays(
+            &Value::Null,
+            Held {
+                epoch: true,
+                answered: true,
+            },
+        )?;
+        for at in 0..rows {
+            let mut bits = [7u8; 16];
+            bits[8..].copy_from_slice(&(at as u64).to_be_bytes());
+            let minted = Minted { table: TABLE, bits };
+            let check = minted.check_digits();
+            let id = format!(
+                "{TABLE}|{}{}",
+                value::Hex::encode(&bits),
+                std::str::from_utf8(&check).map_or("", |check| check)
+            );
+            replay.inserted(TABLE, &id, size, false)?;
         }
         let spent = |metric: Metric| replay.predicted[metric.at()];
         Ok([

@@ -2,6 +2,7 @@ import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Lineage } from "./lineage";
+import type { Filed } from "../../../../../docs/spec/fields/lineage.yaml";
 
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
@@ -22,15 +23,21 @@ export class Insertions extends Lineage {
 
   /**
    * File the rows a record's replay inserted, each under the id its replica minted: each id must be
-   * one minted for its row's table and name no other row. Each `(table, lineage)` and each
-   * `(table, prefix, counter)` names one row, and each prefix belongs to `owner`, the root of the
-   * replica that first inserted under it. A lineage id is its table, prefix and counter, so the
-   * `mints` page of its counter alone says whether a row holds it; a row the replay inserted is new
-   * to this transaction, so no filing names it yet. Each page and prefix the rows share is read and
-   * written once.
+   * one minted for its row's table and name no other row. Each `(table, prefix, counter)` names
+   * one row, and each prefix belongs to `owner`, the root of the replica that first inserted under
+   * it. A lineage id is its table, prefix and counter, so the `mints` page of its counter alone
+   * says whether a row holds it; a row the replay inserted is new to this transaction, so no
+   * filing names it yet. Each page and prefix the rows share is read and written once. Only a row
+   * a collaborative value may name, `named`, files its `insertions` row ({@link Filed}).
    */
   async insert(
-    rows: readonly { table: string; id: string; ordinal: number; lineage: string }[],
+    rows: readonly {
+      table: string;
+      id: string;
+      ordinal: number;
+      lineage: string;
+      named: boolean;
+    }[],
     counter: number,
     owner: string,
   ): Promise<void> {
@@ -71,8 +78,9 @@ export class Insertions extends Lineage {
         this.#pages.set(key, Promise.resolve({ id, rows }));
       }),
     );
-    for (const { table, id, ordinal, lineage } of rows)
-      await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
+    for (const { table, id, ordinal, lineage, named } of rows)
+      if (named)
+        await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
   }
 
   async #mint(random: string, owner: string): Promise<void> {

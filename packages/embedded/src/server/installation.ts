@@ -6,6 +6,7 @@ import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
+import type { Filed } from "../../../../docs/spec/fields/lineage.yaml";
 
 /** A membership table's `e.readers` field, as the store schema declares it. */
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
@@ -35,6 +36,7 @@ class Derived {
   readonly memberships: ReadonlyMap<string, Readers>;
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly walks: ReadonlyMap<string, Walk>;
+  #named: ReadonlySet<string> | undefined;
 
   constructor(private readonly schema: Analyzed) {
     const names = () => schema.names;
@@ -69,6 +71,21 @@ class Derived {
 
   get placements(): EmbeddedSchemaPlacements {
     return this.schema.placements;
+  }
+
+  /** {@link Filed} */
+  get named(): ReadonlySet<string> {
+    if (this.#named !== undefined) return this.#named;
+    const named = new Set<string>();
+    for (const table of this.tableNames) {
+      const fields = this.mergeFields.get(table);
+      if (fields === undefined) continue;
+      const walk = this.walks.get(table);
+      for (const field of fields.keys())
+        for (const owner of walk?.tables(field) ?? []) named.add(owner);
+    }
+    this.#named = named;
+    return named;
   }
 
   get tableNames(): string[] {
@@ -148,5 +165,13 @@ export class Installation {
   /** Where each replicated table's values hold ids, compiled once from its document validator. */
   get walks(): ReadonlyMap<string, Walk> {
     return this.derived.walks;
+  }
+
+  /**
+   * The tables a collaborative field of a replicated table types an id of, whose rows a replay
+   * inserts keep the lineage their replica minted them under ({@link Filed}).
+   */
+  get named(): ReadonlySet<string> {
+    return this.derived.named;
   }
 }

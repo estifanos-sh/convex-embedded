@@ -74,8 +74,9 @@ Denial:
 Content:
   rule: >-
     Any other revision is named by its content: `revId` hashes table, row and values, ids the table
-    types named by lineage id, so one state of a row is one revision on every replica, held once by
-    each, and a `create` or `retain` of a held state is that revision.
+    types named by lineage id (fields/lineage.yaml, Filed: a row no collaborative value may name is
+    its own lineage once its insert settles), so one state of a row is one revision on every
+    replica, held once by each, and a `create` or `retain` of a held state is that revision.
   from: [principles.Cost]
 
 Derived:

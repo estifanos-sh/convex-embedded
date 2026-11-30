@@ -192,7 +192,9 @@ impl Session<'_, '_> {
 
     /// The revision's content address: its row and each id in its values named by lineage id, so
     /// one state of one row has one id on the device and the deployment alike; with whether the
-    /// row's lineage is another id, and each id its values hold going to `references`.
+    /// row's lineage is another id, and each id its values hold going to `references`. A row of a
+    /// table no collaborative value names keeps no lineage past its insert's settlement, so it is
+    /// named by the id it is filed under (docs/spec/fields/lineage.yaml, Filed).
     fn revision_address(
         &self,
         row: &Row,
@@ -206,6 +208,9 @@ impl Session<'_, '_> {
                 let mut lineage = None;
                 if let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) {
                     for table in tables {
+                        if !self.env.store.named(table) {
+                            continue;
+                        }
                         let named = self.env.store.id().lineage(table, row)?;
                         if named != id {
                             lineage = Some(named);
@@ -224,8 +229,10 @@ impl Session<'_, '_> {
             .map_err(typed)?;
         }
         let lineage = match value::RowId::decode(&row.id) {
-            Some(id) => self.env.store.id().lineage(&row.table, id).map_err(typed)?,
-            None => row.id.clone(),
+            Some(id) if self.env.store.named(&row.table) => {
+                self.env.store.id().lineage(&row.table, id).map_err(typed)?
+            }
+            _ => row.id.clone(),
         };
         let moved = lineage != row.id;
         let mut hashed = Object::new();

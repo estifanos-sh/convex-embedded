@@ -63,7 +63,13 @@ export const pushedValidator = () =>
     outcome: settledValidator(),
     effects: v.optional(effectsValidator()),
     inserted: v.array(
-      v.object({ table: v.string(), id: v.string(), ordinal: v.number(), lineage: v.string() }),
+      v.object({
+        table: v.string(),
+        id: v.string(),
+        ordinal: v.number(),
+        lineage: v.string(),
+        named: v.boolean(),
+      }),
     ),
     seq: v.number(),
     fields: v.array(writeValidator()),
