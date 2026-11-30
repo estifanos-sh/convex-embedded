@@ -751,6 +751,14 @@ impl Core {
         self.unbar(calls);
     }
 
+    /// The mutation `call` the deployment answers stands as a barrier: the push lane sends no push
+    /// past it until `call` settles, whatever settles it (docs/spec/mutations/online.yaml, Barrier).
+    pub(crate) fn bar(&mut self, call: u32) {
+        self.store.remote().envelope().hold(self.hosted.barrier());
+        self.replication.owe();
+        self.outbox.track(call);
+    }
+
     /// The deferred mutations `calls` settled, or ran on the device again: the push lane holds to
     /// the next barrier, and goes on.
     pub(crate) fn unbar(&mut self, calls: &[u32]) {

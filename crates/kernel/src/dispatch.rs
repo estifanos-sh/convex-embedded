@@ -223,10 +223,8 @@ impl Core {
             barrier,
             request.replay.as_ref().map(crate::hosted::kept),
         );
-        self.store.remote().envelope().hold(self.hosted.barrier());
-        self.replication.owe();
+        self.bar(call);
         self.calls.defer(call, request, arrival);
-        self.outbox.track(call);
     }
 
     /// Whether the store is being set up for the pack an install named: the calls and watches
@@ -326,8 +324,7 @@ impl Core {
                 let receipt = request.replay.as_ref().map(crate::hosted::kept);
                 self.hosted
                     .mutate(call, request.name, args, provider, receipt, barrier);
-                self.store.remote().envelope().hold(self.hosted.barrier());
-                self.replication.owe();
+                self.bar(call);
             }
             Err(error) => self.outbox.settle(
                 call,
