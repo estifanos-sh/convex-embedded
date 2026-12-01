@@ -52,6 +52,13 @@ const LIBRARY = ["--lib", "--verbose", "--crate-type"];
 // module's: a panic still ends its store as `EMBEDDED_INVARIANT`, and only its file:line is lost.
 // Joined after each target's own rustflags.
 const LOCATIONS = ["--config", `target.'cfg(all())'.rustflags=["-Zlocation-detail=none"]`];
+// `tools/pin.ts` pins each crate's id, so a shipped native build names its own functions the same on
+// every target, which is what LLVM matches a profile on.
+const PINNED: Env = { RUSTC_WRAPPER: join(ROOT, "tools/pin.ts") };
+const rustflags = (...flags: string[]): string[] => [
+  "--config",
+  `target.'cfg(all())'.rustflags=[${["-Zlocation-detail=none", ...flags].map((flag) => JSON.stringify(flag)).join(", ")}]`,
+];
 const MEMORY_SECTION = "convex-embedded.memory";
 const ICU_SECTION = "convex-embedded.icu";
 const PAGE = 65536;
@@ -190,6 +197,7 @@ const verify = (
   std?: string,
   features: string[] = [],
   shipped = false,
+  profiled?: string,
 ): void => {
   const lines = readFileSync(log, "utf8").split("\n");
   if (shipped) {
@@ -244,6 +252,16 @@ const verify = (
       }
     }
   }
+  if (profiled !== undefined) {
+    for (const [name, invocation] of invocations) {
+      if (!/ --target /.test(invocation)) continue;
+      if (
+        !options(invocation).some(([key, value]) => key === "profile-use" && value === profiled)
+      ) {
+        missing.push(`${name} profile-use`);
+      }
+    }
+  }
   if (missing.length > 0) {
     fail(`the ${crate} build: cargo did not apply ${missing.join(", ")} (log: ${log})`);
   }
@@ -269,8 +287,187 @@ const addonTarget = (): string => {
   return `linux-${arch}-${header.header?.glibcVersionRuntime ? "gnu" : "musl"}`;
 };
 
+const hostTriple = (): string =>
+  /^host: (\S+)$/m.exec(read("rustc", ["-vV"]))?.[1] ?? fail("rustc -vV names no host");
+
+const LIBRARY_FILE = { darwin: "libnode.dylib", win32: "node.dll" }[process.platform as string];
+
+/**
+ * The profile every shipped native library is built with: the Node addon built instrumented for the
+ * host (`-Cprofile-generate`), the training workloads (`packages/embedded/bench/pgo.ts`) run
+ * through it offline, the raw profiles merged by the toolchain's `llvm-profdata`. The mobile
+ * libraries build from this host profile too: LLVM matches a function by its name, so a function
+ * whose crate is built differently for a target (`cfg`, features) has no profile and is built
+ * without one (`docs/engineering/size.yaml`, Profiles).
+ */
+const profdata = (): string => {
+  const tool = join(
+    read("rustc", ["--print", "sysroot"]).trim(),
+    "lib/rustlib",
+    hostTriple(),
+    "bin/llvm-profdata",
+  );
+  if (!existsSync(tool)) fail(`no ${tool}: rustup component add llvm-tools`);
+  return tool;
+};
+
+const CRATES = ["core", "alloc", "std", "hashbrown"];
+const PROBE = `pub fn f(n: u8) -> usize {
+    let mut v: Vec<u8> = Vec::new();
+    v.push(n);
+    let o: Option<u8> = v.first().copied();
+    let mut m = std::collections::HashMap::<u8, u8>::new();
+    m.insert(n, o.unwrap());
+    v.len() + m.len()
+}
+`;
+
+/**
+ * The ids rustc gives the prebuilt \`core\`, \`alloc\`, \`std\` and \`hashbrown\` of \`triple\` in a v0 symbol
+ * (\`Cs<id>_4core\`), read from a probe compiled to IR: they differ per target, and a function that
+ * instantiates a std generic carries them in its name.
+ */
+const standardIds = (triple: string): Map<string, string> => {
+  const directory = join(TARGET, "pgo", "probe");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "probe.rs"), PROBE);
+  const ir = join(directory, `${triple}.ll`);
+  run("rustc", [
+    "--crate-type=lib",
+    "--target",
+    triple,
+    "-Csymbol-mangling-version=v0",
+    "-Copt-level=0",
+    "--emit=llvm-ir",
+    "-o",
+    ir,
+    join(directory, "probe.rs"),
+  ]);
+  const text = readFileSync(ir, "utf8");
+  const ids = new Map<string, string>();
+  for (const name of CRATES) {
+    const found = new RegExp(`Cs([0-9A-Za-z]+)_${name.length}${name}`).exec(text);
+    if (found?.[1] === undefined) fail(`no ${name} id in the probe for ${triple}`);
+    else ids.set(name, found[1]);
+  }
+  return ids;
+};
+
+/**
+ * The host profile with each standard crate's id renamed to \`triple\`'s: a name's backward references
+ * are offsets into it, so only an id of the same length can be renamed without breaking them, and
+ * the rest stay the host's (their functions go unprofiled).
+ */
+const retarget = (merged: string, triple: string): string => {
+  const host = hostTriple();
+  if (triple === host) return merged;
+  const retargeted = merged.replace(/\.profdata$/, `-${triple}.profdata`);
+  if (existsSync(retargeted)) return retargeted;
+  const from = standardIds(host);
+  const to = standardIds(triple);
+  const tool = profdata();
+  const text = `${retargeted}.txt`;
+  run(tool, ["merge", "--text", "-o", text, merged]);
+  let body = readFileSync(text, "utf8");
+  for (const name of CRATES) {
+    const [old, next] = [from.get(name) ?? "", to.get(name) ?? ""];
+    if (old.length === next.length)
+      body = body.replaceAll(`Cs${old}_${name.length}${name}`, `Cs${next}_${name.length}${name}`);
+  }
+  writeFileSync(text, body);
+  run(tool, ["merge", "-o", retargeted, text]);
+  rmSync(text, { force: true });
+  return retargeted;
+};
+
+const training = (merged: string): void => {
+  const directory = join(TARGET, "pgo");
+  if (!existsSync(join(ROOT, "node_modules/.bin/vp")) && !process.env.CONVEX_EMBEDDED_VP) {
+    fail(
+      `no profile ${merged}: training needs the installed workspace (vp install), so a build that runs before install takes it from the build inputs, where \`node tools/build.ts pgo\` left it`,
+    );
+  }
+  const raw = join(directory, "raw");
+  const host = hostTriple();
+  // Cargo does not fingerprint the wrapper, so an instrumented build of other sources starts clean.
+  rmSync(join(directory, "generate"), { recursive: true, force: true });
+  rmSync(raw, { recursive: true, force: true });
+  mkdirSync(raw, { recursive: true });
+  const instrumented = cargo(
+    "native-generate",
+    [
+      "rustc",
+      "-p",
+      "node",
+      ...LIBRARY,
+      "cdylib",
+      "--profile",
+      "release-native",
+      "--target",
+      host,
+      ...rustflags(`-Cprofile-generate=${raw}`),
+      "--locked",
+    ],
+    { ...PINNED, CARGO_TARGET_DIR: join(directory, "generate") },
+  );
+  verify(instrumented, "node", "node", profile("release-native"));
+  const addon = join(directory, "convex-embedded.node");
+  place(join(directory, "generate", host, "release-native", LIBRARY_FILE ?? "libnode.so"), addon);
+  packer();
+  icuData();
+  run(VP, ["pack"], { cwd: PACKAGE });
+  run(VP, ["build", "--config", "bench/node.config.ts"], { cwd: PACKAGE });
+  const stores = mkdtempSync(join(directory, "stores-"));
+  run("node", [join(PACKAGE, "node_modules/.cache/linear-node-build/pgo.mjs"), stores], {
+    env: { CONVEX_EMBEDDED_NATIVE: addon },
+  });
+  rmSync(stores, { recursive: true, force: true });
+  const tool = profdata();
+  run(tool, ["merge", "-o", merged, raw]);
+  const total = /Total functions: (\d+)/.exec(read(tool, ["show", merged]))?.[1];
+  console.log(`profile: ${total ?? "?"} functions, ${statSync(merged).size} bytes`);
+};
+
+/** What decides a profile: the sources it is trained on and the toolchain and wrapper that name their functions. */
+const sourceDigest = (): string => {
+  const hash = createHash("sha256");
+  const walk = (path: string): void => {
+    if (statSync(path).isDirectory()) {
+      for (const entry of readdirSync(path).sort()) walk(join(path, entry));
+    } else hash.update(relative(ROOT, path)).update(readFileSync(path));
+  };
+  for (const path of [
+    "crates",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "tools/pin.ts",
+    "packages/embedded/bench/pgo.ts",
+  ])
+    walk(join(ROOT, path));
+  return hash.digest("hex").slice(0, 16);
+};
+
+let trained: string | undefined;
+
+/** The flags that build a shipped native library with the profile, which a run trains once. */
+const profiled = (triple = hostTriple()): { file: string; flags: string[] } => {
+  if (trained === undefined) {
+    const merged = join(TARGET, "pgo", `${sourceDigest()}.profdata`);
+    if (!existsSync(merged)) training(merged);
+    trained = merged;
+  }
+  const file = retarget(trained, triple);
+  return {
+    file,
+    flags: rustflags(`-Cprofile-use=${file}`, "-Cllvm-args=-pgo-warn-missing-function=false"),
+  };
+};
+
 const native = (heap: boolean): string => {
   const name = heap ? "release-native-heap" : "release-native";
+  const host = hostTriple();
+  const use = heap ? undefined : profiled();
   const target = heap ? join(TARGET, name) : TARGET;
   const log = cargo(
     heap ? `native-${name}` : "native",
@@ -283,17 +480,19 @@ const native = (heap: boolean): string => {
       "--profile",
       name,
       ...(heap ? ["--features", "heap"] : []),
-      ...LOCATIONS,
+      "--target",
+      host,
+      ...(use?.flags ?? LOCATIONS),
       "--locked",
     ],
-    { CARGO_TARGET_DIR: target },
+    { ...(heap ? {} : PINNED), CARGO_TARGET_DIR: target },
   );
-  verify(log, "node", "node", profile(name), undefined, [], !heap);
-  const library = { darwin: "libnode.dylib", win32: "node.dll" }[process.platform as string];
+  verify(log, "node", "node", profile(name), undefined, [], !heap, use?.file);
+  const library = LIBRARY_FILE;
   const destination = heap
     ? join(TARGET, "heap/native/convex-embedded.node")
     : join(PLATFORMS, addonTarget(), "convex-embedded.node");
-  place(join(target, name, library ?? "libnode.so"), destination);
+  place(join(target, host, name, library ?? "libnode.so"), destination);
   // A copy is loaded, so the addon itself stays unlocked (Windows locks a loaded one).
   const probe = join(TARGET, `convex-embedded-native-probe-${process.pid}-${randomUUID()}.node`);
   copyFileSync(destination, probe);
@@ -1132,7 +1331,7 @@ const verifyAndroid = (env: Env = process.env): void => {
   }
 };
 
-const mobileFlags = (log: string, env: Env): void =>
+const mobileFlags = (log: string, env: Env, file: string): void =>
   verify(
     log,
     "host",
@@ -1141,12 +1340,14 @@ const mobileFlags = (log: string, env: Env): void =>
     undefined,
     [],
     true,
+    file,
   );
 
 const ios = (env: Env = process.env): void => {
   if (process.platform !== "darwin") fail("iOS XCFrameworks need Xcode on macOS");
   const chosen = slices(IOS_TRIPLES);
   for (const triple of chosen) {
+    const use = profiled(triple);
     const log = cargo(
       `mobile-${triple}`,
       [
@@ -1157,15 +1358,16 @@ const ios = (env: Env = process.env): void => {
         "abi-c",
         "--target",
         triple,
-        ...LOCATIONS,
+        ...use.flags,
       ],
       {
         ...env,
+        ...PINNED,
         CARGO_TARGET_DIR: TARGET,
         IPHONEOS_DEPLOYMENT_TARGET: IOS_DEPLOYMENT_TARGET,
       },
     );
-    mobileFlags(log, env);
+    mobileFlags(log, env, use.file);
   }
   const work = join(TARGET, "mobile-xcframework");
   const headers = join(work, "headers");
@@ -1264,6 +1466,7 @@ const android = (env: Env = process.env): void => {
   const output = join(TARGET, "mobile-android");
   rmSync(output, { recursive: true, force: true });
   for (const abi of abis) {
+    const use = profiled(ANDROID_TARGETS[abi]);
     const log = cargo(
       `mobile-${abi}`,
       [
@@ -1279,7 +1482,7 @@ const android = (env: Env = process.env): void => {
         "cdylib",
         "--features",
         env.CONVEX_EMBEDDED_DIAGNOSTICS === "1" ? "abi-jni,diagnostics" : "abi-jni",
-        ...LOCATIONS,
+        ...use.flags,
         "--",
         "-C",
         "link-arg=-lc++abi",
@@ -1289,13 +1492,14 @@ const android = (env: Env = process.env): void => {
       // Native's.
       {
         ...env,
+        ...PINNED,
         CARGO_TARGET_DIR: TARGET,
         ANDROID_NDK_HOME: ndk,
         ANDROID_NDK_ROOT: ndk,
         CXXSTDLIB: "c++_static",
       },
     );
-    mobileFlags(log, env);
+    mobileFlags(log, env, use.file);
   }
   for (const abi of abis) {
     const source = join(output, abi, `${MOBILE}.so`);
@@ -1580,6 +1784,9 @@ const USAGE = `usage: node tools/build.ts <artifact>
          [--release <version> <dir>]
                          (--release, with ios: the released Swift package into <dir>/package and
                          its zipped XCFramework beside it, named by URL and checksum)
+  pgo                    the profile the native libraries build with, trained on the Node addon and
+                         kept in target/pgo by the digest of its sources; a build that runs before
+                         install takes it from there
   packer                 the pack compiler into packages/platforms/<target>, beside the Node addon
   linux                  the packer step in an amd64 Docker container: the pack compiler into
                          packages/platforms/linux-x64-gnu
@@ -1613,6 +1820,7 @@ try {
   } else if (artifact === "clippy") await clippyWasm();
   else if (artifact === "hosts") hosts();
   else if (artifact === "native") built(native(flag("--heap")));
+  else if (artifact === "pgo") built(profiled().file);
   else if (artifact === "packer") built(packer());
   else if (artifact === "linux") built(linux());
   else if (artifact === "icu") built(icuData());

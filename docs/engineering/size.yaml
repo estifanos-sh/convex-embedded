@@ -10,8 +10,15 @@ Profiles:
     as a whole-module `opt-level = 3` build does (Chromium, 100,000 rows, warm medians 15 to 22%
     faster) for about half its size cost (+19% brotli against +34%), while `std`, `sequence`,
     `remote` and the root stay small. `[profile.release-native]` is `release` with fat LTO, for the
-    Node addon and the mobile libraries; `tools/build.ts` verifies every rustc invocation against
-    them.
+    Node addon and the mobile libraries, each built with `-Cprofile-use` of one profile
+    `tools/build.ts` trains per run (the addon built instrumented for the host, the workloads of
+    `packages/embedded/bench/pgo.ts` run through it, `llvm-profdata merge`, kept in `target/pgo` by the
+    digest of its sources, so a build that runs before install takes it from there); `tools/pin.ts`
+    pins each crate's id and `tools/build.ts` renames the prebuilt std's in the profile per target,
+    so a function has the same name on the host and on a mobile target; the browser module
+    has no profiler runtime and keeps the profile above. `tools/build.ts` verifies every rustc
+    invocation against them, `-Cprofile-use` on every target crate of a shipped native library
+    included.
   from: [principles.Cost]
 
 Interpreter:
