@@ -50,7 +50,7 @@ class Device {
     const program = new Program(
       await Program.compile(new URL("/module/index.wasm", location.origin)),
       new URL("/module/icu.wasm", location.origin),
-      new URL("/module/cold.wasm", location.origin),
+      new URL("/module/cold.bin", location.origin),
     );
     const memory = new WebAssembly.Memory({
       initial: Math.min(program.icu.pages, Program.MAX_MEMORY_PAGES),

@@ -21,7 +21,7 @@ async function run(browser: string): Promise<SlotReport> {
   const program = new Program(
     await Program.compile(new URL("../../dist/wasm/index.wasm", import.meta.url)),
     new URL("../../dist/wasm/icu.wasm", import.meta.url),
-    new URL("../../dist/wasm/cold.wasm", import.meta.url),
+    new URL("../../dist/wasm/cold.bin", import.meta.url),
   );
   await opfs.database(path);
   const wasm = await WasmArtifact.open({ opfs, program });

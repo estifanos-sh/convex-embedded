@@ -106,6 +106,7 @@
     "dist/values.mjs",
     "dist/vite.d.mts",
     "dist/vite.mjs",
+    "dist/wasm/cold.bin",
     "dist/wasm/icu.wasm",
     "dist/wasm/index.wasm",
     "README.md",

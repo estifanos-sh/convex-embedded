@@ -10,12 +10,23 @@ export interface IcuImage extends Placement {
   readonly pages: number;
 }
 
-/** The cold module as the engine's module names it: placed under its digest, its slots' table, and their placeholders. */
+/** One capability module: its name and where its bytes lie in the placed file. */
+export interface ColdModule {
+  readonly name: string;
+  readonly at: number;
+  readonly size: number;
+}
+
+/**
+ * The capability modules as the engine's module names them: one file placed under its digest,
+ * each module's place in it, their slots' table, and the slots' placeholders.
+ */
 export interface ColdImage extends Placement {
-  /** The engine's export of the table whose slots the placeholders, and then the cold functions, fill. */
+  /** The engine's export of the table whose slots the placeholders, and then the modules, fill. */
   readonly table: string;
-  /** The module whose functions fill the slots until the cold module does. */
+  /** The module whose functions fill every slot until its capability module does. */
   readonly placeholders: ArrayBuffer;
+  readonly modules: readonly ColdModule[];
 }
 
 /**
@@ -25,9 +36,9 @@ export interface ColdImage extends Placement {
  * `connect-src` would refuse. It needs nothing the worker's runtime holds, so the owner page
  * compiles it while its worker's script loads and hands it over in the init. The ICU module is
  * placed with the pack under its digest and read from its placed file by a run's first `Intl` call,
- * which compiles it ({@link Untouched}): until then the worker holds none of its bytes. The cold
- * module, the engine's functions no trained session runs, is placed the same way and read by the
- * first call into one of them ({@link Cold}).
+ * which compiles it ({@link Untouched}): until then the worker holds none of its bytes. The
+ * capability modules, the engine's functions on a capability's paths, are placed the same way, in
+ * one file, and each is read by the first call into one of its functions ({@link Cold}).
  */
 export class Program {
   static readonly MAX_MEMORY_PAGES = 8192;
@@ -37,7 +48,10 @@ export class Program {
   static readonly PLACEHOLDERS_SECTION = "convex-embedded.placeholders";
   /** A SHA-256 digest, then the placed file's size and the pages its memory import asks for. */
   private static readonly ICU_SECTION_BYTES = 40;
-  /** A SHA-256 digest, then the placed file's size, then the placeholders' table's export name. */
+  /**
+   * A SHA-256 digest and the placed file's size; then the slots' table's export name, a length
+   * byte and its text; then each module's size and its name the same way, in the file's order.
+   */
   private static readonly COLD_SECTION_BYTES = 36;
 
   readonly pages: number;
@@ -81,7 +95,7 @@ export class Program {
     return new Program(
       module,
       new URL("./wasm/icu.wasm", import.meta.url),
-      new URL("./wasm/cold.wasm", import.meta.url),
+      new URL("./wasm/cold.bin", import.meta.url),
     );
   }
 
@@ -113,7 +127,7 @@ export class Program {
     return { file: `${Hex.encode(digest)}.sec`, size, source, pages };
   }
 
-  /** The cold module `module`'s one cold section names, served at `source`, with its one placeholder module. */
+  /** The capability modules `module`'s one cold section names, served at `source`, with their one placeholder module. */
   private static placement(module: WebAssembly.Module, source: URL): ColdImage | undefined {
     const sections = WebAssembly.Module.customSections(module, Program.COLD_SECTION);
     const [section] = sections;
@@ -129,10 +143,38 @@ export class Program {
       return undefined;
     const view = new DataView(section);
     const size = view.getUint32(32, true);
-    if (size === 0) return undefined;
+    const decoder = new TextDecoder();
+    let offset = Program.COLD_SECTION_BYTES;
+    const label = (): string | undefined => {
+      if (offset >= view.byteLength) return undefined;
+      const length = view.getUint8(offset);
+      if (length === 0 || offset + 1 + length > view.byteLength) return undefined;
+      offset += 1 + length;
+      return decoder.decode(new Uint8Array(section, offset - length, length));
+    };
+    const table = label();
+    if (table === undefined) return undefined;
+    const modules: ColdModule[] = [];
+    let at = 0;
+    while (offset < view.byteLength) {
+      if (offset + 4 > view.byteLength) return undefined;
+      const bytes = view.getUint32(offset, true);
+      offset += 4;
+      const name = label();
+      if (name === undefined || bytes === 0) return undefined;
+      modules.push({ name, at, size: bytes });
+      at += bytes;
+    }
+    if (at !== size || modules.length === 0) return undefined;
     const digest = new Uint8Array(section, 0, 32);
-    const table = new TextDecoder().decode(new Uint8Array(section, Program.COLD_SECTION_BYTES));
-    return { file: `${Hex.encode(digest)}.sec`, size, source, table, placeholders: placeholder };
+    return {
+      file: `${Hex.encode(digest)}.sec`,
+      size,
+      source,
+      table,
+      placeholders: placeholder,
+      modules,
+    };
   }
 
   private static section(

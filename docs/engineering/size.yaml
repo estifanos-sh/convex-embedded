@@ -23,20 +23,21 @@ Profiles:
 
 Split:
   rule: >-
-    The browser module is split by use: `tools/build.ts wasm` moves every function
-    `tools/cold.txt` names, those no trained session ran, into a cold module of its own with
-    binaryen's `wasm-split` (pinned by digest as a build tool, never shipped), and the engine
-    reaches each through a table slot that a placeholder module it carries fills until the first
-    cold call loads them all (docs/spec/runtime/code.yaml, Cold). The placeholders are
-    WebAssembly, not JavaScript: a JavaScript function per import costs V8 a wrapper and a closure
-    each in the worker's heap. V8 keeps a module's wire bytes and per-function metadata
-    resident from its compile on, about 2 MiB a megabyte of module, so code no session runs costs
-    memory in every tab that holds a store. `node packages/embedded/bench/floor.ts train` writes the
-    list from an instrumented build's sessions, keyed by function name; a function it does not name
-    stays in the engine, and so does every function of the paths an online session reaches past
-    its socket (the replication driver, the core's client and supervisor, the JSON sync edge:
-    `tools/cold.ts`), which no offline session trains. Native hosts map their library from a file and pay only for the pages they
-    touch, so only the browser module is split.
+    The browser module is split by capability: `tools/build.ts wasm` moves every function whose
+    symbol is defined under one of a capability's paths in `tools/cold.ts` (never one a path only
+    instantiated: LTO keeps one copy of a generic all crates share, which the engine calls too)
+    into that capability's module with binaryen's `wasm-split --multi-split`
+    (pinned by digest as a build tool, never shipped), and the engine reaches each through a
+    table slot that a placeholder module it carries fills until the first call into that
+    capability loads its module (docs/spec/runtime/code.yaml, Cold). The rule is the list of paths
+    alone: no profile trains it, so a function a later change adds lands where its path puts it,
+    and a path the list does not name is engine code. The kernel's and the store's per-turn glue
+    around a capability is engine code, so a session that never uses one never loads it. The
+    placeholders are WebAssembly, not JavaScript: a JavaScript function per import costs V8 a
+    wrapper and a closure each in the worker's heap. V8 keeps a module's wire bytes and
+    per-function metadata resident from its compile on, about 2 MiB a megabyte of module, so code
+    no session runs costs memory in every tab that holds a store. Native hosts map their library
+    from a file and pay only for the pages they touch, so only the browser module is split.
   from: [principles.Cost, principles.OnePath]
 
 Interpreter:

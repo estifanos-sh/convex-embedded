@@ -353,12 +353,15 @@ export class Opfs {
     };
   }
 
-  /** The whole of the placed file `path`, read in one call; a file not placed is an invariant. */
-  bytes(path: string): Uint8Array<ArrayBuffer> {
+  /**
+   * The `size` bytes of the placed file `path` from `at`, the whole file when `size` is absent,
+   * read in one call; a file not placed is an invariant.
+   */
+  bytes(path: string, at = 0, size?: number): Uint8Array<ArrayBuffer> {
     const sync = this.byPath.get(path)?.sync;
     if (sync === undefined) throw new EmbeddedInvariantError(`the file ${path} is not placed`);
-    const bytes = new Uint8Array(sync.getSize());
-    if (sync.read(bytes, { at: 0 }) !== bytes.length)
+    const bytes = new Uint8Array(size ?? sync.getSize() - at);
+    if (sync.read(bytes, { at }) !== bytes.length)
       throw new EmbeddedInvariantError(`the placed file ${path} was not read whole`);
     return bytes;
   }

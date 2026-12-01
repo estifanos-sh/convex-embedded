@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -7,8 +7,6 @@ import { basename, extname, join, normalize } from "node:path";
 
 import { chromium } from "playwright";
 
-import { ColdList } from "../../../tools/cold.ts";
-import { source } from "../../../tools/sources.ts";
 import type {} from "./tabs/page";
 
 const TYPES: Record<string, string> = {
@@ -150,8 +148,8 @@ interface Realm {
   readonly total: number;
   readonly backing: number;
   readonly memories: number[];
-  /** The cold modules instantiated: one once a cold function has run (docs/spec/runtime/code.yaml, Cold). */
-  readonly cold: number;
+  /** The capability modules instantiated, by name (docs/spec/runtime/code.yaml, Cold). */
+  readonly cold: readonly string[];
 }
 
 /** What one stage of the floor charged. */
@@ -394,9 +392,9 @@ class Site {
  * `tabs=N` loads N tabs of one origin and opens their
  * clients one after another, a stage each, so the first holds storage and the others follow. The
  * app shell's service worker, which precaches every file of the build once the store has opened,
- * is answered 404 unless `shell` lets it run. Each stage counts the cold modules the worker has
- * instantiated; `cold` adds a last stage, after the store worker loads its cold module as its first
- * cold call does, timing that load. Reported, never gated.
+ * is answered 404 unless `shell` lets it run. Each stage names the capability modules the worker
+ * has instantiated; `cold` adds a last stage, after the store worker loads each capability module as
+ * its first call does, timing each load. Reported, never gated.
  */
 class Floor {
   private devtools: Devtools | undefined;
@@ -515,7 +513,7 @@ class Floor {
       console.log(`floor answer ${JSON.stringify(answer)}`);
       await this.mark("answer");
       if (this.cold) {
-        console.log(`cold: the first cold call's load took ${await this.load()} ms`);
+        console.log(`cold: each capability module's first load took ${await this.load()} ms`);
         await this.mark("cold");
       }
       return this.stages;
@@ -526,9 +524,10 @@ class Floor {
   }
 
   /**
-   * What the store worker's first cold call does (docs/spec/runtime/code.yaml, Cold), timed: the
-   * cold module read whole from its placed file, compiled and instantiated over the engine. A
-   * second instance, when a cold call already loaded one, fills the same slots with the same code.
+   * What the store worker's first call into each capability does (docs/spec/runtime/code.yaml,
+   * Cold), timed: its module read from its place in the placed file, compiled and instantiated over
+   * the engine. A second instance, when a call already loaded one, fills the same slots with the
+   * same code.
    */
   private async load(): Promise<string> {
     const devtools = this.devtools;
@@ -554,13 +553,28 @@ class Floor {
         );
         return queried.field("objects")?.string("objectId") ?? "";
       };
+      // The cold section: the placed file's digest and size, the table's name, then each
+      // module's size and name (packages/embedded/src/browser/program.ts).
       await devtools.send(
         "Runtime.callFunctionOn",
         {
           objectId: await objects("WebAssembly.Module"),
           functionDeclaration: `function () {
             const [section] = this.flatMap((each) => WebAssembly.Module.customSections(each, "convex-embedded.cold"));
-            globalThis.floorCold = [...new Uint8Array(section, 0, 32)].map((byte) => byte.toString(16).padStart(2, "0")).join("") + ".sec";
+            const view = new DataView(section);
+            const label = (at) => new TextDecoder().decode(new Uint8Array(section, at + 1, view.getUint8(at)));
+            let offset = 36 + 1 + view.getUint8(36);
+            const modules = [];
+            for (let at = 0; offset < view.byteLength; ) {
+              const size = view.getUint32(offset, true);
+              modules.push({ name: label(offset + 4), at, size });
+              at += size;
+              offset += 5 + view.getUint8(offset + 4);
+            }
+            globalThis.floorCold = {
+              file: [...new Uint8Array(section, 0, 32)].map((byte) => byte.toString(16).padStart(2, "0")).join("") + ".sec",
+              modules,
+            };
           }`,
         },
         session,
@@ -572,21 +586,24 @@ class Floor {
           functionDeclaration: `async function () {
             const engine = this.find((each) => typeof each.exports.core_open === "function");
             const root = await navigator.storage.getDirectory();
-            const sync = await (await root.getFileHandle(globalThis.floorCold)).createSyncAccessHandle({ mode: "read-only" });
-            const start = performance.now();
-            const bytes = new Uint8Array(sync.getSize());
-            sync.read(bytes, { at: 0 });
-            new WebAssembly.Instance(new WebAssembly.Module(bytes), { primary: engine.exports });
-            const took = performance.now() - start;
+            const sync = await (await root.getFileHandle(globalThis.floorCold.file)).createSyncAccessHandle({ mode: "read-only" });
+            const took = [];
+            for (const { name, at, size } of globalThis.floorCold.modules) {
+              const start = performance.now();
+              const bytes = new Uint8Array(size);
+              sync.read(bytes, { at });
+              new WebAssembly.Instance(new WebAssembly.Module(bytes), { primary: engine.exports });
+              took.push(name + " " + (performance.now() - start).toFixed(1));
+            }
             sync.close();
-            return took;
+            return took.join(", ");
           }`,
           awaitPromise: true,
           returnByValue: true,
         },
         session,
       );
-      return Number(took.field("result")?.read("value")).toFixed(1);
+      return String(took.field("result")?.read("value"));
     } finally {
       await devtools.send("Target.detachFromTarget", { sessionId: session });
     }
@@ -677,18 +694,22 @@ class Floor {
           { prototypeObjectId: module.field("result")?.string("objectId") },
           session,
         );
-        // The cold module alone imports the engine's exports, from `primary`; an instance keeps its
-        // module alive.
+        // A capability module alone imports the engine's exports, from `primary`; an instance
+        // keeps its module alive.
         const cold = await devtools.send(
           "Runtime.callFunctionOn",
           {
             objectId: modules.field("objects")?.string("objectId"),
-            functionDeclaration:
-              'function () { return this.filter((each) => WebAssembly.Module.imports(each).some(({ module }) => module === "primary")).length; }',
+            functionDeclaration: `function () {
+              return this.filter((each) => WebAssembly.Module.imports(each).some(({ module }) => module === "primary"))
+                .map((each) => new TextDecoder().decode(WebAssembly.Module.customSections(each, "convex-embedded.capability")[0] ?? new ArrayBuffer(0)))
+                .sort();
+            }`,
             returnByValue: true,
           },
           session,
         );
+        const loaded = cold.field("result")?.read("value");
         return {
           used: heap.number("usedSize"),
           total: heap.number("totalSize"),
@@ -696,7 +717,9 @@ class Floor {
           memories: Array.isArray(value)
             ? value.filter((item): item is number => typeof item === "number")
             : [],
-          cold: cold.field("result")?.number("value") ?? 0,
+          cold: Array.isArray(loaded)
+            ? loaded.filter((item): item is string => typeof item === "string")
+            : [],
         };
       } finally {
         await devtools.send("Target.detachFromTarget", { sessionId: session });
@@ -799,7 +822,7 @@ class Floor {
     const realm = (label: string, realm: Realm | undefined) =>
       realm === undefined
         ? ""
-        : `  ${label} heap ${mib(realm.used)}/${mib(realm.total)} backing ${mib(realm.backing)} wasm [${realm.memories.map(mib).join(", ")}] cold ${realm.cold}`;
+        : `  ${label} heap ${mib(realm.used)}/${mib(realm.total)} backing ${mib(realm.backing)} wasm [${realm.memories.map(mib).join(", ")}] cold [${realm.cold.join(", ")}]`;
     const moved = [...stage.categories]
       .map(([category, bytes]): [string, number] => [
         category,
@@ -1005,244 +1028,9 @@ class Speed {
   }
 }
 
-/**
- * `node bench/floor.ts train <built> <trained> [online=<url>]`: which of the browser module's
- * functions an application's sessions reach, written to `tools/cold.txt` as the functions none
- * reached, which `tools/build.ts wasm` moves to the cold module (docs/spec/runtime/code.yaml,
- * Cold). `<trained>` is what `tools/build.ts wasm --train` wrote: the engine instrumented to record
- * each function's first run, the module as it was before, and an empty cold module; the first and
- * the last replace the engine and the cold module of a copy of `<built>`, a build of the tabs page.
- * The sessions, each on its own tab and store worker, whose record is read from the worker before
- * its tab closes: a store created, a first query, 1,000 rows written, 50 watches answered, a round
- * of keystrokes into a watched note, page landings, reads, scans and writes, and `Intl`; the store
- * reopened, a query, a shorter round and `Intl`; with `online`, a store opened against that
- * deployment, which holds the bench application, a query and a short round.
- */
-class Train {
-  private readonly site: Site;
-  private readonly trained: string;
-  private readonly online: string | undefined;
-  private readonly ran = new Set<string>();
-  private readonly all = new Set<string>();
-
-  // Plain fields, not parameter properties: Node runs this file with its type stripping.
-  constructor(site: Site, trained: string, online: string | undefined) {
-    this.site = site;
-    this.trained = trained;
-    this.online = online;
-  }
-
-  /** A copy of `built` serving the instrumented engine and its empty cold module. */
-  static swap(built: string, trained: string): string {
-    const copy = mkdtempSync(join(tmpdir(), "floor-train-"));
-    cpSync(built, copy, { recursive: true });
-    const assets = join(copy, "assets");
-    const swapped = { index: 0, cold: 0 };
-    for (const name of readdirSync(assets)) {
-      for (const module of ["index", "cold"] as const) {
-        if (!name.startsWith(`${module}-`) || !name.endsWith(".wasm")) continue;
-        cpSync(join(trained, `${module}.wasm`), join(assets, name));
-        swapped[module] += 1;
-      }
-    }
-    if (swapped.index !== 1 || swapped.cold !== 1)
-      throw new Error(`${built} serves ${swapped.index} engines and ${swapped.cold} cold modules`);
-    return copy;
-  }
-
-  async run(): Promise<void> {
-    const origin = await this.site.open();
-    const browser = await Chromium.open([]);
-    const devtools = browser.devtools;
-    const limit = (n: number) => JSON.stringify(JSON.stringify({ limit: n }));
-    try {
-      const created = await browser.tab(origin);
-      await devtools.evaluate(created, "tab.open(null)");
-      await devtools.evaluate(created, `tab.query("cards:page", ${limit(10)})`);
-      await devtools.evaluate(
-        created,
-        `(async () => {
-          for (let n = 0; n < ${ROWS}; n += 1) await tab.mutation("cards:seed", JSON.stringify({ n }));
-          await Promise.all(Array.from({ length: ${WATCHES} }, (_, at) => new Promise((done) => {
-            heard.set(1000 + at, () => { heard.delete(1000 + at); done(); });
-            tab.watch(1000 + at, "cards:one", JSON.stringify({ n: at * 7 }));
-          })));
-        })()`,
-      );
-      await this.session(browser, created, ROWS, "(50, 10, 20, 5, 20)");
-      const reopened = await browser.tab(origin);
-      await devtools.evaluate(reopened, "tab.open(null)");
-      await devtools.evaluate(reopened, `tab.query("cards:page", ${limit(100)})`);
-      await this.session(browser, reopened, ROWS + 20, "(10, 3, 3, 1, 3)");
-      if (this.online !== undefined) {
-        // Its own origin, so its own store.
-        const online = await browser.tab(origin.replace("127.0.0.1", "localhost"));
-        await devtools.evaluate(online, `tab.open(${JSON.stringify(this.online)})`);
-        await devtools.evaluate(online, `tab.query("cards:page", ${limit(10)})`);
-        await this.session(browser, online, 0, "(10, 3, 3, 1, 3)");
-      }
-    } finally {
-      await browser.close();
-      this.site.close();
-    }
-    const ran = new Set([...this.ran].map((name) => ColdList.key(name)));
-    const cold = new Set(
-      [...this.all].map((name) => ColdList.key(name)).filter((key) => !ran.has(key)),
-    );
-    writeFileSync(new URL("../../../tools/cold.txt", import.meta.url), new ColdList(cold).encode());
-    console.log(
-      `train: ${this.ran.size} of ${this.all.size} functions ran; tools/cold.txt names ${cold.size}`,
-    );
-  }
-
-  /**
-   * A note watched and a round on the tab at `session`, whose store holds `rows` cards, then
-   * `Intl` and the floor's collated query and page watch; then the functions its worker ran are
-   * recorded and the tab closed.
-   */
-  private async session(
-    browser: Chromium,
-    session: string,
-    rows: number,
-    round: string,
-  ): Promise<void> {
-    const devtools = browser.devtools;
-    await devtools.evaluate(
-      session,
-      `(async () => {
-        const note = await tab.mutation("notes:create", "{}");
-        globalThis.speed = { note, text: "", watch: 0, n: ${rows} };
-        await new Promise((done) => {
-          heard.set(0, () => done());
-          tab.watch(0, "notes:text", JSON.stringify({ id: note }));
-        });
-      })()`,
-    );
-    await devtools.evaluate(session, `${ROUND}${round}`);
-    const intl = await devtools.evaluate(
-      session,
-      `tab.query("local/linear:formatted", JSON.stringify({ at: 1764547200000 })).then(
-        (answer) => JSON.stringify(answer), (error) => String(error))`,
-    );
-    console.log(`intl: ${String(intl).slice(0, 200)}`);
-    await devtools.evaluate(
-      session,
-      `(async () => {
-        await tab.query("cards:collated", ${JSON.stringify(JSON.stringify({ limit: COLLATED, locale: LOCALE }))});
-        await new Promise((done) => {
-          heard.set(2000, () => { heard.delete(2000); done(); });
-          tab.watch(2000, "cards:page", JSON.stringify({ limit: ${ROWS} }));
-        });
-      })()`,
-    );
-    await this.record(devtools);
-    await devtools.evaluate(session, "tab.close()");
-    const target = (await devtools.send("Target.getTargetInfo", {}, session))
-      .field("targetInfo")
-      ?.string("targetId");
-    await devtools.send("Target.closeTarget", { targetId: target });
-  }
-
-  /** The functions each store worker's instrumented engine has run, read through its profile. */
-  private async record(devtools: Devtools): Promise<void> {
-    const targets = (await devtools.send("Target.getTargets")).list("targetInfos");
-    let read = 0;
-    for (const target of targets.filter((info) => info.string("type") === "worker")) {
-      const attached = await devtools.send("Target.attachToTarget", {
-        targetId: target.string("targetId"),
-        flatten: true,
-      });
-      const session = attached.string("sessionId");
-      try {
-        const objects = async (prototype: string): Promise<string> => {
-          const found = await devtools.send(
-            "Runtime.evaluate",
-            { expression: `${prototype}.prototype` },
-            session,
-          );
-          const queried = await devtools.send(
-            "Runtime.queryObjects",
-            { prototypeObjectId: found.field("result")?.string("objectId") },
-            session,
-          );
-          return queried.field("objects")?.string("objectId") ?? "";
-        };
-        await devtools.send(
-          "Runtime.callFunctionOn",
-          {
-            objectId: await objects("WebAssembly.Memory"),
-            functionDeclaration: "function () { globalThis.trainMemories = this; }",
-          },
-          session,
-        );
-        // The profile, written past every page the engine and ICU have taken.
-        const profile = await devtools.send(
-          "Runtime.callFunctionOn",
-          {
-            objectId: await objects("WebAssembly.Instance"),
-            functionDeclaration: `function () {
-              const engine = this.find((each) => typeof each.exports.__write_profile === "function");
-              if (engine === undefined) return null;
-              const memory = globalThis.trainMemories.reduce((a, b) => a.buffer.byteLength >= b.buffer.byteLength ? a : b);
-              const size = 1 << 20;
-              const at = memory.grow(size / 65536) * 65536;
-              const written = engine.exports.__write_profile(at, size);
-              let text = "";
-              for (const byte of new Uint8Array(memory.buffer, at, written)) text += String.fromCharCode(byte);
-              return btoa(text);
-            }`,
-            returnByValue: true,
-          },
-          session,
-        );
-        const encoded = profile.field("result")?.read("value");
-        if (typeof encoded !== "string") continue;
-        const file = join(tmpdir(), `floor-train-${process.pid}.profile`);
-        writeFileSync(file, Buffer.from(encoded, "base64"));
-        const printed = execFileSync(
-          join(await source("binaryen"), "bin/wasm-split"),
-          [
-            `--print-profile=${file}`,
-            join(this.trained, "original.wasm"),
-            "--enable-bulk-memory",
-            "--enable-bulk-memory-opt",
-            "--enable-nontrapping-float-to-int",
-            "--enable-simd",
-          ],
-          { encoding: "utf8", maxBuffer: 1 << 28 },
-        );
-        rmSync(file, { force: true });
-        for (const line of printed.split("\n")) {
-          if (line.startsWith("+ ")) this.ran.add(line.slice(2));
-          if (line.startsWith("+ ") || line.startsWith("- ")) this.all.add(line.slice(2));
-        }
-        read += 1;
-      } finally {
-        await devtools.send("Target.detachFromTarget", { sessionId: session });
-      }
-    }
-    if (read !== 1) throw new Error(`${read} store workers recorded a profile`);
-    console.log(`train: ${this.ran.size} functions ran so far`);
-  }
-}
-
 const [first, ...rest] = process.argv.slice(2);
 const flags = rest.filter((arg) => arg.startsWith("--"));
-if (first === "train") {
-  const [built, trained] = rest.filter((arg) => !arg.startsWith("--") && !arg.includes("="));
-  if (built === undefined || trained === undefined)
-    throw new Error("usage: node bench/floor.ts train <built> <trained> [online=<url>]");
-  const copy = Train.swap(built, trained);
-  try {
-    await new Train(
-      new Site(copy, false),
-      trained,
-      rest.find((arg) => arg.startsWith("online="))?.slice("online=".length),
-    ).run();
-  } finally {
-    rmSync(copy, { recursive: true, force: true });
-  }
-} else if (first === "speed") {
+if (first === "speed") {
   const [rounds = "10", ...builts] = rest.filter((arg) => !arg.startsWith("--"));
   await new Speed(
     builts.map((built) => new Site(built, false)),
@@ -1252,8 +1040,7 @@ if (first === "train") {
 } else if (first === undefined) {
   console.error(
     "usage: node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N] [infra] [cold]\n" +
-      "       node bench/floor.ts speed <rounds> <built>... [--js-flags=...]\n" +
-      "       node bench/floor.ts train <built> <trained> [online=<url>]",
+      "       node bench/floor.ts speed <rounds> <built>... [--js-flags=...]",
   );
   process.exitCode = 1;
 } else {

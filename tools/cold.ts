@@ -1,75 +1,129 @@
-// The browser module's cold functions (`docs/spec/runtime/code.yaml`, Cold), as `tools/cold.txt`
-// holds them: those no trained session ran, which `build.ts wasm` moves into the cold module.
-// `packages/embedded/bench/floor.ts train` writes the file from an instrumented build's sessions;
-// a function it does not name, one added or renamed since, stays in the engine, so a stale list
-// costs memory and never a cold call on a trained path. It imports nothing outside Node.
-import { createHash } from "node:crypto";
+// The browser module's capabilities (`docs/engineering/size.yaml`, Split): the module paths whose
+// functions `build.ts wasm` moves out of the engine into a module of their own per capability,
+// loaded by the first call into it (`docs/spec/runtime/code.yaml`, Cold). It imports nothing
+// outside Node.
 
-const HEADER =
-  "# The browser module's cold functions: node packages/embedded/bench/floor.ts train writes this.\n";
-
-export class ColdList {
+export class Capabilities {
   /**
-   * The paths an online session reaches past its socket, which no offline session runs and no
-   * live run trains: the replication driver, the core's client, supervisor and the deployment's
-   * own calls over it, and the JSON sync edge. A function whose Rust symbol names one of them,
-   * defined there or instantiated over its types, stays in the engine whatever the list says, so
-   * a first sync never loads the cold module.
+   * Each capability and the paths it owns, a crate or a module of one. A path owns every function
+   * defined under it, never one only instantiated by it: LTO keeps one copy of a generic every
+   * crate instantiates alike (a `Vec<u8>`'s iterator), named after whichever crate it kept, which
+   * the engine calls as often as the capability does. The kernel's and
+   * the store's per-turn and per-commit glue (`kernel::sealer`, `kernel::peers`,
+   * `storage::store::held`, `storage::store::fields` and its view, the maintenance that sweeps
+   * `storage::store::content`) and the plain types every table holds (`sequence::schema`, `key`,
+   * `id`, `values`) are engine code, so a session that never seals, links, merges or searches
+   * never reaches a module. Online sync is no capability: the
+   * replication driver, the core's client and the JSON sync edge are engine code.
    */
-  private static readonly ONLINE = [
-    ["remote"],
-    ["serde_json"],
-    ["kernel", "client"],
-    ["kernel", "replication"],
-    ["kernel", "hosted"],
-    ["kernel", "watches", "hosted"],
-    ["storage", "json"],
-    ["storage", "store", "remote"],
-    ["storage", "store", "result"],
-  ];
-  // A v0 symbol writes a crate root as `C`, its disambiguator `s<base62>_` if any, then each
-  // identifier of the path below it as its length and its text.
-  private static readonly online = new RegExp(
-    ColdList.ONLINE.map(
-      (path) => `C(?:s[0-9A-Za-z]*_)?${path.map((part) => `${part.length}${part}`).join("")}`,
-    ).join("|"),
-  );
+  static readonly LIST: Readonly<Record<string, readonly (readonly string[])[]>> = {
+    seal: [
+      ["seal"],
+      ["hpke"],
+      ["aes_gcm_siv"],
+      ["x25519_dalek"],
+      ["chacha20poly1305"],
+      ["kernel", "sealer", "keys"],
+      ["kernel", "sealer", "files"],
+      ["storage", "keyspace", "keyrings"],
+      ["storage", "store", "views", "keyrings"],
+    ],
+    peers: [
+      ["endpoint"],
+      ["noq_proto"],
+      ["rustls"],
+      ["rustls_pki_types"],
+      ["ring"],
+      ["blake3"],
+      ["webpki"],
+      ["webpki_roots"],
+      ["node", "web", "endpoint"],
+    ],
+    merge: [
+      ...[
+        "chunk",
+        "diff",
+        "dir",
+        "fits",
+        "flat",
+        "fold",
+        "leaf",
+        "marks",
+        "mint",
+        "op",
+        "shared",
+        "tree",
+      ].map((module) => ["sequence", module]),
+      ["storage", "held"],
+    ],
+    search: [
+      ["storage", "store", "search"],
+      ["storage", "keyspace", "search"],
+    ],
+    temporal: [
+      ["runtime", "native", "intl", "temporal"],
+      ["temporal_rs"],
+      ["ixdtf"],
+      ["icu_calendar"],
+      ["calendrical_calculations"],
+      ["timezone_provider"],
+    ],
+    crypto: [
+      ["runtime", "native", "crypto"],
+      ["rsa"],
+      ["p256"],
+      ["p384"],
+      ["p521"],
+      ["ecdsa"],
+      ["elliptic_curve"],
+      ["pkcs8"],
+      ["spki"],
+      ["der"],
+      ["sec1"],
+      ["pbkdf2"],
+      ["sha1"],
+      ["crypto_bigint"],
+      ["num_bigint_dig"],
+      ["primeorder"],
+      ["hmac"],
+      ["signature"],
+      ["ctr"],
+    ],
+    files: [
+      ["storage", "store", "file"],
+      ["storage", "store", "upload"],
+      ["storage", "keyspace", "assets"],
+      ["storage", "store", "views", "file"],
+    ],
+    forms: [["runtime", "native", "url"], ["url"], ["idna"], ["multer"], ["mime"], ["http"]],
+  };
 
-  private readonly keys: ReadonlySet<string>;
+  /** C functions by name prefix: ring's own C and assembly. */
+  private static readonly C: Readonly<Record<string, readonly string[]>> = {
+    peers: ["ring_core_"],
+  };
 
-  // A plain field, not a parameter property: Node runs this file with its type stripping.
-  constructor(keys: ReadonlySet<string>) {
-    this.keys = keys;
+  private readonly rules: readonly (readonly [string, RegExp])[];
+
+  constructor() {
+    // A v0 symbol (`_R`) writes its defining path innermost first: the tags of the paths around
+    // it (`N` and a namespace, `I` for generic arguments, `M`, `X` and `Y` for impls, with an
+    // optional disambiguator), then the crate root as `C`, its disambiguator `s<base62>_` if any,
+    // and each identifier below it as its length and its text.
+    const crate = "C(?:s[0-9A-Za-z]*_)?";
+    const path = (parts: readonly string[]): string =>
+      `${crate}${parts.map((part) => `${part.length}${part}`).join("")}`;
+    this.rules = Object.entries(Capabilities.LIST).map(([name, paths]) => {
+      const rule = [
+        `^_R(?:I|N[A-Za-z]|[MXY](?:s[0-9A-Za-z]*_)?)*(?:${paths.map(path).join("|")})`,
+        ...(Capabilities.C[name] ?? []).map((prefix) => `^${prefix}`),
+      ];
+      return [name, new RegExp(rule.join("|"))] as const;
+    });
   }
 
-  /** The list `text` holds, one key a line, `#` lines aside. */
-  static decode(text: string): ColdList {
-    return new ColdList(
-      new Set(text.split("\n").filter((line) => line !== "" && !line.startsWith("#"))),
-    );
-  }
-
-  /**
-   * A function's key: its name's SHA-256, 48 bits of it, with the crate disambiguators of a Rust
-   * symbol (`Cs<hash>_`) dropped, so a toolchain or dependency change that rehashes every crate
-   * keeps the list; two names that differ only there share a key.
-   */
-  static key(name: string): string {
-    return createHash("sha256")
-      .update(name.replace(/Cs[0-9A-Za-z]*_/g, "C"))
-      .digest("hex")
-      .slice(0, 12);
-  }
-
-  has(name: string): boolean {
-    return this.keys.has(ColdList.key(name)) && !ColdList.online.test(name);
-  }
-
-  get size(): number {
-    return this.keys.size;
-  }
-
-  encode(): string {
-    return `${HEADER}${[...this.keys].sort().join("\n")}\n`;
+  /** The capability whose module holds the function named `name`, or `undefined` for the engine. */
+  of(name: string): string | undefined {
+    return this.rules.find(([, rule]) => rule.test(name))?.[0];
   }
 }
