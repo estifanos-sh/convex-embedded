@@ -962,10 +962,13 @@ impl Containers {
         };
         Ok(match doc {
             Read::Chunk(inc) => match (over.chunks.get(&inc), head.chunks.get(&inc)) {
-                (Some(was), Some(now)) => {
-                    was.encode().map_err(crate::fields::engine)?
-                        == now.encode().map_err(crate::fields::engine)?
-                }
+                // A record that left keyed on a seed a foreign answer replaced folds its keys
+                // over the log's under one index and two ties, which no chunk spells: not the
+                // head's (docs/spec/fields/log.yaml, Unlanded).
+                (Some(was), Some(now)) => match was.encode() {
+                    Ok(was) => was == now.encode().map_err(crate::fields::engine)?,
+                    Err(_) => false,
+                },
                 (None, Some(_)) => true,
                 _ => false,
             },

@@ -1868,7 +1868,10 @@ Unlanded:
     names each of those items it expects, or names as a parent, by the id that index spells where
     the seed holds it (`lean/Embedded/Bare.lean`, `apply_map`), for the item it named under the
     device's member index is that item; another
-    digest, a record replaced, leaves the head to the row's page as below. An answer that the field is unstarted
+    digest, a record replaced, leaves the head to the row's page as below, and where that digest is
+    the one the head was seeded from (the handler's correction took the row back to that value), the
+    records leave the head unfolded, so it stands as that seed, never showing what the row does not
+    hold. An answer that the field is unstarted
     naming that digest, while the page agrees with it or landed after the page last moved (the
     row deleted, or no page holding it since), confirms the seed as the deployment's first state
     (fields/merge.yaml, Born); one naming another digest, a plain write having moved the row
@@ -1899,10 +1902,9 @@ Unlanded:
     an earlier one misplaces it unseen) is refused `EMBEDDED_REJECTED`, writing nothing, kept as a
     `rejected` revision of what it showed (Settled). The item it lands before anchors nothing, the
     key landing right after the one before it whatever follows. A drop (a
-    delete or a remove) of one the log holds no item alike of drops nothing, as a drop of an item
-    the log no longer holds, for its intent already holds; a drop of one the log holds an item
-    alike of, but more than one item of either value holds that value, is refused the same, for
-    dropping nothing would lose the delete of an item the log still holds (principles.NoLoss). A text's chars, which hold nothing
+    delete or a remove) of an item with no such pair is refused the same, for the log may hold that
+    item with a field another write set since, which no pair names, and dropping nothing would lose
+    the delete of an item the log still holds (principles.NoLoss). A text's chars, which hold nothing
     but their place and glyph, pair on the alignment of the two texts, the fewest chars deleted and
     inserted between the seed's text and the log's. One sent keyed on the seed is the push's to
     judge, above.

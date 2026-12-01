@@ -158,7 +158,7 @@ impl Containers {
                 self.unsaved_directories.insert(at);
             }
             let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
-            landing.keep(at, content, was, head, &touched);
+            landing.keep((at, content), was, (head, &touched), false);
         }
         self.stale = true;
         Ok(landing)

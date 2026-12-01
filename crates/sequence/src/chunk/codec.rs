@@ -60,18 +60,19 @@ fn element(out: &mut Bytes, element: &El, names: &mut Names) -> Result<(), crate
 
 /// The writer a slot spells for `author`: the place of a name below the table `names` holds and
 /// an index past it. A name the table does not hold is refused, for its place would read back as
-/// an index.
-fn spelled(author: Author, names: &Names) -> Result<u32, crate::Error> {
+/// an index. It is 64 bits wide, so a device's own indexes past the dictionary's
+/// (`fold::DICTIONARY`), which its store spells, read back as they were written.
+fn spelled(author: Author, names: &Names) -> Result<u64, crate::Error> {
     match author.who() {
-        Who::Named(place) if place < names.names() => Ok(place),
+        Who::Named(place) if place < names.names() => Ok(u64::from(place)),
         Who::Named(place) => Err(unspelled(place)),
-        Who::Index(index) => Ok(index.saturating_add(names.past())),
+        Who::Index(index) => Ok(u64::from(index) + u64::from(names.past())),
     }
 }
 
-fn slot_as(out: &mut Bytes, writer: u32, author: Author) {
-    let deployed = u32::from(author.minter() == Minter::Deployment);
-    out.u32(writer << 1 | deployed);
+fn slot_as(out: &mut Bytes, writer: u64, author: Author) {
+    let deployed = u64::from(author.minter() == Minter::Deployment);
+    out.u64(writer << 1 | deployed);
 }
 
 /// An author as an id spells it: `writer << 1 | deployment` ([`spelled`]). An id carries no tie.
@@ -82,15 +83,17 @@ pub(super) fn slot(out: &mut Bytes, author: Author, names: &Names) -> Result<(),
 
 pub(super) fn read_slot(reader: &mut Reader<'_>, names: &Names) -> Result<Author, Refusal> {
     let at = reader.at();
-    let slot = reader.u32()?;
+    let slot = reader.u64()?;
     let writer = slot >> 1;
-    let who = if writer < names.names() {
-        Who::Named(writer)
-    } else {
-        match writer.checked_sub(names.past()) {
+    let who = match u32::try_from(writer) {
+        Ok(place) if place < names.names() => Who::Named(place),
+        _ => match writer
+            .checked_sub(u64::from(names.past()))
+            .and_then(|index| u32::try_from(index).ok())
+        {
             Some(index) => Who::Index(index),
             None => return Err(reader.refusal_at(at, "a writer the field's dictionary indexes")),
-        }
+        },
     };
     let minter = if slot & 1 == 1 {
         Minter::Deployment
@@ -123,7 +126,7 @@ pub struct Names {
     /// reader reads place 0 as the pusher's index; a frame's keeps an index as an index, for a
     /// member reads its place 0 as the author's session place.
     renames: bool,
-    ties: FxHashMap<u32, Tie>,
+    ties: FxHashMap<u64, Tie>,
     weighed: bool,
     /// The run a read is spelling, kept between runs so each run read allocates only itself.
     run: Vec<El>,
@@ -216,11 +219,11 @@ impl Names {
     }
 
     /// Whether `writer`'s places are its row's own, which spell no tie.
-    fn own(&self, writer: u32) -> Option<Tie> {
+    fn own(&self, writer: u64) -> Option<Tie> {
         self.own.filter(|_| writer == 0 && self.names() > 0)
     }
 
-    fn tie(&mut self, out: &mut Bytes, writer: u32, tie: Tie) -> Result<(), crate::Error> {
+    fn tie(&mut self, out: &mut Bytes, writer: u64, tie: Tie) -> Result<(), crate::Error> {
         if self.weighed {
             return Ok(());
         }
@@ -239,7 +242,7 @@ impl Names {
         }
     }
 
-    fn read_tie(&mut self, reader: &mut Reader<'_>, writer: u32) -> Result<Tie, Refusal> {
+    fn read_tie(&mut self, reader: &mut Reader<'_>, writer: u64) -> Result<Tie, Refusal> {
         if let Some(own) = self.own(writer) {
             return Ok(own);
         }
@@ -273,13 +276,10 @@ fn read_element(reader: &mut Reader<'_>, index: usize, names: &mut Names) -> Res
         0 => Ok(El::escape(reader.u32()?)),
         place if place > POSITIONS => Err(reader.refusal_at(at, "a position below 2^28")),
         place => {
-            let slot = reader.at();
             let author = read_slot(reader, names)?;
             let writer = match author.who() {
-                Who::Named(place) => place,
-                Who::Index(index) => index
-                    .checked_add(names.past())
-                    .ok_or_else(|| reader.refusal_at(slot, "a writer's slot"))?,
+                Who::Named(place) => u64::from(place),
+                Who::Index(index) => u64::from(index) + u64::from(names.past()),
             };
             let tie = names.read_tie(reader, writer)?;
             Ok(El::at(place - 1, author, tie))

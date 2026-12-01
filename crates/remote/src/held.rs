@@ -1968,7 +1968,8 @@ fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
 /// value's seed, the deployment's first state: at once over the records written since, each keyed
 /// again onto it by item id, so their push applies on the row rather than running at head; through
 /// [`rebirth`] once none is left. Another digest, a record replaced, leaves the head to the row's
-/// page. Answers the records the re-key refused.
+/// page; where it is the digest the head was seeded from, the records leave the head unfolded, so
+/// the head is that seed, the deployment's first state. Answers the records the re-key refused.
 fn bare(
     holding: &mut Holding,
     field: &mut Field,
@@ -1985,27 +1986,39 @@ fn bare(
         .map(|(dot, _)| *dot)
         .collect();
     let last = done.iter().filter_map(|dot| dot.owned()).max();
-    let left = last.map(|counter| field.image(counter)).transpose()?;
+    let left = match last.map(|counter| field.image(counter)).transpose()? {
+        Some(mut left) => {
+            if let (Field::Kinds(containers), Some(index)) = (&*field, bare) {
+                containers.spell(&mut left, index);
+            }
+            let mut hasher = value::Hasher::new(value::Domain::PLAIN);
+            hasher.value(&left);
+            let first = hasher.finish().first_chunk().copied().unwrap_or_default();
+            Some((u128::from_be_bytes(first), left))
+        }
+        None => None,
+    };
+    let seeded = left
+        .as_ref()
+        .is_some_and(|(rendered, _)| *rendered != digest && field.origin() == Some(digest));
     let mut settled = Vec::with_capacity(done.len());
     for dot in done {
         holding.pending.remove(&dot);
         if let Some(counter) = dot.owned() {
-            field.fold(counter)?;
+            if seeded {
+                field.refuse(counter)?;
+            } else {
+                field.fold(counter)?;
+            }
             settled.push(Settled::Folded {
                 field: name.to_owned(),
                 counter,
             });
         }
     }
-    let Some(mut left) = left else {
+    let Some((rendered, left)) = left else {
         return Ok((settled, Vec::new()));
     };
-    if let (Field::Kinds(containers), Some(index)) = (&*field, bare) {
-        containers.spell(&mut left, index);
-    }
-    let mut hasher = value::Hasher::new(value::Domain::PLAIN);
-    hasher.value(&left);
-    let rendered = u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default());
     if rendered != digest || field.origin() == Some(digest) {
         return Ok((settled, Vec::new()));
     }

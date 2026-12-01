@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Content, Edited};
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who};
+use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who, resolve};
 use sequence::chunk::list;
 use sequence::chunk::map::Maps;
 use sequence::chunk::mint::{Minted, mint};
@@ -122,8 +122,6 @@ struct Lane {
     /// The seed's items by id, and the log's ids by cell.
     ids: FxHashMap<ItemId, usize>,
     logged: Vec<ItemId>,
-    /// Each seed item the log, born from another value, holds no pair of but an item alike of.
-    alike: Vec<bool>,
     /// The keys the records minted, in the seed's key order, and each run's by offset.
     own: Vec<Own>,
     by: FxHashMap<Run, Vec<(i64, usize)>>,
@@ -139,6 +137,9 @@ struct Lane {
 /// docs/spec/fields/log.yaml, Unlanded: every container's map from the seed to the landed log.
 pub(super) struct Rekey {
     addresses: Vec<Vec<String>>,
+    /// The index the head holds this writer's cells under, which its records' keys name by its
+    /// name.
+    own: u32,
     lanes: Vec<Lane>,
     /// The log was born from another value than the seed's, so the seed's item ids name none of
     /// the log's.
@@ -199,11 +200,12 @@ impl<'a> Laid<'a> {
 impl Rekey {
     /// The map from `seed`'s cells to `theirs`, read once: each text's chars by the alignment of
     /// the two texts ([`aligned`]), each list's and tree's items by exact identity ([`paired`]),
-    /// and the keys `records` minted over the seed in its key order.
+    /// and the keys `records` minted over the seed in its key order; `own`, the index the seed's
+    /// head holds this writer's cells under.
     pub(super) fn new(
         seed: &Containers,
         theirs: &Theirs<'_>,
-        records: &[&Draft],
+        (records, own): (&[&Draft], u32),
         snakes: &mut Snakes,
     ) -> Result<Self, StorageError> {
         let head = |address: &[String]| {
@@ -254,11 +256,12 @@ impl Rekey {
             #[cfg(feature = "counters")]
             let _minting = crate::Phase::enter("rekey: minted");
             lane.router = now.router.clone();
-            lane.minted(address, &ours.router, records)?;
+            lane.minted(address, &ours.router, records, own)?;
             lanes.push(lane);
         }
         Ok(Self {
             addresses: seed.addresses.clone(),
+            own,
             lanes,
             foreign: theirs.foreign,
         })
@@ -306,8 +309,9 @@ impl Rekey {
             let lane = self.lanes.get_mut(at).ok_or_else(|| lost("container"))?;
             let mut ops = Vec::with_capacity(edited.ops.len());
             for op in &edited.ops {
+                let op = owned(op, self.own)?;
                 let mut placed = Vec::new();
-                let rewritten = lane.op(op, self.foreign, (author, counter), &mut placed);
+                let rewritten = lane.op(&op, self.foreign, (author, counter), &mut placed);
                 keyed.extend(placed.into_iter().map(|own| (at, own)));
                 if let Some(op) = rewritten? {
                     ops.push(op);
@@ -338,7 +342,6 @@ impl Lane {
             after: Vec::new(),
             ids: FxHashMap::default(),
             logged: Vec::new(),
-            alike: Vec::new(),
             own: Vec::new(),
             by: FxHashMap::default(),
             done: BTreeSet::new(),
@@ -430,17 +433,13 @@ impl Lane {
             }
         }
         drop(at);
-        let Paired { image, alike } = if foreign {
+        let image = if foreign {
             paired(&mine, &theirs)
         } else {
-            Paired {
-                image,
-                alike: Vec::new(),
-            }
+            image
         };
         let anchors = ordered_pairs(&image);
         let mut lane = Self::new(seed.sorted(), log.sorted(), image);
-        lane.alike = alike;
         lane.ids = ids;
         lane.logged = logged;
         lane.foreign = foreign;
@@ -477,6 +476,7 @@ impl Lane {
         address: &[String],
         router: &Router,
         records: &[&Draft],
+        own: u32,
     ) -> Result<(), StorageError> {
         let mut keys: Vec<(Run, i64)> = Vec::new();
         for edited in records
@@ -486,8 +486,9 @@ impl Lane {
         {
             for op in &edited.ops {
                 for span in placements(op) {
+                    let run = resolve(&span.run, &[own]).map_err(crate::fields::engine)?;
                     for k in 0..span.len {
-                        keys.push((Run::clone(&span.run), span.off + count(k)));
+                        keys.push((Run::clone(&run), span.off + count(k)));
                     }
                 }
             }
@@ -735,26 +736,20 @@ impl Lane {
     }
 
     /// [`Lane::image_id`] for an op on the item, refused where a log born from another value
-    /// holds no pair of it, for the op would land on another item or none; but a drop of one the
-    /// log holds nothing alike of, whose intent already holds, drops nothing.
-    fn id(&self, id: &ItemId, foreign: bool, drop: bool) -> Result<Option<ItemId>, StorageError> {
+    /// holds no pair of it, a drop included: the op would land on another item or none, and the
+    /// log may hold the item changed since, which no pair names, so dropping nothing would lose
+    /// the drop.
+    fn id(&self, id: &ItemId, foreign: bool) -> Result<Option<ItemId>, StorageError> {
         match self.image_id(id) {
-            None if foreign && (!drop || self.alike(id)) => Err(unpaired()),
+            None if foreign => Err(unpaired()),
             image => Ok(image),
         }
-    }
-
-    fn alike(&self, id: &ItemId) -> bool {
-        self.ids
-            .get(id)
-            .and_then(|cell| self.alike.get(*cell))
-            .is_some_and(|alike| *alike)
     }
 
     /// The log's id of the parent `id` names, the seed's own where the log no longer holds it, so
     /// the fold judges a node placed under it.
     fn parent(&self, id: Option<ItemId>, foreign: bool) -> Result<Option<ItemId>, StorageError> {
-        id.map(|id| Ok(self.id(&id, foreign, false)?.unwrap_or(id)))
+        id.map(|id| Ok(self.id(&id, foreign)?.unwrap_or(id)))
             .transpose()
     }
 
@@ -793,8 +788,8 @@ impl Lane {
                 spans: place(self, spans)?,
                 items: items.clone(),
             }),
-            Op::Drop { id } => self.id(id, foreign, true)?.map(|id| Op::Drop { id }),
-            Op::Move { id, span } => match self.id(id, foreign, false)? {
+            Op::Drop { id } => self.id(id, foreign)?.map(|id| Op::Drop { id }),
+            Op::Move { id, span } => match self.id(id, foreign)? {
                 Some(id) => {
                     let span = place(self, std::slice::from_ref(span))?
                         .pop()
@@ -803,7 +798,7 @@ impl Lane {
                 }
                 None => None,
             },
-            Op::Set { id, key, value } => self.id(id, foreign, false)?.map(|id| Op::Set {
+            Op::Set { id, key, value } => self.id(id, foreign)?.map(|id| Op::Set {
                 id,
                 key: key.clone(),
                 value: value.clone(),
@@ -820,7 +815,7 @@ impl Lane {
                     items: items.clone(),
                 })
             }
-            Op::Hang { id, parent, span } => match self.id(id, foreign, false)? {
+            Op::Hang { id, parent, span } => match self.id(id, foreign)? {
                 Some(id) => {
                     let parent = self.parent(*parent, foreign)?;
                     let span = place(self, std::slice::from_ref(span))?
@@ -836,6 +831,31 @@ impl Lane {
                 .map(|inner| Op::Ahead(Box::new(inner))),
         })
     }
+}
+
+/// `op` with each key it names under this writer's name (`Who::OWN`) under `own`, the index the
+/// head holds its cells under, as a fold reads a record's keys: a record written over cells of
+/// its own the head holds (a bare hold's records folded into it, docs/spec/fields/log.yaml,
+/// Unlanded) finds them where they stand. Item ids keep the name ([`spelled`]).
+fn owned(op: &Op, own: u32) -> Result<Op, StorageError> {
+    let mut op = op.clone();
+    let inner = match &mut op {
+        Op::Ahead(inner) => &mut **inner,
+        op => op,
+    };
+    let spans = match inner {
+        Op::Insert { spans, .. }
+        | Op::Delete { spans }
+        | Op::Mark { spans, .. }
+        | Op::Put { spans, .. }
+        | Op::Nest { spans, .. } => spans.as_mut_slice(),
+        Op::Move { span, .. } | Op::Hang { span, .. } => std::slice::from_mut(span),
+        Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } | Op::Ahead(_) => &mut [],
+    };
+    for span in spans {
+        span.run = resolve(&span.run, &[own]).map_err(crate::fields::engine)?;
+    }
+    Ok(op)
 }
 
 /// The keys `op` mints: an insert's chars, a put's or a nest's items, a move's or a hang's one.
@@ -858,13 +878,12 @@ fn placements(op: &Op) -> &[Span] {
 fn paired(
     mine: &[&sequence::chunk::items::Item],
     theirs: &[&sequence::chunk::items::Item],
-) -> Paired {
+) -> Vec<Option<u32>> {
     let mut image = vec![None; mine.len()];
     let mut slots: FxHashMap<u64, usize> = FxHashMap::default();
     let mut reps: Vec<&Value> = Vec::new();
     let mut chain: Vec<Option<usize>> = Vec::new();
     let mut held: Vec<[(usize, usize); 2]> = Vec::new();
-    let mut classes = Vec::with_capacity(mine.len());
     for (side, items) in [mine, theirs].into_iter().enumerate() {
         for (cell, item) in items.iter().enumerate() {
             let next = held.len();
@@ -886,9 +905,6 @@ fn paired(
                 reps.push(&item.value);
                 held.push([(0, 0); 2]);
             }
-            if side == 0 {
-                classes.push(slot);
-            }
             if let Some((count, at)) = held.get_mut(slot).and_then(|both| both.get_mut(side)) {
                 *count += 1;
                 *at = cell;
@@ -903,21 +919,7 @@ fn paired(
             *slot = u32::try_from(*at).ok();
         }
     }
-    let alike = classes
-        .iter()
-        .zip(&image)
-        .map(|(slot, paired)| {
-            paired.is_none() && held.get(*slot).is_some_and(|[_, (logs, _)]| *logs > 0)
-        })
-        .collect();
-    Paired { image, alike }
-}
-
-/// Each seed item's log item ([`paired`]), and on a log born from another value, each unpaired
-/// one the log yet holds an item alike of, which a pair is ambiguous between.
-struct Paired {
-    image: Vec<Option<u32>>,
-    alike: Vec<bool>,
+    image
 }
 
 /// A sum of an item's whole value but `_id` and `parent`, folded without building it.

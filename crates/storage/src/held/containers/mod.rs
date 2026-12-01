@@ -478,7 +478,8 @@ impl Landed {
         for _ in 0..reader.count().map_err(unread)? {
             let at =
                 usize::try_from(reader.u32().map_err(unread)?).map_err(|_| lost("container"))?;
-            landing.replaced.push((at, read_docs(&mut reader)?));
+            let listed = matches!(contents.get(at), Some(Content::List | Content::Tree));
+            landing.replaced.push((at, read_docs(&mut reader, listed)?));
         }
         let edits = session::read(
             reader.slice().map_err(unread)?,
@@ -486,7 +487,8 @@ impl Landed {
             &mut codec::Names::named(0, None),
         )
         .map_err(unread)?;
-        for edited in edits {
+        for mut edited in edits {
+            session::unspell(&mut edited.ops, None)?;
             let at = addresses
                 .iter()
                 .position(|address| *address == edited.address)
@@ -510,9 +512,18 @@ impl Landed {
     }
 
     /// What takes container `at` back over this landing: `was`, the docs it replaced, for a keyed
-    /// one, else the ops that take `now` back to them over the chunks it wrote, `touched`.
-    fn keep(&mut self, at: usize, content: Content, was: Docs, now: &Docs, touched: &[Inc]) {
-        if content == Content::Keyed {
+    /// one or a `whole` landing, else the ops that take `now` back to them over the chunks it
+    /// wrote, `touched`. A whole landing's documents share incarnations with those it replaced but
+    /// none of their content (a seed's and a log born from another value name one index under two
+    /// ties), so no ops take one to the other.
+    fn keep(
+        &mut self,
+        (at, content): (usize, Content),
+        was: Docs,
+        (now, touched): (&Docs, &[Inc]),
+        whole: bool,
+    ) {
+        if content == Content::Keyed || whole {
             self.replaced.push((at, was));
             return;
         }
@@ -1603,7 +1614,7 @@ impl Draft {
     }
 }
 
-/// A keyed container's docs a landing replaced: `lp(shape) lp(directory) uv(chunks) (u32 lp)*
+/// A keyed container's docs a landing replaced, or a whole landing's: `lp(shape) lp(directory) uv(chunks) (u32 lp)*
 /// uv(ids) (u32 lp)* uv(slots) (u32 lp)*`.
 fn write_docs(out: &mut Bytes, docs: &Docs) -> Result<(), StorageError> {
     out.bytes(&crate::held::flush::shape(&docs.router, &docs.index)?);
@@ -1626,7 +1637,7 @@ fn write_docs(out: &mut Bytes, docs: &Docs) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn read_docs(reader: &mut Reader<'_>) -> Result<Docs, StorageError> {
+fn read_docs(reader: &mut Reader<'_>, listed: bool) -> Result<Docs, StorageError> {
     let unread = |refusal: Refusal| crate::held::flush::unread("a held landing", &refusal);
     let (router, index) = crate::held::flush::unshape(reader.slice().map_err(unread)?)?;
     let directory = crate::held::flush::unlaid(reader.slice().map_err(unread)?)?;
@@ -1638,7 +1649,13 @@ fn read_docs(reader: &mut Reader<'_>) -> Result<Docs, StorageError> {
     };
     for _ in 0..reader.count().map_err(unread)? {
         let inc = reader.u32().map_err(unread)?;
-        let chunk = Chunk::decode(reader.slice().map_err(unread)?, inc).map_err(unread)?;
+        let bytes = reader.slice().map_err(unread)?;
+        let chunk = if listed {
+            Chunk::decode_list(bytes, inc)
+        } else {
+            Chunk::decode(bytes, inc)
+        }
+        .map_err(unread)?;
         docs.chunks.insert(inc, chunk);
     }
     for _ in 0..reader.count().map_err(unread)? {

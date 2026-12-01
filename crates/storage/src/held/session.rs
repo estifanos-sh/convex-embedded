@@ -69,7 +69,7 @@ pub(super) fn unspell(ops: &mut [Op], author: Option<u32>) -> Result<(), Storage
         rename(op, &mut |who| match who {
             Who::Named(0) => author.map_or(Who::OWN, member),
             Who::Named(at) => member(at - 1),
-            Who::Index(index) if index >= MEMBER => {
+            Who::Index(_) if place(who).is_some() => {
                 bad = true;
                 who
             }

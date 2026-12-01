@@ -118,10 +118,10 @@ impl Containers {
     /// to its image on the log and each key they minted minted again where it lands, so what
     /// others wrote since the value the device seeded from stands beside what it wrote. A log
     /// `foreign`, born from another value than the seed's, holds none of the seed's keys and
-    /// ids: an item stands for its own on the log only where the two values hold it alike, a
-    /// record writing onto one they do not, or dropping one the log holds an item alike of, is
-    /// refused, and its drop of one the log holds nothing alike of drops nothing. A record the re-key refuses, by its map, by the
-    /// fold or past a record's commands (docs/spec/fields/kinds.yaml, Commands), leaves the field
+    /// ids: an item stands for its own on the log only where the two values hold it alike, and a
+    /// record writing onto or dropping one they do not is refused. A record the re-key refuses,
+    /// by its map, by the fold or past a record's commands (docs/spec/fields/kinds.yaml,
+    /// Commands), leaves the field
     /// and is answered, the others keyed without it; one refused once the answer stands as the
     /// head takes each later record with it, every one of them keyed over what it wrote. A
     /// foreign log's documents share the seed's incarnation numbers but none of their content, so
@@ -138,6 +138,10 @@ impl Containers {
 
     /// [`Containers::reseed`]; `bare`, the index the view holds this writer's items under and
     /// the one a bare hold named them under, which the log's ids spell.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the map, the rewrite, the jump and the lay of one re-key, each counted"
+    )]
     fn rekeyed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
@@ -156,6 +160,7 @@ impl Containers {
             self.stale |= foreign;
             return Ok(Vec::new());
         }
+        let held = self.own_index();
         if self.own.is_none()
             && let Some(own) = own
         {
@@ -173,7 +178,7 @@ impl Containers {
         };
         #[cfg(feature = "counters")]
         let mapping = crate::Phase::enter("reseed: map");
-        let rekey = Rekey::new(self, &theirs, &records, &mut snakes);
+        let rekey = Rekey::new(self, &theirs, (&records, held), &mut snakes);
         #[cfg(feature = "counters")]
         drop(mapping);
         let Snakes { counted, .. } = snakes;
@@ -738,7 +743,7 @@ impl Containers {
                 self.unsaved_directories.insert(at);
             }
             docs.directory = head.directory;
-            landing.keep(at, content, was, docs, &touched);
+            landing.keep((at, content), was, (docs, &touched), whole);
         }
         self.retained.insert(self.sequence, landing);
         self.unsaved_landings.insert(self.sequence);
