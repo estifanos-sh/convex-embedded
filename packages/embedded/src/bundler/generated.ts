@@ -129,9 +129,9 @@ export const localModules = {${localModules === "" ? "" : `\n${localModules}\n`}
     return `${HEADER}
 import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
 
-import schema from "${Generated.#specifier(this.project.localPath, this.project.schemaPath)}";
+import type schema from "${Generated.#specifier(this.project.localPath, this.project.schemaPath)}";
 
-export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);
+export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<typeof schema>();
 `;
   }
 

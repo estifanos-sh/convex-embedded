@@ -3,6 +3,6 @@
 
 import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
 
-import schema from "../schema.js";
+import type schema from "../schema.js";
 
-export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);
+export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<typeof schema>();

@@ -10,7 +10,7 @@ import {
   type LocalRegistration,
 } from "./registration";
 
-import { EmbeddedSchema, type DeviceDataModel } from "../schema/define";
+import type { EmbeddedSchema, DeviceDataModel } from "../schema/define";
 import type { FunctionVisibility } from "../client/functions";
 import type { LocalBuilder } from "./types";
 
@@ -70,14 +70,6 @@ export class Local<DataModel extends GenericDataModel = GenericDataModel> {
   /** {@link Local.action}, reached only through the scheduler. */
   readonly internalAction: LocalBuilder<"action", DataModel, "internal"> = (definition) =>
     registration("action", "internal", definition);
-
-  constructor(schema: EmbeddedSchema) {
-    if (EmbeddedSchema.decode(schema) === undefined) {
-      throw new EmbeddedDefinitionError(
-        "defineLocal requires the schema exported by defineEmbeddedSchema.",
-      );
-    }
-  }
 }
 
 interface Definition {
@@ -118,11 +110,12 @@ function registration(
   return local;
 }
 
-/** The `local` receiver whose builders define the device-only functions over `schema`. */
-export function defineLocal<Schema extends EmbeddedSchema>(
-  schema: Schema,
-): Local<DeviceDataModel<Schema>> {
-  return new Local(schema);
+/**
+ * The `local` receiver whose builders define the device-only functions over `Schema`, a type
+ * alone: the schema's value never enters the device's worker.
+ */
+export function defineLocal<Schema extends EmbeddedSchema>(): Local<DeviceDataModel<Schema>> {
+  return new Local();
 }
 
 /** Names each local export `moduleId:name`; with a `graphHash`, binds it to that application artifact. */

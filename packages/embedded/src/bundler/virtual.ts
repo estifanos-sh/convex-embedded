@@ -57,7 +57,6 @@ export class Virtual {
 
     const pack = packed(bundle.pack, files);
     return `${pack.imports}${this.header()}export const embeddedSchema = ${JSON.stringify({
-      ...bundle.project.analysis,
       runtimeStoreSchema: new RuntimeSchema(bundle.project.analysis.storeSchema),
     })};
 export const pack = ${pack.literal};

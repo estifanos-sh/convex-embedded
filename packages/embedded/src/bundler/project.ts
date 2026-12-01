@@ -54,8 +54,8 @@ export interface ProjectInput {
   local?: string | string[];
 }
 
-/** Schema analysis serialized into the generated embedded application contract. */
-export interface EmbeddedGeneratedSchema extends EmbeddedSchemaAnalysis {
+/** What the registry carries of the schema: the one part a host reads. */
+export interface EmbeddedGeneratedSchema {
   /** The device store layout the runtime opens: the application's tables and the component's. */
   runtimeStoreSchema: StoreSchema;
 }
