@@ -312,7 +312,8 @@ pub struct Region {
 }
 
 // SAFETY: `inner`, and in every span's header `next`, `prev`, `free`, `live`, `list` and a class
-// span's `bump`, are read and written only while `lock` is held. The fields read without it
+// span's `bump`, are read and written only while `lock` is held, or while the span is on no list (fresh, or
+// taken by `release`). The fields read without it
 // (`region`, `class`, `length` and a large span's `bump`) are written before a block of the span
 // is lent and not again until none is, and are read only through a lent block.
 unsafe impl Sync for Region {}
@@ -677,7 +678,7 @@ fn map(length: usize) -> *mut Span {
 #[cfg(unix)]
 fn unmap(span: *mut Span, length: usize) {
     mark(span, false);
-    // SAFETY: `span` is a mapping of `length` bytes `map` made, nothing in it lent any more.
+    // SAFETY: `span` is a mapping of `length` bytes `map` made, nothing in it lent any more, or its region dropping.
     unsafe { libc::munmap(span.cast(), length) };
 }
 
@@ -799,8 +800,7 @@ unsafe impl GlobalAlloc for Regions {
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if owned(block) {
             // SAFETY: `owned` says a region's span holds the block, and `Region::free` finds that
-            // region from the span; this allocator lends a region's block from the turn's region
-            // alone, which lives for the program.
+            // region from the span; the block's own region is alive, as a lent block's must be.
             unsafe { Region::free(block) };
         } else {
             // SAFETY: the system allocator lent it for `layout`.
