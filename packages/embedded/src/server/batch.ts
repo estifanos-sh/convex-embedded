@@ -3,6 +3,7 @@ import { type Infer, v } from "convex/values";
 import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
 import { Minted } from "../lib/minted";
+import { Packed } from "./packed";
 import {
   admissionRowValidator,
   answeredEffectsValidator,
@@ -196,8 +197,8 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * `t` its time, `p` its logical fingerprint's eight bytes then each row's print, `i` the id it
  * minted for each row it inserted, which names the row's table, `w` its fields' rows, `h` its held
  * fields, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
- * `f` its files, `q` the rows its run read ({@link Reads}), one list a table, its name first and
- * then each row's id, `r` its revision checkpoints, `g` its author's chain, and `o` and `x` a
+ * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `r` its
+ * revision checkpoints, `g` its author's chain, and `o` and `x` a
  * stub's size and failure. A list it holds nothing in is absent.
  */
 export const sentValidator = () => {
@@ -220,7 +221,7 @@ export const sentValidator = () => {
     f: v.optional(pushed.files),
     r: v.optional(pushed.revisionCheckpoints),
     g: pushed.chain,
-    q: v.optional(v.array(v.array(v.string()))),
+    q: v.optional(v.string()),
     o: pushed.oversize,
     x: pushed.failed,
   });
@@ -262,19 +263,10 @@ export function decodeSent(sent: SentRecord): Pushed {
     files: sent.f ?? [],
     revisionCheckpoints: sent.r ?? [],
     ...(sent.g === undefined ? {} : { chain: sent.g }),
-    ...(sent.q === undefined ? {} : { reads: decodeReads(sent.q) }),
+    ...(sent.q === undefined ? {} : { reads: Packed.decode(sent.q) }),
     ...(sent.o === undefined ? {} : { oversize: sent.o }),
     ...(sent.x === undefined ? {} : { failed: sent.x }),
   };
-}
-
-/** {@link Reads}: the rows `q` spells, one list a table, its name first. */
-function decodeReads(q: readonly (readonly string[])[]): { table: string; rowId: string }[] {
-  return q.flatMap(([table, ...ids]) => {
-    if (table === undefined || ids.length === 0)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's reads name a table and its rows.");
-    return ids.map((rowId) => ({ table, rowId }));
-  });
 }
 
 /**
@@ -521,7 +513,8 @@ export const replayValidator = () =>
     need: v.optional(
       v.object({
         tables: v.array(v.string()),
-        rows: v.array(v.object({ table: v.string(), rowId: v.string() })),
+        /** The rows, {@link Packed}. */
+        rows: v.string(),
       }),
     ),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */

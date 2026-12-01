@@ -265,8 +265,6 @@ pub enum Answer {
         verdicts: Vec<Verdict>,
         chunks: Vec<(String, Chunks)>,
     },
-    /// The call closed before anything was logged (sync/push.yaml, Closed).
-    Closed,
     /// Nothing was logged and the writer is retired (sync/reclaim.yaml).
     Reclaimed,
     /// A correction needed chunks the check did not read: nothing ran, and the call goes again
@@ -590,7 +588,6 @@ pub struct Wanted {
 pub struct Counts {
     pub calls: u64,
     pub fenced: u64,
-    pub halved: u64,
     pub kept: u64,
     pub runs: u64,
     pub records: u64,
@@ -1204,13 +1201,6 @@ impl Held {
         let part = self.parts.pop_front();
         let mut settled = Vec::new();
         match answer {
-            Answer::Closed => {
-                let lone = flight.len() == 1;
-                settled = self.closed(fields, &flight)?;
-                if lone {
-                    return Ok(settled);
-                }
-            }
             Answer::Unread => {
                 for (_, name, counter) in &flight {
                     field(fields, name)?.keep(*counter);
@@ -1494,25 +1484,6 @@ impl Held {
                 self.revised.insert(marker.id);
             }
         }
-        Ok(settled)
-    }
-
-    /// A call closed on the wire: a lone record is refused, a wider call halved and sent again.
-    fn closed(&mut self, fields: &mut Fields, flight: &[(u64, String, i64)]) -> Out<Vec<Settled>> {
-        for (_, name, counter) in flight {
-            field(fields, name)?.keep(*counter);
-        }
-        let mut settled = Vec::new();
-        if let [(seq, name, counter)] = flight {
-            self.order.remove(seq);
-            self.flip(name, *counter);
-            settled.extend(refused(fields, name, *counter, Code::Rejected)?);
-            return Ok(settled);
-        }
-        let first = flight.len() / 2;
-        self.counts.halved += 1;
-        self.parts.push_front(flight.len() - first);
-        self.parts.push_front(first);
         Ok(settled)
     }
 

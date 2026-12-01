@@ -77,8 +77,12 @@ Sent:
     for it, which names its table, its ordinal its place, its schedules and uploads are counts, and
     its logical fingerprint is the fingerprint's first eight bytes, which its claim names
     (mutations/admission.yaml, Claim), sent in one byte string before the digest of each row it
-    wrote (Answered). The rows its run read of tables holding held fields go as one list a table,
-    the table's name and then each row's id (`q`; fields/log.yaml, Reads).
+    wrote (Answered). The rows its run read of tables holding held fields go as one string, each
+    run of rows of one table its name and then each row's id joined by `,`, the runs joined by `;`
+    (`q`; fields/log.yaml, Reads): Convex bounds an array at 8,192 items and a string only by the
+    call's bytes, so no count of rows a run may read fails the call untyped where plain Convex
+    applies it, and the deployment's rows handed to a record replayed alone and the rows its
+    replay missed travel the same way.
   from: [Envelope, principles.Cost]
 
 Answered:

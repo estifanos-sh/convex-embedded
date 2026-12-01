@@ -418,6 +418,7 @@ impl Txn<'_> {
             reroots.extend(reroot);
             committed.extend(commit);
         }
+        self.held_stood(targets)?;
         committed.extend(self.rev_list_retained(settling, refused, &reroots, settlement.now_ms)?);
         let authoritative =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;

@@ -342,8 +342,8 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_standing(names))
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: the held fields whose row a commit deleted since this
-    /// last answered.
+    /// docs/spec/fields/sequencer.yaml, Lag: the held fields whose row a commit deleted, or a
+    /// refusal put back, since this last answered.
     pub fn fallen(&self) -> Result<Vec<String>, StorageError> {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.held_fallen()))

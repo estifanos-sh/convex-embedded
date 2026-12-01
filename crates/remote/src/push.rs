@@ -241,7 +241,9 @@ impl PushEnvelope {
                 .collect(),
         );
         self.named(&mut entry, true);
-        listed(&mut entry, "q", self.read());
+        if let Some(read) = self.read() {
+            entry.push(("q", read));
+        }
         listed(
             &mut entry,
             "r",
@@ -261,20 +263,29 @@ impl PushEnvelope {
         Json::Object(entry)
     }
 
-    /// docs/spec/fields/log.yaml, Reads: the rows its run read, one list a table, the table first
-    /// and then each row's id (docs/spec/sync/push.yaml, Sent).
-    fn read(&self) -> Vec<Json<'_>> {
-        let mut tables: Vec<Json<'_>> = Vec::new();
-        let mut at = 0;
-        while let Some((table, _)) = self.reads.get(at) {
-            let mut list = vec![Json::Text(table)];
-            while let Some((_, id)) = self.reads.get(at).filter(|(held, _)| held == table) {
-                list.push(Json::Text(id));
-                at += 1;
+    /// docs/spec/fields/log.yaml, Reads: the rows its run read as one string, each table's run of
+    /// rows its name and then each row's id, joined by `,`, the runs joined by `;`
+    /// (docs/spec/sync/push.yaml, Sent). One string bounds no count of rows by Convex's 8,192
+    /// items an array; neither separator is in a table's name or an id.
+    fn read(&self) -> Option<Json<'_>> {
+        let mut table = self.reads.first()?.0.as_str();
+        let mut text = String::with_capacity(
+            self.reads
+                .iter()
+                .map(|(table, id)| table.len() + id.len() + 2)
+                .sum(),
+        );
+        text.push_str(table);
+        for (held, id) in &self.reads {
+            if held != table {
+                text.push(';');
+                text.push_str(held);
+                table = held;
             }
-            tables.push(Json::List(list));
+            text.push(',');
+            text.push_str(id);
         }
-        tables
+        Some(Json::Owned(Value::String(text)))
     }
 
     /// docs/spec/sync/peers.yaml, Signed: the author's session chain, where the record has one.

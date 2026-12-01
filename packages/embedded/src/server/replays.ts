@@ -39,6 +39,7 @@ import {
 import { Lineage } from "../component/sequenced/lineage";
 import { Stands } from "./stands";
 import { Missed } from "./missed";
+import { Packed } from "./packed";
 import { Bases } from "./bases";
 import { type Capture, memberKey, type Render } from "./capture";
 import type { Installation } from "./installation";
@@ -336,7 +337,7 @@ export class Replays {
     if (replay.need !== undefined)
       run.capture.need(
         new Set(replay.need.tables),
-        new Set(replay.need.rows.map(({ table, rowId }) => memberKey(table, rowId))),
+        new Set(Packed.decode(replay.need.rows).map(({ table, rowId }) => memberKey(table, rowId))),
       );
     const handed = this.handed(authored, replay.heads, pushed.fields);
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);

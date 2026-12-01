@@ -12,6 +12,7 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, type WireContractId } from "../c
 import { Hex } from "../lib/digest";
 import { hostedError, replicaRefused } from "../lib/error";
 import { Digests } from "./digests";
+import { Packed } from "./packed";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
@@ -428,7 +429,7 @@ export class Call {
                 ...(stood === undefined || stood.length === 0 ? {} : { stood }),
                 ...(withheld.length === 0
                   ? {}
-                  : { need: { tables: withheld, rows: [...need.values()] } }),
+                  : { need: { tables: withheld, rows: Packed.encode(need.values()) } }),
                 ...(this.#admission === undefined ? {} : { admission: this.#admission }),
               },
             },

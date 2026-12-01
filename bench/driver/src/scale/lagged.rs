@@ -4,8 +4,9 @@
 //! applied with chunks whose status shows every record unfolded, as the deployment answers before
 //! the settle renders the rows; then each field's open chunk read answered with every record
 //! folded. Counted at `n` and `10n`: the settlements the driver reports owed once the push
-//! answered, and once the folds landed; and, once the push answered, every row deleted on the
-//! device, the settlements left owed. More runs have the fold refuse every record with a marker
+//! answered, and once the folds landed; once the push answered, every row deleted on the
+//! device, the settlements left owed; and each delete's push then refused, putting every row
+//! back, the settlements owed until the folds land and once they did. More runs have the fold refuse every record with a marker
 //! (docs/spec/fields/log.yaml, Flipped): one whose marker lands while no status has shown it
 //! folded; one whose marker lands before the push's answer, the fold's chunks after; and three
 //! whose marker lands before the answer and whose driver's hold of it is then lost: the driver
@@ -43,6 +44,8 @@ enum Case {
     NotRun,
     /// The push answered unfolded, then every row deleted on the device.
     Deleted,
+    /// As `Deleted`, each delete's push then refused, so every row stands again.
+    Undeleted,
 }
 
 impl Case {
@@ -55,6 +58,7 @@ impl Case {
             Self::Crashed => "lagged-crashed",
             Self::NotRun => "lagged-notrun",
             Self::Deleted => "lagged-deleted",
+            Self::Undeleted => "lagged-undeleted",
         }
     }
 
@@ -69,8 +73,10 @@ impl Case {
 
 /// What one run counted.
 struct Lagged {
-    /// The settlements owed once the push answered, and at the end.
+    /// The settlements owed once the push answered, once each delete's push was refused, and at
+    /// the end.
     owed: usize,
+    restored: usize,
     left: usize,
     /// The `rejected` revisions kept.
     revisions: usize,
@@ -170,6 +176,40 @@ fn unrun(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
     for id in ids {
         deployment.feed(&format!(
             r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
+            timestamp(*at)
+        ));
+    }
+    deployment.drain()
+}
+
+/// Answers each push on the wire refusing every record it carried.
+fn refused(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
+    let ids = std::mem::take(&mut deployment.pushes);
+    if ids.is_empty() {
+        return Err("no delete's push went out".to_owned());
+    }
+    let requests = deployment.requests.len();
+    let sent = deployment
+        .requests
+        .get(requests.saturating_sub(ids.len())..)
+        .unwrap_or_default()
+        .to_vec();
+    *at += 1;
+    for (id, request) in ids.into_iter().zip(sent) {
+        let answers = request["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|record| {
+                format!(
+                    r#"{{"outcome":"rejected","readyThrough":{},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#,
+                    record["c"].as_i64().unwrap_or(0)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        deployment.feed(&format!(
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
             timestamp(*at)
         ));
     }
@@ -347,6 +387,25 @@ fn lagged(dir: &Path, n: usize, case: Case) -> Result<Lagged, String> {
             pull(&mut deployment)?;
             return Ok(Lagged {
                 owed,
+                restored: 0,
+                left: settlements(&deployment),
+                revisions: deployment.revisions,
+                forgotten: 0,
+            });
+        }
+        Case::Undeleted => {
+            deleted(&deployment, n)?;
+            pull(&mut deployment)?;
+            refused(&mut deployment, &mut at)?;
+            pull(&mut deployment)?;
+            let restored = settlements(&deployment);
+            let folds = answered(&deployment, 2)?;
+            at += 1;
+            deployment.transition_to(deployment.version.0, &folds, at);
+            deployment.drain()?;
+            return Ok(Lagged {
+                owed,
+                restored,
                 left: settlements(&deployment),
                 revisions: deployment.revisions,
                 forgotten: 0,
@@ -373,10 +432,55 @@ fn lagged(dir: &Path, n: usize, case: Case) -> Result<Lagged, String> {
     };
     Ok(Lagged {
         owed,
+        restored: 0,
         left,
         revisions,
         forgotten,
     })
+}
+
+/// The settlements owed once every row of a pushed record its settle has not folded was deleted
+/// on the device, and once each delete's push was then refused.
+fn gone(dir: &Path, n: usize) -> Result<bool, String> {
+    let (gone_small, gone_large) = (
+        lagged(dir, n, Case::Deleted)?,
+        lagged(dir, 10 * n, Case::Deleted)?,
+    );
+    let mut held = report(
+        "held: a pushed record its settle has not folded, its row deleted on the device",
+        "settlements owed",
+        n,
+        count(gone_small.left),
+        count(gone_large.left),
+        "0",
+        gone_small.owed == n
+            && gone_large.owed == 10 * n
+            && gone_small.left == 0
+            && gone_large.left == 0,
+    );
+    let (back_small, back_large) = (
+        lagged(dir, n, Case::Undeleted)?,
+        lagged(dir, 10 * n, Case::Undeleted)?,
+    );
+    held &= report(
+        "held: a pushed record its settle has not folded, its row's delete refused",
+        "settlements owed",
+        n,
+        count(back_small.restored),
+        count(back_large.restored),
+        "one a row",
+        back_small.restored == n && back_large.restored == 10 * n,
+    );
+    held &= report(
+        "held: a pushed record its row's delete refused, once its fold landed",
+        "settlements owed",
+        n,
+        count(back_small.left),
+        count(back_large.left),
+        "0",
+        back_small.left == 0 && back_large.left == 0,
+    );
+    Ok(held)
 }
 
 pub fn run(dir: &Path) -> Result<bool, String> {
@@ -403,22 +507,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         "0",
         small.left == 0 && large.left == 0,
     );
-    let (gone_small, gone_large) = (
-        lagged(dir, n, Case::Deleted)?,
-        lagged(dir, 10 * n, Case::Deleted)?,
-    );
-    held &= report(
-        "held: a pushed record its settle has not folded, its row deleted on the device",
-        "settlements owed",
-        n,
-        count(gone_small.left),
-        count(gone_large.left),
-        "0",
-        gone_small.owed == n
-            && gone_large.owed == 10 * n
-            && gone_small.left == 0
-            && gone_large.left == 0,
-    );
+    held &= gone(dir, n)?;
     // The revisions a push keeps of its own commits stand in every run alike: a refusal's are the
     // ones past them.
     for (case, name) in [

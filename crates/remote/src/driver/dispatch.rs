@@ -606,33 +606,53 @@ pub(crate) struct PushLane {
     /// docs/spec/fields/log.yaml, Unlanded: a held transition landed while a record waited on its
     /// field's chunk answer, so the lane sends again.
     pub(crate) keyed: bool,
+    /// docs/spec/fields/sequencer.yaml, Lag: the held fields whose record waits on its fold,
+    /// counted not lagging since the device no longer held their row; a refusal putting the row
+    /// back counts each again.
+    gone: BTreeSet<String>,
 }
 
 impl PushLane {
     /// docs/spec/fields/sequencer.yaml, Lag: the held fields counted lagging, each field whose
-    /// held state moved since the last count, or whose row a commit deleted, counted again, its row
-    /// read only then.
+    /// held state moved since the last count, whose row a commit deleted, or whose row a refusal
+    /// put back after it counted gone, counted again, its row read only then.
     pub(crate) fn lagging(&mut self, session: &Session) -> RemoteResult<usize> {
         let Some(held) = self.held.as_mut() else {
             return Ok(0);
         };
-        if held.lagging() > 0 {
-            held.fell(session.store.read(|store| Ok(store.fields().fallen()?))?);
+        let mut moved = Vec::new();
+        if held.lagging() > 0 || !self.gone.is_empty() {
+            let (stood, fell) = session
+                .store
+                .read(|store| Ok(store.fields().fallen()?))?
+                .into_iter()
+                .partition(|name| self.gone.contains(name));
+            held.fell(fell);
+            moved = stood;
         }
+        moved.extend(held.lag_moved());
+        moved.sort_unstable();
+        moved.dedup();
         let mut lags = Vec::new();
-        for name in held.lag_moved() {
+        for name in moved {
             if held.lags(&name) {
                 lags.push(name);
             } else {
                 held.lag(&name, false);
+                self.gone.remove(&name);
             }
         }
         if !lags.is_empty() {
             let standing = session
                 .store
                 .read(|store| Ok(store.fields().standing(&lags)?))?;
-            for (name, stands) in lags.iter().zip(standing) {
-                held.lag(name, stands);
+            for (name, stands) in lags.into_iter().zip(standing) {
+                held.lag(&name, stands);
+                if stands {
+                    self.gone.remove(&name);
+                } else {
+                    self.gone.insert(name);
+                }
             }
         }
         Ok(held.lagging())
@@ -874,6 +894,7 @@ impl PushLane {
             .is_none_or(|held| held.writer != writer && !held.succeeds(writer))
         {
             self.held = Some(Self::resumed(session, writer)?);
+            self.gone.clear();
             self.placed.extend(Self::placed_held(session)?);
         }
         let Some(held) = self.held.as_mut() else {

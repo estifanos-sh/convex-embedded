@@ -79,8 +79,8 @@ pub struct Holds {
     loaded: bool,
     /// The refusals the transaction under way keeps, which it takes before it commits.
     rejected: Vec<Rejected>,
-    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted since the
-    /// driver last took them.
+    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
+    /// put back, since the driver last took them.
     fallen: BTreeSet<String>,
 }
 
@@ -594,20 +594,44 @@ impl Txn<'_> {
     /// for the driver to count again; none while the fields are not read in, for a driver counts
     /// every field at its first count.
     pub(super) fn held_fell(&self, deletes: &[DeleteIn]) -> Result<(), StorageError> {
-        if deletes.is_empty() {
+        self.held_moved(
+            &mut deletes
+                .iter()
+                .map(|delete| (delete.table.as_str(), delete.id.as_str())),
+        )
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag: notes the held fields of each row a refused record
+    /// wrote, which its refusal puts back as the device held it before, a row its delete removed
+    /// standing again, for the driver to count again.
+    pub(super) fn held_stood(
+        &self,
+        targets: &[crate::types::RemoteRowTarget],
+    ) -> Result<(), StorageError> {
+        self.held_moved(
+            &mut targets
+                .iter()
+                .map(|target| (target.table.as_str(), target.local_document_id.as_str())),
+        )
+    }
+
+    #[inline(never)]
+    fn held_moved(&self, rows: &mut dyn Iterator<Item = (&str, &str)>) -> Result<(), StorageError> {
+        let mut rows = rows.peekable();
+        if rows.peek().is_none() {
             return Ok(());
         }
         let mut held = self.store().held.lock();
         if !held.loaded {
             return Ok(());
         }
-        for delete in deletes {
-            let runtime = self.store().runtime(&delete.table)?;
+        for (table, id) in rows {
+            let runtime = self.store().runtime(table)?;
             for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
                 if !holds(kind) {
                     continue;
                 }
-                let name = super::reference(&delete.table, &delete.id, &def.field);
+                let name = super::reference(table, id, &def.field);
                 if held.places.contains_key(&name) {
                     held.fallen.insert(name);
                 }
@@ -616,8 +640,8 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted since this
-    /// last answered.
+    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
+    /// put back, since this last answered.
     pub(crate) fn held_fallen(&self) -> Vec<String> {
         std::mem::take(&mut self.store().held.lock().fallen)
             .into_iter()
