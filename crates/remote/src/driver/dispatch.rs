@@ -785,7 +785,8 @@ impl PushLane {
     /// The replica's held state under `writer`, a writer the replica rotated to taking it over
     /// (docs/spec/sync/reclaim.yaml, Rotate), and the most a call's held member measures. A
     /// writer the lane did not rotate to stands on a cleared store: its held state is resumed
-    /// from the store.
+    /// from the store. A takeover that waits ([`Held::rotate`]) leaves it under the retired
+    /// writer, and no push goes until it took over (docs/spec/sync/reclaim.yaml, Taken).
     fn held_of<'h>(
         slot: &'h mut Option<Held>,
         watch: &super::held::Watch,
@@ -973,9 +974,10 @@ impl PushLane {
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait: a call that carried no held record was answered, which
-    /// moves the newest push the device holds an answer for, or the store rotated past the
-    /// writer the answers held back name: those whose wait that ended land, for no held call or
-    /// transition may come to land them.
+    /// moves the newest push the device holds an answer for, or the held state took over the
+    /// writer the store rotated to: those whose wait that ended land, for no held call or
+    /// transition may come to land them. Until it took over, the retired writer's records it
+    /// holds are unanswered, so an answer of that writer landing then would take their rows.
     fn held_heard(&mut self, session: &Session) -> RemoteResult<Taken> {
         let Some(held) = self.held.as_mut() else {
             return Ok(Taken::default());
@@ -994,6 +996,17 @@ impl PushLane {
                 Ok(settled)
             })?)
         })
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Taken: the store rotated, and the held state takes its fresh
+    /// writer over ([`Self::held_of`]) before the answers held back land ([`Self::held_heard`]).
+    fn rotated(&mut self, session: &Session) -> RemoteResult<Taken> {
+        let writer = Writer::replica(session.replica()?.as_str());
+        let (held, _) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
+        if held.writer != writer {
+            return Ok(Taken::default());
+        }
+        self.held_heard(session)
     }
 
     /// The records the call on the wire carries.
@@ -1425,7 +1438,7 @@ impl PushLane {
         };
         self.load(session)?;
         if self.reclaim(session)? {
-            told(&mut tick, self.held_heard(session)?);
+            told(&mut tick, self.rotated(session)?);
             self.load(session)?;
         }
         let queued = session
@@ -1452,6 +1465,9 @@ impl PushLane {
         let carries = self.window.map_or(carries, |window| carries.min(window));
         let limit = self.limit(&failed, carries);
         let (held, bound) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
+        if held.writer != writer {
+            return Ok(tick);
+        }
         let frame = Batch {
             carried: false,
             epoch: &epoch,

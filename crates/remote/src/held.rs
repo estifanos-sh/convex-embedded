@@ -1719,7 +1719,9 @@ impl Held {
     /// Rotation (C8, sync/reclaim.yaml, Rotate): where nothing is on the wire, a fresh writer
     /// pushes the rest, and every minted row the deployment never logged goes back to its
     /// anchors (C6). It waits while a field holds a logged row keyed under the writer before
-    /// the field's dictionary named it, which only that writer's index resolves.
+    /// the field's dictionary named it, which only that writer's index resolves: the field's
+    /// chunk answer, asked as that writer, names it, and its landing ends the wait
+    /// (docs/spec/sync/reclaim.yaml, Taken).
     pub fn rotate(&mut self, fields: &mut Fields, fresh: Writer) -> Out<bool> {
         if self.flight.is_some() {
             return Ok(false);
@@ -1728,6 +1730,7 @@ impl Held {
             holding.pending.keys().any(|dot| dot.owned().is_some())
                 && fields.get(name).is_none_or(|field| field.own().is_none())
         }) {
+            self.waiting = true;
             return Ok(false);
         }
         let mut released = Vec::new();

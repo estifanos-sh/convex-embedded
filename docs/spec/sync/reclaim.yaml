@@ -168,8 +168,13 @@ Taken:
     deployment's record. The rotation is fenced before any record goes under the fresh writer: a
     fresh writer is drawn from the device's entropy, and a cut that took the rotation back would
     rotate again to another and run a moved record a second time (`lean/Embedded/Remint.lean`,
-    `unfenced_runs_twice`). The deployment answers every record of the call after it out of order,
-    so none runs under the old writer after it; one at or below the acknowledged counter is
+    `unfenced_runs_twice`). The held fields take the fresh writer over before any chunk answer held
+    back lands (Wait), for until then the moved records stand unanswered under the retired writer
+    and an answer of that writer landing as the device's own would take their rows. The takeover
+    waits while a field holds an answered row of the retired writer whose index it does not hold,
+    which alone resolves the row; no push goes meanwhile, and the field's chunk answer, asked as
+    the retired writer, names it. The deployment answers every record of the call after it out of
+    order, so none runs under the old writer after it; one at or below the acknowledged counter is
     answered `acked`, whose seed the retired receipt no longer holds, as Settled answers it.
   from: [Settled, Rotate, mutations/admission.Resend, principles.NoLoss]
 

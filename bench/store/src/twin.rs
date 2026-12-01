@@ -300,6 +300,9 @@ enum Excused {
 struct Device {
     index: u32,
     writer: Writer,
+    /// The writer its store rotated to while its held state still stands on `writer`
+    /// (docs/spec/sync/reclaim.yaml, Taken): the writer the driver states it heard under.
+    successor: Option<Writer>,
     db: String,
     store: Option<EmbeddedStore>,
     fields: Fields,
@@ -356,7 +359,10 @@ struct Flight {
     first: Option<u128>,
     row: Value,
     verdicts: Vec<Verdict>,
-    chunks: Chunks,
+    /// The field's chunks at the commit, none where a record was answered `taken` and the call
+    /// logged nothing: the answer carries only a field the call folded in its write
+    /// (`server/batch.ts`, `landedValidator`).
+    chunks: Option<Chunks>,
     /// Each record's fate as its verdict sets it, and the counters answered replaced.
     fates: Vec<(i64, Fate, Option<u32>)>,
     replaced: Vec<i64>,
@@ -438,6 +444,7 @@ impl Device {
         let mut device = Self {
             index,
             writer,
+            successor: None,
             store: Some(opened(&db)?),
             db,
             fields,
@@ -477,6 +484,30 @@ impl Device {
             }
         }
         self.statused.extend(places.iter().copied());
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Wait: its writer and the first of its records it holds no
+    /// answer for, as the driver states them before each transition and answer
+    /// (`store.fields().heard()`): a cut that took an answer back holds a chunk answer admitting
+    /// that record until its push is answered again.
+    fn front(&self) -> (Writer, u64) {
+        let next = self
+            .records
+            .iter()
+            .map(|kept| kept.counter + 1)
+            .max()
+            .unwrap_or(1);
+        let front = self
+            .records
+            .iter()
+            .filter(|kept| kept.fate == Fate::Unsent)
+            .map(|kept| kept.counter)
+            .min()
+            .unwrap_or(next);
+        (
+            self.successor.unwrap_or(self.writer),
+            u64::try_from(front).unwrap_or_default(),
+        )
     }
 
     /// The records not yet settled: unsent, or answered and not yet landed folded.
@@ -1301,6 +1332,7 @@ impl<'a> System<'a> {
             .map(|(_, chunks)| Aligned::answer(chunks))
             .sum();
         bench_trace::phases::clear();
+        device.held.heard = Some(device.front());
         let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) =
             bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
@@ -1418,7 +1450,15 @@ impl<'a> System<'a> {
         if device.queue.is_empty() {
             return Ok(false);
         }
-        let keyed = device.held.keys(&mut device.fields, NAME, None, false);
+        let keyed = device.held.keys(
+            &mut device.fields,
+            NAME,
+            device
+                .queue
+                .first()
+                .and_then(|counter| u64::try_from(*counter).ok()),
+            false,
+        );
         if !self.guard(keyed.map_err(|error| error.to_string()))? {
             self.say(format!(
                 "d{} waits on its chunk answer: lands it first",
@@ -1431,7 +1471,15 @@ impl<'a> System<'a> {
                 self.hold(d, "view after its landing")?;
                 return Ok(false);
             }
-            let keyed = device.held.keys(&mut device.fields, NAME, None, false);
+            let keyed = device.held.keys(
+                &mut device.fields,
+                NAME,
+                device
+                    .queue
+                    .first()
+                    .and_then(|counter| u64::try_from(*counter).ok()),
+                false,
+            );
             if !self.guard(keyed.map_err(|error| error.to_string()))? {
                 self.say(format!("d{} still waits", d + 1));
                 self.hold(d, "view while it waits")?;
@@ -1857,6 +1905,7 @@ impl<'a> System<'a> {
             (device.index, tie)
         };
         let sent = (call.records.as_slice(), call.pairs.as_slice());
+        let before = self.deployment.version;
         let mut verdicts =
             self.deployment
                 .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
@@ -1883,6 +1932,10 @@ impl<'a> System<'a> {
             self.deployment.chunks(device.writer, device.index, None)?
         };
         let mut chunks = chunks;
+        if let Chunks::Started { admitted, .. } = &mut chunks {
+            *admitted = None;
+        }
+        let logged = bare || taken.is_none() || self.deployment.version > before;
         for (counter, fate, folded) in &fates {
             if let (Fate::Sent, Some(version)) = (fate, folded) {
                 self.committed.insert((d, *counter), *version);
@@ -1914,7 +1967,7 @@ impl<'a> System<'a> {
             row: self.deployment.value.clone(),
             replaced: replaced(&call.records, &verdicts),
             verdicts,
-            chunks,
+            chunks: logged.then_some(chunks),
             fates,
             said,
             ops,
@@ -1948,10 +2001,11 @@ impl<'a> System<'a> {
         }
         let foreign = device.foreign(flight.first)?;
         let was = device.rekeyed();
-        let answer = Aligned::answer(&flight.chunks);
+        let answer = flight.chunks.as_ref().map_or(0, Aligned::answer);
         let verdicts = flight.verdicts.clone();
         bench_trace::phases::clear();
         growth::wire(flight.ops as u64, answer);
+        device.held.heard = Some(device.front());
         let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             device.held.answer(
@@ -1959,7 +2013,11 @@ impl<'a> System<'a> {
                 Answer::Ran {
                     ts: u64::from(flight.version),
                     verdicts: flight.verdicts,
-                    chunks: vec![(NAME.to_owned(), flight.chunks)],
+                    chunks: flight
+                        .chunks
+                        .into_iter()
+                        .map(|chunks| (NAME.to_owned(), chunks))
+                        .collect(),
                 },
             )
         });
@@ -2001,18 +2059,46 @@ impl<'a> System<'a> {
     /// A record of the device's call was answered `taken`: the device rotates to a fresh writer,
     /// the dictionary giving it an index of its own, every record it holds unresolved re-minted
     /// there, and the rotation fenced before any of them goes (docs/spec/sync/reclaim.yaml, Taken).
+    /// It steps as the driver does: the store rotates (`reclaim`), each chunk answer held back
+    /// lands as the retired writer's own (`held_heard`), then the held state takes the fresh
+    /// writer over (`held_of`), waiting while a field holds an answered row of the retired writer
+    /// it holds no index of, its push held until the field's chunk answer, asked as the retired
+    /// writer, lands and names it.
     fn remint(&mut self, d: usize) -> Out<String> {
         self.rotations += 1;
         let index = FRESH + self.rotations;
         let device = self.devices.get_mut(d).ok_or("no device")?;
         let fresh = Writer::replica(&format!("twin device {} rotation {index}", device.index));
+        device.successor = Some(fresh);
+        let mut said = Vec::new();
         if !device
             .held
             .rotate(&mut device.fields, fresh)
             .map_err(|error| format!("its rotation: {error}"))?
         {
-            return Err("its rotation waits on a call or an unnamed row".to_owned());
+            said.push("its rotation waits on its index: lands its chunk answer first".to_owned());
+            self.land(d)?;
+            let device = self.devices.get_mut(d).ok_or("no device")?;
+            if !device
+                .held
+                .rotate(&mut device.fields, fresh)
+                .map_err(|error| format!("its rotation: {error}"))?
+            {
+                return Err("its rotation waits on a call or an unnamed row".to_owned());
+            }
         }
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        let heard = Some(device.front());
+        let settled = device
+            .held
+            .hear(&mut device.fields, heard)
+            .map_err(|error| format!("its rotation's landing: {error}"))?;
+        let foreign = device.foreign(self.deployment.first())?;
+        let (refused, unpaired) =
+            device.take(settled, self.history.kind, &self.deployment.value, foreign);
+        self.aligned.unpaired += unpaired;
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        device.successor = None;
         device.writer = fresh;
         device.index = index;
         device.queue = device
@@ -2026,7 +2112,11 @@ impl<'a> System<'a> {
         device.fence()?;
         self.deployment.name(index, fresh.tie());
         self.model.send(&format!("copy at{d} fence{d}"))?;
-        Ok(format!("rotated to #{index}"))
+        said.insert(0, format!("rotated to #{index}"));
+        if !refused.is_empty() {
+            said.push(format!("its landing refusing {}", refused.join(", ")));
+        }
+        Ok(said.join(", "))
     }
 
     /// The device loses power (docs/spec/storage/durability.md, Commit).
