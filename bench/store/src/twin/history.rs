@@ -7,7 +7,13 @@
 //! `Kind::Paper`), which the TypeScript oracle does not draw: their histories are the TypeScript's
 //! of a text or an object, half of them unstarted. Half the unstarted histories take a `move` in
 //! their first third, a plain write the twin draws, so the field starts from a value the devices'
-//! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Unlanded).
+//! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Unlanded). A fourth
+//! stream draws what a device's call meets on the wire: a `fly` puts a device's unsent records on
+//! the wire, the deployment commits them at once and their answer lands only at that device's next
+//! push, sync, crash or reopen, so it writes on before the answer lands; a `session` has a device
+//! join a peer session at a member's place or leave it (docs/spec/sync/peers.yaml, Placed); and a
+//! born history, the row inserted by device 1's first call, which holds the field bare
+//! (docs/spec/fields/log.yaml, Born), that device writing on before the bare answer lands.
 
 use serde_json::{Value as Json, json};
 
@@ -96,6 +102,17 @@ pub(super) enum Step {
         pick: f64,
         at: f64,
     },
+    /// The device's unsent records go on the wire in one call, which the deployment commits at
+    /// once; its answer lands at the device's next push, sync, crash or reopen.
+    Fly {
+        d: usize,
+    },
+    /// The device joins a peer session at member `place`, or leaves it: its unindexed writer
+    /// folds under the place's index while it is a member (docs/spec/sync/peers.yaml, Placed).
+    Session {
+        d: usize,
+        place: Option<u32>,
+    },
 }
 
 impl Step {
@@ -109,7 +126,9 @@ impl Step {
             | Self::Online { d }
             | Self::Crash { d }
             | Self::Reopen { d }
-            | Self::Reconnect { d } => Some(*d),
+            | Self::Reconnect { d }
+            | Self::Fly { d }
+            | Self::Session { d, .. } => Some(*d),
             Self::Hosted { .. } | Self::Plain { .. } | Self::Move { .. } | Self::Settle => None,
         }
     }
@@ -125,6 +144,8 @@ impl Step {
             Self::Crash { .. } => Self::Crash { d },
             Self::Reopen { .. } => Self::Reopen { d },
             Self::Reconnect { .. } => Self::Reconnect { d },
+            Self::Fly { .. } => Self::Fly { d },
+            Self::Session { place, .. } => Self::Session { d, place },
             Self::Hosted { pick, at, stale } => Self::Hosted { pick, at, stale },
             Self::Plain { pick, at } => Self::Plain { pick, at },
             Self::Move { pick, at } => Self::Move { pick, at },
@@ -164,6 +185,11 @@ impl Step {
             Self::Crash { d } => format!("crash d{}", d + 1),
             Self::Reopen { d } => format!("reopen d{}", d + 1),
             Self::Reconnect { d } => format!("reconnect d{}", d + 1),
+            Self::Fly { d } => format!("fly d{}", d + 1),
+            Self::Session { d, place } => match place {
+                Some(place) => format!("session d{} joins at {place}", d + 1),
+                None => format!("session d{} leaves", d + 1),
+            },
         }
     }
 
@@ -186,6 +212,8 @@ impl Step {
             Self::Crash { d } => json!({"t": "crash", "d": d}),
             Self::Reopen { d } => json!({"t": "reopen", "d": d}),
             Self::Reconnect { d } => json!({"t": "reconnect", "d": d}),
+            Self::Fly { d } => json!({"t": "fly", "d": d}),
+            Self::Session { d, place } => json!({"t": "session", "d": d, "place": place}),
         }
     }
 
@@ -217,6 +245,14 @@ impl Step {
             "crash" => Self::Crash { d },
             "reopen" => Self::Reopen { d },
             "reconnect" => Self::Reconnect { d },
+            "fly" => Self::Fly { d },
+            "session" => Self::Session {
+                d,
+                place: step
+                    .get("place")
+                    .and_then(Json::as_f64)
+                    .map(|place| place as u32),
+            },
             _ => return None,
         })
     }
@@ -260,6 +296,11 @@ pub(super) struct History {
     pub named: bool,
     /// `history.ts`, `keys`: how many keys a map draws from.
     pub keys: usize,
+    /// The row inserted by device 1's first call, which holds the field bare
+    /// (docs/spec/fields/log.yaml, Born): the twin's own, as its `fly`, `session` and born steps.
+    pub born: bool,
+    /// Device 1's place in a peer session from the start (docs/spec/sync/peers.yaml, Placed).
+    pub session: Option<u32>,
 }
 
 pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
@@ -277,6 +318,15 @@ const NAMED: [Kind; 7] = [
 const STALE: [u32; 5] = [0, 0, 1, 2, 4];
 /// The twin's own steps: one before a drawn step this often.
 const DEVICE_STEPS: f64 = 0.15;
+/// A `fly` before a drawn step this often, and a `session` step this often.
+const FLY: f64 = 0.12;
+const SESSION: f64 = 0.04;
+/// Born histories this often, their rows small enough that a later write lands on an item an
+/// earlier one inserted.
+const BORN: f64 = 0.3;
+const BORN_SIZES: [usize; 3] = [0, 5, 40];
+/// A peer session holds 2 to 8 members: a place among them.
+const PLACES: usize = 8;
 
 impl History {
     /// `history.ts`, `Histories.draw`, word for word, then the twin's own steps.
@@ -353,10 +403,20 @@ impl History {
         if matches!(kind, Kind::Rich | Kind::Paper) {
             unstarted |= third.next() < 0.5;
         }
+        let mut fourth = Random::new(seed ^ 0x626f_726e);
+        let born = Self::born(&mut fourth);
+        let (size, session) = born.unwrap_or((size, None));
+        unstarted |= born.is_some();
         if unstarted && third.next() < 0.5 {
             let at = third.below(steps.len() / 3 + 1);
             let (pick, place) = (third.next(), third.next());
             steps.insert(at, Step::Move { pick, at: place });
+        }
+        let mut steps = Self::flown(&mut fourth, steps, devices);
+        if born.is_some() {
+            let mut prefix = Self::inserted(&mut fourth);
+            prefix.append(&mut steps);
+            steps = prefix;
         }
         Self {
             seed,
@@ -367,7 +427,64 @@ impl History {
             unstarted,
             named,
             keys: KEYS.len(),
+            born: born.is_some(),
+            session,
         }
+    }
+
+    /// A born history's row size and device 1's place in a peer session, drawn this often.
+    fn born(fourth: &mut Random) -> Option<(usize, Option<u32>)> {
+        if fourth.next() >= BORN {
+            return None;
+        }
+        let size = BORN_SIZES[fourth.below(BORN_SIZES.len()) % BORN_SIZES.len()];
+        let session = if fourth.next() < 0.5 {
+            u32::try_from(fourth.below(PLACES)).ok()
+        } else {
+            None
+        };
+        Some((size, session))
+    }
+
+    /// `steps` with a `fly` or a `session` drawn before a step this often.
+    fn flown(fourth: &mut Random, steps: Vec<Step>, devices: usize) -> Vec<Step> {
+        let mut flown = Vec::with_capacity(steps.len() + steps.len() / 4);
+        for step in steps {
+            let roll = fourth.next();
+            if roll < FLY {
+                flown.push(Step::Fly {
+                    d: fourth.below(devices),
+                });
+            } else if roll < FLY + SESSION {
+                let d = fourth.below(devices);
+                let place = (fourth.next() < 0.7)
+                    .then(|| u32::try_from(fourth.below(PLACES)).ok())
+                    .flatten();
+                flown.push(Step::Session { d, place });
+            }
+            flown.push(step);
+        }
+        flown
+    }
+
+    /// The call inserting a born row: device 1's writes, its call on the wire, and the writes it
+    /// makes before the answer lands.
+    fn inserted(fourth: &mut Random) -> Vec<Step> {
+        let mut prefix = Vec::with_capacity(8);
+        let write = |fourth: &mut Random| Step::Write {
+            d: 0,
+            pick: fourth.next(),
+            at: fourth.next(),
+            run: fourth.next(),
+        };
+        for _ in 0..=fourth.below(3) {
+            prefix.push(write(fourth));
+        }
+        prefix.push(Step::Fly { d: 0 });
+        for _ in 0..=fourth.below(4) {
+            prefix.push(write(fourth));
+        }
+        prefix
     }
 
     pub(super) fn encode(&self) -> Json {
@@ -380,6 +497,8 @@ impl History {
             "unstarted": self.unstarted,
             "named": self.named,
             "keys": self.keys,
+            "born": self.born,
+            "session": self.session,
         })
     }
 
@@ -409,6 +528,11 @@ impl History {
                 .get("keys")
                 .and_then(Json::as_f64)
                 .map_or(KEYS.len(), |keys| keys as usize),
+            born: input.get("born").and_then(Json::as_bool) == Some(true),
+            session: input
+                .get("session")
+                .and_then(Json::as_f64)
+                .map(|place| place as u32),
         })
     }
 

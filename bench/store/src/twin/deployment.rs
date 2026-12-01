@@ -156,6 +156,11 @@ impl Deployment {
             .sum()
     }
 
+    /// Whether the field has a first state.
+    pub(super) const fn started(&self) -> bool {
+        self.started
+    }
+
     /// The digest of the value the field was born from, once it started.
     pub(super) const fn first(&self) -> Option<u128> {
         self.first

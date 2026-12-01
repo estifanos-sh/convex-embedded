@@ -1,7 +1,5 @@
 //! `bench-store twin [count] [from] [all]` (the histories, then the growth sweep, `twin/growth.rs`),
-//! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`, `twin
-//! cases` (the replays a seed once failed on, by name, `twin/cases.rs`), `twin reborn` (a bare push's
-//! re-key of each container kind, `twin/cases.rs`): the
+//! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
 //! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin archived`: a refused
 //! held record's archive, `twin/archived.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
@@ -37,7 +35,6 @@
 //! write's handler drawn plain, then steps by halves.
 
 mod archived;
-mod cases;
 mod deployment;
 mod drain;
 mod growth;
@@ -55,7 +52,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use remote::held::{Answer, Chunks, Code, Fields, Held, Resumed, Settled, Transition, Verdict};
+use remote::held::{
+    Answer, Chunks, Code, Fields, Held, Page, Resumed, Settled, Transition, Verdict,
+};
 use sequence::Writer;
 use serde_json::Value as Json;
 use storage::held::{Field, Mutation, Phase};
@@ -264,6 +263,29 @@ struct Device {
     archived: BTreeSet<i64>,
     /// The deployment's version its view last landed.
     at: u32,
+    /// Its call the deployment committed whose answer has not landed.
+    flight: Option<Flight>,
+    /// Its place in a peer session, none outside one.
+    session: Option<u32>,
+}
+
+/// A call the deployment committed, its answer held on the wire: what the device lands, and what
+/// the deployment's state was at the commit, which the device's view stands on once it does.
+struct Flight {
+    version: u32,
+    page: Page,
+    /// The digest of the value the field was born from at the commit, and the row then.
+    first: Option<u128>,
+    row: Value,
+    verdicts: Vec<Verdict>,
+    chunks: Chunks,
+    /// Each record's fate as its verdict sets it, and the counters answered replaced.
+    fates: Vec<(i64, Fate, Option<u32>)>,
+    replaced: Vec<i64>,
+    said: Vec<String>,
+    ops: usize,
+    /// The call held the field bare (docs/spec/fields/log.yaml, Born).
+    bare: bool,
 }
 
 /// The counters of `records` answered replaced.
@@ -321,6 +343,8 @@ impl Device {
             records: Vec::new(),
             archived: BTreeSet::new(),
             at: 0,
+            flight: None,
+            session: None,
         };
         device.persist()?;
         Ok(device)
@@ -489,6 +513,7 @@ impl Device {
         }
         self.held = driver;
         self.queue = queue;
+        field.name(self.session);
         self.fields.insert(NAME.to_owned(), field);
         self.store = Some(store);
         Ok(lost)
@@ -512,6 +537,8 @@ struct System<'a> {
     /// A growth sweep's meter (`twin/growth.rs`), and the records the step carried.
     growth: Option<growth::Meter>,
     carried: u64,
+    /// Device 1's first call is to insert the row, holding the field bare: until any write.
+    born: bool,
 }
 
 /// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
@@ -711,6 +738,7 @@ impl<'a> System<'a> {
             renamed: 0,
             growth: None,
             carried: 0,
+            born: history.born,
         }
     }
 
@@ -804,12 +832,19 @@ impl<'a> System<'a> {
             self.deployment.start()?;
         }
         let row = self.deployment.value.clone();
-        // The dictionary indexes the devices past the seed's adoption, as a start gives them.
+        // The dictionary indexes the devices past the seed's adoption, as a start gives them; a
+        // born row's past the index its first call is judged at and the two its start reserves
+        // past it (docs/spec/fields/log.yaml, Born).
         let first = sequence::chunk::fold::reserve(&self.kind, &seed);
+        let past = if self.history.born { 4 } else { 1 };
         for d in 0..self.history.devices {
-            let index = first.saturating_add(u32::try_from(d + 1).unwrap_or(u32::MAX));
+            let index = first.saturating_add(u32::try_from(d + past).unwrap_or(u32::MAX));
             let mut device = Device::new(&self.kind, &row, index, &self.dir)?;
             device.at = self.deployment.version;
+            if d == 0 {
+                device.session = self.history.session;
+                device.field()?.name(self.history.session);
+            }
             self.deployment.name(index, device.writer.tie());
             self.devices.push(device);
             self.model.send(&format!("copy main at{d}"))?;
@@ -843,6 +878,14 @@ impl<'a> System<'a> {
             }
             Step::Crash { d } => self.reopen(d, false),
             Step::Reopen { d } => self.reopen(d, true),
+            Step::Fly { d } => self.launch(d),
+            Step::Session { d, place } => {
+                let device = self.device(d)?;
+                device.session = place;
+                let named = device.field().map(|field| field.name(place));
+                self.guard(named)?;
+                self.hold(d, "view after its session moved")
+            }
         }
     }
 
@@ -866,7 +909,10 @@ impl<'a> System<'a> {
             .records
             .iter()
             .filter(|kept| {
-                matches!(kept.fate, Fate::Unsent | Fate::Sent)
+                // A record its device folded at a commit its view does not stand on yet (its head
+                // the seed of another value than the row's, docs/spec/fields/log.yaml, Born) is
+                // still its own write over that view.
+                matches!(kept.fate, Fate::Unsent | Fate::Sent | Fate::Folded)
                     && kept.folded.is_none_or(|folded| folded > at)
             })
             .map(|kept| kept.intent.words.clone())
@@ -988,28 +1034,29 @@ impl<'a> System<'a> {
                 refused.join(", ")
             ));
         }
-        self.took(d, version)
+        let page = self.deployment.page();
+        self.took(d, version, &page, "main")
     }
 
     /// Device `d` stands at the deployment's state at `version` unless that is a field not
     /// started whose row its seed is not of, its records keyed on the seed until their push runs
     /// them at head (docs/spec/fields/log.yaml, Unlanded): its view is then still its last
     /// landing's.
-    fn took(&mut self, d: usize, version: u32) -> Out<()> {
-        let page = self.deployment.page();
+    fn took(&mut self, d: usize, version: u32, page: &Page, slot: &str) -> Out<()> {
         let device = self.devices.get_mut(d).ok_or("no device")?;
         if page.row.is_none() && device.field()?.origin() != Some(page.digest) {
             self.say(format!("d{} holds its own seed of another value", d + 1));
             return Ok(());
         }
         device.at = version;
-        self.model.send(&format!("copy main at{d}"))
+        self.model.send(&format!("copy {slot} at{d}"))
     }
 
     fn sync(&mut self, d: usize) -> Result<(), Failure> {
         if !self.device(d)?.online {
             return Ok(());
         }
+        self.arrive(d)?;
         let landed = self.land(d);
         self.guard(landed)?;
         self.hold(d, "view after a sync")
@@ -1018,27 +1065,12 @@ impl<'a> System<'a> {
     /// The device's unsent records in one call, as its push lane mints them; `lost` loses the
     /// answer with the socket, and the call goes again whole, answered from its receipts.
     fn push(&mut self, d: usize, lost: bool) -> Result<(), Failure> {
-        let device = self.device(d)?;
-        if !device.online || device.queue.is_empty() {
+        if !self.device(d)?.online {
             return Ok(());
         }
-        let keyed = device.held.keys(&mut device.fields, NAME, None, false);
-        if !self.guard(keyed.map_err(|error| error.to_string()))? {
-            self.say(format!(
-                "d{} waits on its chunk answer: lands it first",
-                d + 1
-            ));
-            let landed = self.land(d);
-            self.guard(landed)?;
-            let device = self.device(d)?;
-            if device.queue.is_empty() {
-                return self.hold(d, "view after its landing");
-            }
-            let keyed = device.held.keys(&mut device.fields, NAME, None, false);
-            if !self.guard(keyed.map_err(|error| error.to_string()))? {
-                self.say(format!("d{} still waits", d + 1));
-                return self.hold(d, "view while it waits");
-            }
+        self.arrive(d)?;
+        if !self.ready(d)? {
+            return Ok(());
         }
         let pushed = self.call(d, lost);
         let verdicts = self.guard(pushed)?;
@@ -1054,11 +1086,83 @@ impl<'a> System<'a> {
         self.hold(d, "view after its push")
     }
 
+    /// `fly`: the device's unsent records on the wire, committed at once, their answer held.
+    fn launch(&mut self, d: usize) -> Result<(), Failure> {
+        let device = self.device(d)?;
+        if !device.online || device.flight.is_some() || !self.ready(d)? {
+            return Ok(());
+        }
+        let flown = self.fly(d, false);
+        let flight = self.guard(flown)?;
+        self.say(format!(
+            "d{} flew, committed at {}: {}",
+            d + 1,
+            flight.version,
+            flight.said.join(", ")
+        ));
+        self.device(d)?.flight = Some(flight);
+        Ok(())
+    }
+
+    /// The answer of the device's call on the wire lands, if one is.
+    fn arrive(&mut self, d: usize) -> Result<(), Failure> {
+        let Some(flight) = self.device(d)?.flight.take() else {
+            return Ok(());
+        };
+        let landed = self.answer(d, flight);
+        let said = self.guard(landed)?;
+        self.say(format!("d{} landed its call's answer: {said}", d + 1));
+        self.hold(d, "view after its call's answer")
+    }
+
+    /// Whether the device holds unsent records keyed to go, landing its chunk answer first where
+    /// its keys wait on one.
+    fn ready(&mut self, d: usize) -> Result<bool, Failure> {
+        let device = self.device(d)?;
+        if device.queue.is_empty() {
+            return Ok(false);
+        }
+        let keyed = device.held.keys(&mut device.fields, NAME, None, false);
+        if !self.guard(keyed.map_err(|error| error.to_string()))? {
+            self.say(format!(
+                "d{} waits on its chunk answer: lands it first",
+                d + 1
+            ));
+            let landed = self.land(d);
+            self.guard(landed)?;
+            let device = self.device(d)?;
+            if device.queue.is_empty() {
+                self.hold(d, "view after its landing")?;
+                return Ok(false);
+            }
+            let keyed = device.held.keys(&mut device.fields, NAME, None, false);
+            if !self.guard(keyed.map_err(|error| error.to_string()))? {
+                self.say(format!("d{} still waits", d + 1));
+                self.hold(d, "view while it waits")?;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn call(&mut self, d: usize, lost: bool) -> Out<String> {
+        let flight = self.fly(d, lost)?;
+        self.answer(d, flight)
+    }
+
+    /// The device's unsent records in one call, as its push lane mints them, committed by the
+    /// deployment at once, and the model with it; `lost` loses the answer with the socket, and
+    /// the call goes again whole, answered from its receipts. Device 1's first call of a born
+    /// history inserts the row: the deployment's judge gives it the index past the first state's
+    /// adoption and holds the field bare, answering it unstarted with that index
+    /// (docs/spec/fields/log.yaml, Born).
     #[expect(
         clippy::too_many_lines,
-        reason = "a call's mint, its stand-in's answer and the device's landing of it, each counted"
+        reason = "a call's mint and its stand-in's commit, each counted"
     )]
-    fn call(&mut self, d: usize, lost: bool) -> Out<String> {
+    fn fly(&mut self, d: usize, lost: bool) -> Out<Flight> {
+        let bare = self.born && d == 0 && !self.deployment.started();
+        self.born = false;
         let device = self.devices.get_mut(d).ok_or("no device")?;
         let probe = growth::Probe::now(device.store.as_ref());
         let mut cursor = None;
@@ -1118,7 +1222,14 @@ impl<'a> System<'a> {
             }
             next
         };
-        let whom = (device.index, device.writer.tie());
+        let tie = device.writer.tie();
+        let whom = if bare {
+            let unnamed = self.deployment.unnamed();
+            self.deployment.name(unnamed, tie);
+            (unnamed, tie)
+        } else {
+            (device.index, tie)
+        };
         let sent = (call.records.as_slice(), call.pairs.as_slice());
         let mut verdicts = self
             .deployment
@@ -1129,27 +1240,67 @@ impl<'a> System<'a> {
                 .push(whom, sent, (&refused, &handler), &mut draw)?;
         }
         let version = self.deployment.version;
-        let said = judged(
+        let (said, fates) = judged(
             (d, device, &mut *self.model),
             &call.records,
             &verdicts,
-            (&more, &self.deployment.unkeyed, version),
+            (&more, &self.deployment.unkeyed, whom.0, version),
         )?;
-        let chunks = self.deployment.chunks(device.writer, device.index, None)?;
-        let foreign = device.foreign(self.deployment.first())?;
+        let chunks = if bare {
+            self.deployment.bare()?;
+            Chunks::Unstarted {
+                page: self.deployment.page(),
+                own: Some(whom.0),
+            }
+        } else {
+            self.deployment.chunks(device.writer, device.index, None)?
+        };
+        device.sent(&call.records);
+        self.model.send(&format!("copy main fl{d}"))?;
+        Ok(Flight {
+            version,
+            page: self.deployment.page(),
+            first: self.deployment.first(),
+            row: self.deployment.value.clone(),
+            replaced: replaced(&call.records, &verdicts),
+            verdicts,
+            chunks,
+            fates,
+            said,
+            ops,
+            bare,
+        })
+    }
+
+    /// The device lands its call's answer: its records' fates, the chunks the answer carries, and
+    /// its view the deployment's state at the commit.
+    fn answer(&mut self, d: usize, flight: Flight) -> Out<String> {
+        let kind = self.history.kind;
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        for (counter, fate, folded) in &flight.fates {
+            if let Some(kept) = device
+                .records
+                .iter_mut()
+                .find(|kept| kept.counter == *counter)
+            {
+                kept.fate = *fate;
+                kept.folded = *folded;
+            }
+        }
+        let foreign = device.foreign(flight.first)?;
         let was = device.rekeyed();
-        let replaced = replaced(&call.records, &verdicts);
-        let answer = Aligned::answer(&chunks);
+        let answer = Aligned::answer(&flight.chunks);
+        let verdicts = flight.verdicts.clone();
         bench_trace::phases::clear();
-        growth::wire(ops as u64, answer);
+        growth::wire(flight.ops as u64, answer);
         let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             device.held.answer(
                 &mut device.fields,
                 Answer::Ran {
-                    ts: u64::from(version),
-                    verdicts,
-                    chunks: vec![(NAME.to_owned(), chunks)],
+                    ts: u64::from(flight.version),
+                    verdicts: flight.verdicts,
+                    chunks: vec![(NAME.to_owned(), flight.chunks)],
                 },
             )
         });
@@ -1158,24 +1309,36 @@ impl<'a> System<'a> {
         let rekeyed = device.rekeyed() > was;
         self.aligned
             .landed(&mut self.phased, rekeyed, (usage, answer), foreign);
-        device.sent(&call.records);
-        let (refused, unpaired) = device.take(settled, kind, &self.deployment.value, foreign);
+        // docs/spec/fields/log.yaml, Unlanded: a bare answer every record of the call applied
+        // names the digest of the view as the last of them left it, so the head becomes that
+        // value's seed and the records written since go keyed on the row, never run at head.
+        if flight.bare
+            && verdicts.iter().all(|verdict| *verdict == Verdict::Applied)
+            && device.field()?.origin() != Some(flight.page.digest)
+        {
+            return Err(format!(
+                "its bare answer named the view its call left, its head kept its own seed: {} record(s) written since would run at head",
+                device.queue.len()
+            ));
+        }
+        let (refused, unpaired) = device.take(settled, kind, &flight.row, foreign);
         self.aligned.unpaired += unpaired;
-        device.archives(&replaced)?;
-        let mut said = said;
+        device.archives(&flight.replaced)?;
+        let mut said = flight.said;
         if !refused.is_empty() {
             said.push(format!("settled refused {}", refused.join(", ")));
         }
         let probe = growth::Probe::now(device.store.as_ref());
         device.persist()?;
         probe.add(device.store.as_ref());
-        self.took(d, version)?;
+        self.took(d, flight.version, &flight.page, &format!("fl{d}"))?;
         Ok(said.join(", "))
     }
 
     /// A write from outside the replicated functions: a server mutation's, or with `plain` a
     /// plain mutation's, which starts no field.
     fn outside(&mut self, pick: f64, at: f64, plain: bool) -> Result<(), Failure> {
+        self.born = false;
         let kind = self.history.kind;
         let tokens = &mut self.tokens;
         let mut intent = None;
@@ -1208,6 +1371,7 @@ impl<'a> System<'a> {
     }
 
     fn reopen(&mut self, d: usize, close: bool) -> Result<(), Failure> {
+        self.arrive(d)?;
         let kind = self.kind.clone();
         let device = self.device(d)?;
         let probe = growth::Probe::now(None);
@@ -1294,22 +1458,24 @@ fn handled(
     (next, intent)
 }
 
-/// Each record's verdict as device `d` takes it, and the model with it: applied or replaced, its
-/// intent committed, unless it ran at head (`unkeyed`: its ops dropped), and a replaced one's
-/// handler write after it; retracted, nothing.
+/// Each record's verdict as device `d` takes it once its answer lands, and the model with it at
+/// the commit: applied or replaced, its intent committed, unless it ran at head (`unkeyed` under
+/// the pusher's `index`: its ops dropped), and a replaced one's handler write after it;
+/// retracted, nothing.
+#[expect(
+    clippy::type_complexity,
+    reason = "the said lines and each record's fate, folded at `version`"
+)]
 fn judged(
-    (d, device, model): (usize, &mut Device, &mut Model),
+    (d, device, model): (usize, &Device, &mut Model),
     records: &[(String, i64, Vec<sequence::chunk::fold::Edited>)],
     verdicts: &[Verdict],
-    (more, unkeyed, version): (&BTreeMap<i64, Intent>, &BTreeSet<(u32, i64)>, u32),
-) -> Out<Vec<String>> {
+    (more, unkeyed, index, version): (&BTreeMap<i64, Intent>, &BTreeSet<(u32, i64)>, u32, u32),
+) -> Out<(Vec<String>, Vec<(i64, Fate, Option<u32>)>)> {
     let mut said = Vec::with_capacity(verdicts.len());
+    let mut fates = Vec::with_capacity(verdicts.len());
     for ((_, counter, _), verdict) in records.iter().zip(verdicts) {
-        let Some(kept) = device
-            .records
-            .iter_mut()
-            .find(|kept| kept.counter == *counter)
-        else {
+        let Some(kept) = device.records.iter().find(|kept| kept.counter == *counter) else {
             continue;
         };
         said.push(format!("#{counter} {verdict:?}"));
@@ -1318,10 +1484,9 @@ fn judged(
         }
         match verdict {
             Verdict::Applied | Verdict::Replaced => {
-                kept.folded = Some(version);
-                kept.fate = Fate::Sent;
+                fates.push((*counter, Fate::Sent, Some(version)));
                 let owner = format!("d{}.{counter}", d + 1);
-                if unkeyed.contains(&(device.index, *counter)) {
+                if unkeyed.contains(&(index, *counter)) {
                     said.push("ran at head, its ops dropped".to_owned());
                 } else {
                     model.apply("main", &owner, &kept.intent.words)?;
@@ -1333,11 +1498,11 @@ fn judged(
                     model.apply("main", &owner, &intent.words)?;
                 }
             }
-            Verdict::Retracted => kept.fate = Fate::Retracted,
+            Verdict::Retracted => fates.push((*counter, Fate::Retracted, kept.folded)),
             _ => {}
         }
     }
-    Ok(said)
+    Ok((said, fates))
 }
 
 fn ran(history: &History, model: &mut Model, log: bool) -> (Ran, Vec<String>) {
@@ -1529,13 +1694,6 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    if args.first().map(String::as_str) == Some("reborn") {
-        return if cases::reborn() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
     if args.first().map(String::as_str) == Some("removed") {
         return if removed::removed() {
             ExitCode::SUCCESS
@@ -1582,13 +1740,6 @@ pub fn run(args: &[String]) -> ExitCode {
             let kind = args.get(1).map(String::as_str);
             let axis = args.get(2).map(String::as_str);
             return if growth::sweep(&mut model, kind, axis) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
-        }
-        Some("cases") => {
-            return if cases::cases(&mut model) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

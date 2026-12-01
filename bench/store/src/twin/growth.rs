@@ -310,6 +310,8 @@ fn history(kind: Kind, axis: Axis, n: usize) -> (History, Vec<Option<&'static st
         steps: built.steps,
         unstarted: false,
         named: false,
+        born: false,
+        session: None,
         keys: if matches!(kind, Kind::Map) {
             items
         } else {
