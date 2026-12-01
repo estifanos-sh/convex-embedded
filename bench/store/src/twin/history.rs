@@ -316,6 +316,8 @@ const NAMED: [Kind; 7] = [
     Kind::Paper,
 ];
 const STALE: [u32; 5] = [0, 0, 1, 2, 4];
+/// `history.ts`, `WIDE`: the keys a wide map draws from, past four.
+const WIDE: [usize; 2] = [16, 64];
 /// The twin's own steps: one before a drawn step this often.
 const DEVICE_STEPS: f64 = 0.15;
 /// A `fly` before a drawn step this often, and a `session` step this often.
@@ -333,18 +335,7 @@ impl History {
     pub(super) fn draw(seed: u32) -> Self {
         let mut random = Random::new(seed);
         let kind = KINDS[random.below(KINDS.len()) % KINDS.len()];
-        let roll = random.next();
-        let size = if roll < 0.15 {
-            0
-        } else if roll < 0.3 {
-            5
-        } else if roll < 0.55 {
-            40
-        } else if roll < 0.8 {
-            400
-        } else {
-            3000
-        };
+        let size = Self::sized(random.next());
         let devices = 2 + random.below(2);
         let length = 8 + random.below(23);
         let mut drawn = Vec::with_capacity(length);
@@ -377,6 +368,7 @@ impl History {
         }
         let mut unstarted = random.next() < 0.25;
         let named = random.next() < 0.25;
+        let keys = Self::keyed(random.next());
         let mut third = Random::new(seed ^ 0x7269_6300);
         let turned = third.next() < 0.5;
         let kind = match kind {
@@ -426,9 +418,34 @@ impl History {
             steps,
             unstarted,
             named,
-            keys: KEYS.len(),
+            keys,
             born: born.is_some(),
             session,
+        }
+    }
+
+    fn sized(roll: f64) -> usize {
+        if roll < 0.15 {
+            0
+        } else if roll < 0.3 {
+            5
+        } else if roll < 0.55 {
+            40
+        } else if roll < 0.8 {
+            400
+        } else {
+            3000
+        }
+    }
+
+    /// How many keys a map's writes draw from: past [`KEYS`] in a wide history.
+    fn keyed(wide: f64) -> usize {
+        if wide < 0.2 {
+            WIDE[1]
+        } else if wide < 0.45 {
+            WIDE[0]
+        } else {
+            KEYS.len()
         }
     }
 

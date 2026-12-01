@@ -54,13 +54,17 @@ export interface History {
    * write copying a value read from another field does: the field's first state keeps each
    * (docs/spec/fields/merge.yaml, Born). */
   readonly named?: boolean;
-  /** How many keys a map draws from, four where unnamed: the growth sweep grows it. */
+  /** How many keys a map draws from: four where unnamed, else {@link WIDE}'s as drawn; the growth
+   * sweep grows it. */
   readonly keys?: number;
 }
 
 export const SIZES = [0, 5, 40, 400, 3000] as const;
 const KINDS: readonly Kind[] = ["text", "list", "tree", "map", "object"];
 const STALE = [0, 0, 1, 2, 4] as const;
+/** The keys a wide map draws from, past four: 16 and 64 keys of 128 characters, the second past a
+ * chunk's bound in one map. */
+const WIDE = [16, 64] as const;
 
 /** splitmix32: one seed, one stream. */
 export class Random {
@@ -141,7 +145,19 @@ export class Histories {
       );
     }
     const unstarted = random.next() < 0.25;
-    return { seed, kind, size, devices, steps, unstarted, named: random.next() < 0.25 };
+    const named = random.next() < 0.25;
+    const wide = random.next();
+    const keys = wide < 0.2 ? WIDE[1] : wide < 0.45 ? WIDE[0] : undefined;
+    return {
+      seed,
+      kind,
+      size,
+      devices,
+      steps,
+      unstarted,
+      named,
+      ...(keys === undefined ? {} : { keys }),
+    };
   }
 
   /** A history as `replay` takes it: the JSON a shrunk counterexample prints. */

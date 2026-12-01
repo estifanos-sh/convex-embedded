@@ -12,6 +12,9 @@ type Item = Record<string, Value>;
 type Flat = Exclude<Kind, "object">;
 
 const KEYS = ["a", "b", "c", "d"] as const;
+/** A paste's characters: past a chunk's bound in bytes (`component/chunked/container.ts`,
+ * `BOUND`), so one write's value spans chunks. */
+const PASTE = 1400;
 /** The object's nested keys: the rest of its keys, and of its `meta`'s, are plain. */
 const NESTED = new Set(["title", "items", "nodes", "meta"]);
 
@@ -153,8 +156,9 @@ export class Tokens {
         const units = held.split("");
         if (pick < 0.6 || units.length === 0) {
           const index = Math.floor(at * (units.length + 1));
-          const tokens = Array.from({ length: 1 + (Math.floor(pick * 5) % 3) }, () =>
-            this.#mint(kind),
+          const tokens = Array.from(
+            { length: pick >= 0.57 && pick < 0.6 ? PASTE : 1 + (Math.floor(pick * 5) % 3) },
+            () => this.#mint(kind),
           );
           const next = [...units.slice(0, index), ...tokens, ...units.slice(index)].join("");
           return {

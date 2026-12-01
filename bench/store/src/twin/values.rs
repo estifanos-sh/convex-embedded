@@ -17,6 +17,9 @@ use super::Kind;
 
 pub(super) const KEYS: [&str; 4] = ["a", "b", "c", "d"];
 
+/// `values.ts`, `PASTE`: a paste's characters, past a chunk's bound in bytes.
+const PASTE: usize = 1400;
+
 /// An object's nested containers (`model.ts`, `PARTS`), each a model of its own kind: a text, a
 /// list and a tree of plain objects, a nested map with a text of its own, and the object's plain
 /// keys.
@@ -540,7 +543,11 @@ impl Tokens {
         };
         if pick < 0.45 || chars.is_empty() {
             let index = place(at, chars.len() + 1).min(chars.len());
-            let count = 1 + ((pick * 5.0).floor() as usize) % 3;
+            let count = if (0.57..0.6).contains(&pick) {
+                PASTE
+            } else {
+                1 + ((pick * 5.0).floor() as usize) % 3
+            };
             let tokens: Vec<String> = (0..count).map(|_| self.mint(Kind::Rich)).collect();
             let words = format!(
                 "ins {} {} {} ~ 0",
@@ -617,7 +624,11 @@ impl Tokens {
         let unit = |at: Option<usize>| at.and_then(|at| units.get(at)).map(char::to_string);
         if pick < 0.6 || units.is_empty() {
             let index = place(at, units.len() + 1).min(units.len());
-            let count = 1 + ((pick * 5.0).floor() as usize) % 3;
+            let count = if (0.57..0.6).contains(&pick) {
+                PASTE
+            } else {
+                1 + ((pick * 5.0).floor() as usize) % 3
+            };
             let tokens: Vec<String> = (0..count).map(|_| self.mint(Kind::Text)).collect();
             let mut next: String = units.iter().take(index).collect();
             next.extend(tokens.iter().map(String::as_str));

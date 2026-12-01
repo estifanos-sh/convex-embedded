@@ -577,11 +577,38 @@ export class System {
   }
 
   /** A record of its device's applied to `opened` as its device holds it: its ops, then the
-   * correction its call answered. */
-  static async #land(opened: Field, held: Kept, own: number): Promise<void> {
+   * correction its call answered. A fold that cut a chunk past its bound (a paste) retires its
+   * incarnation, which this process's device, the deployment's `Field` standing in for the
+   * device's Rust held state, cannot route: such a record lands by its effect, keyed again as a
+   * seed-keyed one is. */
+  async #land(opened: Field, held: Kept, own: number, device: Device): Promise<void> {
     if (held.retracted === true) return;
-    for (const ops of [held.ops, held.correction ?? []])
-      if (ops.length > 0) await opened.apply(ops, own, await opened.judge(ops, own));
+    if (await System.#placed(opened, held, own)) {
+      for (const ops of [held.ops, held.correction ?? []])
+        if (ops.length > 0) await opened.apply(ops, own, await opened.judge(ops, own));
+      return;
+    }
+    const tie = writerTie(device.writer);
+    for (const intent of held.effect) {
+      await opened.all();
+      const next = Tokens.apply(this.history.kind, await opened.render(), intent);
+      if (next === undefined) continue;
+      const minted = Field.spell(opened.diff(next, Author.device(own), tie, device.offs), own);
+      const ops = Addressed.decode(Addressed.encode(minted, tie), tie);
+      await opened.apply(ops, own, await opened.judge(ops, own));
+    }
+  }
+
+  /** Whether every chunk `held`'s ops and correction name stands in the landed head's router. */
+  static async #placed(this: void, opened: Field, held: Kept, own: number): Promise<boolean> {
+    try {
+      for (const ops of [held.ops, held.correction ?? []])
+        if (ops.length > 0) await opened.judge(ops, own);
+      return true;
+    } catch (error) {
+      if (invariant(error) && message(error).includes("holds no incarnation")) return false;
+      throw error;
+    }
   }
 
   /** The pair a device's view at `ctx`'s version keys against: an unstarted field's names the
@@ -611,7 +638,7 @@ export class System {
       const unstarted = (await Field.open(queried(ctx), FIELD, this.#shape)) === undefined;
       const opened = await this.#open(ctx, value);
       const own = await System.#own(ctx, device.writer);
-      for (const held of pending) await System.#land(opened, held, own);
+      for (const held of pending) await this.#land(opened, held, own, device);
       await opened.all();
       const view = await opened.render();
       const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
@@ -1166,12 +1193,16 @@ export class System {
       const own = await System.#own(ctx, device.writer);
       for (const held of pending) {
         if (held.logged !== undefined) {
-          await System.#land(opened, held, own);
+          await this.#land(opened, held, own, device);
           continue;
         }
-        if (held.pair.control !== undefined && !unstarted) {
+        if (
+          held.pair.control !== undefined &&
+          !unstarted &&
+          (await System.#placed(opened, held, own))
+        ) {
           held.pair = this.#pair(opened, true, version);
-          await System.#land(opened, held, own);
+          await this.#land(opened, held, own, device);
           continue;
         }
         await opened.all();
