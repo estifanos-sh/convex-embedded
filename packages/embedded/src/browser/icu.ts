@@ -1,4 +1,5 @@
 import { EmbeddedError } from "../lib/error";
+import type { Program } from "./program";
 import type { Wasi } from "./wasi";
 import type { Untouched } from "../../../../docs/spec/runtime/intl.yaml";
 
@@ -9,15 +10,15 @@ const MEMORY = 2;
 /**
  * ICU4C as the module of its own `tools/build.ts wasm` builds: it imports
  * the engine's memory and `convex_icu_read` from it, and the engine imports the ICU4C C API it exports, so
- * the module is instantiated by the first call into it, and no sooner, over pages the memory held
- * for it from its creation ({@link Untouched}).
+ * the module is compiled and instantiated by the first call into it, and no sooner, over pages the
+ * memory held for it from its creation ({@link Untouched}).
  */
 export class Icu {
   private instance: WebAssembly.Instance | undefined;
   private engine: WebAssembly.Exports | undefined;
 
   constructor(
-    private readonly module: WebAssembly.Module,
+    private readonly program: Pick<Program, "icu">,
     private readonly memory: WebAssembly.Memory,
     private readonly wasi: Wasi,
   ) {}
@@ -89,12 +90,13 @@ export class Icu {
     const read = this.engine?.convex_icu_read;
     if (typeof read !== "function")
       throw new EmbeddedError("EMBEDDED_RUNTIME", "the engine exports no convex_icu_read");
+    const compiled = this.program.icu;
     const wasi: WebAssembly.ModuleImports = {};
     const own = this.wasi.imports();
-    for (const { module, name } of WebAssembly.Module.imports(this.module)) {
+    for (const { module, name } of WebAssembly.Module.imports(compiled)) {
       if (module === "wasi_snapshot_preview1") wasi[name] = own[name] ?? (() => NOSYS);
     }
-    const instance = new WebAssembly.Instance(this.module, {
+    const instance = new WebAssembly.Instance(compiled, {
       env: { memory: this.memory, convex_icu_read: read },
       wasi_snapshot_preview1: wasi,
     });

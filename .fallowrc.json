@@ -58,6 +58,7 @@
     "packages/embedded/bench/node.config.ts",
     "packages/embedded/bench/tabs.config.ts",
     "packages/embedded/bench/tabs/page.ts",
+    "packages/embedded/bench/floor.ts",
     "packages/embedded/bench/linear/convex/**/*.ts",
     "packages/embedded/bench/linear/convex/_embedded/transport/**/*.ts",
     "packages/embedded/bench/linear/local/*.ts",

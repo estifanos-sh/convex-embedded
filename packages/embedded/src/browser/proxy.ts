@@ -138,7 +138,7 @@ export class WorkerRunner extends PortRunner<Link> {
    * The artifact, compiled once this page first holds storage: a follower's page never uses one,
    * and no browser can hand a module to another tab. Resolves `undefined` once a compile failed.
    */
-  private compiled: Promise<Program | undefined> | undefined;
+  private compiled: Promise<WebAssembly.Module | undefined> | undefined;
   private readonly global: BrowserGlobal = globalThis;
   /** {@link Receipt} */
   private holding: Promise<void> | undefined;
@@ -795,8 +795,8 @@ export class WorkerRunner extends PortRunner<Link> {
    * The artifact this page compiles once it holds storage, off its worker's thread, to hand the
    * module over; `undefined` when the compile failed.
    */
-  private program(): Promise<Program | undefined> {
-    this.compiled ??= Program.open().catch(() => undefined);
+  private program(): Promise<WebAssembly.Module | undefined> {
+    this.compiled ??= Program.compile().catch(() => undefined);
     return this.compiled;
   }
 
@@ -820,19 +820,12 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   /** Posts the compiled module, or none when the compile failed; the worker answers nothing. */
-  private hand(link: Link, program: Program | undefined): void {
+  private hand(link: Link, module: WebAssembly.Module | undefined): void {
     if (link.ended) return;
     link.worker.postMessage({
       id: this.nextId++,
       op: "program",
-      ...(program === undefined
-        ? {}
-        : {
-            program: {
-              icu: program.icu,
-              module: program.module,
-            },
-          }),
+      ...(module === undefined ? {} : { program: { module } }),
     });
   }
 

@@ -761,6 +761,12 @@ impl Handlers {
         self.sleeping.wake()
     }
 
+    /// What the engine's runtime holds, for the bench's memory floor.
+    #[cfg(feature = "counters")]
+    pub(crate) fn memory(&self) -> runtime::Memory {
+        self.engine.memory()
+    }
+
     /// The sleeping entries the engine has examined, for the scale gates.
     #[cfg(feature = "counters")]
     pub(crate) fn visits(&self) -> u64 {

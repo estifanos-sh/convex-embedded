@@ -30,3 +30,5 @@ pub use error::ScriptError;
 pub use icu::DATA as ICU;
 pub use modules::{APP, ENGINE, SHIM, functions, validator};
 pub use port::{Answer, Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
+#[cfg(feature = "counters")]
+pub use sys::Memory;

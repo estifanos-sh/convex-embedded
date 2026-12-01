@@ -847,12 +847,9 @@ async function openBundledRuntime(
   post: (response: WorkerResponse) => void,
   handed: Promise<ProgramImage | undefined>,
 ): Promise<Worker> {
-  const program =
-    request.compiling === true
-      ? handed.then((image) =>
-          image === undefined ? Program.open() : new Program(image.module, image.icu),
-        )
-      : Program.open();
+  const program = Program.open(
+    request.compiling === true ? handed.then((image) => image?.module) : undefined,
+  );
   program.catch(() => undefined);
   const opfs = new Opfs();
   const acquired = opfs.database(request.storagePath);

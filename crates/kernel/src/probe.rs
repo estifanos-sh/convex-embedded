@@ -20,6 +20,13 @@ impl Core {
         self.handlers.as_ref().map_or_default(Handlers::visits)
     }
 
+    /// What the installed engine's runtime holds, as QuickJS counts it, for the bench's floor.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn script_memory(&self) -> Option<runtime::Memory> {
+        self.handlers.as_ref().map(Handlers::memory)
+    }
+
     /// The lookups and scans the store was asked so far, which the scale gates count.
     #[cfg(feature = "counters")]
     #[must_use]

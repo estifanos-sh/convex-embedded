@@ -35,6 +35,8 @@
 //!   against what a cloud deployment counted for one (`held.rs`).
 //! - `inserted`: what the meter predicts a record's replay writes over the rows it inserts of a
 //!   table no collaborative value names, against plain Convex's row each (`inserted.rs`).
+//! - `floor <pack> [dir]`: what a native host's process is charged for one store, stage by stage
+//!   (`floor.rs`); reported, never gated.
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
 
@@ -49,6 +51,7 @@ pub(crate) mod edited;
 mod entered;
 mod failover;
 mod fielded;
+mod floor;
 mod found;
 mod fresh;
 mod held;
@@ -96,6 +99,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("sign") => sign::run(&args[1..]),
         Some("fresh") => fresh::run(&args[1..]),
         Some("typing") => typing::run(&args[1..]),
+        Some("floor") => floor::run(&args[1..]),
         Some("taken") => taken::run(&args[1..]),
         Some("slid") => slid::run(&args[1..]),
         Some("members") => members::run(&args[1..]),
@@ -113,7 +117,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | taken | slid | members | owned | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | taken | slid | members | owned | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

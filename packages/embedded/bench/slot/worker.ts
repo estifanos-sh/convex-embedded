@@ -19,10 +19,8 @@ async function run(browser: string): Promise<SlotReport> {
   const path = `slot-${crypto.randomUUID().slice(0, 8)}`;
   const opfs = new Opfs();
   const program = new Program(
-    await WebAssembly.compileStreaming(
-      fetch(new URL("../../dist/wasm/index.wasm", import.meta.url)),
-    ),
-    await Program.icu(new URL("../../dist/wasm/icu.wasm", import.meta.url)),
+    await Program.compile(new URL("../../dist/wasm/index.wasm", import.meta.url)),
+    await Program.bytes(new URL("../../dist/wasm/icu.wasm", import.meta.url)),
   );
   await opfs.database(path);
   const wasm = await WasmArtifact.open({ opfs, program });

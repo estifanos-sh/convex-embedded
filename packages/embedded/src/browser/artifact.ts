@@ -35,25 +35,26 @@ export class WasmArtifact {
       console.error(line);
     };
     debug?.("worker:wasm:instantiate:start");
-    const { module: compiled, pages: initialPages, icu: icuImage } = options.program;
+    const { program } = options;
+    const { module: compiled, pages: initialPages, icuPages } = program;
     // The ICU module's pages are in the memory from the start (`tools/build.ts`, `icu`): the
     // engine's allocator grows the memory from its first allocation on, into whatever pages lie
     // past its own. ICU's data starts at the engine's last initial page, so a module that asks
     // for no page past them would be instantiated over the engine's heap.
-    if (icuImage.pages <= initialPages) {
+    if (icuPages <= initialPages) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
-        `the browser ICU module asks for ${icuImage.pages} pages, none past the engine's ${initialPages}`,
+        `the browser ICU module asks for ${icuPages} pages, none past the engine's ${initialPages}`,
       );
     }
-    const initial = Math.min(icuImage.pages, MAX_MEMORY_PAGES);
+    const initial = Math.min(icuPages, MAX_MEMORY_PAGES);
     debug?.("worker:wasm:memory", {
       initial,
       maximum: MAX_MEMORY_PAGES,
     });
     const memory = linearMemory(initial);
     const wasi = new Wasi(memory, (_fd, line) => stderr(line));
-    const icu = new Icu(icuImage.module, memory, wasi);
+    const icu = new Icu(program, memory, wasi);
     const raw = await WebAssembly.instantiate(compiled, {
       env: {
         ...opfs.imports(memory),

@@ -750,6 +750,16 @@ impl Engine {
         drained
     }
 
+    /// What the engine's runtime holds, as QuickJS counts it.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn memory(&self) -> crate::sys::Memory {
+        let mut memory = crate::sys::Memory::default();
+        // SAFETY: the runtime is live and `memory` has `JSMemoryUsage`'s layout.
+        unsafe { crate::sys::JS_ComputeMemoryUsage(self.rt(), &raw mut memory) };
+        memory
+    }
+
     /// Effect entries the engine's lookups have examined.
     #[cfg(feature = "counters")]
     #[must_use]
