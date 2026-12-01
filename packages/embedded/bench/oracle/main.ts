@@ -198,22 +198,31 @@ const carry = async (): Promise<boolean> => {
   };
   for (const stand of [
     "born",
-    "bare",
     "gone",
     "deferred",
     "unstarted",
     "started",
     "reborn",
-    "rebare",
+    "kept",
+    "member",
+    "replaced",
   ] as const)
-    for (const rows of stand === "gone" ? [1, 100] : [1, 10, 100, 1000, 10_000]) {
-      const { check, view, admit, log, hold, reserved, unfolded, written, scheduled } =
+    for (const rows of stand === "gone" || stand === "kept" || stand === "member"
+      ? [1, 100]
+      : stand === "born" || stand === "replaced"
+        ? [1, 10, 100, 1000, 10_000, 15_000]
+        : [1, 10, 100, 1000, 10_000]) {
+      const { check, view, admit, log, hold, reserved, unfolded, written, scheduled, moved } =
         await new Carry(1, 1, rows).wide(stand);
-      held &&= unfolded === 0;
+      const all = Object.values(written).reduce((sum, n) => sum + n, 0);
+      held &&=
+        (unfolded === 0 || stand === "member") &&
+        moved === 0 &&
+        ((stand !== "born" && stand !== "replaced") || all <= LIMITS.documentsWritten);
       const ranges = check.ranges + admit.ranges + log.ranges + hold.ranges;
       const gets = check.gets + admit.gets + log.gets + hold.gets;
       process.stdout.write(
-        `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated); wrote ${documents(written, rows)}, ${scheduled} job(s) scheduled\n`,
+        `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated); wrote ${documents(written, rows)}, ${scheduled} job(s) scheduled${stand === "kept" ? `, ${moved} field(s) started re-minting an _id` : stand === "replaced" ? `, ${moved} field(s) answered otherwise than the row's digest` : stand === "member" ? `, ${moved} field(s) started not Raw, ${admit.ranges + log.ranges + hold.ranges === 0 ? "its record refused" : "its record admitted"}` : ""}\n`,
       );
     }
   for (const started of [false, true]) {

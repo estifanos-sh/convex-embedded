@@ -197,6 +197,70 @@ fn answered(
     Ok(refusals(&settled))
 }
 
+/// docs/spec/fields/log.yaml, Unlanded: a text the device's push holds bare, the row its call
+/// inserted, while a record the device wrote after that push went on the wire stands unsent, keyed
+/// on its head. The bare answer makes the head the seed of the row's value and keys the record
+/// again onto it, so its push applies on the started field: the row is every char typed, no
+/// record ran at head, and the view is the row.
+pub(super) fn bare() -> Out<String> {
+    let dir = scratch("bare");
+    std::fs::remove_dir_all(&dir).ok();
+    let schema = Kind::Text.schema();
+    let row = Value::String("ab".to_owned());
+    let mut deployment = Deployment::new(schema.clone(), NAME, row.clone());
+    let mut device = Device::new(&schema, &row, 1, &dir)?;
+    deployment.name(1, device.writer.tie());
+    none(&landed(&mut device, &deployment)?)?;
+    written(&mut device, &Value::String("abX".to_owned()))?;
+    let first = mint(&mut device, &deployment, true)?.ok_or("no call")?;
+    written(&mut device, &Value::String("abXY".to_owned()))?;
+    let index = device.index;
+    let verdicts = deployment.push(
+        (index, device.writer.tie()),
+        (first.records.as_slice(), first.pairs.as_slice()),
+        (&BTreeSet::new(), &|_| Ran::As),
+        &mut |_, expected| expected.clone(),
+    )?;
+    deployment.bare()?;
+    let chunks = deployment.chunks(device.writer, index, since(&device))?;
+    let settled = device
+        .held
+        .answer(
+            &mut device.fields,
+            Answer::Ran {
+                ts: u64::from(deployment.version),
+                verdicts,
+                chunks: vec![(NAME.to_owned(), chunks)],
+            },
+        )
+        .map_err(|error| broke(index, "answer", &error))?;
+    device.at = deployment.version;
+    device.persist()?;
+    none(&refusals(&settled))?;
+    drained(&mut device, &mut deployment)?;
+    none(&landed(&mut device, &deployment)?)?;
+    let row = deployment.render()?;
+    let view = device.read()?;
+    drop(device);
+    std::fs::remove_dir_all(&dir).ok();
+    let text = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        _ => "?".to_owned(),
+    };
+    if text(&row) != "abXY" || view != row || deployment.moved > 0 {
+        return Err(format!(
+            "the row is {}, the view {}, {} record(s) run at head",
+            text(&row),
+            text(&view),
+            deployment.moved
+        ));
+    }
+    Ok(format!(
+        "the row {}, the view the row, no record run at head",
+        text(&row)
+    ))
+}
+
 pub(super) fn drained(device: &mut Device, deployment: &mut Deployment) -> Out<()> {
     while !device.queue.is_empty() {
         let call = mint(device, deployment, true)?.ok_or("no call")?;

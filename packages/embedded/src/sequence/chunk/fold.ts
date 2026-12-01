@@ -30,7 +30,7 @@ import { Values } from "../values";
 import { Chunk } from "./codec";
 import { type Hung, Ids, Index, type Item, ItemId, type Kept, Node, type Then } from "./items";
 import { type Identity, List } from "./list";
-import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
+import { type Author, DICTIONARY, Element, type Inc, Key, type Run, Runs } from "./key";
 import type { Tie } from "./tie";
 import { Keyeds, type Plan } from "./keyed";
 import type { Rank } from "./rank";
@@ -1683,10 +1683,10 @@ export class Fold {
     return out;
   }
 
-  /** {@link Born}: the index a first state of `kind` adopts `value` under, past every one an item
-   * of its lists and trees names by `_id`, so no id the adoption or a later writer mints meets one
-   * it keeps ({@link List.keeps}); 0 where it names none. An `_id` naming the last index leaves it
-   * there, which keeps none. `crates/sequence/src/chunk/fold.rs` (`reserve`) is the same. */
+  /** {@link Born}: the index a first state of `kind` adopts `value` under, past every one below
+   * `DICTIONARY` an item of its lists and trees names by `_id`, so no id the adoption or
+   * a later writer mints meets one it keeps ({@link List.keeps}); 0 where it names none.
+   * `crates/sequence/src/chunk/fold.rs` (`reserve`) is the same. */
   static reserve(this: void, kind: Kind, value: Value): number {
     let index = 0;
     for (const address of Fold.addresses(kind)) {
@@ -1696,7 +1696,7 @@ export class Fold {
       for (const item of items) {
         const named = Values.get(item, "_id");
         const who = typeof named === "string" ? ItemId.decode(named)?.author.who : undefined;
-        if (typeof who === "number") index = Math.max(index, Math.min(who + 1, 0xffff_ffff));
+        if (typeof who === "number" && who < DICTIONARY) index = Math.max(index, who + 1);
       }
     }
     return index;

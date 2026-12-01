@@ -15,9 +15,10 @@ use value::{Reader, Refusal, Writer as Bytes};
 use crate::error::StorageError;
 
 /// The first index a session's member is held under. The dictionary indexes writers from 0 in
-/// the order the deployment admits them, so it never reaches the top half of the indexes, and
-/// `u32::MAX` stays a container field's unindexed own writer.
-const MEMBER: u32 = 1 << 31;
+/// the order the deployment admits them, and a first state keeps no `_id` at or above this one,
+/// so it never reaches the top half of the indexes, and `u32::MAX` stays a container field's
+/// unindexed own writer.
+const MEMBER: u32 = sequence::chunk::fold::DICTIONARY;
 
 /// The index member `place` of the session is held under.
 pub(super) const fn index(place: u32) -> u32 {

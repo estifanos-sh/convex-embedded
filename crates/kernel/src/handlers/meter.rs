@@ -323,8 +323,9 @@ pub(crate) struct Mark {
 
 /// A held field the replay is predicted to log and hold: its row, and whether it was the record's
 /// first, which carried the call's own reads and writes and its one wake of the rows it logs, its
-/// row's first, which carried the ranges its fields share, and whether the record's run inserted its row,
-/// which the push reads nothing of but the row (docs/spec/fields/log.yaml, Born).
+/// row's first, which carried the ranges its fields share, and whether the record's run inserted its row:
+/// such a field is bare, the push spending only its check's read of the row the insert wrote, a
+/// document and no range, for the insert's own id range holds it (docs/spec/fields/log.yaml, Born).
 struct Hold {
     table: String,
     id: String,
@@ -340,13 +341,13 @@ impl Hold {
     fn cost(&self) -> [(Metric, usize); 7] {
         let (once, woke) = (usize::from(self.once), usize::from(self.woke));
         let read = usize::from(!self.born);
-        let patched = woke * usize::from(self.born);
+        let bare = woke * usize::from(self.born);
         [
             (
                 Metric::DocumentsRead,
                 once * Limits::HELD_DOCUMENTS_READ
                     + read * Limits::HELD_FIELD_DOCUMENTS_READ
-                    + patched,
+                    + bare,
             ),
             (
                 Metric::BytesRead,
@@ -356,26 +357,20 @@ impl Hold {
                 Metric::DatabaseQueries,
                 once * Limits::HELD_INDEX_RANGES
                     + read
-                        * (woke * Limits::HELD_ROW_INDEX_RANGES + Limits::HELD_FIELD_INDEX_RANGES)
-                    + patched,
+                        * (woke * Limits::HELD_ROW_INDEX_RANGES + Limits::HELD_FIELD_INDEX_RANGES),
             ),
             (
                 Metric::DocumentsWritten,
-                once * Limits::HELD_DOCUMENTS_WRITTEN
-                    + if self.born {
-                        Limits::HELD_BORN_DOCUMENTS_WRITTEN
-                    } else {
-                        Limits::HELD_FIELD_DOCUMENTS_WRITTEN
-                    },
+                once * Limits::HELD_DOCUMENTS_WRITTEN + read * Limits::HELD_FIELD_DOCUMENTS_WRITTEN,
             ),
             (
                 Metric::BytesWritten,
-                once * Limits::HELD_BYTES_WRITTEN + Limits::HELD_FIELD_BYTES_WRITTEN,
+                once * Limits::HELD_BYTES_WRITTEN + read * Limits::HELD_FIELD_BYTES_WRITTEN,
             ),
             (Metric::FunctionsScheduled, once),
             (
                 Metric::ScheduledFunctionArgsBytes,
-                Limits::STEP_ARGUMENT_BYTES,
+                read * Limits::STEP_ARGUMENT_BYTES,
             ),
         ]
     }

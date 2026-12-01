@@ -39,6 +39,17 @@ const ITEMS: Value = [
 ];
 const CALL: HeldCall = { writer: WRITER, forget: [], members: [], whole: false };
 const NONE = { fields: 0, rows: 0 };
+/** {@link ITEMS} as a plain write fills a row with the `_id`s a read gave, under the indices of
+ * three writers (docs/spec/fields/merge.yaml, Born). */
+const NAMED: Value = [
+  { _id: "d0.4", k: "t1", v: 0 },
+  { _id: "d2.1", k: "t2", v: 1 },
+];
+/** {@link NAMED} with one `_id` under 2^31, an index the dictionary never gives. */
+const MEMBER: Value = [
+  { _id: "d0.4", k: "t1", v: 0 },
+  { _id: "d2147483648.0", k: "t2", v: 1 },
+];
 
 export interface Count {
   readonly entries: number;
@@ -102,32 +113,26 @@ export interface Siblings {
 
 /** How the rows a wide record names stand before it: holding no chunk (`unstarted`), started by a
  * call before it that named every field and held it (`started`), inserted by the record's own run
- * (`born`), so no chunk document of theirs exists, or inserted and deleted by it (`gone`); or
- * unstarted rows the push leaves alone (`deferred`), so it logs every field for its settle.
- * `bare` is `born` under the bench's prototype of `arch/bornbare.md` (lane wbornbare): the hold
- * writes its fold into the row alone, keeping no chunk document of a born field, and is handed the
- * row its run inserted instead of reading it. `reborn` and `rebare` count the first later write:
- * a call before the record inserted each row and held its field, as today (`reborn`) or bare
- * (`rebare`), so the record's call finds it started, or unstarted holding the render. */
+ * (`born`), so the hold keeps no chunk document of theirs (docs/spec/fields/log.yaml, Born), or
+ * inserted and deleted by it (`gone`); or unstarted rows the push leaves alone (`deferred`), so it
+ * logs every field for its settle. `reborn` counts the first later write: a call before the record
+ * inserted each row and held its field bare, so the record's call finds it unstarted holding the
+ * render. `kept` and `member` count the first later write of a row a plain write filled with items
+ * naming `_id`s, `kept` under indices the dictionary gives, which the start keeps, `member` one
+ * under 2^31, where a device holds its session's members, which it refuses, the field held Raw
+ * (docs/spec/fields/merge.yaml, Born). `replaced` is `born` where each record's handler writes
+ * {@link ITEMS} rather than the record's render, which its judge replaces: the row holds what the
+ * handler wrote, unpatched, and the push answers that value's digest. */
 export type Stand =
   | "unstarted"
   | "started"
   | "born"
   | "gone"
   | "deferred"
-  | "bare"
   | "reborn"
-  | "rebare";
-
-/** The component's tables a held field's documents live in. */
-const CHUNKED: ReadonlySet<string> = new Set([
-  "chunkHeads",
-  "chunkBodies",
-  "chunkNames",
-  "chunkMaps",
-  "chunkRows",
-  "chunkAdoptions",
-]);
+  | "kept"
+  | "member"
+  | "replaced";
 
 /** One record naming every held field of each of its rows: what the call spends on them by phase,
  * in index ranges and point reads, and what the meters reserve for them. */
@@ -153,11 +158,15 @@ export interface Wide {
   /** The index ranges `Meter.chunks` reserves for the record's held fields. */
   readonly reserved: number;
   /** The fields left unfolded after the call, logged for the settle or holding no control: none
-   * where its hold folded every field; of `gone` rows, every one logged or holding a control,
-   * none where the hold dropped them (docs/spec/fields/log.yaml, Born); of `deferred` rows, every
-   * one not logged, none where the log wrote each; of `bare` rows, every one logged or keeping a
-   * control. */
+   * where its hold folded every field; of `born` and `gone` rows, every one logged or keeping a
+   * control, none where the hold kept them bare or dropped them (docs/spec/fields/log.yaml, Born);
+   * of `deferred` rows, every one not logged, none where the log wrote each. */
   readonly unfolded: number;
+  /** Of `replaced` rows, the fields the push answered otherwise than unstarted on the digest of
+   * what the handler wrote. Of `kept` rows, the fields whose start renders a value other than the row's, re-minting an
+   * `_id`; of `member` rows, the fields not held Raw, none where the check refused the record
+   * over the Raw field it started (docs/spec/fields/log.yaml, Raw); none elsewhere. */
+  readonly moved: number;
 }
 
 export class Carry {
@@ -169,6 +178,13 @@ export class Carry {
     private readonly fields: number,
     private readonly rows = 1,
   ) {}
+
+  static #at(
+    this: void,
+    { table, rowId, name }: Place,
+  ): { table: string; rowId: string; name: string } {
+    return { table, rowId, name };
+  }
 
   static #row(this: void, at: number): string {
     return `${TABLE}:${at + 1}`;
@@ -357,23 +373,15 @@ export class Carry {
   /** {@link Wide}: one record naming every field of each row, counted in the store; where
    * `started`, a call before it named every field and held it, which started each; where `born`,
    * the record's run inserts each row after its check, its held fields left to the hold as the
-   * replay's capture leaves them. */
+   * replay's capture leaves them; where `reborn`, a call before it did so; where `kept` or
+   * `member`, a plain write before it inserted each row holding {@link NAMED} or
+   * {@link MEMBER}. Every write counts, as Convex counts its 16,000. */
   async wide(stand: Stand): Promise<Wide> {
     const { store, deployment } = this.#open();
     const rowIds = Array.from({ length: this.rows }, (_, at) => Carry.#row(at));
-    const empty: Value = [];
-    const born = stand === "born" || stand === "gone" || stand === "bare";
-    const later = stand === "reborn" || stand === "rebare";
-    const seed = digest(born || later ? empty : ITEMS);
-    const fields = new Set(
-      rowIds.flatMap((rowId) => this.#names.map((name) => Lineage.ref(TABLE, rowId, name))),
-    );
-    const bare = (on: boolean): void => {
-      store.kept = on
-        ? (table, doc) => !(CHUNKED.has(table) && fields.has(String(doc.field)))
-        : undefined;
-      store.handed = new Set(on ? rowIds : []);
-    };
+    const born = stand === "born" || stand === "gone" || stand === "replaced";
+    const plain = stand === "kept" ? NAMED : stand === "member" ? MEMBER : undefined;
+    const seed = digest(plain ?? (born || stand === "reborn" ? [] : ITEMS));
     const held = (counter: number): HeldField[] =>
       rowIds.flatMap((rowId) =>
         this.#names.map((name) => ({
@@ -391,10 +399,15 @@ export class Carry {
       ranges: after.ranges - before.ranges,
       gets: after.gets - before.gets,
     });
+    let read = 0;
+    let refused = false;
     const call = async (
       counter: number,
     ): Promise<
-      Omit<Wide, "fields" | "rows" | "stand" | "reserved" | "unfolded" | "written" | "scheduled">
+      Omit<
+        Wide,
+        "fields" | "rows" | "stand" | "reserved" | "unfolded" | "written" | "scheduled" | "moved"
+      >
     > =>
       await store.write(async (ctx) => {
         const entries = held(counter);
@@ -422,16 +435,40 @@ export class Carry {
           clock: counter,
           held: entries,
         };
-        if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
-          throw new EmbeddedInvariantError("carry: a wide record refused");
-        for (const rowId of this.#unborn) await ctx.db.insert(TABLE, { _id: rowId });
+        const prepared = await heads.prepare(pushed, async () => undefined);
+        const none = { ranges: 0, gets: 0 };
+        if (prepared.kind !== "ready") {
+          if (stand !== "member") throw new EmbeddedInvariantError("carry: a wide record refused");
+          refused = true;
+          const check = less(checked, began);
+          return {
+            check,
+            view: deployment.spent.get("chunks:view") ?? none,
+            admit: none,
+            log: none,
+            hold: none,
+          };
+        }
+        read = prepared.held.filter((field) => field.read !== undefined).length;
+        for (const rowId of this.#unborn)
+          await ctx.db.insert(TABLE, {
+            _id: rowId,
+            ...(stand === "replaced"
+              ? Object.fromEntries(this.#names.map((name) => [name, ITEMS]))
+              : {}),
+          });
         if (stand === "gone") for (const rowId of this.#unborn) await ctx.db.delete(TABLE, rowId);
         else this.#unborn.clear();
-        await heads.judge(pushed, () => undefined);
+        await heads.judge(pushed, (place) =>
+          stand === "replaced" ? { ...Carry.#at(place), written: ITEMS } : undefined,
+        );
         const admitted = spent();
-        await heads.log(() => stand !== "deferred");
+        const landed = await heads.log(() => stand !== "deferred");
+        if (stand === "replaced")
+          read = landed.filter(
+            ({ chunks }) => chunks.kind !== "unstarted" || chunks.row.digest !== digest(ITEMS),
+          ).length;
         const logged = less(spent(), admitted);
-        const none = { ranges: 0, gets: 0 };
         const log = deployment.spent.get("chunks:log") ?? none;
         return {
           check: less(checked, began),
@@ -449,26 +486,29 @@ export class Carry {
         first: true,
       });
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
+      // A replaced verdict is kept on its record's receipt, which the push's admission files.
+      if (stand === "replaced")
+        await ctx.db.insert("receipts", { writer: WRITER, from: 1, through: 1, entries: [] });
     });
     if (stand === "started") await call(1);
-    if (later) {
+    if (stand === "reborn") {
       for (const rowId of rowIds) this.#unborn.add(rowId);
-      bare(stand === "rebare");
       await call(1);
-      bare(false);
     }
+    if (plain !== undefined)
+      await store.write(async (ctx) => {
+        for (const rowId of rowIds)
+          await ctx.db.insert(TABLE, {
+            _id: rowId,
+            ...Object.fromEntries(this.#names.map((name) => [name, plain])),
+          });
+      });
     if (born) for (const rowId of rowIds) this.#unborn.add(rowId);
-    bare(stand === "bare");
     const jobs = deployment.jobs;
-    const phases = await call(stand === "started" || later ? 2 : 1);
-    bare(false);
+    const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1);
     const written: Record<string, number> = {};
-    for (const key of new Set(
-      store.footprint.writes.map(({ table, id }) => `${table}\u0000${id}`),
-    )) {
-      const table = key.slice(0, key.indexOf("\u0000"));
-      written[table] = (written[table] ?? 0) + 1;
-    }
+    for (const { table } of store.footprint.writes) written[table] = (written[table] ?? 0) + 1;
+    const raw = store.docs("chunkHeads").filter((doc) => doc.raw === true).length;
     return {
       fields: this.fields,
       rows: this.rows,
@@ -479,16 +519,21 @@ export class Carry {
       reserved:
         Meter.chunks(
           born ? NONE : { fields: this.fields * this.rows, rows: this.rows },
-          born && stand !== "bare" ? { fields: this.fields * this.rows, rows: this.rows } : NONE,
+          born ? { fields: this.fields * this.rows, rows: this.rows } : NONE,
           true,
         ).databaseQueries ?? 0,
-      unfolded:
-        stand === "gone" || stand === "bare"
-          ? store.count("chunkRows") + store.count("chunkHeads")
-          : stand === "deferred"
-            ? this.fields * this.rows - store.count("chunkRows")
-            : store.count("chunkRows") +
-              Math.max(0, this.fields * this.rows - store.count("chunkHeads")),
+      unfolded: born
+        ? store.count("chunkRows") + store.count("chunkHeads")
+        : stand === "deferred"
+          ? this.fields * this.rows - store.count("chunkRows")
+          : store.count("chunkRows") +
+            Math.max(0, this.fields * this.rows - store.count("chunkHeads")),
+      moved:
+        stand === "kept" || stand === "replaced"
+          ? read
+          : stand === "member" && !refused
+            ? this.fields * this.rows - raw
+            : 0,
     };
   }
 

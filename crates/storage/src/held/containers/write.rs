@@ -254,6 +254,31 @@ impl Containers {
         Ok(())
     }
 
+    /// docs/spec/fields/log.yaml, Unlanded: a push's answer that a field it held is bare names the
+    /// digest of `value`, the head's render once the push's records folded, while records the
+    /// device wrote since stand unsent, keyed on the head. The deployment's first state is the
+    /// seed of `value` (fields/merge.yaml, Born), which the head becomes, each unsent record keyed
+    /// again onto it item for item ([`Containers::reseed`]), so its next push is keyed on the
+    /// value its row holds and applies, never run at head. Answers the records the re-key refused.
+    pub fn reborn(
+        &mut self,
+        value: &Value,
+        field: &str,
+        own: Option<u32>,
+    ) -> Result<Vec<Unkeyed>, StorageError> {
+        let first = Self::seed(self.kind.clone(), value, field)?;
+        if first.raw.is_some() {
+            return Ok(Vec::new());
+        }
+        let origin = first.origin;
+        let addresses = first.addresses.clone();
+        let maps = vec![Vec::new(); addresses.len()];
+        let heads = first.answered(addresses, maps)?;
+        let unkeyed = self.reseed(heads, own, true)?;
+        self.origin = origin;
+        Ok(unkeyed)
+    }
+
     /// Whether `value` names an item of one of the lists and trees by `_id`.
     pub(super) fn names(&self, value: &Value) -> bool {
         self.sequences().any(|(address, _)| {

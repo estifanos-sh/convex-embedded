@@ -597,10 +597,22 @@ Born:
     concurrent start, push or open that reads the field meets the control document's unique read and
     runs again past the commit, a feed answers only committed rows, and a row the call inserted has
     an id only the call holds. So a field of a row a record of the call inserts holds no document
-    before the call: the push's check and hold read none of its documents, only the writer's once a
-    call and the row the fold writes its value into, and judge its records on the value the insert
-    stored (Unlanded); the head it so takes is the snapshot's, and every record reads as Reads
-    states (`lean/Embedded/Reads.lean`, `born_unread`, `born_served`, `born_split`). A field of a row the call inserts and deletes is dropped: no transaction
+    before the call: the push's check reads none of its documents, only the writer's once a call
+    and the row the insert wrote, and judges its records on the value the insert stored
+    (Unlanded); the head it so takes is the snapshot's, and every record reads as Reads states
+    (`lean/Embedded/Reads.lean`, `born_unread`, `born_served`, `born_split`). Nor does it keep one
+    after: the field is bare. Each record's handler left in the row what its judge made the
+    field's value, the record's render or, replaced, what the handler wrote, so the row is the
+    field's value and the hold folds nothing of it and writes no control, dictionary entry,
+    container, log row, version entry or wake, and neither reads nor writes the row: a record's
+    judge tells it what the handler left (`lean/Embedded/Bare.lean`, `bare_same`, `start_ids`). A
+    replaced record's items its handler wrote without `_id`s take them at the start, as a plain
+    write's do.
+    The field stays unstarted, and its first later write, a push, a hosted run or the next push
+    after a plain write, starts it from the row's value (Started), each item `_id` the value names
+    kept at the index it names (fields/merge.yaml, Born), so no write is lost or doubled and no id
+    re-minted. A row the call inserts costs its insert alone, as in plain Convex, whose read of a
+    row its transaction inserted counts no index range. A field of a row the call inserts and deletes is dropped: no transaction
     reads it before the commit and none can after, so the hold folds none of its rows, the log
     writes and wakes none, and its records count as logged (Behind); where the hold rolls back they
     are logged for the settle, which collects them (Settled). So the call folds those rows itself, the fold a settle runs (Root), once
@@ -612,10 +624,7 @@ Born:
     nothing, for its row is not yet in the application's row, and a field an adoption started has its
     settle. The cursor and a list's stored rows take the placeholder of the transaction's commit
     timestamp, which is what the rows themselves hold and which a later read in the transaction reads
-    back unusable, so the fold runs last and once. It moves no list seed (Listed). A record that
-    inserts its row names on its log row the digest of the hosted value that row holds, so no later
-    record, settle or push adopts it (Adopted); the fold renders that value because a merge is Faithful
-    and a Head compiled to it. Before each record the call holds back what folding the rows it names
+    back unusable, so the fold runs last and once. It moves no list seed (Listed). Before each record the call holds back what folding the rows it names
     spends: the fold's call once, each field's reads, and each list or tree its kind declares, a few
     documents, the rows' bytes read and twice them written, each field's as the device predicts
     (runtime/limits/transactions.yaml, Predicted), so a record past that is cut
@@ -868,7 +877,9 @@ Adopted:
     adoption alone, the seed its rows were keyed on (fields/merge.yaml, Born). That first adoption,
     over the empty containers of a first state, keeps each `_id` its value names under the index
     past them (fields/merge.yaml, Born); a later one, over a started field, takes an `_id` the field
-    does not hold as the value's form, and the field is held Raw (Raw).
+    does not hold as the value's form, and the field is held Raw (Raw). A bare field (Born) holds
+    no control, digest or adoption log, so nothing adopts its row: whatever wrote it last, its
+    first later write starts it from the row's value (Started).
   from: [Hosted, Whole, Rendered, Shown, Parted]
 
 Raw:
@@ -1825,7 +1836,14 @@ Unlanded:
     any, for a plain write and another writer's start can come between the calls (`later_head`).
     Each record keyed on the seed carries in its pair the 16 B digest of the value the seed was
     taken from, never an answer's, so a plain write that moved the row before the first answer
-    leaves the record naming the value it was keyed on. An answer that the field is unstarted
+    leaves the record naming the value it was keyed on. A push that held a field born in its call
+    answers it unstarted with the digest of what its row holds, the field bare (Born): its own
+    records that push judged fold into the device's head then, as no status will show them folded,
+    and an answer naming the digest of the view as the last of them left it makes the head that
+    value's seed, the first state the field's next write starts from: at once where records the
+    device wrote since stand unsent, each keyed again onto that seed by the alignment of two equal
+    values, so their push is keyed on the row's value and applies, never run at head; another
+    digest, a record replaced, leaves the head to the row's page as below. An answer that the field is unstarted
     naming that digest, while the page agrees with it or landed after the page last moved (the
     row deleted, or no page holding it since), confirms the seed as the deployment's first state
     (fields/merge.yaml, Born); one naming another digest, a plain write having moved the row

@@ -35,6 +35,11 @@ export interface Named {
 /** The call's own writer before the field gave it an index. */
 export const OWN: Named = { named: 0 };
 
+/** The first index the writer dictionary never gives: a device holds its session's members at it
+ * and above, so an item `_id` naming one is never kept (docs/spec/fields/merge.yaml, Born).
+ * `crates/sequence/src/chunk/fold.rs` (`DICTIONARY`) is the same. */
+export const DICTIONARY = 2 ** 31;
+
 const named = (who: Who): number | undefined => (typeof who === "number" ? undefined : who.named);
 
 export class Author {

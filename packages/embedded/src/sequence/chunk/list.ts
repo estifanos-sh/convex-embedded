@@ -20,7 +20,7 @@ import type { Chunk } from "./codec";
 import type { Bound, Next } from "./fold";
 import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
 import { Values as Plain } from "../values";
-import { type Author, Key } from "./key";
+import { type Author, DICTIONARY, Key } from "./key";
 import type { Tie } from "./tie";
 import { type Counter, Mint } from "./mint";
 import { Names } from "./names";
@@ -72,13 +72,16 @@ export class List {
   }
 
   /** The id a first state keeps for an item it adopts naming `_id` `text`, under the adoption's
-   * `author` ({@link Born}): an index's, below the adoption's own, so no id the adoption or a
-   * later writer mints meets it; none for any other. `crates/sequence/src/chunk/list.rs` (`keeps`)
-   * is the same. */
+   * `author` ({@link Born}): an index's, below the adoption's own and the dictionary's bound
+   * (`DICTIONARY`), so no id the adoption, a later writer or a session member mints
+   * meets it; none for any other. `crates/sequence/src/chunk/list.rs` (`keeps`) is the same. */
   static keeps(this: void, text: string, author: Author): ItemId | undefined {
     const id = ItemId.decode(text);
     const who = id?.author.who;
-    return typeof who === "number" && typeof author.who === "number" && who < author.who
+    return typeof who === "number" &&
+      typeof author.who === "number" &&
+      who < author.who &&
+      who < DICTIONARY
       ? id
       : undefined;
   }

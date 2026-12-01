@@ -94,6 +94,9 @@ interface Held {
   /** `head`'s render, from the last admit until a rebuild moves it. */
   shown?: Value;
   readonly started: boolean;
+  /** The digest of what the field's row holds as the call's records left it, which a field born
+   * in the call answers ({@link Born}). */
+  row: string;
   readonly logged: Logged[];
   /** Records prepared and not judged yet, in the call's order, each with what it was prepared;
    * `unkeyed`, one whose ops were dropped, keyed on a seed the field moved off ({@link Unlanded}). */
@@ -256,6 +259,16 @@ export class Heads {
     };
   }
 
+  /** {@link Born}: a field of a row a record of the call inserts, whose row the call's
+   * transaction writes, is bare: the row holds what the call's records' handlers left, their
+   * judge's `S` (one a record replaced holds what its handler wrote, its items' `_id`s minted at the
+   * start), and the field keeps no document, reads and writes nothing of the row, logs and wakes
+   * nothing, its first later write starting it from the row's value; the push answers it unstarted
+   * with that value's digest. */
+  #bare(place: Place, holds: (place: Place) => boolean): boolean {
+    return this.#born(place) && holds(place);
+  }
+
   /** Whether `place`'s row is one a record of the call inserts. */
   #born(place: Place): boolean {
     return this.born.has(`${place.table}\u0000${place.rowId}`);
@@ -372,6 +385,7 @@ export class Heads {
       ...(written === undefined && checked.current ? { stored: true as const } : {}),
       head,
       started: checked.snap.heads.length > 0,
+      row: digest(at),
       logged: [],
       pending: [],
       ahead: 0,
@@ -818,6 +832,9 @@ export class Heads {
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
       const { ops } = prepared;
       const left = written(holding.place);
+      if (left?.written !== undefined) holding.row = digest(left.written);
+      else if (left !== undefined && left.unwritten !== true)
+        holding.row = prepared.prepared.digest;
       if (held.stamp !== undefined && !(Number.isSafeInteger(held.stamp) && held.stamp > 0))
         throw inadmissible("limitExceeded", "a frame stamped past 2^53 - 1");
       const stamped =
@@ -947,12 +964,13 @@ export class Heads {
       !(this.#refused && this.#trusted !== undefined)
     )
       return [];
-    const { landed, held } = await Folds.hold(
+    const bare = logged.filter(({ holding }) => this.#bare(holding.place, holds));
+    const folded = await Folds.hold(
       this.ctx,
       this.installation,
       logged.flatMap(({ holding, row }) => {
         const { place, kind, pair, grant } = holding;
-        if (!holds(place)) return [];
+        if (!holds(place) || this.#bare(place, holds)) return [];
         const answer = {
           writer: this.call.writer,
           members: this.call.members,
@@ -971,7 +989,6 @@ export class Heads {
               ...(seed === undefined ? {} : { seed }),
               ...(principal === undefined ? {} : { principal }),
             },
-            ...(this.#born(place) ? { born: true } : {}),
             ...(stood === undefined ? {} : { stood }),
             ...(level === undefined ? {} : { level }),
             ...(adoption === undefined ? {} : { adoption }),
@@ -980,6 +997,14 @@ export class Heads {
         ];
       }),
     );
+    const held = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
+    const landed: Landed[] = [
+      ...folded.landed,
+      ...bare.map(({ holding }) => ({
+        field: holding.place.field,
+        chunks: { kind: "unstarted" as const, row: { digest: holding.row } },
+      })),
+    ];
     const left = logged.filter(({ holding }) => !held.has(holding.place.field));
     const woken = new Map<string, Wake>();
     for (const { holding } of left) {
@@ -994,15 +1019,15 @@ export class Heads {
       if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
       return { ...row, wake };
     });
-    let folded: number | undefined;
+    let through: number | undefined;
     for (const { holding, last } of logged)
-      if (held.has(holding.place.field)) folded = Math.max(folded ?? last, last);
+      if (held.has(holding.place.field)) through = Math.max(through ?? last, last);
     await this.ctx.runMutation(this.installation.component.chunks.log, {
       writer: this.call.writer,
       rows,
       forget: this.call.forget,
       ...(deployed === undefined ? {} : { deployed }),
-      ...(folded === undefined ? {} : { held: folded }),
+      ...(through === undefined ? {} : { held: through }),
       ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
       verdicts: this.#verdicts,
     });

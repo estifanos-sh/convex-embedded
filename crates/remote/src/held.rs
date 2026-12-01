@@ -1404,6 +1404,19 @@ impl Held {
         let at = self.seen;
         for (name, chunks) in chunks {
             mark(&mut self.dirty, &name);
+            if let (Chunks::Unstarted { page }, Some(holding)) =
+                (&chunks, self.fields.get_mut(&name))
+            {
+                let (folded, unkeyed) = bare(
+                    holding,
+                    field(fields, &name)?,
+                    &name,
+                    (self.writer, ts),
+                    page.digest,
+                )?;
+                settled.extend(folded);
+                settled.extend(self.unkeyed(&name, unkeyed));
+            }
             if let Some(holding) = self.fields.get_mut(&name) {
                 let unkeyed = landing(
                     holding,
@@ -1968,6 +1981,72 @@ fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
         Field::Kinds(containers) => containers.rebirth(&value, name, own)?,
     }
     Ok(())
+}
+
+/// docs/spec/fields/log.yaml, Unlanded: a push's answer that a field it held stands unstarted, the
+/// field bare (docs/spec/fields/log.yaml, Born): the row holds what the call's records left and the
+/// field keeps no document, so no status will show them folded. Each own record that push judged
+/// folds into the head here. Where the answer names the digest of the view as the last of them
+/// left it, the head's render now, the head becomes that value's seed, the deployment's first
+/// state: at once over the records written since, each keyed again onto it, so their push applies
+/// on the row rather than running at head; through [`rebirth`] once none is left. Another digest,
+/// a record replaced, leaves the head to the row's page. Answers the records the re-key refused.
+fn bare(
+    holding: &mut Holding,
+    field: &mut Field,
+    name: &str,
+    (writer, ts): (Writer, u64),
+    digest: u128,
+) -> Out<(Vec<Settled>, Vec<Unkeyed>)> {
+    let done: Vec<Dot> = holding
+        .pending
+        .iter()
+        .filter(|(_, pending)| {
+            pending.writer == writer && pending.folded.is_none() && pending.judged(ts)
+        })
+        .map(|(dot, _)| *dot)
+        .collect();
+    let last = done.iter().filter_map(|dot| dot.owned()).max();
+    let left = last.map(|counter| field.image(counter)).transpose()?;
+    let mut settled = Vec::with_capacity(done.len());
+    for dot in done {
+        holding.pending.remove(&dot);
+        if let Some(counter) = dot.owned() {
+            field.fold(counter)?;
+            settled.push(Settled::Folded {
+                field: name.to_owned(),
+                counter,
+            });
+        }
+    }
+    let Some(left) = left else {
+        return Ok((settled, Vec::new()));
+    };
+    let mut hasher = value::Hasher::new(value::Domain::PLAIN);
+    hasher.value(&left);
+    let rendered = u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default());
+    if rendered != digest || field.origin() == Some(digest) {
+        return Ok((settled, Vec::new()));
+    }
+    if !field.pending() {
+        holding.row = Some((digest, left));
+        return Ok((settled, Vec::new()));
+    }
+    let own = field.own();
+    let unkeyed = match field {
+        Field::Text(chars) => {
+            let (Value::String(text), None) = (&left, &chars.raw) else {
+                return Ok((settled, Vec::new()));
+            };
+            let (router, chunks, maps) = Chars::first(text, &storage::held::BOUND)?;
+            chars.realign(&router, &chunks)?;
+            lay_text(chars, own, router, &chunks, maps)?;
+            chars.origin = Some(digest);
+            Vec::new()
+        }
+        Field::Kinds(containers) => containers.reborn(&left, name, own)?,
+    };
+    Ok((settled, unkeyed))
 }
 
 /// Lands a chunk answer read at `ts` in the transition or answer `at`: the device's records its

@@ -1286,10 +1286,15 @@ fn shown(item: &Item, parent: Option<ItemId>) -> Result<Value, Error> {
     Ok(Value::Object(out))
 }
 
+/// The first index the writer dictionary never gives: a device holds its session's members at it
+/// and above (`crates/storage/src/held/session.rs`), so an `_id` naming one is never kept
+/// (docs/spec/fields/merge.yaml, Born). `packages/embedded/src/sequence/chunk/key.ts`
+/// (`DICTIONARY`) is the same.
+pub const DICTIONARY: u32 = 1 << 31;
+
 /// docs/spec/fields/merge.yaml, Born: the index a first state of `kind` adopts `value` under,
-/// past every one an item of its lists and trees names by `_id`, so no id the adoption or a later
-/// writer mints meets one it keeps ([`list::keeps`]); 0 where it names none. An `_id` naming the
-/// last index leaves it there, which keeps none.
+/// past every one below [`DICTIONARY`] an item of its lists and trees names by `_id`, so no id the
+/// adoption or a later writer mints meets one it keeps ([`list::keeps`]); 0 where it names none.
 /// `packages/embedded/src/sequence/chunk/fold.ts` (`Fold.reserve`) is the same.
 #[must_use]
 pub fn reserve(kind: &Kind, value: &Value) -> u32 {
@@ -1310,8 +1315,9 @@ pub fn reserve(kind: &Kind, value: &Value) -> u32 {
             if let Some(Value::String(named)) = item.get("_id")
                 && let Some(id) = ItemId::decode(named)
                 && let super::key::Who::Index(who) = id.author.who()
+                && who < DICTIONARY
             {
-                index = index.max(who.saturating_add(1));
+                index = index.max(who + 1);
             }
         }
     }

@@ -194,8 +194,9 @@ export class Meter {
   /**
    * {@link Replay}: what the push spends for a record writing `read.fields` fields held as chunks,
    * of `read.rows` rows, past its handler: the call's stale row read and check before it, the
-   * call's `chunks/log` and `chunks/hold` after it, and each row's ranges its fields share; and `born.fields` of `born.rows` rows its run inserts, which the check and hold
-   * read nothing of but the row the hold patches ({@link Born}), past their writes and wakes; with what the call reads and
+   * call's `chunks/log` and `chunks/hold` after it, and each row's ranges its fields share; and `born.fields` of `born.rows` rows its run inserts, bare, which
+   * spend only the check's read of the row the insert wrote, a document and no range, for the
+   * insert's own id range holds it ({@link Born}); with what the call reads and
    * writes once beside its fields where `once`, the one wake of every row it logs among them. The device's meter predicts the same terms for
    * each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
    */
@@ -207,18 +208,15 @@ export class Meter {
       databaseQueries:
         first * LIMITS.heldIndexRanges +
         read.rows * LIMITS.heldRowIndexRanges +
-        read.fields * LIMITS.heldFieldIndexRanges +
-        born.rows,
+        read.fields * LIMITS.heldFieldIndexRanges,
       documentsRead:
         first * LIMITS.heldDocumentsRead + read.fields * LIMITS.heldFieldDocumentsRead + born.rows,
       bytesRead: first * LIMITS.heldBytesRead + read.fields * LIMITS.heldFieldBytesRead,
       documentsWritten:
-        first * LIMITS.heldDocumentsWritten +
-        read.fields * LIMITS.heldFieldDocumentsWritten +
-        born.fields * LIMITS.heldBornDocumentsWritten,
-      bytesWritten: first * LIMITS.heldBytesWritten + fields * LIMITS.heldFieldBytesWritten,
+        first * LIMITS.heldDocumentsWritten + read.fields * LIMITS.heldFieldDocumentsWritten,
+      bytesWritten: first * LIMITS.heldBytesWritten + read.fields * LIMITS.heldFieldBytesWritten,
       functionsScheduled: first,
-      scheduledFunctionArgsBytes: fields * LIMITS.stepArgumentBytes,
+      scheduledFunctionArgsBytes: read.fields * LIMITS.stepArgumentBytes,
     };
   }
 

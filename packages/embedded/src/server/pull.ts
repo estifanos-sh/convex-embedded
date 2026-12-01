@@ -17,7 +17,7 @@ import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
 import { listedValidator } from "../component/listed";
 import { hostedError } from "../lib/error";
-import { contractValidator, startedValidator } from "./batch";
+import { contractValidator, startedValidator, unstartedValidator } from "./batch";
 import { placeArgs } from "./folds";
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
@@ -96,12 +96,6 @@ const pullRequestValidator = () =>
     v.object({ kind: v.literal("directory") }),
   );
 
-const rowVersionValidator = () =>
-  v.object({
-    version: v.optional(versionValidator()),
-    digest: v.string(),
-  });
-
 /**
  * What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}), the
  * state's epoch ({@link Epoch}), and the user the identity's Convex Auth session belongs to
@@ -142,7 +136,7 @@ const pullReturnsValidator = () =>
     v.object({ unlogged: v.array(v.number()) }),
     rowsAnsweredValidator(),
     readValidator(),
-    v.object({ kind: v.literal("unstarted"), row: rowVersionValidator() }),
+    unstartedValidator(),
     startedValidator(),
     v.object({
       status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),

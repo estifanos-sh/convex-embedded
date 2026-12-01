@@ -30,6 +30,7 @@ import type {
   Sent,
 } from "../../../../docs/spec/sync/push.yaml";
 import type {
+  Born,
   Holding,
   Lowered,
   Reads,
@@ -122,6 +123,8 @@ export const wroteValidator = () =>
     name: v.string(),
     written: v.optional(v.any()),
     kept: v.optional(v.literal(true)),
+    /** The handler wrote nothing of the field, so its row holds what it held before. */
+    unwritten: v.optional(v.literal(true)),
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
 
@@ -463,9 +466,18 @@ export const startedValidator = () =>
     raw: v.optional(v.any()),
   });
 
+/** A held field holding no control: its row's version entry and its value's digest, the value a
+ * first state would be born from ({@link Unlanded}). */
+export const unstartedValidator = () =>
+  v.object({
+    kind: v.literal("unstarted"),
+    row: v.object({ version: v.optional(versionValidator()), digest: v.string() }),
+  });
+
 /** A held field the call folded in its write, and its chunks at the call's commit
- * ({@link Holding}). */
-export const landedValidator = () => v.object({ field: v.string(), chunks: startedValidator() });
+ * ({@link Holding}); one born in the call, bare, unstarted with its row's digest ({@link Born}). */
+export const landedValidator = () =>
+  v.object({ field: v.string(), chunks: v.union(unstartedValidator(), startedValidator()) });
 export type Landed = Infer<ReturnType<typeof landedValidator>>;
 
 /** {@link Carried} */

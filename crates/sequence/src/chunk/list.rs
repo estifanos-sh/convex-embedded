@@ -403,11 +403,15 @@ fn minted(values: Vec<(Value, Option<ItemId>)>, author: Author, counter: &mut i6
 }
 
 /// Whether a first state keeps `id`, which an item it adopts names, under the adoption's `author`
-/// (docs/spec/fields/merge.yaml, Born): an index's, below the adoption's own, so no id the adoption
-/// or a later writer mints meets it. `packages/embedded/src/sequence/chunk/list.ts` (`keeps`) is
-/// the same.
+/// (docs/spec/fields/merge.yaml, Born): an index's, below the adoption's own and the
+/// dictionary's bound ([`super::fold::DICTIONARY`]), so no id the adoption, a later writer or a
+/// session member mints meets it. `packages/embedded/src/sequence/chunk/list.ts` (`keeps`) is the
+/// same.
 pub(super) fn keeps(id: ItemId, author: Author) -> bool {
-    matches!((id.author.who(), author.who()), (Who::Index(at), Who::Index(past)) if at < past)
+    matches!(
+        (id.author.who(), author.who()),
+        (Who::Index(at), Who::Index(past)) if at < past && at < super::fold::DICTIONARY
+    )
 }
 
 /// The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted

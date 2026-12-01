@@ -407,6 +407,23 @@ impl Deployment {
         Ok(heads)
     }
 
+    /// docs/spec/fields/log.yaml, Born: the push that inserted the row held the field bare, its
+    /// render written into the row and none of its documents kept, so the field stands unstarted
+    /// on that value; the writers' indices and receipts stay, as the component's do.
+    pub(super) fn bare(&mut self) -> Out<()> {
+        self.value = self.render()?;
+        self.started = false;
+        self.first = None;
+        self.addresses.clear();
+        self.contents.clear();
+        self.kinds.clear();
+        self.docs.clear();
+        self.maps.clear();
+        self.next = 0;
+        self.named.clear();
+        Ok(())
+    }
+
     /// The head's render: what the row takes at a settle.
     pub(super) fn render(&self) -> Out<Value> {
         let mut row = Containers::empty(self.kind.clone()).map_err(held)?;

@@ -1,7 +1,10 @@
 //! `bench-store twin cases`: histories a drawn seed once failed on, replayed by name, each a
 //! replay JSON of the TypeScript oracle's (`twin replay`) that must pass.
 
+use sequence::Kind;
 use serde_json::Value as Json;
+use storage::held::Containers;
+use value::{Object, Value};
 
 use super::history::History;
 use super::model::Model;
@@ -82,9 +85,71 @@ const CASES: &[Case] = &[
     },
 ];
 
+/// A list's items, each a map naming the `_id` given.
+fn named(ids: &[&str]) -> Value {
+    Value::Array(
+        ids.iter()
+            .map(|id| {
+                let mut item = Object::with_capacity(1);
+                item.insert("_id", Value::String((*id).to_owned()));
+                Value::Object(item)
+            })
+            .collect(),
+    )
+}
+
+/// docs/spec/fields/merge.yaml, Born: a first state of a row whose items name `_id`s under
+/// indices the dictionary gives keeps them, and one naming an index at or past 2^31, where a
+/// device holds its session's members (`crates/storage/src/held/session.rs`), is refused as the
+/// value's form and held Raw. A drawn history holds no Raw field, so this one is hand built.
+fn member() -> bool {
+    let list = Kind::List(Box::new(Kind::Map(Vec::new())));
+    let mut passed = true;
+    for (name, ids, raw) in [
+        (
+            "a seed naming _ids under the dictionary: kept",
+            &["d0.4", "d2.1"][..],
+            false,
+        ),
+        (
+            "a seed naming an _id at 2^31: Raw",
+            &["d0.4", "d2147483648.0"][..],
+            true,
+        ),
+        (
+            "a seed naming an _id past 2^31: Raw",
+            &["d4294967295.3"][..],
+            true,
+        ),
+    ] {
+        match Containers::seed(list.clone(), &named(ids), "f") {
+            Ok(seeded) if seeded.raw.is_some() == raw => println!("cases: {name}: pass"),
+            Ok(seeded) => {
+                passed = false;
+                println!(
+                    "cases: {name}: held {}",
+                    if seeded.raw.is_some() { "Raw" } else { "kept" }
+                );
+            }
+            Err(error) => {
+                passed = false;
+                println!("cases: {name}: {error}");
+            }
+        }
+    }
+    passed
+}
+
 /// Each case replayed, and whether every one passed.
 pub(super) fn cases(model: &mut Model) -> bool {
-    let mut passed = true;
+    let mut passed = member();
+    match super::drain::bare() {
+        Ok(line) => println!("cases: a text record written while a bare push flew: {line}: pass"),
+        Err(error) => {
+            passed = false;
+            println!("cases: a text record written while a bare push flew: {error}");
+        }
+    }
     for case in CASES {
         let Some(history) = serde_json::from_str::<Json>(case.replay)
             .ok()

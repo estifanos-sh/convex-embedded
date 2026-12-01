@@ -472,6 +472,7 @@ export class Replays {
           table,
           rowId,
           name,
+          unwritten: true as const,
           ...(moved === true ? { kept: true as const } : {}),
         };
       return {

@@ -208,7 +208,7 @@ class Txn {
   readonly db = {
     query: (table: string) => new Scan(this, table),
     get: async (table: string, id?: string) => {
-      if (!this.versions.handed.has(id ?? table)) this.versions.counted.gets += 1;
+      this.versions.counted.gets += 1;
       const name = id === undefined ? table.split(":")[0] : table;
       this.reads.push({ table: name ?? "", id: id ?? table });
       const held = this.table(name ?? "").get(id ?? table);
@@ -270,12 +270,6 @@ export class Versions {
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads. */
   readonly counted = { ranges: 0, gets: 0 };
-  /** A bench prototype's documents a transaction does not keep (`carry.ts`, `bare`): a write
-   * this refuses stands in its transaction, which reads it back, and is neither committed nor
-   * counted. */
-  kept: ((table: string, doc: Doc) => boolean) | undefined;
-  /** A bench prototype's rows a transaction's caller hands it, whose point reads cost nothing. */
-  handed: ReadonlySet<string> = new Set();
   /** The newest committed mutation's read and write sets. */
   footprint: { readonly reads: readonly Read[]; readonly writes: readonly Write[] } = {
     reads: [],
@@ -358,23 +352,8 @@ export class Versions {
     const ts = Versions.ts(this.now + 1);
     for (const doc of txn.written)
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;
-    const kept = this.kept;
-    if (kept === undefined) {
-      this.#versions.push(txn.tables);
-      this.footprint = { reads: txn.reads, writes: txn.writes };
-      return out;
-    }
-    const tables = new Map<string, ReadonlyMap<string, Doc>>();
-    for (const [name, table] of txn.tables)
-      tables.set(
-        name,
-        new Map([...table].filter(([, doc]) => !txn.written.has(doc) || kept(name, doc))),
-      );
-    this.#versions.push(tables);
-    this.footprint = {
-      reads: txn.reads,
-      writes: txn.writes.filter(({ table, after }) => after === undefined || kept(table, after)),
-    };
+    this.#versions.push(txn.tables);
+    this.footprint = { reads: txn.reads, writes: txn.writes };
     return out;
   }
 
@@ -405,5 +384,10 @@ export class Versions {
   /** The documents of `table` at the newest version. */
   count(table: string): number {
     return this.#versions[this.now]?.get(table)?.size ?? 0;
+  }
+
+  /** The documents `table` holds at the newest version. */
+  docs(table: string): readonly Doc[] {
+    return [...(this.#versions[this.now]?.get(table)?.values() ?? [])];
   }
 }

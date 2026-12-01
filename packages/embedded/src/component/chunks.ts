@@ -81,7 +81,6 @@ const askedValidator = () => ({
   entry: v.optional(versionValidator()),
   job: v.optional(v.string()),
   own: v.optional(v.array(ownedValidator())),
-  born: v.optional(v.boolean()),
 });
 
 const statusValidator = () => v.object({ counter: v.number(), through: v.optional(v.number()) });

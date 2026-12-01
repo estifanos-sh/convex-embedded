@@ -94,9 +94,6 @@ export interface Asked {
   /** The rows of the push this fold runs in, folded after the slice and never logged where they
    * fold ({@link Holding}). */
   readonly own?: readonly Owned[];
-  /** The field's row is one a record of the push inserted: it holds no document, and no other
-   * transaction logs a row of it ({@link Holding}). */
-  readonly born?: boolean;
 }
 
 /** A row of the push a fold runs in, as its log would write it ({@link Holding}). */
@@ -246,17 +243,13 @@ export class Folding {
    * its view was on; a field this run starts takes them once. The fold deletes the window's log
    * with the control's next version ({@link Adopted}). */
   async run(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
-    let control =
-      asked.born === true ? null : read === undefined ? await this.store.head(asked.field) : read;
+    let control = read === undefined ? await this.store.head(asked.field) : read;
     const bodies = new Bodies(this.store, asked.field, control === null);
     let born = false;
     const own = asked.own ?? [];
     if (control === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
-      if (
-        own.length === 0 &&
-        (asked.born === true || (await this.store.oldest(asked.field, UNFOLDED)) === null)
-      )
+      if (own.length === 0 && (await this.store.oldest(asked.field, UNFOLDED)) === null)
         return { kind: "idle" };
       control = await this.#start(asked, asked.value, bodies);
       born = true;
@@ -286,15 +279,12 @@ export class Folding {
     const narrowed = control.narrowed;
     const limit = narrowed ?? Number.MAX_SAFE_INTEGER;
     const ordered = own.some((row) => !Folding.#commutes(field.kind, row));
-    const rows =
-      asked.born === true
-        ? []
-        : await this.store.rows(
-            asked.field,
-            control.cursor,
-            ordered ? END : this.store.snapshot,
-            ROWS,
-          );
+    const rows = await this.store.rows(
+      asked.field,
+      control.cursor,
+      ordered ? END : this.store.snapshot,
+      ROWS,
+    );
     await this.#read(
       asked.field,
       rows.map((row) => row.writer),

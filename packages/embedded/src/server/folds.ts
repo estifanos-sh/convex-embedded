@@ -386,11 +386,8 @@ export class Folds {
   /** {@link Holding}: a push that writes the rows of `fields` folds each in that write, its call's
    * own row `own` after the slice, which it then never logs. A fold that throws rolls all of them
    * back, leaving every row to the log and the settle the call wakes. Answers the chunks of each
-   * field it showed that `answer` asks, and the fields whose own rows it folded. Of a row a record
-   * of the call inserted (`born`) only the row is read, which the fold's value is patched into, and
-   * no document of the field: none was written before the call ({@link Born}); where the call
-   * deleted that row too, its fields are dropped, held and never logged, for no transaction can
-   * read them. */
+   * field it showed that `answer` asks, and the fields whose own rows it folded. A field of a row a
+   * record of the call inserted never reaches it: it is bare ({@link Born}). */
   static async hold(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
@@ -398,7 +395,6 @@ export class Folds {
       place: Place;
       kind: Kind;
       own: Owned;
-      born?: true;
       stood?: number;
       level?: number;
       adoption?: Adoption;
@@ -415,13 +411,12 @@ export class Folds {
       const row = read.has(key) ? (read.get(key) ?? null) : await ctx.db.get(place.table, id);
       read.set(key, row);
       if (row !== null) holding.push({ ...rest, place, id, row });
-      else if (rest.born === true) out.held.add(place.field);
     }
     if (holding.length === 0) return out;
     const entries = new Map<string, unknown>();
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
-        fields: holding.map(({ place, kind, own, born, stood, level, adoption, answer, row }) => {
+        fields: holding.map(({ place, kind, own, stood, level, adoption, answer, row }) => {
           const entry = entryOf(row, place.name);
           return {
             ...place,
@@ -430,7 +425,6 @@ export class Folds {
             rest: Folds.#rest(row, place.name),
             ...(entry === undefined ? {} : { entry }),
             own: [own],
-            ...(born === true ? { born } : {}),
             ...(stood === undefined ? {} : { stood }),
             ...(level === undefined ? {} : { level }),
             ...(adoption === undefined ? {} : { adoption }),
