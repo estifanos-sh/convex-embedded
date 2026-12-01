@@ -270,12 +270,12 @@ export class Functions {
     return [...pairs.values()].sort((a, b) => b.count - a.count);
   }
 
-  /** The `embedded:push` runs within `window`, and those that ended in an error or lost their last retry. */
+  /** The `embedded:push` runs within `window`, and those whose last attempt ended in an error or lost its optimistic concurrency race: an attempt Convex retries (`willRetry`) is not a failed push. */
   pushes(window: Window): { runs: number; failed: number } {
     const runs = this.within(window).filter((event) => event.identifier === "embedded:push");
     return {
       runs: runs.length,
-      failed: runs.filter((event) => event.error || (event.occInfo && !event.willRetry)).length,
+      failed: runs.filter((event) => !event.willRetry && (event.error || event.occInfo)).length,
     };
   }
 

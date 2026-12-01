@@ -56,8 +56,6 @@
  * - `presence` removes, empties and writes again a held text and a held map in hosted runs,
  *   unstarted and started, and checks the stored row's key at each step against Removed
  *   (`walker/presence.ts`);
- * - `woken` counts the settles `n` and `10n` hosted writes of a held text no device started wake,
- *   the `gap` check's change, as `walker/woken.ts` does;
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
  *   pending pieces, counting each run's and read's return, as `walker/split.ts` does;
  * - `posts` counts the messages one mutation crosses between a page and its worker with `n` and
@@ -72,12 +70,8 @@
  *   domain's TypeScript port (`walker/pages.ts`).
  * - `checkread` runs a push's and a hosted run's `S` over their checks' stale snapshots where the
  *   write reaches a document the check never read (`walker/checkread.ts`).
- * - `heads` counts the `chunkHeads` documents a holding push reads and writes (`walker/heads.ts`).
  * - `keyrings [members]` runs the keyrings check's forged and honest appends, and a `Reset`'s
  *   call, over the component's `append` (`walker/keyrings.ts`).
- * - `pulls` counts what an open of a query collecting `n` and `10n` rows spends a row beside the
- *   same handler run plain, and checks an open and watch of a `take` of the reads check's
- *   `heavy` stage answer plain Convex's count (`walker/pulls.ts`).
  */
 import { FenceGate } from "./walker/fence";
 import { FoldReplay } from "./walker/fold";
@@ -98,7 +92,6 @@ import { WrittenCost } from "./walker/written";
 import { AttachedCost } from "./walker/attached";
 import { UnheldCheck } from "./walker/unheld";
 import { PresenceCheck } from "./walker/presence";
-import { WokenCheck } from "./walker/woken";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
 import { HostedCost } from "./walker/hosted";
@@ -120,8 +113,6 @@ import { NamedSpell } from "./walker/named";
 import { OutcomeTrace } from "./walker/outcome";
 import { PagesTrace } from "./walker/pages";
 import { CheckRead } from "./walker/checkread";
-import { HeadsCost } from "./walker/heads";
-import { PullCost } from "./walker/pulls";
 import { KeyringAppends } from "./walker/keyrings";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -138,8 +129,6 @@ if (command === "scale") {
 } else if (command === "keyrings") {
   if (!(await KeyringAppends.run(rest[0] === undefined ? undefined : Number(rest[0]))))
     process.exitCode = 1;
-} else if (command === "heads") {
-  if (!(await HeadsCost.run())) process.exitCode = 1;
 } else if (command === "chunk") {
   if (!ChunkParity.run(rest)) process.exitCode = 1;
 } else if (command === "named" && rest[0] !== undefined) {
@@ -239,16 +228,8 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "presence") {
   if (!(await PresenceCheck.run())) process.exitCode = 1;
-} else if (command === "woken") {
-  const { lines, flat } = await WokenCheck.lines();
-  for (const line of lines) process.stdout.write(`${line}\n`);
-  if (!flat) process.exitCode = 1;
 } else if (command === "unheld") {
   const { lines, flat } = await UnheldCheck.lines();
-  for (const line of lines) process.stdout.write(`${line}\n`);
-  if (!flat) process.exitCode = 1;
-} else if (command === "pulls") {
-  const { lines, flat } = await PullCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "split") {

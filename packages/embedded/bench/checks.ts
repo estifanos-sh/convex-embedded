@@ -1836,6 +1836,16 @@ async function parent(): Promise<void> {
     inflight: settled[index]!.inflight,
   }));
   const failures = [
+    ...checks.flatMap((check) => [
+      ...(check.inflight === 0
+        ? []
+        : [`device ${check.device} went idle counting ${check.inflight} mutations in flight`]),
+      ...(check.failedWrites === 0
+        ? []
+        : [
+            `device ${check.device}'s own run failed ${check.failedWrites} keystrokes: ${check.errors[0] ?? ""}`,
+          ]),
+    ]),
     ...(records === 0 ? ["the devices committed no write"] : []),
     ...(restart
       ? settled.flatMap((held, index) =>

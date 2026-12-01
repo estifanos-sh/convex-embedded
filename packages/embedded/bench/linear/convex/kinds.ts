@@ -1,8 +1,8 @@
-import { makeFunctionReference, paginationOptsValidator } from "convex/server";
+import { makeFunctionReference } from "convex/server";
 import { type GenericId, type Value, v } from "convex/values";
 
 import { Apps } from "../../walker/apps";
-import { replicated, revisions } from "./_embedded/kinds";
+import { replicated } from "./_embedded/kinds";
 import type { Rollback } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Owned } from "../../../../../docs/spec/mutations/replay.yaml";
 
@@ -16,8 +16,6 @@ import type { Owned } from "../../../../../docs/spec/mutations/replay.yaml";
 
 /** The fields of the nested document, each a kind declared inside it. */
 const NESTED = { list: "list", tree: "tree", cell: "cell" } as const;
-
-const history = revisions("kinds");
 
 /** {@link Owned}: changes a value the handler read or wrote in place, which stores and answers nothing. */
 const scribble = (held: unknown): void => {
@@ -57,80 +55,6 @@ export const write = replicated.internalMutation({
   },
 });
 
-const appended = makeFunctionReference<"mutation", { id: GenericId<"kinds">; suffix: string }>(
-  "kinds:append",
-);
-
-/** Appends `suffix` to the row's text as its handler read it: `nestedAppend`'s nested call. */
-export const append = replicated.internalMutation({
-  args: { id: v.id("kinds"), suffix: v.string() },
-  handler: async (ctx, { id, suffix }) => {
-    const row = await ctx.db.get(id);
-    if (row === null) throw new Error(`no kinds row ${id}`);
-    await ctx.db.patch(id, { text: row.text + suffix });
-  },
-});
-
-/** A record whose only read and write of the text is its nested call's (`heads nested`). */
-export const nestedAppend = replicated.mutation({
-  args: { id: v.id("kinds"), suffix: v.string() },
-  handler: async (ctx, { id, suffix }) => {
-    await ctx.runMutation(appended, { id, suffix });
-  },
-});
-
-export const put = replicated.mutation({
-  args: { id: v.id("kinds"), field: v.string(), value: v.any() },
-  handler: async (ctx, { id, field, value }) => {
-    await ctx.db.patch(id, { [field]: value } as never);
-  },
-});
-
-/** `put` in a transaction held open by `spin` loop steps, so writes commit inside it. */
-export const held = replicated.mutation({
-  args: { id: v.id("kinds"), field: v.string(), value: v.any(), spin: v.number() },
-  handler: async (ctx, { id, field, value, spin }) => {
-    let spun = 0;
-    for (let at = 0; at < spin; at += 1) spun = (spun + at) % 7;
-    await ctx.db.patch(id, { [field]: value } as never);
-    return spun;
-  },
-});
-
-export const drop = replicated.mutation({
-  args: { id: v.id("kinds") },
-  handler: (ctx, { id }) => ctx.db.delete(id),
-});
-
-export const derive = replicated.mutation({
-  args: { id: v.id("kinds"), hidden: v.id("kinds") },
-  handler: async (ctx, { id, hidden }) => {
-    const [row, other] = await Promise.all([ctx.db.get(id), ctx.db.get(hidden)]);
-    if (row === null || other === null) throw new Error("no row");
-    await ctx.db.patch(id, { derived: row.text });
-  },
-});
-
-export const spread = replicated.mutation({
-  args: { id: v.id("kinds"), cell: v.string() },
-  handler: async (ctx, { id, cell }) => {
-    const row = await ctx.db.get(id);
-    if (row === null) throw new Error("no row");
-    await ctx.db.patch(id, { nested: { ...row.nested, cell } });
-  },
-});
-
-export const presence = replicated.mutation({
-  args: { id: v.id("kinds") },
-  handler: async (ctx, { id }) => {
-    const row = await ctx.db.get(id);
-    if (row === null) throw new Error("no row");
-    await ctx.db.patch(id, {
-      nested: { ...row.nested, cell: row.nested.list === undefined ? "absent" : "present" },
-    });
-  },
-});
-
 /** Writes the run's row and throws: `edit` catches it, and every replica undoes its writes. */
 export const spoil = replicated.internalMutation({
   args: { id: v.id("kinds") },
@@ -139,24 +63,6 @@ export const spoil = replicated.internalMutation({
     if (row !== null)
       await ctx.db.patch(id, { count: row.count + 1_000_000, text: `${row.text}!` });
     throw new Error("spoiled");
-  },
-});
-
-/**
- * A record past 256 commands, its caller adding 200 set members and its nested call 100 more:
- * each half fits, and the whole is refused `limitExceeded`, writing nothing.
- */
-export const bound = replicated.mutation({
-  args: { run: v.string() },
-  handler: async (ctx, { run }) => {
-    const row = await ctx.db
-      .query("kinds")
-      .withIndex("by_run", (q) => q.eq("run", run))
-      .first();
-    if (row === null) throw new Error(`no kinds row for ${run}`);
-    const members = Array.from({ length: 300 }, (_, at) => 1_000_000_000 + at);
-    await ctx.db.patch(row._id, { set: [...row.set, ...members.slice(0, 200)] });
-    await ctx.runMutation(written, { id: row._id, field: "set", value: [...row.set, ...members] });
   },
 });
 
@@ -247,11 +153,6 @@ export const get = replicated.query({
       .first(),
 });
 
-export const row = replicated.query({
-  args: { id: v.id("kinds") },
-  handler: (ctx, { id }) => ctx.db.get(id),
-});
-
 export const listed = replicated.query({
   args: { run: v.string() },
   handler: (ctx, { run }) =>
@@ -259,41 +160,6 @@ export const listed = replicated.query({
       .query("kinds")
       .withIndex("by_run", (q) => q.eq("run", run))
       .collect(),
-});
-
-export const paged = replicated.query({
-  args: { run: v.string(), note: v.id("kinds"), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { run, note, paginationOpts }) => ({
-    ...(await ctx.db
-      .query("kinds")
-      .withIndex("by_run", (q) => q.eq("run", run))
-      .paginate(paginationOpts)),
-    note: await ctx.db.get(note),
-  }),
-});
-
-export const nested = replicated.query({
-  args: { run: v.string(), note: v.id("kinds"), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { run, note, paginationOpts }) => ({
-    ...(await ctx.db
-      .query("kinds")
-      .withIndex("by_run", (q) => q.eq("run", run))
-      .paginate(paginationOpts)),
-    notes: [{ note: await ctx.db.get(note) }],
-  }),
-});
-
-export const slots = replicated.query({
-  args: { run: v.string(), notes: v.array(v.id("watch")), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { run, notes, paginationOpts }) => ({
-    ...(await ctx.db
-      .query("watch")
-      .withIndex("by_run", (q) => q.eq("run", run))
-      .paginate(paginationOpts)),
-    notes: Object.fromEntries(
-      await Promise.all(notes.map(async (id, at) => [`n${at}`, await ctx.db.get(id)] as const)),
-    ),
-  }),
 });
 
 /**
@@ -372,43 +238,5 @@ export const edit = replicated.mutation({
     await ctx.runMutation(written, { id: row._id, field, value: Apps.mutate(kind, held, numbers) });
     scribble(held);
     return await ctx.db.get(row._id);
-  },
-});
-
-/** Each rejected revision of the run's row, as the device archived it. */
-export const archive = replicated.query({
-  args: { run: v.string() },
-  handler: async (ctx, { run }) => {
-    const row = await ctx.db
-      .query("kinds")
-      .withIndex("by_run", (q) => q.eq("run", run))
-      .first();
-    if (row === null) return [];
-    const images: unknown[] = [];
-    for (let cursor: string | null = null, done = false; !done;) {
-      const listed = await history.list(ctx, row._id, { numItems: 256, cursor });
-      for (const revision of listed.page)
-        if (revision.origin === "rejected") images.push(revision.value ?? null);
-      cursor = listed.continueCursor;
-      done = listed.isDone;
-    }
-    return images;
-  },
-});
-
-/** A note inserted and its id appended to the row's `nested.ids` (`bench/walker/fieldcut.ts`). */
-export const adopt = replicated.mutation({
-  args: { id: v.id("kinds"), run: v.string() },
-  handler: async (ctx, { id, run }) => {
-    const row = await ctx.db.get(id);
-    if (row === null) throw new Error(`kinds row ${id} not found`);
-    const note = await ctx.db.insert("notes", {
-      body: { text: "", marks: [] },
-      plain: "",
-      doc: {},
-      run,
-    });
-    await ctx.db.patch(id, { nested: { ...row.nested, ids: [...(row.nested.ids ?? []), note] } });
-    return null;
   },
 });

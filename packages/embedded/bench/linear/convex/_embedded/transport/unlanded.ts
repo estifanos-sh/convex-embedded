@@ -7,15 +7,8 @@ import * as $app from "../../unlanded.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "unlanded").register([
-  "blind",
-  "refuse",
-  "row",
-  "shown",
-  "stamp",
-  "touch",
-]);
+const $transports = new Transports($app, "unlanded").register(["refuse"]);
 
-export const { blind, refuse, row, shown, stamp, touch } = $transports;
+export const { refuse } = $transports;
 
 export const embeddedRun = Runs.of($app, "unlanded");

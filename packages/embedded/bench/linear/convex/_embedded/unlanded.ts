@@ -20,13 +20,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
   component: components.embedded,
   analysis,
   manifest: {
-    unlanded: {
-      blind: "mutation",
-      refuse: "mutation",
-      row: "query",
-      shown: "query",
-      stamp: "mutation",
-      touch: "mutation",
-    },
+    unlanded: { refuse: "mutation" },
   },
 });
