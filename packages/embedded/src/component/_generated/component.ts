@@ -212,6 +212,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rowId: string;
             stood?: number;
             table: string;
+            unstarted?: true;
             value?: any;
           }>;
         },

@@ -68,7 +68,7 @@ export const LIMITS = {
   heldFieldIndexRanges: 4,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
-  heldFieldDocumentsWritten: 7,
+  heldFieldDocumentsWritten: 4,
   heldFieldBytesWritten: 2048,
   recordCommands: 256,
   pushContexts: 64,
