@@ -220,6 +220,15 @@ impl Field {
         }
     }
 
+    /// docs/spec/sync/reclaim.yaml, Owners: each pending record leaving folds the view again
+    /// whole over a retired writer's landed log ([`Containers::whole`]); a text's view holds no
+    /// fold to redo.
+    pub const fn whole(&mut self) {
+        if let Self::Kinds(containers) = self {
+            containers.whole();
+        }
+    }
+
     /// The writers its own records stand under (docs/spec/sync/reclaim.yaml, Owners).
     #[must_use]
     pub const fn owners(&self) -> &super::Owners {

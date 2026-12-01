@@ -376,6 +376,9 @@ struct Flight {
     verdicts: Vec<Verdict>,
     /// The field's chunks at the commit.
     chunks: Chunks,
+    /// The born call's answer, where the call resent a record of it answered from its receipt
+    /// (docs/spec/sync/reclaim.yaml, Resent): landed before the chunks.
+    receipt: Option<Chunks>,
     /// Each record's fate as its verdict sets it, and the counters answered replaced.
     fates: Vec<(i64, Fate, Option<u32>)>,
     replaced: Vec<i64>,
@@ -729,6 +732,7 @@ impl Device {
             .map_err(held)?
             .ok_or("no held field stored")?;
         let mut field = Field::open(kind, &stored).map_err(held)?;
+        field.name(self.session);
         field.write_as(self.writer);
         let mut resumed = Vec::new();
         let mut queue = Vec::new();
@@ -781,7 +785,6 @@ impl Device {
         self.statused.clear();
         self.held = driver;
         self.queue = queue;
-        field.name(self.session);
         self.fields.insert(NAME.to_owned(), field);
         self.store = Some(store);
         Ok(lost)
@@ -2031,12 +2034,28 @@ impl<'a> System<'a> {
             &verdicts,
             (&more, &self.deployment.unkeyed, whom.0, version),
         )?;
+        let receipt = self
+            .deployment
+            .born
+            .as_ref()
+            .filter(|(born, counters, _)| {
+                !bare
+                    && *born == tie
+                    && call
+                        .records
+                        .iter()
+                        .any(|(_, counter, _)| counters.contains(counter))
+            })
+            .map(|(_, _, answer)| answer.clone());
         let chunks = if bare {
             self.deployment.bare()?;
-            Chunks::Unstarted {
+            let answer = Chunks::Unstarted {
                 page: self.deployment.page(),
                 own: Some(whom.0),
-            }
+            };
+            let counters = call.records.iter().map(|(_, counter, _)| *counter);
+            self.deployment.born = Some((tie, counters.collect(), answer.clone()));
+            answer
         } else {
             self.deployment.chunks(call.writer, whom.0, None)?
         };
@@ -2072,6 +2091,7 @@ impl<'a> System<'a> {
             replaced: replaced(&call.records, &verdicts),
             verdicts,
             chunks,
+            receipt,
             fates,
             said,
             ops,
@@ -2117,7 +2137,12 @@ impl<'a> System<'a> {
                 Answer::Ran {
                     ts: u64::from(flight.version),
                     verdicts: flight.verdicts,
-                    chunks: vec![(NAME.to_owned(), flight.chunks)],
+                    chunks: flight
+                        .receipt
+                        .into_iter()
+                        .chain([flight.chunks])
+                        .map(|chunks| (NAME.to_owned(), chunks))
+                        .collect(),
                 },
             )
         });

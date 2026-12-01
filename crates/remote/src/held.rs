@@ -410,6 +410,10 @@ fn replaced(fields: &mut Fields, name: &str, counter: i64) -> Out<Option<Settled
     }))
 }
 
+/// The index the view held a bare push's items under, and the one its answer named them under
+/// (docs/spec/fields/log.yaml, Born).
+type Respelled = (u32, u32);
+
 /// What this writer holds of a field beside the field itself.
 struct Holding {
     /// The pair the last applied chunk answer read; none before the first.
@@ -433,8 +437,9 @@ struct Holding {
     ask: bool,
     /// docs/spec/fields/log.yaml, Unlanded: the row's value a page answer last named, beside its
     /// digest, while it is not the value the field's head was seeded from, and the index a bare
-    /// push's answer named this writer's items under in it.
-    row: Option<(u128, Value, Option<u32>)>,
+    /// push's answer named its pusher's items under in it, beside the index the view held them
+    /// under.
+    row: Option<(u128, Value, Option<Respelled>)>,
     /// docs/spec/sync/reclaim.yaml, Wait: the last chunk answer, read at its `ts`, held back
     /// while it may hold a copy's rows at a record of the field still unanswered.
     deferred: Option<(Chunks, u64)>,
@@ -2018,6 +2023,9 @@ fn land(
             if let (Some(index), true) = (asked, retired) {
                 field.named_as(writer, index)?;
             }
+            if retired {
+                field.whole();
+            }
             let own = asked.filter(|_| !retired).or_else(|| field.own());
             if raw.is_none() {
                 match field {
@@ -2105,10 +2113,14 @@ fn bare(
         .map(|(dot, _)| *dot)
         .collect();
     let last = done.iter().filter_map(|dot| dot.owned()).max();
+    let bare = match (&*field, bare.zip(last)) {
+        (Field::Kinds(containers), Some((index, last))) => Some((containers.held_of(last), index)),
+        _ => None,
+    };
     let left = match last.map(|counter| field.image(counter)).transpose()? {
         Some(mut left) => {
-            if let (Field::Kinds(containers), Some(index)) = (&*field, bare) {
-                containers.spell(&mut left, index);
+            if let (Field::Kinds(containers), Some(bare)) = (&*field, bare) {
+                containers.spell(&mut left, bare);
             }
             let mut hasher = value::Hasher::new(value::Domain::PLAIN);
             hasher.value(&left);

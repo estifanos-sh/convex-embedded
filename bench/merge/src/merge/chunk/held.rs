@@ -208,7 +208,7 @@ fn pending(records: usize) -> Out<Value> {
     let (authored, compared_authored) = (minting - steps0, compared_minting - compared);
     let mut sweeps = 0;
     loop {
-        let sweep = field.mint(64).map_err(held)?;
+        let sweep = field.mint(64, None).map_err(held)?;
         if sweep.minted.is_empty() {
             break;
         }
@@ -250,7 +250,7 @@ fn refused(records: usize) -> Out<Value> {
             field.insert(at, "y").map_err(held)?;
         }
     }
-    while !field.mint(64).map_err(held)?.minted.is_empty() {
+    while !field.mint(64, None).map_err(held)?.minted.is_empty() {
         let count = field.size(ROW_BOUND).map_err(held)?;
         field.send(count);
     }
@@ -376,7 +376,7 @@ fn reopen(records: usize) -> Out<Value> {
             field.insert(at, "y").map_err(held)?;
         }
         if index % 512 == 511 {
-            field.mint(64).map_err(held)?;
+            field.mint(64, None).map_err(held)?;
             let count = field.size(ROW_BOUND).map_err(held)?;
             for (counter, ops) in field.send(count) {
                 if !deployment.check(me, &ops)? {
@@ -413,7 +413,7 @@ fn reopen(records: usize) -> Out<Value> {
             written.flush(&store, &mut field)?;
         }
     }
-    field.mint(field.records.len() / 2).map_err(held)?;
+    field.mint(field.records.len() / 2, None).map_err(held)?;
     written.flush(&store, &mut field)?;
     store.close().map_err(held)?;
     drop(store);
@@ -540,7 +540,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
     for _ in 0..writes {
         field.insert(at, "nest").map_err(held)?;
         if authoring {
-            field.mint(usize::MAX).map_err(held)?;
+            field.mint(usize::MAX, None).map_err(held)?;
         }
         at += 2;
     }
@@ -563,7 +563,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
     let mut deployment = Deployment::new("ab", BOUND)?;
     let (mut sent, mut calls, mut deepest) = (0usize, 0usize, 0usize);
     loop {
-        field.mint(64).map_err(held)?;
+        field.mint(64, None).map_err(held)?;
         let count = field.size(ROW_BOUND).map_err(held)?;
         let rows = field.send(count);
         if rows.is_empty() {
@@ -630,7 +630,7 @@ fn drain(writes: usize, count: bool) -> Out<Value> {
     let (mut calls, mut trimmed, mut largest, mut sent, mut deepest) = (0, 0, 0, 0, 0);
     let mut unfenced = 0usize;
     loop {
-        let sweep = field.mint(500).map_err(held)?;
+        let sweep = field.mint(500, None).map_err(held)?;
         unfenced += usize::from(sweep.base == field.offs);
         let minted = field
             .records

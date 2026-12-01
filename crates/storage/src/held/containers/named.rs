@@ -11,6 +11,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Text};
 
 use crate::error::StorageError;
+use crate::held::flush::Doc;
 use crate::held::view::lost;
 
 use super::Containers;
@@ -264,6 +265,49 @@ impl Containers {
         if changed {
             self.shifted.set(true);
         }
+        Ok(())
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners: every key and id the head holds under writer index
+    /// `from` put as `to`, each changed document saved, and the view folded again over it. A bare
+    /// answer folds an own record into the head (docs/spec/fields/log.yaml, Born), so the head
+    /// holds a writer's items under the index the view held them under then; a writer that
+    /// retires or is named takes them there too, or the view's next fold would read them under
+    /// the index it left.
+    pub(super) fn rename_head(&mut self, from: u32, to: u32) -> Result<(), StorageError> {
+        let rename = Rename {
+            from: Who::Index(from),
+            to: Who::Index(to),
+        };
+        for (at, head) in self.head.iter_mut().enumerate() {
+            for chunk in head.chunks.values_mut() {
+                if rename.chunk(chunk, &head.router)? {
+                    self.unsaved_docs.insert((at, Doc::Chunk, chunk.inc));
+                }
+            }
+            let mut taken = Vec::new();
+            for (number, ids) in &mut head.ids {
+                let (renamed, moved) = rename.ids(ids, &head.index)?;
+                if renamed {
+                    self.unsaved_docs.insert((at, Doc::Ids, *number));
+                }
+                taken.extend(moved);
+            }
+            for (to, moved) in taken {
+                let ids = head
+                    .ids
+                    .entry(to)
+                    .or_insert_with(|| Ids::new(to, Vec::new()));
+                match moved {
+                    Moved::Entry(placed) => ids.set(placed),
+                    Moved::Kept(kept) => ids.keep(kept),
+                    Moved::Set(set) => ids.assign(set.id, &set.key, set.rank),
+                }
+                self.unsaved_docs.insert((at, Doc::Ids, to));
+            }
+        }
+        self.unkeep();
+        self.stale = true;
         Ok(())
     }
 }

@@ -194,9 +194,27 @@ Owners:
     chunk answer asked as it names its index; the current writer's records, which can name those
     items, go only once no retired writer's items stand unnamed. A retired writer's records wait
     on nothing but that, as any writer's first records do, and a record of its that settled leaves
-    every other record naming its items under the dictionary's index. A retired writer leaves the
-    field once the field holds none of its records.
+    every other record naming its items under the dictionary's index. A chunk answer asked as a
+    retired writer can hold its records a power cut took back, which the deployment ran and no
+    record of the field holds: each record pending when it lands leaves by folding the view again
+    whole over the head, never by the names it touched (fields/log.yaml, Unlanded, a foreign log
+    likewise). A retired writer leaves the field once the field holds none of its records.
   from: [Rotate, sync/peers.Indexed, sync/push.Serial, principles.NoLoss]
+
+Resent:
+  rule: >-
+    A record whose answer a power cut took back goes again as it stands and is answered from its
+    receipt as its first push was answered (mutations/admission.yaml, Resend), naming each field
+    its call held bare with the index the judge gave its pusher (fields/log.yaml, Born). The
+    field's adoption keeps the items the record inserted under that index, so the device names
+    them there from the index its view held them under, its writer's whether current or retired
+    (Owners), and folds the record into the head as the first answer did; chunks the answer
+    carries of the field since it started land after. The adoption's rows are then the record's
+    own, once and in their place, where held at its own dot it would stand beside them
+    (`lean/Embedded/Cut.lean`, `unkept_twice`, `born_kept`, `born_drains`). A chunk answer waits
+    meanwhile as Wait states, for until the record's answer lands the device cannot tell the
+    adoption's rows from another writer's.
+  from: [Owners, Wait, fields/log.Born, mutations/admission.Resend, principles.NoLoss]
 
 Peered:
   rule: >-

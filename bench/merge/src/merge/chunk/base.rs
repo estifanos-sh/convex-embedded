@@ -318,7 +318,7 @@ impl World {
         if !device.wire.is_empty() {
             return Ok(());
         }
-        device.field.mint(64).map_err(|error| held(&error))?;
+        device.field.mint(64, None).map_err(|error| held(&error))?;
         let count = device
             .field
             .size(BOUND.bytes)

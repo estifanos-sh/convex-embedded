@@ -553,7 +553,10 @@ impl Contract {
         if device.offline || !device.wire.is_empty() {
             return Ok(());
         }
-        let sweep = device.field.mint(limit).map_err(|error| held(&error))?;
+        let sweep = device
+            .field
+            .mint(limit, None)
+            .map_err(|error| held(&error))?;
         self.counts.gaps += sweep.gaps;
         self.counts.passed += sweep.passed;
         let crash = self.config.crash;

@@ -1098,7 +1098,7 @@ fn crowd(name: &str, writers: usize, keystrokes: usize) -> Out<Value> {
     let mut typists = Vec::with_capacity(writers);
     for writer in (1_u32..).take(writers) {
         let mut device = Containers::empty(kind_of(name)).map_err(held)?;
-        device.retie(super::world::TIE ^ u64::from(writer));
+        device.tie = super::world::TIE ^ u64::from(writer);
         device.ack(0, 0);
         typists.push(Typist {
             device,
@@ -1218,7 +1218,7 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
     ];
     let mut hosted = Hosted::new(&devices[0]);
     for (writer, device) in (1_u64..).zip(devices.iter_mut()) {
-        device.retie(super::world::TIE ^ writer);
+        device.tie = super::world::TIE ^ writer;
         device.ack(0, 0);
     }
     let mut typed: [Typed; 2] = [Vec::new(), Vec::new()];
@@ -2431,7 +2431,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         let tie = super::world::TIE ^ u64::from(index);
         hosted.name(index, tie);
         let mut device = Containers::empty(kind.clone()).map_err(held)?;
-        device.retie(tie);
+        device.tie = tie;
         device.ack(0, 0);
         if !heads.is_empty() {
             device
@@ -2464,7 +2464,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         let tie = super::world::TIE ^ 4;
         hosted.name(4, tie);
         let mut device = Containers::empty(kind.clone()).map_err(held)?;
-        device.retie(tie);
+        device.tie = tie;
         device.ack(0, 0);
         device.jump(heads, Some(4)).map_err(held)?;
         device
@@ -2889,7 +2889,7 @@ fn wrote(
     let tie = super::world::TIE ^ u64::from(index);
     hosted.name(index, tie);
     let mut device = Containers::empty(kind.clone()).map_err(held)?;
-    device.retie(tie);
+    device.tie = tie;
     device.ack(0, 0);
     if !heads.is_empty() {
         device.jump(heads.clone(), Some(index)).map_err(held)?;

@@ -80,7 +80,8 @@ Resend:
   rule: >-
     A settled counter resent with the same claim is answered from its receipt as it was first
     answered (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
-    error), and its handler does not run again; one resent with another claim of its seed is
+    error, each field its call held bare with the index the judge gave its pusher:
+    sync/reclaim.yaml, Resent), and its handler does not run again; one resent with another claim of its seed is
     answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), one whose receipt holds another seed,
     another record, `taken` (sync/reclaim.yaml, Taken), and one at or below the acknowledged
     counter `acked`, which retired its receipt, `acked`. A component call that settles records

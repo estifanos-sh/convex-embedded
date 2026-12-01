@@ -53,7 +53,7 @@ fn cycle(name: &str, seed: &str, written: &str, chars: usize) -> Out<Json> {
     let argument = Value::String(written.to_owned());
     let (write, done) = HEAP.measure(|| field.write(&argument, 0, 0, Mutation::default()));
     done.map_err(held)?;
-    let (mint, done) = HEAP.measure(|| field.mint(1));
+    let (mint, done) = HEAP.measure(|| field.mint(1, None));
     done.map_err(held)?;
     let count = field.size(ROW_BOUND).map_err(held)?;
     for (counter, ops) in field.send(count) {
@@ -103,7 +103,7 @@ fn own(chars: usize, bound: Bound) -> Out<Json> {
     field
         .write(&Value::String(pasted.clone()), 0, 0, Mutation::default())
         .map_err(held)?;
-    field.mint(1).map_err(held)?;
+    field.mint(1, None).map_err(held)?;
     let count = field.size(ROW_BOUND).map_err(held)?;
     let mut deployment = Deployment::new("ab", bound)?;
     let mut sent = Vec::new();
@@ -173,7 +173,7 @@ fn steps(records: u32) -> Out<Json> {
     let text_windowed = text.windowed.get();
     let before = text.work.stepped;
     for _ in 0..records {
-        text.mint(1).map_err(held)?;
+        text.mint(1, None).map_err(held)?;
         let count = text.size(ROW_BOUND).map_err(held)?;
         text.send(count);
     }

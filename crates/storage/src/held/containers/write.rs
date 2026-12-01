@@ -135,6 +135,9 @@ impl Containers {
         foreign: bool,
     ) -> Result<Vec<Unkeyed>, StorageError> {
         self.stand();
+        if foreign {
+            self.whole();
+        }
         let held = self.own_index();
         self.rekeyed(heads, own, (foreign, None), held)
     }
@@ -302,15 +305,14 @@ impl Containers {
     /// of `value`, which a plain write moved the row to after the value this device seeded from,
     /// and the field holds no record: the deployment's first state is the seed of `value`
     /// (fields/merge.yaml, Born), which the head becomes, so a later write is keyed on it; `bare`,
-    /// the index a bare push's answer named this writer's items under in `value`. A `value` its
-    /// kind does not take leaves the field as it stands.
+    /// the index the view held a bare push's items under and the one its answer named them under
+    /// in `value`. A `value` its kind does not take leaves the field as it stands.
     pub fn rebirth(
         &mut self,
         value: &Value,
         field: &str,
-        (own, bare): (Option<u32>, Option<u32>),
+        (own, bare): (Option<u32>, Option<(u32, u32)>),
     ) -> Result<(), StorageError> {
-        let from = self.own_index();
         let first = Self::seed(self.kind.clone(), value, field)?;
         if first.raw.is_some() {
             return Ok(());
@@ -321,8 +323,8 @@ impl Containers {
         let heads = first.answered(addresses, maps)?;
         self.stand();
         self.replace(heads, own, true)?;
-        if let Some(index) = bare {
-            self.respell((from, index));
+        if let Some(bare) = bare {
+            self.respell(bare);
         }
         self.origin = origin;
         Ok(())
@@ -340,7 +342,7 @@ impl Containers {
         &mut self,
         value: &Value,
         field: &str,
-        (own, bare): (Option<u32>, Option<u32>),
+        (own, bare): (Option<u32>, Option<(u32, u32)>),
     ) -> Result<Vec<Unkeyed>, StorageError> {
         let first = Self::seed(self.kind.clone(), value, field)?;
         if first.raw.is_some() {
@@ -351,7 +353,6 @@ impl Containers {
         let maps = vec![Vec::new(); addresses.len()];
         let heads = first.answered(addresses, maps)?;
         let held = self.own_index();
-        let bare = bare.map(|index| (held, index));
         self.stand();
         let unkeyed = self.rekeyed(heads, own, (false, bare), held)?;
         if let Some(bare) = bare {
@@ -403,13 +404,13 @@ impl Containers {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Born: `value`, a render of this field's view, its items this
-    /// writer minted before the field's dictionary gave it an index named under `index`, the one
+    /// docs/spec/fields/log.yaml, Born: `value`, a render of this field's view, the items its
+    /// pusher minted before the field's dictionary gave it an index named under `index`, the one
     /// the deployment's judge gave it at a bare hold, as the row the hold wrote names them. The
-    /// view holds them under `UNINDEXED`, or under its member index in a peer session
-    /// (docs/spec/sync/peers.yaml, Placed).
-    pub fn spell(&self, value: &mut Value, index: u32) {
-        let from = self.own_index();
+    /// view holds them under `from`: `UNINDEXED`, its member index in a peer session
+    /// (docs/spec/sync/peers.yaml, Placed), or a retired writer's held index
+    /// (docs/spec/sync/reclaim.yaml, Resent).
+    pub fn spell(&self, value: &mut Value, (from, index): (u32, u32)) {
         for (address, _) in self.sequences() {
             let Some(Value::Array(items)) = reached_mut(value, address) else {
                 continue;

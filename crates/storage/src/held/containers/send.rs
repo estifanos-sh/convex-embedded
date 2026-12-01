@@ -212,11 +212,11 @@ impl Containers {
                     .is_some_and(|last| self.owners.of(*last).is_none());
                 if ours {
                     let held = self.own_index();
-                    let ready = self.ready();
                     if let Some(retired) = self.owners.retire(self.own, self.counter)
                         && self.own.is_none()
+                        && self.rename_head(held, retired.held).is_err()
                     {
-                        self.rename(ready, held, retired.held);
+                        self.stale = true;
                     }
                 }
                 self.owners.writer = Some(writer);
@@ -231,10 +231,20 @@ impl Containers {
         self.tie = writer.tie();
     }
 
+    /// The records pending now were folded over another log than the one landing: one born from
+    /// another value than their seed's (docs/spec/fields/log.yaml, Unlanded), whose documents
+    /// share the seed's incarnation numbers but none of their content, or a retired writer's,
+    /// which can hold its records a power cut took back from this device and no pending record
+    /// holds (docs/spec/sync/reclaim.yaml, Owners). Each of them leaving folds the view again
+    /// whole, never as the names it touched.
+    pub const fn whole(&mut self) {
+        self.jumped = self.sequence;
+    }
+
     /// docs/spec/sync/peers.yaml, Indexed: a writer of this device's holds `index` in the field's
     /// dictionary, as a chunk answer asked as it or a status of it names: a retired one's items
-    /// held under its held index take `index`, in every record naming them and in the view where
-    /// it stands.
+    /// held under its held index take `index`, in every record naming them and in the head, the
+    /// view folded again over it.
     pub fn named_as(&mut self, writer: Writer, index: u32) {
         if self.owners.writer == Some(writer) {
             if self.own.is_none() {
@@ -242,7 +252,6 @@ impl Containers {
             }
             return;
         }
-        let ready = self.ready();
         let Some(retired) = self.owners.named(writer) else {
             return;
         };
@@ -262,7 +271,9 @@ impl Containers {
                 self.unsaved_records.push(record.dot());
             }
         }
-        self.rename(ready, held, index);
+        if self.rename_head(held, index).is_err() {
+            self.stale = true;
+        }
     }
 
     /// The retired writers none of whose records the field holds leave it: a status of the

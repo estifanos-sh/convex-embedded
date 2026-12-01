@@ -897,6 +897,9 @@ pub struct Containers {
     /// The records that left pending since the view's last fold, own and placed, folded or
     /// refused.
     landed: Vec<Rc<Draft>>,
+    /// The sequence at the last landing the records laid through it never folded over
+    /// ([`Containers::whole`]): such a record leaving folds the view again whole.
+    jumped: u64,
     pub own: Option<u32>,
     /// The tie of the writer this device mints under ([`sequence::Writer::tie`]).
     pub tie: Tie,
@@ -1070,6 +1073,7 @@ impl Containers {
             retired: BTreeSet::new(),
             was: vec![None; head_len],
             landed: Vec::new(),
+            jumped: 0,
             own: None,
             tie: 0,
             owners: Owners::default(),
@@ -1131,7 +1135,7 @@ impl Containers {
     }
 
     /// The index the view holds the items of own record `counter`'s writer under.
-    pub(super) fn held_of(&self, counter: i64) -> u32 {
+    pub fn held_of(&self, counter: i64) -> u32 {
         self.owners
             .of(counter)
             .map_or_else(|| self.own_index(), Retired::holds)

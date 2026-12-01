@@ -94,6 +94,11 @@ pub(super) struct Deployment {
     /// Each record's verdict and seed, by its writer's tie and counter: the component keys
     /// receipts by replica, whichever index the field gave it.
     receipts: BTreeMap<(Tie, i64), (Verdict, u64)>,
+    /// The receipt of the call that inserted the row with the field bare: its writer's tie, its
+    /// records' counters and its answer, unstarted with the index the judge gave the pusher,
+    /// which a resend of any of them is answered with again (docs/spec/sync/reclaim.yaml,
+    /// Resent).
+    pub born: Option<(Tie, Vec<i64>, Chunks)>,
     /// The counter of the last call's record answered `taken`.
     pub taken: Option<i64>,
     /// Each writer's last record logged, its admission a chunk answer names
@@ -145,6 +150,7 @@ impl Deployment {
             ties: BTreeMap::new(),
             named: BTreeSet::new(),
             receipts: BTreeMap::new(),
+            born: None,
             taken: None,
             admitted: BTreeMap::new(),
             written: BTreeMap::new(),
