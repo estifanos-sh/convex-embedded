@@ -87,11 +87,11 @@ const SETTLED_BATCH: usize = 256;
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSubscription {
     /// The `FunctionReference` path of the app query the server re-runs for this subscription.
-    pub pull_fn: String,
+    pub pull_fn: Box<str>,
     /// The query's args after validator-derived local ids have been translated to hosted ids.
     pub pull_args: Value,
     /// TS-authoritative retained-result cache key, stored verbatim by the pull apply.
-    pub result_cache_key: String,
+    pub result_cache_key: Box<str>,
     /// Boxed, as `end` is: almost every subscription has neither, and each is held once per
     /// scope entry.
     pub cursor: Option<Box<RemoteCursor>>,
@@ -946,6 +946,9 @@ impl RemoteDriver {
                 match self.received(socket, text, tick)? {
                     Received::Answered(answered) => self.route(answered, tick)?,
                     Received::Transition => {
+                        if let Some(refused) = self.session.contract_refused() {
+                            return Err(refused);
+                        }
                         self.ready(tick)?;
                         if self.ended.is_none() {
                             self.hosted.transitioned(&mut self.session);

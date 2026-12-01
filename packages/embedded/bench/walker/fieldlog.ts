@@ -682,7 +682,6 @@ export class FieldLog {
       const answer = (await this.hosted.query(pull, {
         request: {
           kind: "open",
-          contract: CURRENT_WIRE_CONTRACT_ID,
           functionName: "notes:titled",
           args: { run, paginationOpts: { numItems: count, cursor: null } },
         },
@@ -700,7 +699,6 @@ export class FieldLog {
     const { spans } = (await this.hosted.query(pull, {
       request: {
         kind: "open",
-        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "notes:titled",
         args: { run, paginationOpts: { numItems: count, cursor: null } },
       },
@@ -708,7 +706,7 @@ export class FieldLog {
     const held = spans[0];
     if (held === undefined) throw new Error("no page opened");
     const { dirty: _dirty, ...span } = held;
-    const request = { kind: "rows", contract: CURRENT_WIRE_CONTRACT_ID, ...span };
+    const request = { kind: "rows", ...span };
     const first = (await this.hosted.query(pull, {
       request: { ...request, known: new ArrayBuffer(0) },
     })) as { fingerprints: ArrayBuffer };
@@ -725,7 +723,6 @@ export class FieldLog {
     const { spans } = (await this.hosted.query(pull, {
       request: {
         kind: "open",
-        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "notes:titled",
         args: { run, paginationOpts: { numItems: 1, cursor: null } },
       },
@@ -733,7 +730,7 @@ export class FieldLog {
     const held = spans[0];
     if (held === undefined) throw new Error("no page opened");
     const { dirty: _dirty, ...span } = held;
-    const request = { kind: "rows", contract: CURRENT_WIRE_CONTRACT_ID, ...span };
+    const request = { kind: "rows", ...span };
     const first = (await this.hosted.query(pull, {
       request: { ...request, known: new ArrayBuffer(0) },
     })) as { fingerprints: ArrayBuffer };
@@ -1217,7 +1214,6 @@ export class FieldLog {
     const answer = (await this.hosted.query(pull, {
       request: {
         kind: "open",
-        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "kinds:get",
         args: { run },
       },

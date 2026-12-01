@@ -85,7 +85,6 @@ export class Caller {
       const answer = (await this.hosted.query(pull, {
         request: {
           kind: "open",
-          contract: CURRENT_WIRE_CONTRACT_ID,
           functionName,
           args: { id },
         },
@@ -127,7 +126,6 @@ export class Caller {
       const opened = (await this.hosted.query(pull, {
         request: {
           kind: "open",
-          contract: CURRENT_WIRE_CONTRACT_ID,
           functionName: "guarded:read",
           args: { id },
         },
@@ -146,7 +144,6 @@ export class Caller {
       const answer = (await this.hosted.query(pull, {
         request: {
           kind: "rows",
-          contract: CURRENT_WIRE_CONTRACT_ID,
           ...span,
           known: new ArrayBuffer(0),
           follows: [

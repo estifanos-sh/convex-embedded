@@ -3,7 +3,8 @@ use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 use crate::{
     ConvexArgs, RemoteError, RemoteResult,
     config::RemoteFunction,
-    sync::{ConvexError, Value},
+    json::Json,
+    sync::{ConvexError, SerializedArgs, Value},
 };
 
 pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {
@@ -15,33 +16,48 @@ pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
 }
 
 /// `answered`, the store's writer and the newest counter whose answer it holds
-/// (docs/spec/sync/drift.yaml, Diverged).
+/// (docs/spec/sync/drift.yaml, Diverged), written straight to its JSON.
 pub(crate) fn identity_args(
     contract_ids: &[&str],
     answered: Option<(sequence::Writer, u64)>,
-) -> ConvexArgs {
-    let mut request = ::value::Object::from([
-        ("kind".to_owned(), Value::String("identity".to_owned())),
-        (
-            "contractIds".to_owned(),
-            Value::Array(
-                contract_ids
-                    .iter()
-                    .map(|id| Value::String((*id).to_owned()))
-                    .collect(),
-            ),
-        ),
-    ]);
+) -> SerializedArgs {
+    let mut request = Vec::with_capacity(3);
     if let Some((writer, through)) = answered {
-        request.insert(
-            "answered".to_owned(),
-            crate::codec::Object::default()
-                .value("writer", Value::Bytes(writer.0.to_vec()))
-                .value("through", crate::push::count(through))
-                .finish(),
-        );
+        request.push((
+            "answered",
+            Json::Object(vec![
+                ("through", Json::Owned(crate::push::count(through))),
+                ("writer", Json::Owned(Value::Bytes(writer.0.to_vec()))),
+            ]),
+        ));
     }
-    ::value::Object::from([("request".to_owned(), Value::Object(request))])
+    request.push((
+        "contractIds",
+        Json::List(contract_ids.iter().map(|id| Json::Text(id)).collect()),
+    ));
+    request.push(("kind", Json::Text("identity")));
+    written(&Json::Object(vec![("request", Json::Object(request))]))
+}
+
+/// docs/spec/sync/contracts.yaml, Said: the standing read naming `contract_id`, written straight
+/// to its JSON, as it is subscribed once a session.
+pub(crate) fn contract_args(contract_id: &str) -> SerializedArgs {
+    written(&Json::Object(vec![(
+        "request",
+        Json::Object(vec![
+            ("contract", Json::Text(contract_id)),
+            ("kind", Json::Text("contract")),
+        ]),
+    )]))
+}
+
+/// A function's arguments as the wire carries them, a one-element array.
+fn written(json: &Json<'_>) -> SerializedArgs {
+    let mut out = String::with_capacity(json.size() + 2);
+    out.push('[');
+    json.write(&mut out);
+    out.push(']');
+    SerializedArgs::new(out)
 }
 
 /// docs/spec/fields/log.yaml, Owed

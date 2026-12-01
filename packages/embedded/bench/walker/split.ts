@@ -7,7 +7,6 @@ import {
 } from "convex/server";
 
 import { Meter } from "../../src/component/meter";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { record } from "../../src/lib/record";
@@ -184,7 +183,6 @@ export class SplitCost {
       },
     };
     const ctx = fake as unknown as GenericQueryCtx<GenericDataModel>;
-    const contract = CURRENT_WIRE_CONTRACT_ID;
     const page = new Page(installation);
     const seen: number[] = [];
     const taken = (answer: Awaited<ReturnType<Page["read"]>>) => {
@@ -211,7 +209,6 @@ export class SplitCost {
     let pending = taken(
       await page.read(ctx, {
         kind: "open",
-        contract,
         functionName: QUERY,
         args: {
           run: "split",
@@ -231,7 +228,6 @@ export class SplitCost {
         fresh();
         const answer = await page.read(ctx, {
           kind: "rerun",
-          contract,
           ...span,
           known: new ArrayBuffer(0),
         });

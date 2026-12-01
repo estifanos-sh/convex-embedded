@@ -371,7 +371,7 @@ impl PullLane {
         storage::ResultEntry {
             withheld,
             ..storage::ResultEntry::new(
-                descriptor.result_cache_key.clone(),
+                descriptor.result_cache_key.clone().into_string(),
                 position,
                 payload.skeleton,
                 rows,
@@ -483,9 +483,9 @@ impl PullLane {
             .collect();
         let args = Object::default()
             .text("kind", "resolve")
-            .text("contract", &session.config.runtime.contract_id)
             .value("rows", Value::Array(rows))
             .request();
+        session.said()?;
         session.query(Waiter::Resolve, protocol::pull_function()?, args)?;
         #[cfg(feature = "counters")]
         {

@@ -69,10 +69,7 @@ impl Owed {
         if rows.is_empty() {
             return Ok(());
         }
-        let path = crate::protocol::pull_function()?.into_udf_path();
-        let id = session
-            .base
-            .subscribe(path, crate::protocol::owed_args(&rows)?);
+        let id = session.pull(crate::protocol::owed_args(&rows)?)?;
         self.watch = Some(Watch {
             id,
             rows,

@@ -6,7 +6,6 @@ use crate::{
     codec::Object,
     fields::{Items, Spans},
     pull::{Listed, PullMember, PullPage, PullPart, PullTail},
-    push::RuntimeWireIdentity,
     sync::{Timestamp, Value},
 };
 
@@ -61,7 +60,7 @@ pub enum PageRequest {
 impl PageRequest {
     /// The request's arguments.
     #[must_use]
-    pub fn args(&self, runtime: &RuntimeWireIdentity) -> ConvexArgs {
+    pub fn args(&self) -> ConvexArgs {
         let (request, kind) = match self {
             Self::Open { open } => (Object::of(open.clone()), "open"),
             Self::Rerun { span, known } => (
@@ -69,10 +68,7 @@ impl PageRequest {
                 "rerun",
             ),
         };
-        request
-            .text("kind", kind)
-            .text("contract", &runtime.contract_id)
-            .request()
+        request.text("kind", kind).request()
     }
 }
 
@@ -205,7 +201,6 @@ impl Span {
     /// `known` does not name and its part unless it is `result`.
     #[must_use]
     pub fn rows(
-        runtime: &RuntimeWireIdentity,
         seam: &::value::Object,
         known: Vec<u8>,
         (result, owed, since): (Option<&str>, bool, Option<i64>),
@@ -213,7 +208,6 @@ impl Span {
     ) -> ConvexArgs {
         let mut rows = Object::of(seam.clone())
             .text("kind", "rows")
-            .text("contract", &runtime.contract_id)
             .value("known", Value::Bytes(known));
         if let Some(result) = result {
             rows = rows.text("result", result);

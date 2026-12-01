@@ -5,7 +5,6 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Lineage } from "../src/component/sequenced/lineage";
-import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
@@ -276,7 +275,6 @@ export class LineageCheck {
       stage = `page ${count}`;
       const request = {
         kind: "open",
-        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "pulled:rows",
         args: { run, paginationOpts: { numItems: count, cursor: null } },
       };

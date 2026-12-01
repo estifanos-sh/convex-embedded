@@ -6,7 +6,6 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
-import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/generated";
 import { record } from "../src/lib/record";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
@@ -60,12 +59,10 @@ export class TailedCheck {
       await hosted.mutation(edit, { id: first, pos: 0, remove: 0, text: `${at} ` });
 
     stage = "open";
-    const contract = CURRENT_WIRE_CONTRACT_ID;
     const opened = record(
       await hosted.query(pull, {
         request: {
           kind: "open",
-          contract,
           functionName: "notes:pair",
           args: { run },
         },
@@ -86,7 +83,6 @@ export class TailedCheck {
         await hosted.query(pull, {
           request: {
             kind: "rows",
-            contract,
             ...span,
             known,
             ...result,

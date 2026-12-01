@@ -32,6 +32,7 @@ import {
 } from "./page";
 import { Principal } from "./principal";
 import { Relays } from "./relays";
+import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
@@ -46,7 +47,7 @@ import type {
 
 /**
  * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Spent},
- * {@link Members}
+ * {@link Members}, {@link Said}
  */
 const pullRequestValidator = () =>
   v.union(
@@ -55,9 +56,10 @@ const pullRequestValidator = () =>
       contractIds: v.array(v.string()),
       answered: v.optional(v.object({ writer: v.bytes(), through: v.number() })),
     }),
+    /** {@link Said} */
+    v.object({ kind: v.literal("contract"), contract: contractValidator() }),
     v.object({
       kind: v.literal("resolve"),
-      contract: contractValidator(),
       rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
     }),
     v.object({
@@ -73,7 +75,6 @@ const pullRequestValidator = () =>
     rerunValidator(),
     v.object({
       kind: v.literal("chunks"),
-      contract: contractValidator(),
       ...placeArgs(),
       writer: v.string(),
       version: v.optional(versionValidator()),
@@ -82,14 +83,12 @@ const pullRequestValidator = () =>
     }),
     v.object({
       kind: v.literal("status"),
-      contract: contractValidator(),
       writer: v.string(),
       field: v.string(),
       record: v.optional(v.number()),
     }),
     v.object({
       kind: v.literal("markers"),
-      contract: contractValidator(),
       writer: v.string(),
     }),
     /** {@link Members} */
@@ -125,6 +124,7 @@ const pullReturnsValidator = () =>
         class: v.string(),
       }),
     }),
+    v.null(),
     v.object({ named: v.array(v.union(v.string(), v.null())) }),
     /** {@link Members}: the caller's principal, signed out none, and its devices' rows alone. */
     v.object({
@@ -231,6 +231,10 @@ export class Pull {
         relays,
       };
     }
+    if (args.kind === "contract") {
+      wireContractId(args.contract);
+      return null;
+    }
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     if (args.kind === "owed") return await this.owed(ctx, args.rows);
@@ -243,7 +247,6 @@ export class Pull {
         }),
       };
     }
-    wireContractId(args.contract);
     if (args.kind === "chunks") return await this.chunks(ctx, args);
     if (args.kind === "status") {
       if (ReplicaId.decode(args.writer) === undefined)

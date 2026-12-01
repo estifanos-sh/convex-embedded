@@ -44,9 +44,9 @@ const THIRD: &str = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c";
 
 fn subscription(function: &str) -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
-        pull_fn: function.to_owned(),
+        pull_fn: function.into(),
         pull_args: Value::Object(Object::new()),
-        result_cache_key: function.to_owned(),
+        result_cache_key: function.into(),
         cursor: None,
         end: None,
     })

@@ -17,6 +17,19 @@ Identities:
   from: [Derived, principles.NoCompat]
   checked: [mismatch]
 
+Said:
+  rule: >-
+    A device says its `wire` contract once a session, never once a call: its identity read offers
+    it, and one standing `embedded:pull` `contract` read names it, which the deployment refuses
+    `EMBEDDED_PROTOCOL_MISMATCH` unless it is its own (sync/replication.yaml, Mismatch). The read
+    joins the query set with the session's first other pull read, and every reconnect sends it
+    again with the rest; it reads no table, so only a deploy or rollback runs it again, in the
+    transition that carries every query's run under the new code, and the core takes it up before
+    any of them. No other pull names the contract, so a watch's arguments, and the key Convex's
+    client holds it by, carry none.
+  from: [Identities, principles.Convex, principles.Cost, principles.OnePath]
+  checked: [mismatch]
+
 Limits:
   rule: >-
     Every bound both languages enforce is declared once and generated as `LIMITS` and

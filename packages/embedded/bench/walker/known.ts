@@ -6,7 +6,6 @@ import { componentsGeneric } from "convex/server";
 import { v } from "convex/values";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { fingerprint, hashDocument } from "../../src/lib/hash";
 import { record } from "../../src/lib/record";
 import { Limit } from "../../src/lib/limit";
@@ -116,7 +115,6 @@ export class KnownCost {
       edge: position(rows),
     });
     const span = {
-      contract: CURRENT_WIRE_CONTRACT_ID,
       query: QUERY,
       args: { paginationOpts: { numItems: rows, cursor: null } },
       cursor: null,

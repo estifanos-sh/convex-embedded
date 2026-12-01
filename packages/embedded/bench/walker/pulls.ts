@@ -16,7 +16,6 @@ import {
 import { convexToJson, jsonToConvex, v, type Value as ConvexValue } from "convex/values";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { Value } from "../../src/client/value";
 import { Hasher } from "../../src/lib/digest";
 import { Limit } from "../../src/lib/limit";
@@ -212,7 +211,6 @@ export class PullCost {
   async opened(): Promise<Pulled> {
     return await this.#pulled({
       kind: "open",
-      contract: CURRENT_WIRE_CONTRACT_ID,
       functionName: QUERY,
       args: { run: "parity" },
     });
@@ -220,7 +218,7 @@ export class PullCost {
 
   /** The page's watch, its `rows` read naming every row the open answered, as the device holds them. */
   async watched(span: Record<string, unknown>): Promise<Pulled> {
-    return await this.#pulled({ kind: "rows", contract: CURRENT_WIRE_CONTRACT_ID, ...span });
+    return await this.#pulled({ kind: "rows", ...span });
   }
 
   /** The plain run, its count as Convex's client receives it. */

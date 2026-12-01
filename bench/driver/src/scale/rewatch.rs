@@ -167,7 +167,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize, followed: bool) -> Result<Rew
 
 pub fn entry(at: usize) -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
-        pull_fn: "notes:list".to_owned(),
+        pull_fn: "notes:list".into(),
         pull_args: Value::Object(
             std::iter::once((
                 "n".to_owned(),
@@ -175,7 +175,7 @@ pub fn entry(at: usize) -> Arc<RemoteSubscription> {
             ))
             .collect(),
         ),
-        result_cache_key: format!("notes:list:{at}"),
+        result_cache_key: format!("notes:list:{at}").into(),
         cursor: None,
         end: None,
     })
@@ -242,9 +242,9 @@ fn repacked(dir: &Path) -> Result<(bool, usize), String> {
         remote::Operations::default(),
     )?;
     let hold = vec![Arc::new(RemoteSubscription {
-        pull_fn: "notes:list".to_owned(),
+        pull_fn: "notes:list".into(),
         pull_args: Value::Object(std::iter::once(("n".to_owned(), Value::Float64(0.0))).collect()),
-        result_cache_key: moved.to_owned(),
+        result_cache_key: moved.into(),
         cursor: None,
         end: None,
     })];
@@ -325,7 +325,7 @@ fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
     let moved = [3, 5, 6];
     let hold = (0..10)
         .map(|at| RemoteSubscription {
-            pull_fn: "notes:list".to_owned(),
+            pull_fn: "notes:list".into(),
             pull_args: Value::Object(
                 std::iter::once(("n".to_owned(), Value::Float64(f64::from(at)))).collect(),
             ),
@@ -333,7 +333,8 @@ fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
                 format!("notes:list:{at}:moved")
             } else {
                 format!("notes:list:{at}")
-            },
+            }
+            .into(),
             cursor: None,
             end: None,
         })
@@ -420,11 +421,11 @@ fn unread(dir: &Path) -> Result<usize, String> {
     let store = Arc::clone(&deployment.store);
     let entry = |at: u32, key: &str| {
         Arc::new(RemoteSubscription {
-            pull_fn: "notes:list".to_owned(),
+            pull_fn: "notes:list".into(),
             pull_args: Value::Object(
                 std::iter::once(("n".to_owned(), Value::Float64(f64::from(at)))).collect(),
             ),
-            result_cache_key: key.to_owned(),
+            result_cache_key: key.into(),
             cursor: None,
             end: Some(Box::new(Value::Object(
                 std::iter::once((

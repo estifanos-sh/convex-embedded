@@ -259,7 +259,7 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
     )?;
     let hold = (0..n)
         .map(|at| RemoteSubscription {
-            pull_fn: "notes:list".to_owned(),
+            pull_fn: "notes:list".into(),
             pull_args: Value::Object(
                 std::iter::once((
                     "n".to_owned(),
@@ -267,7 +267,7 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
                 ))
                 .collect(),
             ),
-            result_cache_key: format!("notes:list:{at}"),
+            result_cache_key: format!("notes:list:{at}").into(),
             cursor: None,
             end: None,
         })
@@ -378,9 +378,9 @@ pub fn linked(
 
 pub fn listed() -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
-        pull_fn: "notes:list".to_owned(),
+        pull_fn: "notes:list".into(),
         pull_args: Value::Object(Object::new()),
-        result_cache_key: "notes:list".to_owned(),
+        result_cache_key: "notes:list".into(),
         cursor: None,
         end: None,
     })
@@ -1256,7 +1256,6 @@ impl Served {
             .filter(|(name, _)| {
                 ![
                     "dirty", "kind", "runtime", "owed", "known", "result", "since", "follows",
-                    "contract",
                 ]
                 .contains(&name.as_str())
             })
@@ -1892,7 +1891,11 @@ impl Deployment {
                 .into_iter()
                 .flatten()
                 .filter(|add| {
-                    add["type"] == "Add" && add["args"][0]["request"]["kind"] != "identity"
+                    add["type"] == "Add"
+                        && !matches!(
+                            add["args"][0]["request"]["kind"].as_str(),
+                            Some("identity" | "contract")
+                        )
                 })
                 .count();
             self.removed += frame["modifications"]
@@ -2758,7 +2761,7 @@ pub fn carrying(
     let mut driver = open(store, value::Entropy::new(entropy.read()), operations)?;
     let hold = (0..n)
         .map(|at| RemoteSubscription {
-            pull_fn: "notes:list".to_owned(),
+            pull_fn: "notes:list".into(),
             pull_args: Value::Object(
                 std::iter::once((
                     "n".to_owned(),
@@ -2766,7 +2769,7 @@ pub fn carrying(
                 ))
                 .collect(),
             ),
-            result_cache_key: format!("notes:list:{at}"),
+            result_cache_key: format!("notes:list:{at}").into(),
             cursor: None,
             end: None,
         })
@@ -4071,7 +4074,7 @@ fn fenced(dir: &Path) -> Result<bool, String> {
         .map_err(|error| error.to_string())?;
     let other = RemoteSubscription {
         pull_args: Value::Object(std::iter::once(("n".to_owned(), Value::Float64(1.0))).collect()),
-        result_cache_key: "notes:list:1".to_owned(),
+        result_cache_key: "notes:list:1".into(),
         ..(*listed()).clone()
     };
     driver.input(
@@ -4106,7 +4109,7 @@ fn fenced(dir: &Path) -> Result<bool, String> {
     Ok(holds)
 }
 
-/// The queries the `ModifyQuerySet` frames among `effects` add.
+/// The queries the `ModifyQuerySet` frames among `effects` add, but the session's contract read.
 fn adds(effects: &[Effect]) -> usize {
     effects
         .iter()
@@ -4116,9 +4119,13 @@ fn adds(effects: &[Effect]) -> usize {
         })
         .filter(|frame| frame["type"] == "ModifyQuerySet")
         .map(|frame| {
-            frame["modifications"]
-                .as_array()
-                .map_or_default(|all| all.iter().filter(|add| add["type"] == "Add").count())
+            frame["modifications"].as_array().map_or_default(|all| {
+                all.iter()
+                    .filter(|add| {
+                        add["type"] == "Add" && add["args"][0]["request"]["kind"] != "contract"
+                    })
+                    .count()
+            })
         })
         .sum()
 }

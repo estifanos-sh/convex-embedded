@@ -34,19 +34,19 @@ impl Held {
             })
         };
         let pull = Value::Array(vec![
-            Value::String(subscription.pull_fn.clone()),
+            Value::String(subscription.pull_fn.to_string()),
             subscription.pull_args.clone(),
             cursor(),
         ]);
         let canonical = Value::Array(vec![
             pull.clone(),
             subscription.end.as_deref().cloned().unwrap_or(Value::Null),
-            Value::String(subscription.result_cache_key.clone()),
+            Value::String(subscription.result_cache_key.to_string()),
         ]);
         Self {
             canonical: digest(&canonical),
             pull: digest(&pull),
-            key: Arc::from(subscription.result_cache_key.as_str()),
+            key: Arc::from(&*subscription.result_cache_key),
             subscription: Arc::new(subscription),
         }
     }

@@ -293,9 +293,9 @@ impl HeldPage {
     fn stored(page: storage::RemoteHeldPage, scope: Key) -> Self {
         Self {
             query: Arc::new(RemoteSubscription {
-                pull_fn: page.function,
+                pull_fn: page.function.into_boxed_str(),
                 pull_args: page.args,
-                result_cache_key: page.result_key,
+                result_cache_key: page.result_key.into_boxed_str(),
                 cursor: None,
                 end: None,
             }),
@@ -1294,16 +1294,16 @@ impl RowsLane {
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
             }
-            let rekeyed: Vec<Arc<str>> =
-                self.entry_pages(key)
-                    .filter(|(_, page_id)| {
-                        !self.asks(page_id)
-                            && self.pages.get(&**page_id).is_some_and(|page| {
-                                page.result_key() != subscription.result_cache_key
-                            })
-                    })
-                    .map(|(_, page_id)| Arc::clone(page_id))
-                    .collect();
+            let rekeyed: Vec<Arc<str>> = self
+                .entry_pages(key)
+                .filter(|(_, page_id)| {
+                    !self.asks(page_id)
+                        && self.pages.get(&**page_id).is_some_and(|page| {
+                            page.result_key() != &*subscription.result_cache_key
+                        })
+                })
+                .map(|(_, page_id)| Arc::clone(page_id))
+                .collect();
             for page_id in rekeyed {
                 self.backlog.push_back(page_id);
             }
@@ -2009,7 +2009,7 @@ impl RowsLane {
             .filter(|(page_id, page)| {
                 scope
                     .get(&page.scope)
-                    .is_some_and(|entry| entry.result_cache_key != page.result_key())
+                    .is_some_and(|entry| &*entry.result_cache_key != page.result_key())
                     && !self.asks(page_id)
             })
             .map(|(page_id, page)| {
@@ -2485,8 +2485,9 @@ impl RowsLane {
         then: Then,
         front: Option<u64>,
     ) -> RemoteResult<()> {
-        let args = request.args(&session.config.runtime);
+        let args = request.args();
         let waiter = Self::waiter(front);
+        session.said()?;
         let path = protocol::pull_function()?.into_udf_path();
         let args = SyncClient::serialize(args);
         let subscriber = if let Then::Open { open, .. } = &then {
@@ -2906,7 +2907,7 @@ impl RowsLane {
                     .get(key)
                     .is_some_and(|standing| standing.landed)
             })
-            .filter_map(|key| Some(scope.get(&key)?.result_cache_key.clone()))
+            .filter_map(|key| Some(scope.get(&key)?.result_cache_key.clone().into_string()))
             .collect()
     }
 
@@ -2915,7 +2916,12 @@ impl RowsLane {
         std::mem::take(&mut self.refusals)
             .into_iter()
             .filter_map(|(key, why)| {
-                let result_cache_key = pulls.scope.get(&key)?.result_cache_key.clone();
+                let result_cache_key = pulls
+                    .scope
+                    .get(&key)?
+                    .result_cache_key
+                    .clone()
+                    .into_string();
                 Some(match why {
                     None => QueryRefusal {
                         result_cache_key,
@@ -3443,7 +3449,6 @@ impl RowsLane {
             return Ok(());
         };
         let args = Span::rows(
-            &session.config.runtime,
             seam,
             page.printed(),
             (
@@ -3454,9 +3459,7 @@ impl RowsLane {
             &follows,
         );
         let watch = Box::new(PageWatch {
-            subscriber_id: session
-                .base
-                .subscribe(protocol::pull_function()?.into_udf_path(), args),
+            subscriber_id: session.pull(args)?,
             open: false,
             span: PageWatch::span(page, page.again.as_ref().map(|again| again.since)),
             prints: Arc::clone(&page.prints),
@@ -4363,9 +4366,9 @@ impl RowsLane {
                     .and_then(|(_, first)| self.pages.get(&**first))
                     .map_or(held, |first| &**first);
                 restored = RemoteSubscription {
-                    pull_fn: held.function().to_owned(),
+                    pull_fn: held.function().into(),
                     pull_args: first.args().to_owned(),
-                    result_cache_key: held.result_key().to_owned(),
+                    result_cache_key: held.result_key().into(),
                     cursor: None,
                     end: None,
                 };

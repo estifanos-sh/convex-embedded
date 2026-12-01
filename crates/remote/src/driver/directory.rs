@@ -70,9 +70,7 @@ impl Directory {
             return Ok(());
         };
         let Some(watch) = &mut self.watch else {
-            let path = protocol::pull_function()?.into_udf_path();
-            let args = Object::default().text("kind", "directory").request();
-            let id = session.base.subscribe(path, args);
+            let id = session.pull(Object::default().text("kind", "directory").request())?;
             self.watch = Some(Watch { id, taken: None });
             return session.need();
         };

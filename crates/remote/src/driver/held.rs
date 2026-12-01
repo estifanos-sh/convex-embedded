@@ -21,7 +21,7 @@ use crate::{
         Admission, Admitted, Chunks, Code, Held, Marker, Named, Next, Page, Settled, Shape, Status,
         Transition, Version, Wants,
     },
-    protocol, pull,
+    pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
 };
 
@@ -534,13 +534,7 @@ impl Watch {
     }
 
     fn subscribe(&mut self, session: &mut Session, want: Want, args: Object) -> RemoteResult<()> {
-        let request = args
-            .text("contract", &session.config.runtime.contract_id)
-            .finish();
-        let args = ::value::Object::from([("request".to_owned(), request)]);
-        let subscriber = session
-            .base
-            .subscribe(protocol::pull_function()?.into_udf_path(), args);
+        let subscriber = session.pull(args.request())?;
         let query = subscriber.query();
         if session.base.latest_results().stamp(&subscriber).is_some() {
             self.unread.insert(query);

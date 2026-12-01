@@ -220,9 +220,9 @@ impl Watches {
         let whole =
             (entry.view.ends.is_empty() && entry.view.end.is_none()) || formed.end.is_some();
         let subscription = RemoteSubscription {
-            pull_fn: entry.request.name.clone(),
+            pull_fn: entry.request.name.as_str().into(),
             pull_args: formed.args,
-            result_cache_key: key.clone(),
+            result_cache_key: key.as_str().into(),
             cursor: formed.cursor.map(Box::new),
             end: formed.end.map(Box::new),
         };

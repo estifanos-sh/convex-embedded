@@ -774,7 +774,6 @@ export class FieldReview {
 
   async open(): Promise<void> {
     const { gate } = this;
-    const contract = new Author(gate, "", undefined).batch([]).request.contract;
     for (const count of [64, 128, 320, 640, 1280]) {
       const run = `open-${count}-${Date.now()}`;
       for (let at = 0; at < count; at += 64)
@@ -787,7 +786,6 @@ export class FieldReview {
         await gate.hosted.query(pull, {
           request: {
             kind: "open",
-            contract,
             functionName: "notes:titled",
             args: { run, paginationOpts: { numItems: count, cursor: null } },
           },
@@ -1393,7 +1391,6 @@ export class FieldReview {
         .query(pull, {
           request: {
             kind: "open",
-            contract: note.author.batch([]).request.contract,
             functionName: name,
             args,
           },
@@ -1424,7 +1421,6 @@ export class FieldReview {
     const page = await this.#bob.hosted.query(pull, {
       request: {
         kind: "open",
-        contract: note.author.batch([]).request.contract,
         functionName: "notes:ids",
         args: { run: "columns", paginationOpts: { numItems: 4, cursor: null } },
       },

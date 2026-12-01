@@ -229,6 +229,9 @@ pub(crate) struct Session {
     pub results_ts: Option<Timestamp>,
     /// docs/spec/queries/pagination.yaml, Complete
     pub epoch: [u8; 16],
+    /// docs/spec/sync/contracts.yaml, Said: the standing read naming this build's contract, from
+    /// the session's first pull read past its identity.
+    contract: Option<SubscriberId>,
 }
 
 impl Session {
@@ -269,6 +272,7 @@ impl Session {
             answered: None,
             results_ts: None,
             epoch,
+            contract: None,
         })
     }
 
@@ -710,6 +714,26 @@ impl Session {
         Ok(subscriber)
     }
 
+    /// docs/spec/sync/contracts.yaml, Said: names this build's contract once a session, in the
+    /// query set its first pull read past the identity joins.
+    pub(crate) fn said(&mut self) -> RemoteResult<()> {
+        if self.contract.is_none() {
+            self.contract = Some(self.base.subscribe_serialized(
+                protocol::pull_function()?.into_udf_path(),
+                protocol::contract_args(&self.config.runtime.contract_id),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Subscribes the standing pull read `args`, the contract said first ([`Self::said`]).
+    pub(crate) fn pull(&mut self, args: ConvexArgs) -> RemoteResult<SubscriberId> {
+        self.said()?;
+        Ok(self
+            .base
+            .subscribe(protocol::pull_function()?.into_udf_path(), args))
+    }
+
     /// Queues a mutation whose answer `waiter` takes up.
     pub(crate) fn mutation(
         &mut self,
@@ -845,9 +869,9 @@ impl Session {
             let fields = store.fields();
             Ok(fields.writer()?.zip(fields.acked()?))
         })?;
-        self.query(
+        self.query_args(
             waiter,
-            protocol::pull_function()?,
+            protocol::pull_function()?.into_udf_path(),
             protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID], answered),
         )?;
         Ok(())
@@ -937,6 +961,16 @@ impl Session {
             .request();
         self.mutation(Waiter::Reset, protocol::push_function()?, args)?;
         Ok(())
+    }
+
+    /// docs/spec/sync/contracts.yaml, Said: the deployment refused the contract the session names,
+    /// or the read's shape.
+    pub(crate) fn contract_refused(&self) -> Option<RemoteError> {
+        let result = self.base.latest_results().get(&self.contract?)?;
+        if matches!(result, FunctionResult::Value(_)) {
+            return None;
+        }
+        contract_failure(WIRE_ENDPOINT_PULL, result)
     }
 
     /// docs/spec/sync/replication.yaml, Mismatch
