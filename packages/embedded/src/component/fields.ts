@@ -762,7 +762,7 @@ export const seal = mutation({
     return v.null();
   },
   handler: async (ctx, args) => {
-    await Replicas.seal(ctx.db, args);
+    await Replicas.seal(ctx, args);
     return null;
   },
 });

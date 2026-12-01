@@ -132,7 +132,9 @@ Retired:
     most two receipt documents it passed whole, so a replica's backlog drains in a bounded
     transaction each, faster than a push adds one, no push reads a receipt it retires, and a counter
     at or below `acked` answers `acked` before and after alike, its document retired or not; a carried batch names no `acked` and retires none, so the receipts it
-    filed wait for its author's own `acked`. `replicas:retire` is one fact: a retired row of the
+    filed wait for its author's own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no
+    push of it follows, is acknowledged through its last admitted counter, and its job retires two
+    documents a step, scheduling the next step while it retired two, until none is left. `replicas:retire` is one fact: a retired row of the
     replica's writer and of the key its directory row named, which replaces that row, so neither the
     replica nor that key lists again, under any replica, and no member wants its device again
     (sync/peers.yaml, Members); no reset clears it, as none clears the directory, and its own pushes

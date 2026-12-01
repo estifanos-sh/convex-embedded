@@ -49,6 +49,12 @@ impl Replica<'_> {
         })
     }
 
+    /// docs/spec/sync/reclaim.yaml, Sealed: the store's commits synced before a call that names a
+    /// writer sealed goes, so no cut takes back the answers that drained it.
+    pub fn fence(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.driver.wal_fence_write())
+    }
+
     /// The writer the queued record committed at `commit_seq` goes under: a retired one's
     /// through its last queued record, the current one's after (docs/spec/sync/reclaim.yaml,
     /// Owners).
@@ -66,13 +72,14 @@ impl Replica<'_> {
                 .replica_record()?
                 .retired
                 .iter()
+                .filter(|retired| !retired.sealed)
                 .map(|retired| (retired.id, retired.through))
                 .collect())
         })
     }
 
     /// docs/spec/sync/reclaim.yaml, Sealed: the retired writers a call the deployment answered
-    /// named leave the replica.
+    /// named are sealed, each leaving the replica once no field holds a row of it.
     pub fn sealed(&self, sealed: &[[u8; 16]]) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.replica_sealed(sealed)))

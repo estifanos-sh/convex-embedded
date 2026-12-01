@@ -1,7 +1,8 @@
 //! `bench-store twin [count] [from] [all]` (the histories, then the growth sweep, `twin/growth.rs`),
 //! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
-//! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin archived`: a refused
+//! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin sealed`: a retired writer sealed
+//! while a field log owes its row, `twin/sealed.rs`; `twin archived`: a refused
 //! held record's archive, `twin/archived.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
@@ -53,6 +54,7 @@ mod model;
 mod pairs;
 mod read;
 mod removed;
+mod sealed;
 mod spread;
 mod values;
 
@@ -2605,6 +2607,13 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("archived") {
         return if archived::archived() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("sealed") {
+        return if sealed::sealed() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE

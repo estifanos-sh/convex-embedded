@@ -375,6 +375,34 @@ impl Keys<'_> {
         Ok(held)
     }
 
+    /// Those of `writers` some field of `identity` holds a row of no answer settled, each once: a
+    /// walk of the identity's held rows, ended once every one of `writers` was seen.
+    pub(crate) fn field_pending_writers(
+        &self,
+        identity: &str,
+        writers: &[Writer],
+    ) -> Result<Vec<Writer>, StorageError> {
+        let prefix = self.scoped(Table::FieldPending, identity)?;
+        let mut holding = Vec::new();
+        self.range(prefix, None, lsm::Order::Asc, usize::MAX, &mut |key, _| {
+            let rest = key.rest();
+            let writer = rest
+                .len()
+                .checked_sub(sequence::WRITER + 8)
+                .and_then(|at| rest.get(at..at + sequence::WRITER))
+                .and_then(|bytes| <[u8; sequence::WRITER]>::try_from(bytes).ok())
+                .map(Writer);
+            if let Some(writer) = writer
+                && writers.contains(&writer)
+                && !holding.contains(&writer)
+            {
+                holding.push(writer);
+            }
+            Ok(holding.len() < writers.len())
+        })?;
+        Ok(holding)
+    }
+
     pub(crate) fn field_held_other(
         &self,
         place: Place<'_>,

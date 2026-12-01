@@ -1548,9 +1548,7 @@ impl PushLane {
                 (ready, cut, held)
             }
         };
-        // docs/spec/storage/durability.md, Marker: the first send of the stretch follows the fence
-        // that keeps the marker, its writer and every record it carries.
-        session.store.read(|store| Ok(store.replica().arm()?))?;
+        Self::arm(session, !sealing.is_empty())?;
         let low = low(session, &ready, cut)?;
         self.remainder = cut;
         tick.push_attempted += ready.len();
@@ -1583,6 +1581,20 @@ impl PushLane {
             (retired, sealing),
         ));
         Ok(tick)
+    }
+
+    /// docs/spec/storage/durability.md, Marker: the first send of the stretch follows the fence
+    /// that keeps the marker, its writer and every record it carries; a call naming a writer
+    /// sealed follows one that keeps the answers that drained it (docs/spec/sync/reclaim.yaml,
+    /// Sealed).
+    fn arm(session: &Session, sealing: bool) -> RemoteResult<()> {
+        session.store.read(|store| {
+            let replica = store.replica();
+            if !replica.arm()? && sealing {
+                replica.fence()?;
+            }
+            Ok(())
+        })
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners, Sealed: a call carries one writer's records, the

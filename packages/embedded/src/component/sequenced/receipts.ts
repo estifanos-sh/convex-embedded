@@ -358,17 +358,19 @@ export class Receipts {
     await this.#insert(entries.slice(low, high));
   }
 
-  /** {@link Retired}: at most two of the writer's receipt documents `acked` passed whole. */
+  /** {@link Retired}: at most two of the writer's receipt documents `acked` passed whole; whether
+   * it took that many, so more may be left. */
   static async retire(
     this: void,
     db: MutationCtx["db"],
     writer: string,
     acked: number,
-  ): Promise<void> {
-    for (const done of await db
+  ): Promise<boolean> {
+    const done = await db
       .query("receipts")
       .withIndex("by_writer_and_through", (q) => q.eq("writer", writer).lte("through", acked))
-      .take(RETIRED))
-      await db.delete(done._id);
+      .take(RETIRED);
+    for (const { _id } of done) await db.delete("receipts", _id);
+    return done.length === RETIRED;
   }
 }

@@ -911,6 +911,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 retired: vec![crate::keyspace::replicas::Retired {
                     id: [6; 16],
                     through: 5,
+                    sealed: true,
                 }],
             },
         )?,

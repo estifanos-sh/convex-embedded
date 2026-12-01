@@ -27,7 +27,7 @@ admitted write, neither is refused, and none runs twice.
 
 ## Marker
 
-The first send after an open or an edge, a push or a frame, follows a fence that keeps the
+The first send after an open or an edge, a push (a carried batch's too) or a frame, follows a fence that keeps the
 store's marker and its writer; a batch fence keeps the marker, and only an edge's fence or a
 `close` clears it, in the commit it syncs. Every host's edge reaches the core as one path, a
 `flush` (the browser's hidden page and departing worker, Android's and React Native's background,
@@ -36,7 +36,8 @@ fences first: each clears the marker with its fence, so a process ended after an
 its writer, and only one ended in a foreground stretch that sent takes a fresh one. A store that
 opens with its marker set may have sent records a power cut took back, and takes a fresh writer
 (sync/reclaim.yaml, Fresh). One fence a foreground stretch that sends, however many records it
-sends; a record on the wire at an edge stays queued, and the next send arms again.
+sends, and one more before a call that names a retired writer sealed (sync/reclaim.yaml, Sealed);
+a record on the wire at an edge stays queued, and the next send arms again.
 
 ## Edges
 

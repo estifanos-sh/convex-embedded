@@ -198,14 +198,17 @@ export class Replicas {
 
   /**
    * {@link Sealed}: a writer's call names the writers its store retired, none of whose records it
-   * holds queued; each one filed under the call's root and identity, or never admitted, admits
-   * nothing more. One read of each named writer's row, and one write where it was not sealed.
+   * holds queued, the answers that drained them synced before it went; each one filed under the
+   * call's root and identity, or never admitted, admits nothing more and is acknowledged through
+   * its last admitted counter, its receipts retired by a job of bounded steps ({@link Retired}).
+   * One read of each named writer's row, and one write and one job where it was not sealed.
    */
   static async seal(
     this: void,
-    db: MutationCtx["db"],
+    ctx: Pick<MutationCtx, "db" | "scheduler">,
     { identity, root, retired }: { identity?: string; root: string; retired: readonly string[] },
   ): Promise<void> {
+    const { db, scheduler } = ctx;
     for (const replicaId of retired) {
       const writer = Writer.replica(replicaId).hex;
       const row = await Replicas.row(db, writer);
@@ -221,7 +224,9 @@ export class Replicas {
         continue;
       }
       if (row.sealed === true || row.root !== root || row.identity !== identity) continue;
-      await db.patch("admissions", row._id, { sealed: true });
+      const acked = Math.max(row.acked ?? -1, row.readyThrough);
+      await db.patch("admissions", row._id, { sealed: true, acked });
+      if (acked >= 0) await scheduler.runAfter(0, RETIRE, { writer, acked, sealed: true });
     }
   }
 

@@ -132,6 +132,11 @@ impl Carries {
         let Some((args, bytes)) = taken.args else {
             return Ok(());
         };
+        // docs/spec/storage/durability.md, Marker
+        if let Err(error) = session.store.read(|store| Ok(store.replica().arm()?)) {
+            self.returned(&taken.sent);
+            return Err(error);
+        }
         self.counts.calls += 1;
         self.counts.records += taken.sent.len() as u64;
         self.counts.bytes += bytes as u64;

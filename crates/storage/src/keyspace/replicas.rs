@@ -1,5 +1,6 @@
 //! Each identity's replica: `[Replicas][identity]` → its id's bytes, its root's, its marker's
-//! byte, then each retired writer's id and the commit sequence of its last queued record.
+//! byte, then each retired writer's id, the commit sequence of its last queued record and whether
+//! a call naming it sealed was answered.
 
 use super::Keys;
 use super::table::Table;
@@ -20,15 +21,17 @@ pub(crate) struct ReplicaRecord {
 
 /// A writer a fresh one succeeded at an open: every queued record at or below `through`, a commit
 /// sequence, that no earlier retired writer holds is its, for it retired before the fresh writer
-/// wrote anything.
+/// wrote anything. Once `sealed`, it stays only while a field holds a row of it
+/// (docs/spec/sync/reclaim.yaml, Sealed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Retired {
     pub(crate) id: [u8; 16],
     pub(crate) through: i64,
+    pub(crate) sealed: bool,
 }
 
 const HEAD: usize = 33;
-const RETIRED: usize = 24;
+const RETIRED: usize = 25;
 
 impl ReplicaRecord {
     pub(crate) const fn new(id: [u8; 16], root: [u8; 16]) -> Self {
@@ -56,6 +59,7 @@ impl ReplicaRecord {
         for retired in &self.retired {
             out.extend_from_slice(&retired.id);
             out.extend_from_slice(&retired.through.to_be_bytes());
+            out.push(u8::from(retired.sealed));
         }
         out
     }
@@ -82,15 +86,20 @@ impl ReplicaRecord {
         };
         let mut retired = Vec::with_capacity(entries.len());
         for entry in entries {
-            let (Ok(id), Ok(through)) = (
+            let (Ok(id), Ok(through), Some(&sealed)) = (
                 <[u8; 16]>::try_from(entry.get(..16).unwrap_or_default()),
-                <[u8; 8]>::try_from(entry.get(16..).unwrap_or_default()),
+                <[u8; 8]>::try_from(entry.get(16..24).unwrap_or_default()),
+                entry.get(24),
             ) else {
                 return Err(Self::refused("names a retired writer of invalid width"));
             };
+            if sealed > 1 {
+                return Err(Self::refused("names a retired writer of an unknown seal"));
+            }
             retired.push(Retired {
                 id,
                 through: i64::from_be_bytes(through),
+                sealed: sealed == 1,
             });
         }
         Ok(Self {

@@ -199,7 +199,7 @@ Fresh:
     changes writer and none is answered `taken` for a cut. A fresh writer nothing was sent under
     needs no fence: a cut that takes it back took back only records never sent, and the open
     takes another. A retired writer leaves the replica once a call naming it sealed is answered
-    (Sealed).
+    and no field holds a row of it (Sealed).
   from:
     [
       Owners,
@@ -213,15 +213,22 @@ Sealed:
   rule: >-
     The current writer's calls name each writer its store retired once none of that writer's
     records is queued, until a call naming it is answered; a store with none to send makes no call
-    for it, and a member's placed record of the writer waits for the next. The deployment admits
-    nothing more of a named writer filed under the call's root and identity, filing one it never
-    admitted as admitted through no counter, so a later push of it, one on the wire at the cut, is
-    answered `reclaimed` past its last admitted counter and from its receipts at or below it
-    (mutations/admission.yaml, Resend, Bound). The store keeps a retired writer until the answer
-    that named it lands, and names it again after a cut that took that answer back, which changes
-    nothing (`lean/Embedded/Cut.lean`, `sealed_final`). A call naming k writers costs the
-    deployment k admission reads and a write for each not yet sealed; a call naming none costs
-    nothing more.
+    for it, and a member's placed record of the writer waits for the next. A call naming one
+    follows a fence that syncs the answers that drained it (storage/durability.md, Marker), so no
+    cut after it sends a record of the writer again. The deployment admits nothing more of a named
+    writer filed under the call's root and identity, filing one it never admitted as admitted
+    through no counter, and acknowledges one it admitted through its last admitted counter: a later
+    push of it, one on the wire at the cut or a copy's, is answered `reclaimed` past that counter
+    and `acked` at or below it (mutations/admission.yaml, Resend, Bound), and a job retires its
+    receipts a bounded step at a time, each step scheduling the next while it retired a full one
+    (mutations/admission.yaml, Retired). The store seals the writer once the answer that named it
+    lands, names it no more, and names it again after a cut that took that answer back, which
+    changes nothing (`lean/Embedded/Cut.lean`, `sealed_final`); it keeps a sealed writer, its rows
+    the store's own (Owners), while any field holds a row of it, owed, unlanded or deferred, and
+    drops it at the answer that sealed it or at an open, once none does, one walk of the rows no
+    field has answered each, none while no writer is sealed. A call naming k writers costs the
+    deployment k admission reads and a write and a job for each not yet sealed; a call naming none
+    costs nothing more.
   from: [Fresh, mutations/admission.Bound, mutations/admission.Resend, principles.NoLoss]
 
 Owners:

@@ -1,5 +1,7 @@
 import { v } from "convex/values";
 
+import { Reference } from "../lib/reference";
+import type { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { Reset } from "./reset";
 import { Collect } from "./sequenced/collect";
@@ -7,8 +9,12 @@ import { Receipts } from "./sequenced/receipts";
 import { Stamp } from "./stamp";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 
 export const experimental_reuseContext = true;
+
+/** {@link Retired} */
+const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
 /** One step of the pass `marker` holds (`Pass`). */
 export const pass = internalMutation({
@@ -39,16 +45,20 @@ export const reset = internalMutation({
   },
 });
 
-/** {@link Retired}: the receipts of `writer` an acknowledgement through `acked` passed. */
+/**
+ * {@link Retired}: the receipts of `writer` an acknowledgement through `acked` passed; a `sealed`
+ * writer's, which no push of it follows, step after step until none is left ({@link Sealed}).
+ */
 export const retire = internalMutation({
   get args() {
-    return { writer: v.string(), acked: v.number() };
+    return { writer: v.string(), acked: v.number(), sealed: v.optional(v.boolean()) };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { writer, acked }) => {
-    await Receipts.retire(ctx.db, writer, acked);
+  handler: async (ctx, { writer, acked, sealed }) => {
+    const more = await Receipts.retire(ctx.db, writer, acked);
+    if (more && sealed === true) await ctx.scheduler.runAfter(0, RETIRE, { writer, acked, sealed });
     return null;
   },
 });

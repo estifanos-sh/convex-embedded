@@ -51,8 +51,16 @@ impl Txn<'_> {
         open: bool,
     ) -> Result<ReplicaRecord, StorageError> {
         if let Some(replica) = self.read_replica_for_identity(identity_key)? {
-            if open && replica.marker {
-                return self.replica_fresh(identity_key, replica);
+            if !open {
+                return Ok(replica);
+            }
+            let mut replica = if replica.marker {
+                self.replica_fresh(identity_key, replica)?
+            } else {
+                replica
+            };
+            if self.replica_left(identity_key, &mut replica)? {
+                self.write_replica_for_identity(identity_key, &replica)?;
             }
             return Ok(replica);
         }
@@ -80,6 +88,7 @@ impl Txn<'_> {
         replica.retired.push(Retired {
             id: replica.id,
             through,
+            sealed: false,
         });
         replica.id = id;
         replica.marker = false;
@@ -160,22 +169,54 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Sealed: each retired writer `sealed` names leaves the
-    /// replica, a call naming it answered; a cut that takes this commit back keeps it, and the
-    /// next call names it again, which changes nothing.
+    /// docs/spec/sync/reclaim.yaml, Sealed: each retired writer `sealed` names is sealed, a call
+    /// naming it answered, and named no more; a cut that takes this commit back keeps it unsealed,
+    /// and the next call names it again, which changes nothing.
     pub(super) fn replica_sealed(&self, sealed: &[[u8; 16]]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         let Some(mut replica) = self.read_replica_for_identity(&identity)? else {
             return Ok(());
         };
-        let before = replica.retired.len();
-        replica
-            .retired
-            .retain(|retired| !sealed.contains(&retired.id));
-        if replica.retired.len() == before {
+        let mut changed = false;
+        for retired in &mut replica.retired {
+            if !retired.sealed && sealed.contains(&retired.id) {
+                retired.sealed = true;
+                changed = true;
+            }
+        }
+        changed |= self.replica_left(&identity, &mut replica)?;
+        if !changed {
             return Ok(());
         }
         self.write_replica_for_identity(&identity, &replica)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Sealed: a sealed writer leaves `replica` once no field holds a
+    /// row of it, which the store's own rows of it are while any is owed, unlanded or deferred;
+    /// whether any left. One walk of the rows no field has answered, at a seal's answer and an
+    /// open, and none while no writer is sealed.
+    fn replica_left(
+        &self,
+        identity: &str,
+        replica: &mut ReplicaRecord,
+    ) -> Result<bool, StorageError> {
+        let sealed: Vec<Writer> = replica
+            .retired
+            .iter()
+            .filter(|retired| retired.sealed)
+            .map(|retired| Writer::replica(&Hex::encode(&retired.id)))
+            .collect();
+        if sealed.is_empty() {
+            return Ok(false);
+        }
+        let holding = self
+            .driver
+            .keys(&mut |keys| keys.field_pending_writers(identity, &sealed))?;
+        let before = replica.retired.len();
+        replica.retired.retain(|retired| {
+            !retired.sealed || holding.contains(&Writer::replica(&Hex::encode(&retired.id)))
+        });
+        Ok(replica.retired.len() != before)
     }
 
     /// A fresh id for this identity's replica, under the root it keeps, in one transaction with
