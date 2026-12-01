@@ -550,7 +550,7 @@
      hp->js_func_size += js_func_size;
      hp->js_func_count += 1;
      hp->memory_used_count += memory_used_count;
-@@ -18942,7 +19136,112 @@
+@@ -18942,7 +19136,118 @@
      *pval = (val >> 1) ^ -(val & 1);
      return ret;
  }
@@ -622,13 +622,19 @@
 +    return 0;
 +}
 +
-+/* the call sites of `b`, unpacked into an array the caller frees, or NULL */
++/* the call sites of `b`, unpacked into an array the caller frees, or NULL: out of memory, a
++   malformed body, or a count that the bytes cannot hold (a site takes four bytes at least) or
++   whose array would not fit the address space */
 +static JSCallSite *js_call_sites_get(JSRuntime *rt, JSFunctionBytecode *b)
 +{
 +    const uint8_t *p, *end;
 +    JSCallSite *sites;
 +    int i;
 +
++    if (b->call_site_count < 0 || b->call_site_len < 0 ||
++        (size_t)b->call_site_count > (size_t)b->call_site_len / 4 ||
++        (size_t)b->call_site_count > SIZE_MAX / sizeof(*sites))
++        return NULL;
 +    sites = js_malloc_rt(rt, b->call_site_count * sizeof(*sites));
 +    if (!sites)
 +        return NULL;

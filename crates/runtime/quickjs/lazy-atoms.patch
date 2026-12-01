@@ -12,7 +12,7 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
      JSPackRefusal *pack_refused;
  
      JSClassID js_class_id_alloc; /* counter for user defined classes */
-@@ -14482,6 +14484,143 @@
+@@ -14482,6 +14484,146 @@
          }
      }
      return i;
@@ -78,7 +78,9 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
 +    return true;
 +}
 +
-+/* the pack's atom of the text `str` and type `atom_type`, whose hash is `h`; 0 for none */
++/* the pack's atom of the text `str` and type `atom_type`, whose hash is `h`; 0 for none. The
++   writer prepends each entry to its chain, so of equal texts it is the highest index that is
++   found */
 +static JSAtom js_pack_atom_find(JSRuntime *rt, JSString *str, uint32_t h, int atom_type)
 +{
 +    const uint8_t *chars;
@@ -101,8 +103,9 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
 +}
 +
 +/* the pack's atom `atom` interned at its own index unless it is already, and held until the
-+   runtime is freed; -1 for a record that is not within the table or is not the first of its text
-+   (so no two atoms share a text), -2 out of memory */
++   runtime is freed; -1 for a record that is not within the table or is not the one
++   js_pack_atom_find returns for its text (the highest index of that text, so no two atoms share
++   one), -2 out of memory */
 +static int js_pack_atom_intern(JSRuntime *rt, JSAtom atom)
 +{
 +    const uint8_t *chars;
@@ -156,21 +159,76 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
  }
  
  /* string case (internal). Return JS_ATOM_NULL if error. 'str' is
-@@ -14520,6 +14659,13 @@
+@@ -14519,6 +14661,13 @@
+                 goto done;
              }
              i = p->hash_next;
-         }
++        }
 +        i = js_pack_atom_find(rt, str, h, atom_type);
 +        if (i != 0) {
 +            if (js_pack_atom_intern(rt, i))
 +                goto fail;
 +            JS_REF_COUNT(rt->atom_array[i])++;
 +            goto done;
-+        }
+         }
      } else {
          h1 = 0; /* avoid warning */
-         if (atom_type == JS_ATOM_TYPE_SYMBOL) {
-@@ -54842,21 +54988,45 @@
+@@ -14735,6 +14884,7 @@
+ static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p)
+ {
+     JSRuntime *rt = ctx->rt;
++    JSAtom atom;
+     uint32_t n;
+     if (is_num_string(&n, p)) {
+         if (n <= JS_ATOM_MAX_INT) {
+@@ -14742,8 +14892,10 @@
+             return __JS_AtomFromUInt32(n);
+         }
+     }
+-    /* XXX: should generate an exception */
+-    return __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
++    atom = __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
++    if (atom == JS_ATOM_NULL)
++        JS_ThrowOutOfMemory(ctx);
++    return atom;
+ }
+ 
+ /* `str` may be pure ASCII or UTF-8 encoded */
+@@ -14777,11 +14929,15 @@
+     } else {
+         char buf[16];
+         size_t len = u32toa(buf, n);
++        JSAtom atom;
+         JSValue val = js_new_string8_len(ctx, buf, len);
+         if (JS_IsException(val))
+             return JS_ATOM_NULL;
+-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
++        atom = __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
+                             JS_ATOM_TYPE_STRING);
++        if (atom == JS_ATOM_NULL)
++            JS_ThrowOutOfMemory(ctx);
++        return atom;
+     }
+ }
+ 
+@@ -14792,11 +14948,15 @@
+     } else {
+         char buf[24];
+         size_t len = i64toa(buf, n);
++        JSAtom atom;
+         JSValue val = js_new_string8_len(ctx, buf, len);
+         if (JS_IsException(val))
+             return JS_ATOM_NULL;
+-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
++        atom = __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
+                             JS_ATOM_TYPE_STRING);
++        if (atom == JS_ATOM_NULL)
++            JS_ThrowOutOfMemory(ctx);
++        return atom;
+     }
+ }
+ 
+@@ -54848,21 +55008,45 @@
      return s->dbuf.buf;
  }
  
@@ -221,7 +279,7 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
          dbuf_free(&s->dbuf);
          *psize = 0;
          return NULL;
-@@ -54874,50 +55044,39 @@
+@@ -54880,50 +55064,39 @@
      js_free(ctx, w);
  }
  
@@ -255,7 +313,11 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
 -    p += ret;
 -    for(i = 0; i < count; i++) {
 -        if (p >= end)
--            return -1;
++    size = JS_ATOM_END + count;
++    if (size > (uint32_t)rt->atom_size) {
++        array = js_realloc_rt(rt, rt->atom_array, sizeof(*array) * size);
++        if (!array)
+             return -1;
 -        type = *p++;
 -        if (type < JS_ATOM_TYPE_STRING || type >= JS_ATOM_TYPE_PRIVATE)
 -            return -1;
@@ -276,11 +338,7 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
 -        p += (size_t)n << wide;
 -        atom = __JS_NewAtom(rt, str, type);
 -        if (atom != JS_ATOM_END + i)
-+    size = JS_ATOM_END + count;
-+    if (size > (uint32_t)rt->atom_size) {
-+        array = js_realloc_rt(rt, rt->atom_array, sizeof(*array) * size);
-+        if (!array)
-             return -1;
+-            return -1;
 +        rt->atom_array = array;
 +        rt->atom_size = size;
      }
@@ -298,7 +356,7 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
      return 0;
  }
  
-@@ -55088,18 +55247,23 @@
+@@ -55094,18 +55267,23 @@
      return 0;
  }
  
@@ -325,7 +383,7 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
              *patom = JS_ATOM_NULL;
              return s->error_state = -1;
          }
-@@ -55403,12 +55567,29 @@
+@@ -55409,12 +55587,29 @@
      JS_FreeCString(ctx, reason);
  }
  
@@ -357,7 +415,7 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
  
      pos = 0;
      while (pos < bc_len) {
-@@ -55427,7 +55608,10 @@
+@@ -55433,7 +55628,10 @@
              if (len < 5)
                  goto fail;
              atom = get_u32(bc_buf + pos + 1);
@@ -369,7 +427,7 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
                  goto fail;
              break;
          default:
-@@ -55442,11 +55626,12 @@
+@@ -55448,11 +55646,12 @@
  }
  
  /* a body's call sites, as the copying reader checks them: each prefix a site of the body, each
@@ -384,7 +442,7 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
  
      if (b->call_site_count == 0)
          return 0;
-@@ -55457,8 +55642,12 @@
+@@ -55463,8 +55662,12 @@
      }
      ok = 1;
      for(i = 0; ok && i < b->call_site_count; i++) {
@@ -399,3 +457,99 @@ of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodie
              ok = 0;
          else if (sites[i].kind != JS_SITE_CALL && sites[i].kind < JS_SITE_CALL_ITER &&
                   sites[i].prefix >= 0 &&
+@@ -55613,6 +55816,20 @@
+     return -1;
+ }
+ 
++/* a count of entries a table of `size` bytes each holds, which every entry takes a byte of the
++   input at least and the table's bytes fit the address space; else it is zeroed and refused */
++static int bc_check_count(BCReaderState *s, int *pcount, size_t size)
++{
++    int count = *pcount;
++
++    if (count >= 0 && (size_t)count <= (size_t)(s->buf_end - s->ptr) &&
++        (size_t)count <= SIZE_MAX / size)
++        return 0;
++    *pcount = 0;
++    JS_ThrowSyntaxError(s->ctx, "invalid count");
++    return -1;
++}
++
+ static JSValue JS_ReadFunctionTag(BCReaderState *s)
+ {
+     JSContext *ctx = s->ctx;
+@@ -55664,11 +55881,21 @@
+         goto fail;
+     if (bc_get_leb128_int(s, &bc.byte_code_len))
+         goto fail;
+-    if (bc_get_leb128_int(s, &local_count))
++    if (bc_get_leb128_int(s, &local_count) ||
++        bc_check_count(s, &bc.cpool_count, sizeof(*bc.cpool)) ||
++        bc_check_count(s, &bc.byte_code_len, 1) ||
++        bc_check_count(s, &local_count, sizeof(*bc.vardefs)))
+         goto fail;
+ 
+     function_size = sizeof(*b);
+     cpool_offset = (function_size + 7) & ~7;
++    /* the sizes, each bounded by the input's bytes times a field's size, sum within an int */
++    if ((int64_t)cpool_offset + (int64_t)bc.cpool_count * sizeof(*bc.cpool) +
++        (int64_t)local_count * sizeof(*bc.vardefs) +
++        (int64_t)bc.closure_var_count * sizeof(*bc.closure_var) + bc.byte_code_len > INT_MAX) {
++        JS_ThrowSyntaxError(ctx, "invalid count");
++        goto fail;
++    }
+     function_size = cpool_offset + bc.cpool_count * sizeof(*bc.cpool);
+     vardefs_offset = function_size;
+     function_size += local_count * sizeof(*bc.vardefs);
+@@ -55924,7 +56151,8 @@
+     if (!m)
+         goto fail;
+     obj = js_dup(JS_MKPTR(JS_TAG_MODULE, m));
+-    if (bc_get_leb128_int(s, &m->req_module_entries_count))
++    if (bc_get_leb128_int(s, &m->req_module_entries_count) ||
++        bc_check_count(s, &m->req_module_entries_count, sizeof(m->req_module_entries[0])))
+         goto fail;
+     obj = JS_NewModuleValue(ctx, m);
+     if (m->req_module_entries_count != 0) {
+@@ -55954,7 +56182,8 @@
+         }
+     }
+ 
+-    if (bc_get_leb128_int(s, &m->export_entries_count))
++    if (bc_get_leb128_int(s, &m->export_entries_count) ||
++        bc_check_count(s, &m->export_entries_count, sizeof(m->export_entries[0])))
+         goto fail;
+     if (m->export_entries_count != 0) {
+         m->export_entries_size = m->export_entries_count;
+@@ -55980,7 +56209,8 @@
+         }
+     }
+ 
+-    if (bc_get_leb128_int(s, &m->star_export_entries_count))
++    if (bc_get_leb128_int(s, &m->star_export_entries_count) ||
++        bc_check_count(s, &m->star_export_entries_count, sizeof(m->star_export_entries[0])))
+         goto fail;
+     if (m->star_export_entries_count != 0) {
+         m->star_export_entries_size = m->star_export_entries_count;
+@@ -55994,7 +56224,8 @@
+         }
+     }
+ 
+-    if (bc_get_leb128_int(s, &m->import_entries_count))
++    if (bc_get_leb128_int(s, &m->import_entries_count) ||
++        bc_check_count(s, &m->import_entries_count, sizeof(m->import_entries[0])))
+         goto fail;
+     if (m->import_entries_count != 0) {
+         m->import_entries_size = m->import_entries_count;
+@@ -56518,8 +56749,10 @@
+                 return -1;
+             atom = __JS_NewAtom(s->ctx->rt, p, type);
+         }
+-        if (atom == JS_ATOM_NULL)
++        if (atom == JS_ATOM_NULL) {
++            JS_ThrowOutOfMemory(s->ctx);
+             return s->error_state = -1;
++        }
+         s->idx_to_atom[i] = atom;
+     }
+     bc_read_trace(s, "}\n");
