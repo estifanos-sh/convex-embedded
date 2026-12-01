@@ -718,7 +718,11 @@ Indexed:
     there before, never over it (`writer_unequivocal`). A member's frame naming this member's own
     writer by this member's place and its tie names it under the index this member holds it by:
     its current writer's, a retired one's, or, once the field holds none of a retired writer's
-    records, the index the dictionary gave it, kept for that writer by its tie. Which index a member holds a writer under
+    records, the index the dictionary gave it, kept for that writer by its tie where a frame of the
+    field was built while it held that writer, current or retired: a member names a writer by place
+    and tie only from such a frame, which names so the writers its field holds, so a writer no frame
+    of the field went out under or beside keeps no index once it leaves, however many retire
+    (`lean/Embedded/Cut.lean`, `framed_found`, `unframed_none`). Which index a member holds a writer under
     changes no order, for a place orders by its writer's tie before its name (below). The status
     a member reads for a placed record names its author's writer's index
     once the deployment folded a record of it in the field, and the member's own chunks name its

@@ -198,7 +198,11 @@ impl Containers {
     /// The own record `counter`'s rows as a frame of member `me` carries them: name 0 the writer
     /// it pushes under, each other writer by its place and tie, this device's own retired ones
     /// under `me` (docs/spec/sync/peers.yaml, Indexed).
-    pub fn framed(&self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
+    pub fn framed(&mut self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
+        if !self.records.contains_key(&counter) {
+            return Ok(None);
+        }
+        self.unsaved_owners |= self.owners.frame();
         let Some(record) = self.records.get(&counter) else {
             return Ok(None);
         };

@@ -729,7 +729,7 @@ impl Field {
 
     /// The own record `counter`'s rows as a frame of member `me` carries them; none for a text's,
     /// which no frame carries (docs/spec/sync/peers.yaml, Placed).
-    pub fn framed(&self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
+    pub fn framed(&mut self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
         match self {
             Self::Text(_) => Ok(None),
             Self::Kinds(containers) => containers.framed(counter, me),

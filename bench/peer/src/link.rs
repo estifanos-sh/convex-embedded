@@ -21,6 +21,12 @@
 //!   from the top of one space at 1,000 and 10,000 writers, one in three retired ones leaving
 //!   (docs/spec/sync/peers.yaml, Indexed): each takes the highest index none holds, found in one
 //!   run lookup where a top-down walk tests every index held above it.
+//! - `spent`: a held field's own writers retiring at 100 and 1,000, each named by the field's
+//!   dictionary and leaving once the field holds none of its records
+//!   (docs/spec/sync/reclaim.yaml, Owners), with no frame of the field built and with one built
+//!   under each: the writers the field keeps the index of, and the bytes its owners take in the
+//!   head it stores. Held when none is kept unframed and every one framed
+//!   (docs/spec/sync/peers.yaml, Indexed; `lean/Embedded/Cut.lean`, `framed_found`).
 //! - `stream [dir]`: a message of 1 MB and of 10 MB arriving in 64 KB reads, and the endpoint's
 //!   relay owing them written 64 KB at a time: the bytes each buffer moved a message byte, held
 //!   within 2 at both sizes.
@@ -527,6 +533,37 @@ fn slots() -> Result<bool, StorageError> {
     Ok(held)
 }
 
+/// `n` writers of the field retiring in turn, each under the dictionary's index, a frame built
+/// under each where `framed`, then every one leaving: the writers the field keeps the index of,
+/// and the bytes its owners encode.
+fn spend(n: u32, framed: bool) -> Result<(usize, usize), StorageError> {
+    let mut owners = storage::held::Owners::default();
+    for at in 0..n {
+        owners.writer = Some(sequence::Writer::replica(&format!("writer {at}")));
+        if framed {
+            owners.frame();
+        }
+        owners.retire(Some(at), i64::from(at))?;
+    }
+    owners.spend(&|_, _| false);
+    let mut bytes = value::Writer::new();
+    owners.encode(&mut bytes);
+    Ok((owners.spent.len(), bytes.finish().len()))
+}
+
+fn spent() -> Result<bool, StorageError> {
+    let mut held = true;
+    for n in [100, 1_000] {
+        let (kept, bytes) = spend(n, false)?;
+        let (framed, framed_bytes) = spend(n, true)?;
+        println!(
+            "link spent {n} writers retired: none framed {kept} indexes kept, owners {bytes} B; each framed {framed} kept, owners {framed_bytes} B"
+        );
+        held &= kept == 0 && framed == n as usize;
+    }
+    Ok(held)
+}
+
 fn waiting(dir: &Path) -> Result<bool, StorageError> {
     let mut held = true;
     for w in [100, 1000] {
@@ -608,9 +645,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("lost") => lost(&dir(1)),
         Some("fresh") => fresh(&dir(1)),
         Some("slots") => slots(),
+        Some("spent") => spent(),
         _ => {
             eprintln!(
-                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | slots"
+                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | slots | spent"
             );
             return ExitCode::FAILURE;
         }

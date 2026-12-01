@@ -17,13 +17,15 @@ use crate::error::StorageError;
 /// A writer a fresh one succeeded: its records run through `through`; `index` is the one the
 /// field's dictionary gives it once an answer named it, and `held` the index the view holds its
 /// items under until then, past every index the dictionary or a session gives
-/// (docs/spec/sync/peers.yaml, Indexed).
+/// (docs/spec/sync/peers.yaml, Indexed); `framed` whether a frame of the field was built while
+/// the field held it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retired {
     pub writer: Writer,
     pub index: Option<u32>,
     pub held: u32,
     pub through: i64,
+    pub framed: bool,
 }
 
 impl Retired {
@@ -40,11 +42,14 @@ pub struct Owners {
     pub writer: Option<Writer>,
     /// The writers it succeeded whose records the field still holds, oldest first.
     pub retired: Vec<Retired>,
+    /// The current writer, once a frame of the field was built while it wrote under it.
+    pub framed: Option<Writer>,
     /// Each writer it succeeded that left `retired` once the field held none of its records,
-    /// where the dictionary had named it, by its tie and that index: another member's frame can
-    /// still name its items by this member's place and its tie (docs/spec/sync/peers.yaml,
-    /// Indexed), which only that index holds here: keyed by tie, so a frame's name finds its index
-    /// in a logarithmic walk however many writers retired.
+    /// where the dictionary had named it and a frame of the field named it, by its tie and that
+    /// index: another member's frame can still name its items by this member's place and its tie,
+    /// which only that index holds here, and only a frame of this field naming it so can have
+    /// given that name (docs/spec/sync/peers.yaml, Indexed; `lean/Embedded/Cut.lean`,
+    /// `framed_found`).
     pub spent: BTreeMap<Tie, u32>,
     /// Every index of the space past the dictionary's a writer is held under: each retired
     /// writer's held index and, in a field a session holds writers of, each session writer's
@@ -117,6 +122,7 @@ impl Owners {
             index,
             held,
             through,
+            framed: self.framed == Some(writer),
         };
         self.retired.push(retired);
         Ok(Some(retired))
@@ -139,7 +145,20 @@ impl Owners {
             .or_else(|| self.spent.get(&tie).copied())
     }
 
-    /// The retired writers `kept` keeps stay, and each other one leaves; a named one stays spent.
+    /// A frame of the field was built, naming each writer it holds by this member's place and its
+    /// tie; whether that marked one not marked before.
+    pub fn frame(&mut self) -> bool {
+        let mut marked = self.writer.is_some() && self.framed != self.writer;
+        self.framed = self.writer;
+        for retired in &mut self.retired {
+            marked |= !retired.framed;
+            retired.framed = true;
+        }
+        marked
+    }
+
+    /// The retired writers `kept` keeps stay, and each other one leaves; one named by the
+    /// dictionary and by a frame stays spent.
     pub fn spend(&mut self, kept: &dyn Fn(usize, &Retired) -> bool) -> bool {
         let before = self.retired.len();
         let mut at = 0;
@@ -149,7 +168,9 @@ impl Owners {
             at += 1;
             if !keeps {
                 taken.free(retired.held);
-                if let Some(index) = retired.index {
+                if let Some(index) = retired.index
+                    && retired.framed
+                {
                     spent.insert(retired.writer.tie(), index);
                 }
             }
@@ -166,15 +187,17 @@ impl Owners {
         self.retired.iter().any(|retired| retired.index.is_none())
     }
 
-    /// `opt(raw 16) uv(retired) (raw 16 opt(u32) u32 zig)* uv(spent) (u64 u32)*`
+    /// `opt(raw 16) opt(raw 16) uv(retired) (raw 16 opt(u32) u32 zig bool)* uv(spent) (u64 u32)*`
     pub fn encode(&self, out: &mut Bytes) {
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
+        out.option(self.framed.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.count(self.retired.len());
         for retired in &self.retired {
             out.raw(&retired.writer.0);
             out.option(retired.index.as_ref(), &mut |out, index| out.u32(*index));
             out.u32(retired.held);
             out.i64(retired.through);
+            out.bool(retired.framed);
         }
         out.count(self.spent.len());
         for (tie, index) in &self.spent {
@@ -185,6 +208,7 @@ impl Owners {
 
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let writer = reader.option(&mut |reader| reader.array().map(Writer))?;
+        let framed = reader.option(&mut |reader| reader.array().map(Writer))?;
         let n = reader.count()?;
         let mut retired = Vec::with_capacity(n.min(reader.rest().len()));
         for _ in 0..n {
@@ -193,6 +217,7 @@ impl Owners {
                 index: reader.option(&mut |reader| reader.u32())?,
                 held: reader.u32()?,
                 through: reader.i64()?,
+                framed: reader.bool()?,
             });
         }
         let n = reader.count()?;
@@ -207,6 +232,7 @@ impl Owners {
         Ok(Self {
             writer,
             retired,
+            framed,
             spent,
             taken,
         })

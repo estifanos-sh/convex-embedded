@@ -252,7 +252,9 @@ Owners:
     retired writer can hold its records a power cut took back, which the deployment ran and no
     record of the field holds: each record pending when it lands leaves by folding the view again
     whole over the head, never by the names it touched (fields/log.yaml, Unlanded, a foreign log
-    likewise). A retired writer leaves the field once the field holds none of its records.
+    likewise). A retired writer leaves the field once the field holds none of its records, keeping
+    the dictionary's index of it only where a frame of the field named it (sync/peers.yaml,
+    Indexed).
   from: [Rotate, sync/peers.Indexed, sync/push.Serial, principles.NoLoss]
 
 Resent:

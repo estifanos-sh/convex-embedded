@@ -720,4 +720,93 @@ theorem lost_decided_by_seal :
 
 end Peers
 
+namespace Spent
+
+/-! ## A spent writer's index
+
+A retired writer leaves a held field once the field holds none of its records
+(`docs/spec/sync/reclaim.yaml`, Owners), and another member's frame can still name its items by
+this member's place and its tie (`docs/spec/sync/peers.yaml`, Indexed). A member holds a writer
+under that name only from a frame of this field that named it so, and a frame names so the
+writers the field holds when it is built: the current one and each retired one. So the field
+keeps the index of a writer that left only where a frame of it went out while it held that
+writer (`framed_found`); keeping none misses a name (`none_misses`), and a field no frame went
+out of keeps nothing however many writers it retires (`unframed_none`). -/
+
+/-- Which writers that left the field keep their index. -/
+inductive Keep
+  /-- Every one the dictionary named, as the product stood. -/
+  | all
+  /-- Each one a frame of the field went out under or beside. -/
+  | framed
+  | none
+  deriving DecidableEq, Repr
+
+structure Field where
+  current : Nat := 0
+  next : Nat := 1
+  retired : List Nat := []
+  /-- The writers the field held when a frame of it was built. -/
+  framed : List Nat := []
+  /-- The writers that left, each keeping its index. -/
+  spent : List Nat := []
+  /-- The writers a member names by this member's place and their tie. -/
+  named : List Nat := []
+  deriving DecidableEq, Repr
+
+inductive Ev
+  /-- A frame of the field is built and goes out. -/
+  | frame
+  /-- An open with the marker set: the current writer retires and a fresh one writes. -/
+  | fresh
+  /-- Every retired writer's records settle, and each leaves the field. -/
+  | settle
+  deriving DecidableEq, Repr
+
+def Field.holds (f : Field) : List Nat := f.current :: f.retired
+
+def step (keep : Keep) (f : Field) : Ev → Field
+  | .frame => { f with framed := f.framed ++ f.holds, named := f.named ++ f.holds }
+  | .fresh =>
+    { f with current := f.next, next := f.next + 1, retired := f.retired ++ [f.current] }
+  | .settle =>
+    let kept := match keep with
+      | .all => f.retired
+      | .framed => f.retired.filter f.framed.contains
+      | .none => []
+    { f with retired := [], spent := f.spent ++ kept }
+
+/-- Every name a member holds finds the writer's index here: a writer the field holds, or one
+that left and kept it. -/
+def Field.found (f : Field) : Bool :=
+  f.named.all fun w => f.holds.contains w || f.spent.contains w
+
+/-- Every state along `es` finds every name. -/
+def found (keep : Keep) (es : List Ev) : Bool :=
+  (es.foldl (fun (f, ok) e => let g := step keep f e; (g, ok && g.found)) (({} : Field), true)).2
+
+def run (keep : Keep) (es : List Ev) : Field := es.foldl (step keep) {}
+
+def evs : List (List Ev) :=
+  let rec go : Nat → List (List Ev)
+    | 0 => [[]]
+    | n + 1 => [] :: ((go n).flatMap fun es => [Ev.frame, .fresh, .settle].map (· :: es))
+  go 6
+
+theorem framed_found : ∀ es ∈ evs, found .framed es = true := by decide +kernel
+
+theorem all_found : ∀ es ∈ evs, found .all es = true := by decide +kernel
+
+theorem none_misses : found .none [.frame, .fresh, .settle] = false := by decide
+
+/-- No frame went out: nothing is kept, however many writers retired. -/
+theorem unframed_none :
+    ∀ es ∈ evs, !es.contains .frame → (run .framed es).spent = [] := by decide +kernel
+
+/-- Keeping only framed writers keeps no more than keeping every one. -/
+theorem framed_fewer :
+    ∀ es ∈ evs, (run .framed es).spent.length ≤ (run .all es).spent.length := by decide +kernel
+
+end Spent
+
 end Embedded.Cut

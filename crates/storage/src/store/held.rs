@@ -723,18 +723,21 @@ impl Txn<'_> {
         rows: &[HeldRow],
         me: u32,
     ) -> Result<Vec<Vec<u8>>, StorageError> {
-        let holds = self.holds()?;
-        rows.iter()
+        let mut holds = self.holds()?;
+        let framed = rows
+            .iter()
             .map(|row| {
                 Ok(holds
                     .fields
-                    .get(&row.field)
+                    .get_mut(&row.field)
                     .map(|field| field.framed(row.counter, me))
                     .transpose()?
                     .flatten()
                     .unwrap_or_default())
             })
-            .collect()
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        self.held_flush(&mut holds, rows.iter().map(|row| &row.field))?;
+        Ok(framed)
     }
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s frame `frame`, sent with `stamp` and
