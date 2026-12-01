@@ -148,7 +148,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          born?: boolean;
           entry?: { counter: number; nonce: string };
           field: string;
           job?: string;
@@ -197,7 +196,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               version?: { counter: number; nonce: string };
               writer: string;
             };
-            born?: boolean;
             entry?: { counter: number; nonce: string };
             field: string;
             job?: string;
@@ -361,7 +359,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          born?: boolean;
           code: string;
           digest: string;
           entry?: { counter: number; nonce: string };

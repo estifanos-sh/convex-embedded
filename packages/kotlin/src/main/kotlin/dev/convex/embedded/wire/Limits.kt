@@ -74,7 +74,6 @@ internal object Limits {
   const val heldFieldBytesRead: Long = 4096L
   const val heldFieldDocumentsWritten: Long = 7L
   const val heldFieldBytesWritten: Long = 2048L
-  const val heldBornDocumentsWritten: Long = 3L
   const val recordCommands: Long = 256L
   const val pushContexts: Long = 64L
   const val settleContexts: Long = 2L
