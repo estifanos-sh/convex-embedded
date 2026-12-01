@@ -17,7 +17,8 @@ Data:
 Untouched:
   rule: >-
     No ICU data is resident until a run touches an item, and the first touch reads that entry
-    alone; in a browser, the ICU module is held as its bytes and compiled at that first touch.
+    alone; in a browser, the ICU module is placed with the pack under its digest, and that first
+    touch reads it from its placed file and compiles it, so no copy of its bytes is held before.
   from: [principles.Cost]
 
 Absent:

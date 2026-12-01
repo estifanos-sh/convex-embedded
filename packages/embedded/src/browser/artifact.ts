@@ -36,7 +36,11 @@ export class WasmArtifact {
     };
     debug?.("worker:wasm:instantiate:start");
     const { program } = options;
-    const { module: compiled, pages: initialPages, icuPages } = program;
+    const {
+      module: compiled,
+      pages: initialPages,
+      icu: { pages: icuPages },
+    } = program;
     // The ICU module's pages are in the memory from the start (`tools/build.ts`, `icu`): the
     // engine's allocator grows the memory from its first allocation on, into whatever pages lie
     // past its own. ICU's data starts at the engine's last initial page, so a module that asks
@@ -54,7 +58,7 @@ export class WasmArtifact {
     });
     const memory = linearMemory(initial);
     const wasi = new Wasi(memory, (_fd, line) => stderr(line));
-    const icu = new Icu(program, memory, wasi);
+    const icu = new Icu(program, opfs, memory, wasi);
     const raw = await WebAssembly.instantiate(compiled, {
       env: {
         ...opfs.imports(memory),

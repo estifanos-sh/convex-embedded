@@ -20,7 +20,7 @@ async function run(browser: string): Promise<SlotReport> {
   const opfs = new Opfs();
   const program = new Program(
     await Program.compile(new URL("../../dist/wasm/index.wasm", import.meta.url)),
-    await Program.bytes(new URL("../../dist/wasm/icu.wasm", import.meta.url)),
+    new URL("../../dist/wasm/icu.wasm", import.meta.url),
   );
   await opfs.database(path);
   const wasm = await WasmArtifact.open({ opfs, program });
@@ -34,6 +34,7 @@ async function run(browser: string): Promise<SlotReport> {
       if (url === undefined) throw new Error(`the pack file ${file} has no URL`);
       return { file, size, source: new URL(url, import.meta.url) };
     }),
+    program.icu,
   ];
   await opfs.install(path, placements, wasm.instance);
   try {

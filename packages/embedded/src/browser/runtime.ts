@@ -180,11 +180,8 @@ export class BrowserWorker {
         throw error;
       }
       phase("worker:wasm:load:start");
-      const wasm = await WasmArtifact.open({
-        debug: phase,
-        opfs,
-        program: await program,
-      });
+      const placed = await program;
+      const wasm = await WasmArtifact.open({ debug: phase, opfs, program: placed });
       const dialed =
         remote === undefined || remote.offline === true
           ? undefined
@@ -192,7 +189,7 @@ export class BrowserWorker {
       if (dialed !== undefined)
         performers.dialer.prime(dialed.url, { "Convex-Client": dialed.header });
       installing = loading.then((bundle) =>
-        opfs.install(options.storagePath, bundle.pack, wasm.instance),
+        opfs.install(options.storagePath, [...bundle.pack, placed.icu], wasm.instance),
       );
       installing.catch(() => undefined);
       phase("worker:store:open:start");

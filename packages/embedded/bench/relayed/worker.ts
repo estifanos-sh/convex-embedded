@@ -48,15 +48,15 @@ class Device {
   static async open(): Promise<Device> {
     const program = new Program(
       await Program.compile(new URL("/module/index.wasm", location.origin)),
-      await Program.bytes(new URL("/module/icu.wasm", location.origin)),
+      new URL("/module/icu.wasm", location.origin),
     );
     const memory = new WebAssembly.Memory({
-      initial: Math.min(program.icuPages, Program.MAX_MEMORY_PAGES),
+      initial: Math.min(program.icu.pages, Program.MAX_MEMORY_PAGES),
       maximum: Program.MAX_MEMORY_PAGES,
     });
     const wasi = new Wasi(memory, (_fd, line) => console.error(line));
     const opfs = new Opfs();
-    const icu = new Icu(program, memory, wasi);
+    const icu = new Icu(program, opfs, memory, wasi);
     const raw = await WebAssembly.instantiate(program.module, {
       env: { ...opfs.imports(memory), memory },
       icu: icu.imports(program.module),

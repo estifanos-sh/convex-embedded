@@ -353,6 +353,16 @@ export class Opfs {
     };
   }
 
+  /** The whole of the placed file `path`, read in one call; a file not placed is an invariant. */
+  bytes(path: string): Uint8Array<ArrayBuffer> {
+    const sync = this.byPath.get(path)?.sync;
+    if (sync === undefined) throw new EmbeddedInvariantError(`the file ${path} is not placed`);
+    const bytes = new Uint8Array(sync.getSize());
+    if (sync.read(bytes, { at: 0 }) !== bytes.length)
+      throw new EmbeddedInvariantError(`the placed file ${path} was not read whole`);
+    return bytes;
+  }
+
   private hold(path: string, sync: SyncAccessHandle): SyncAccessHandle {
     this.nextHandle += 1;
     this.byPath.set(path, { handle: this.nextHandle, sync });

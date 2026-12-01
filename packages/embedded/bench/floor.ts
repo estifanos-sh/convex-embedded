@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -56,7 +56,7 @@ class Fields {
     return this.value;
   }
 
-  private read(name: string): unknown {
+  read(name: string): unknown {
     return Object.getOwnPropertyDescriptor(this.value, name)?.value;
   }
 }
@@ -65,10 +65,10 @@ class Fields {
 class Devtools {
   private next = 0;
   private readonly waiting = new Map<number, (answer: Fields) => void>();
+  private readonly heard = new Map<string, () => void>();
   private readonly socket: WebSocket;
   /** The trace events the browser collected, as `Tracing.dataCollected` hands them over. */
   readonly traced: Fields[] = [];
-  private completed: (() => void) | undefined;
 
   constructor(socket: WebSocket) {
     this.socket = socket;
@@ -78,18 +78,25 @@ class Devtools {
       const method = message.string("method");
       if (method === "Tracing.dataCollected")
         this.traced.push(...(message.field("params")?.list("value") ?? []));
-      if (method === "Tracing.tracingComplete") this.completed?.();
+      if (method !== "") {
+        const key = `${message.string("sessionId")} ${method}`;
+        this.heard.get(key)?.();
+        this.heard.delete(key);
+      }
       const id = message.number("id");
       this.waiting.get(id)?.(message);
       this.waiting.delete(id);
     });
   }
 
+  /** Settles once `method` next arrives on `session` (the browser's own when empty). */
+  event(method: string, session = ""): Promise<void> {
+    return new Promise((heard) => this.heard.set(`${session} ${method}`, heard));
+  }
+
   /** Ends the trace once every event it collected has arrived. */
   async end(): Promise<void> {
-    const complete = new Promise<void>((done) => {
-      this.completed = done;
-    });
+    const complete = this.event("Tracing.tracingComplete");
     await this.send("Tracing.end");
     await complete;
   }
@@ -109,6 +116,21 @@ class Devtools {
     const error = answer.field("error");
     if (error !== undefined) throw new Error(`${method}: ${error.string("message")}`);
     return answer.field("result") ?? new Fields({});
+  }
+
+  /** Evaluates `expression` in `session`'s page, awaiting the promise it answers. */
+  async evaluate(session: string, expression: string): Promise<unknown> {
+    const answer = await this.send(
+      "Runtime.evaluate",
+      { expression, awaitPromise: true, returnByValue: true },
+      session,
+    );
+    const thrown = answer.field("exceptionDetails");
+    if (thrown !== undefined)
+      throw new Error(
+        `${expression.slice(0, 60)}: ${thrown.field("exception")?.string("description") ?? thrown.string("text")}`,
+      );
+    return answer.field("result")?.read("value");
   }
 
   close(): void {
@@ -133,23 +155,32 @@ interface Stage {
   readonly page: Realm | undefined;
   readonly worker: Realm | undefined;
   readonly renderers: number[];
+  /** Each renderer's own footprint, in the order of `renderers`. */
+  readonly each: number[];
+  /** How many targets of each type the browser held: pages, workers, shared workers. */
+  readonly targets: string;
 }
 
 /**
- * `node bench/floor.ts <built> [--js-flags=...] [compile] [shell]`: what a Chromium tab of the bench
- * application is charged for its store, stage by stage, as `bench/tabs/page.ts` holds it from the
- * production build `bench/tabs.config.ts` writes into `<built>`: the page loaded, the client
- * opened with no deployment (the worker started, the module compiled and instantiated, the store
- * opened, the pack installed), a first query, 1,000 rows written, 50 watches answering. Each stage
- * reads the renderer process's `phys_footprint` and its dirty memory by category
- * (`/usr/bin/footprint`), and, through the DevTools protocol, the page's and the store worker's
- * V8 heap, their ArrayBuffer backing stores and every `WebAssembly.Memory` the worker holds.
- * `compile` loads only the page, then compiles the packaged `index.wasm` and `icu.wasm` and
- * instantiates neither, as the client's owner page does before its worker starts: what the
- * compiled modules alone charge. The app shell's service worker, which precaches every file of the
- * build once the store has opened, is blocked unless `shell` lets it run. Playwright drives the
- * page, and the DevTools network agent it enables keeps response bodies in the renderer, so the
- * renderer's partitions read high by what the page fetched. Reported, never gated.
+ * `node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N]`:
+ * what a Chromium tab of the bench application is charged for its store, stage by stage, as
+ * `bench/tabs/page.ts` holds it from the production build `bench/tabs.config.ts` writes into
+ * `<built>`: the page loaded, the client opened with no deployment (the worker started, the module
+ * compiled and instantiated, the store opened, the pack installed), a first query, 1,000 rows
+ * written, 50 watches answering. Each stage reads every renderer process's `phys_footprint` and its
+ * dirty memory by category (`/usr/bin/footprint`), and, through the DevTools protocol, the page's
+ * and the store worker's V8 heap, their ArrayBuffer backing stores and every `WebAssembly.Memory`
+ * the worker holds, and a memory-infra dump by allocator. The browser is launched here and driven
+ * over its own DevTools socket with no domain enabled but `Page` on each tab, so no network agent
+ * keeps the response bodies it fetched. `compile` loads only the page, then compiles the packaged
+ * modules and instantiates neither, as the client's owner page does before its worker starts:
+ * what the compiled modules alone charge: `how` streams each (the default, as the client does),
+ * compiles its fetched bytes (`bytes`), or only downloads it, held (`fetch`) or dropped as read
+ * (`drain`, `byob` through one 64 KiB buffer); `which` keeps the modules whose name holds it.
+ * `tabs=N` loads N tabs of one origin and opens their
+ * clients one after another, a stage each, so the first holds storage and the others follow. The
+ * app shell's service worker, which precaches every file of the build once the store has opened,
+ * is answered 404 unless `shell` lets it run. Reported, never gated.
  */
 class Floor {
   private server: Server | undefined;
@@ -159,47 +190,115 @@ class Floor {
   private readonly flags: string[];
   private readonly compile: string | undefined;
   private readonly shell: boolean;
+  private readonly tabs: number;
 
   // Plain fields, not parameter properties: Node runs this file with its type stripping, which
   // erases types but transforms nothing.
-  constructor(built: string, flags: string[], compile: string | undefined, shell: boolean) {
+  constructor(
+    built: string,
+    flags: string[],
+    compile: string | undefined,
+    shell: boolean,
+    tabs: number,
+  ) {
     this.built = built;
     this.flags = flags;
     this.compile = compile;
     this.shell = shell;
+    this.tabs = tabs;
   }
 
   async run(): Promise<Stage[]> {
     const origin = await this.serve();
-    const port = 9300 + (process.pid % 500);
-    const browser = await chromium.launch({
-      headless: true,
-      args: [`--remote-debugging-port=${port}`, ...this.flags],
+    const profile = mkdtempSync(join(tmpdir(), "floor-profile-"));
+    // The headless shell, as Playwright's headless launch runs it: one renderer a site, none of
+    // the full browser's own pages.
+    const shell = chromium
+      .executablePath()
+      .replace(
+        /chromium-(\d+)\/.*$/,
+        "chromium_headless_shell-$1/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      );
+    const browser = spawn(
+      shell,
+      [
+        "--remote-debugging-port=0",
+        `--user-data-dir=${profile}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        ...this.flags,
+        "about:blank",
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const ended = () => {
+      browser.kill();
+      process.exit(1);
+    };
+    process.once("SIGINT", ended);
+    process.once("SIGTERM", ended);
+    const endpoint = await new Promise<string>((listening, failed) => {
+      let text = "";
+      browser.stderr.on("data", (chunk: Buffer) => {
+        text += String(chunk);
+        const found = /DevTools listening on (ws:\/\/\S+)/.exec(text);
+        if (found?.[1] !== undefined) listening(found[1]);
+      });
+      browser.once("exit", () => failed(new Error(`the browser exited: ${text.slice(-400)}`)));
     });
     try {
-      const version = Fields.decode(
-        await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(),
-      );
-      const devtools = await Devtools.open(version?.string("webSocketDebuggerUrl") ?? "");
+      const devtools = await Devtools.open(endpoint);
       this.devtools = devtools;
-      const page = await (
-        await browser.newContext({ serviceWorkers: this.shell ? "allow" : "block" })
-      ).newPage();
-      await page.goto(origin);
-      await page.waitForFunction(() => globalThis.tab !== undefined);
-      const evaluate = async (expression: string): Promise<void> => {
-        await page.evaluate(expression);
-      };
-      await evaluate(`{
-        const heard = async () => {};
-        Object.assign(globalThis, {
-          tabState: heard,
-          tabConvex: heard,
-          tabAnswered: heard,
-          tabRefused: heard,
-          tabShared: heard,
-        });
-      }`);
+      const sessions: string[] = [];
+      const blank = (await devtools.send("Target.getTargets"))
+        .list("targetInfos")
+        .find((info) => info.string("type") === "page");
+      for (let at = 0; at < Math.max(1, this.tabs); at += 1) {
+        const targetId =
+          at === 0 && blank !== undefined
+            ? blank.string("targetId")
+            : (await devtools.send("Target.createTarget", { url: "about:blank" })).string(
+                "targetId",
+              );
+        const attached = await devtools.send("Target.attachToTarget", { targetId, flatten: true });
+        const session = attached.string("sessionId");
+        await devtools.send("Page.enable", {}, session);
+        await devtools.send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
+        // As Playwright does: a dedicated worker the page starts with no session attached to it
+        // never ran its open in this browser.
+        await devtools.send(
+          "Target.setAutoAttach",
+          { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+          session,
+        );
+        const loaded = devtools.event("Page.loadEventFired", session);
+        await devtools.send("Page.navigate", { url: origin }, session);
+        await loaded;
+        if ((await devtools.evaluate(session, "globalThis.tab !== undefined")) !== true)
+          throw new Error("the page loaded without its tab");
+        await devtools.evaluate(
+          session,
+          `{
+            const heard = async () => {};
+            Object.assign(globalThis, {
+              tabState: heard,
+              tabConvex: heard,
+              tabAnswered: heard,
+              tabRefused: heard,
+              tabShared: heard,
+            });
+            undefined;
+          }`,
+        );
+        sessions.push(session);
+      }
+      const [first] = sessions;
+      if (first === undefined) throw new Error("no tab");
+      const evaluate = (expression: string) => devtools.evaluate(first, expression);
       await this.mark("page");
       if (this.compile !== undefined) {
         const [how, which = ""] = this.compile.split(":");
@@ -210,6 +309,11 @@ class Floor {
             if (${JSON.stringify(how)} === "drain") {
               const reader = (await fetch(name, { cache: "no-store" })).body.getReader();
               while (!(await reader.read()).done);
+            } else if (${JSON.stringify(how)} === "byob") {
+              const reader = (await fetch(name, { cache: "no-store" })).body.getReader({ mode: "byob" });
+              let buffer = new ArrayBuffer(65536);
+              for (let read = await reader.read(new Uint8Array(buffer)); !read.done; read = await reader.read(new Uint8Array(buffer)))
+                buffer = read.value.buffer;
             } else if (${JSON.stringify(how)} === "fetch") held.push(await (await fetch(name)).arrayBuffer());
             else if (${JSON.stringify(how)} === "bytes")
               held.push(await WebAssembly.compile(await (await fetch(name)).arrayBuffer()));
@@ -220,8 +324,11 @@ class Floor {
         await this.mark("compiled");
         return this.stages;
       }
-      await evaluate("tab.open(null)");
-      await this.mark("open");
+      for (const [at, session] of sessions.entries()) {
+        await devtools.evaluate(session, "tab.open(null)");
+        await this.mark(at === 0 ? "open" : `open${at + 1}`);
+      }
+      if (sessions.length > 1) return this.stages;
       await evaluate(`tab.query("cards:page", ${JSON.stringify(JSON.stringify({ limit: 10 }))})`);
       await this.mark("query");
       await evaluate(`(async () => {
@@ -246,7 +353,10 @@ class Floor {
       return this.stages;
     } finally {
       this.devtools?.close();
-      await browser.close();
+      const exited = new Promise((done) => browser.once("exit", done));
+      browser.kill();
+      await exited;
+      rmSync(profile, { recursive: true, force: true });
       this.server?.close();
     }
   }
@@ -270,6 +380,11 @@ class Floor {
       response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
       response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
       response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      if (!this.shell && path.endsWith("/convex-embedded-sw.js")) {
+        response.statusCode = 404;
+        response.end();
+        return;
+      }
       if (path === "/") {
         response.setHeader("Content-Type", "text/html");
         response.end(INDEX);
@@ -302,10 +417,24 @@ class Floor {
   private async mark(name: string): Promise<void> {
     const devtools = this.devtools;
     if (devtools === undefined) throw new Error("no devtools");
+    // Every realm collected first, so a stage holds what is live and its allocators' free pages,
+    // never the garbage its last turn left.
+    const targets = (await devtools.send("Target.getTargets")).list("targetInfos");
+    for (const target of targets) {
+      if (target.string("type") !== "page" && target.string("type") !== "worker") continue;
+      const attached = await devtools.send("Target.attachToTarget", {
+        targetId: target.string("targetId"),
+        flatten: true,
+      });
+      const session = attached.string("sessionId");
+      await devtools.send("HeapProfiler.collectGarbage", {}, session);
+      await devtools.send("Target.detachFromTarget", { sessionId: session });
+    }
     const processes = (await devtools.send("SystemInfo.getProcessInfo")).list("processInfo");
     const renderers = processes.filter((info) => info.string("type") === "renderer");
     let footprint = 0;
     let peak = 0;
+    const each: number[] = [];
     const categories = new Map<string, number>();
     const json = join(tmpdir(), `floor-${process.pid}.json`);
     for (const renderer of renderers) {
@@ -314,6 +443,7 @@ class Floor {
         encoding: "utf8",
       });
       footprint += Floor.bytes(text, "phys_footprint:");
+      each.push(Floor.bytes(text, "phys_footprint:"));
       peak += Floor.bytes(text, "phys_footprint_peak:");
       const summary = Fields.decode(JSON.parse(readFileSync(json, "utf8")))?.field("summary");
       for (const [category, value] of Object.entries(summary?.raw ?? {})) {
@@ -324,7 +454,6 @@ class Floor {
       }
     }
     rmSync(json, { force: true });
-    const targets = (await devtools.send("Target.getTargets")).list("targetInfos");
     const realm = async (type: string): Promise<Realm | undefined> => {
       const target = targets.find((info) => info.string("type") === type);
       if (target === undefined) return undefined;
@@ -381,6 +510,10 @@ class Floor {
     const stage = {
       name,
       renderers: renderers.map((renderer) => renderer.number("id")),
+      each,
+      targets: [...Map.groupBy(targets, (info) => info.string("type")).entries()]
+        .map(([type, found]) => `${type} ${found.length}`)
+        .join(", "),
       footprint,
       peak,
       categories,
@@ -451,6 +584,7 @@ class Floor {
       .join(", ");
     return [
       `floor ${stage.name.padEnd(9)} renderer footprint ${mib(stage.footprint)} MiB (+${mib(stage.footprint - (before?.footprint ?? 0))}) peak ${mib(stage.peak)}${realm("page", stage.page)}${realm("worker", stage.worker)}`,
+      `  renderers [${stage.each.map(mib).join(", ")}] targets ${stage.targets}`,
       `  moved: ${moved}`,
       `  held: ${total}`,
     ].join("\n");
@@ -459,7 +593,9 @@ class Floor {
 
 const [built, ...rest] = process.argv.slice(2);
 if (built === undefined) {
-  console.error("usage: node bench/floor.ts <built> [--js-flags=...] [compile] [shell]");
+  console.error(
+    "usage: node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N]",
+  );
   process.exitCode = 1;
 } else {
   await new Floor(
@@ -467,5 +603,6 @@ if (built === undefined) {
     rest.filter((arg) => arg.startsWith("--")),
     rest.find((arg) => arg.startsWith("compile"))?.slice("compile".length + 1),
     rest.includes("shell"),
+    Number(rest.find((arg) => arg.startsWith("tabs="))?.slice("tabs=".length) ?? 1),
   ).run();
 }

@@ -53,6 +53,7 @@ const LIBRARY = ["--lib", "--verbose", "--crate-type"];
 // Joined after each target's own rustflags.
 const LOCATIONS = ["--config", `target.'cfg(all())'.rustflags=["-Zlocation-detail=none"]`];
 const MEMORY_SECTION = "convex-embedded.memory";
+const ICU_SECTION = "convex-embedded.icu";
 const PAGE = 65536;
 // Every engine with OPFS sync access handles runs SIMD (Chrome 91, Firefox 89, Safari 16.4), and
 // LLVM lowers memcpy and memset to v128 loads and stores: 2% smaller in brotli at no cost in speed.
@@ -589,6 +590,14 @@ const wasm = async (names: boolean, heap: boolean): Promise<string> => {
   const icuModule = await icu(join(output, "icu.wasm"), initial * PAGE);
   checkIcu(icuModule);
   wasmOpt(icuModule);
+  // The ICU module as the worker places it (`Program`): its digest names its placed file, and its
+  // memory import's pages are the engine memory's start, before any of its bytes are read.
+  const icuBytes = readFileSync(icuModule);
+  const image = Buffer.alloc(40);
+  createHash("sha256").update(icuBytes).digest().copy(image, 0);
+  image.writeUInt32LE(icuBytes.length, 32);
+  image.writeUInt32LE(memory(icuBytes), 36);
+  appendFileSync(artifact, custom(ICU_SECTION, image));
   return artifact;
 };
 
