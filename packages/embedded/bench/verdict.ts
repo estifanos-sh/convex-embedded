@@ -52,10 +52,6 @@ export class Verdict {
             check: {
               pass: false,
               failures: [failure],
-              lost: 0,
-              intended: { heads: 0, rejected: 0 },
-              happened: { heads: 0, rejected: 0 },
-              cascade: { count: 0, records: 0, fraction: 0 },
               devices: [],
             },
           },

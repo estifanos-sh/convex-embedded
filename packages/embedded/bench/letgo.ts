@@ -1,10 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { BasezeroCheck } from "./basezero";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
@@ -57,12 +57,12 @@ export class LetgoCheck {
         stage = "rotated: twin";
         const copied = join(stores, `letgo-${run}`, "copy", "rotated.db");
         await device.close();
-        await BasezeroCheck.files(path, copied);
+        await LetgoCheck.files(path, copied);
         await device.open(true);
         await device.mutation(seed, { n: n + 1 });
         await device.idle();
         await device.close();
-        await BasezeroCheck.files(copied, path);
+        await LetgoCheck.files(copied, path);
         stage = "rotated: restored";
         await device.open(false);
         await device.mutation(seed, { n: n + 2 });
@@ -131,5 +131,18 @@ export class LetgoCheck {
     }
     console.log(JSON.stringify(report.counts), JSON.stringify(failures));
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** Copies the store at `from`, with every file its engine keeps beside it, over `to`'s. */
+  static async files(from: string, to: string): Promise<void> {
+    await mkdir(dirname(to), { recursive: true });
+    for (const entry of await readdir(dirname(to)))
+      if (entry.startsWith(basename(to))) await rm(join(dirname(to), entry), { force: true });
+    for (const entry of await readdir(dirname(from)))
+      if (entry.startsWith(basename(from)))
+        await copyFile(
+          join(dirname(from), entry),
+          join(dirname(to), entry.replace(basename(from), basename(to))),
+        );
   }
 }

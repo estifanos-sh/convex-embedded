@@ -1743,7 +1743,7 @@ Wedged:
   source:
     - name: Convex limits
       what: >-
-        probed by `--race fields` on convex-local-backend precompiled-2026-10-22-1447815: a caller
+        probed on convex-local-backend precompiled-2026-10-22-1447815: a caller
         catches a nested mutation's throw, a document past 1 MiB, 16,000 writes, 16 MiB written, a
         transaction limit it set and the 1 s user timeout, each with the nested writes rolled back
         and its own commit standing

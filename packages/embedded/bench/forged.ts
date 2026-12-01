@@ -47,9 +47,9 @@ interface Answer {
  * store; it writes on, then signs in again. No push of the user's replica leaves while refused, the
  * writes made before the move land under the user's replica, those after it under the signed-out
  * partition's while it is signed out, and no record is answered `unbound`, rejected or out of
- * order. A row forged against a field's capability or frontier is `--race fields`'s
- * (`walker/fieldauth.ts`); here a record whose row cannot be decoded takes its call's whole room
- * ({@link Room}), so the records after it go in the next call.
+ * order. A record whose row cannot be
+ * decoded takes its call's whole room ({@link Room}), so the records after it go in the next
+ * call.
  */
 export class ForgedCheck {
   constructor(private readonly setting: Setting) {}

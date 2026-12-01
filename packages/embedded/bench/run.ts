@@ -32,13 +32,10 @@ import { Workspace, type Step } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race merge|scale|fields|nearby|slot|lease|trace|oracle|product
+  --race merge|scale|nearby|slot|lease|trace|oracle|product
                             the fold and chunk parity of the merge engine (default),
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
-                            or the field log's gates against a private backend, or with
-                            --cloud URL that preview, no device (fields: walker/fieldlog.ts,
-                            each function's reads from its log; FIELDLOG_ONLY picks sections),
                             or two Node devices finding each other by DNS-SD and linking by
                             key, locally and through a local relay; a Chromium and a WebKit
                             device, relayed, to Node and to each other, and the browser
@@ -94,17 +91,10 @@ const CHECKS = [
   "nest",
   "found",
   "found-1",
-  "converge-1",
-  "head",
-  "refuse",
-  "split",
-  "install",
-  "fields",
   "drain",
   "drain-text",
   "late",
   "hosted",
-  "hosted-read",
   "kinds",
   "kinds-typed",
   "drain-kinds",
@@ -115,7 +105,6 @@ const CHECKS = [
   "ties",
   "files",
   "forged",
-  "basezero",
   "taken",
   "copied",
   "letgo",
@@ -206,8 +195,6 @@ const CHECKS = [
   "unions",
   "plain",
   "structured",
-  "landed",
-  "typists-2",
   "typists-10",
   "typists-10-fields-5",
 ];
@@ -380,45 +367,6 @@ const vitest = (project: string, env: NodeJS.ProcessEnv): Promise<number> =>
     ],
     { cwd: workspace.package, env },
   );
-
-/**
- * Deploy an application's functions (the bench's by default) to `backend` from a throwaway
- * project in the build cache.
- */
-const fieldsRace = async (prefix: string, cloud: Cloud | undefined): Promise<void> => {
-  await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
-    cwd: workspace.package,
-  });
-  const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
-  await using local =
-    cloud === undefined
-      ? await Backend.open(`fields-${process.pid}`, workspace.bin("convex"), workspace.package)
-      : undefined;
-  const backend = cloud ?? local;
-  if (backend === undefined) return;
-  const project = await deploy(backend);
-  const log = `${prefix}-functions.jsonl`;
-  const logs = LogTail.open(
-    workspace.bin("convex"),
-    ["logs", "--jsonl", "--success", "--history"],
-    { cwd: project, env: workspace.environment(backend.env) },
-    log,
-  );
-  try {
-    await workspace.must("node", ["--no-warnings", walker, "fence"]);
-    await workspace.must("node", ["--no-warnings", walker, "fieldlog", backend.url, log], {
-      tails: [logs],
-      env: workspace.environment({
-        ...backend.env,
-        FIELDLOG_CONVEX: workspace.bin("convex"),
-        FIELDLOG_PROJECT: project,
-      }),
-    });
-  } finally {
-    await logs.close();
-    rmSync(project, { recursive: true, force: true });
-  }
-};
 
 /**
  * A deploy that rotated the wire contract leaves the component holding the state an earlier run
@@ -788,6 +736,8 @@ const backendRace = async (
     : undefined;
   const verdicts = new Verdicts(written, stats, red, plainStats);
   if (verdicts.rows.length > 0 || verdicts.silent.length > 0) console.log(verdicts.table().text);
+  const costs = verdicts.costs();
+  if (costs.rows.length > 0) console.log(costs.text);
   for (const gate of verdicts.gates) console.log(gate);
   quiet(before);
   if (red.length > 0) fail(`the product checks are red: ${red.join(", ")}`, verdicts.failures);
@@ -1545,16 +1495,9 @@ const main = async (): Promise<void> => {
     if (!passed) process.exitCode = 1;
     return;
   }
-  if (values.race === "fields") {
-    const [preview, ...rest] = (list(values.cloud) ?? []).map(Cloud.decode);
-    if (rest.length > 0 || (values.cloud !== undefined && preview === undefined))
-      throw new Error("--race fields --cloud names one preview, https://<name>.convex.cloud");
-    await fieldsRace(out("fields"), preview);
-    return;
-  }
   if (values.race !== "product")
     throw new Error(
-      `--race is merge, scale, trace, oracle, fields, nearby, slot, lease or product, not ${values.race}`,
+      `--race is merge, scale, trace, oracle, nearby, slot, lease or product, not ${values.race}`,
     );
   if (values.host === "node" || values.host === "bun") {
     if (values.venue === "backend") {

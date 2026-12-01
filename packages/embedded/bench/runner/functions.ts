@@ -270,6 +270,28 @@ export class Functions {
     return [...pairs.values()].sort((a, b) => b.count - a.count);
   }
 
+  /** The `embedded:push` runs within `window`, and those that ended in an error or lost their last retry. */
+  pushes(window: Window): { runs: number; failed: number } {
+    const runs = this.within(window).filter((event) => event.identifier === "embedded:push");
+    return {
+      runs: runs.length,
+      failed: runs.filter((event) => event.error || (event.occInfo && !event.willRetry)).length,
+    };
+  }
+
+  /** The documents every run within `window` read and wrote, and the conflicts they met. */
+  spent(window: Window): { documents: number; conflicts: number; exhausted: number } {
+    let documents = 0;
+    for (const stat of this.functions(window).values())
+      documents += stat.count * (stat.databaseReadDocuments + stat.databaseWriteDocuments);
+    const pairs = this.conflicts(window);
+    return {
+      documents,
+      conflicts: pairs.reduce((sum, pair) => sum + pair.count, 0),
+      exhausted: pairs.reduce((sum, pair) => sum + pair.failed, 0),
+    };
+  }
+
   /** Each limit a function came near or crossed within `window`, the nearest first. */
   limits(window: Window): Limit[] {
     const found = new Map<string, Limit>();
@@ -656,6 +678,83 @@ export class Verdicts {
     ];
   }
 
+  /**
+   * The cost rows of the typing checks (`bench/checks.ts`), beside plain Convex's control on the
+   * plain preview where the check ran one: push runs and those that failed, write conflicts per
+   * edit and the edits that lost their last retry, documents read and written per record, bytes
+   * the devices received per keystroke, and the latency a keystroke shows at on another device
+   * and a write answers at.
+   */
+  costs(): Table {
+    const rows = this.rows.flatMap(([name, report]) => {
+      const check = record(report.check) ? report.check : {};
+      const devices = records(check.devices);
+      if (!devices.some((device) => typeof device.receivedBytes === "number")) return [];
+      const window = this.window(name);
+      const keystrokes = Number(records(report.rows)[0]?.ops ?? 0);
+      const per = (value: number, digits = 2): string =>
+        keystrokes === 0 ? "-" : (value / keystrokes).toFixed(digits);
+      const ours = window === undefined ? undefined : this.functions.spent(window);
+      const pushes = window === undefined ? undefined : this.functions.pushes(window);
+      const control = record(report.plain) ? report.plain : undefined;
+      const theirs =
+        control === undefined || window === undefined || this.plain === undefined
+          ? undefined
+          : this.plain.spent(window);
+      const quantile = (value: unknown, key: string): string => {
+        const held = record(value) ? value[key] : undefined;
+        return typeof held === "number" ? Table.number(held) : "-";
+      };
+      const sent = devices.reduce((sum, device) => sum + Number(device.receivedBytes ?? 0), 0);
+      return [
+        [
+          name,
+          pushes === undefined ? "-" : `${pushes.failed}/${pushes.runs}`,
+          ours === undefined ? "-" : per(ours.conflicts),
+          ours === undefined ? "-" : String(ours.exhausted),
+          ours === undefined ? "-" : per(ours.documents, 1),
+          per(sent, 0),
+          quantile(report.visible, "p50"),
+          quantile(report.visible, "p99"),
+          quantile(report.local, "p50"),
+          quantile(report.local, "p99"),
+          theirs === undefined ? "-" : per(theirs.conflicts),
+          theirs === undefined ? "-" : String(theirs.exhausted),
+          theirs === undefined ? "-" : per(theirs.documents, 1),
+          quantile(control?.local, "p50"),
+          quantile(control?.local, "p99"),
+        ],
+      ];
+    });
+    return new Table(
+      [
+        "check",
+        "failed pushes",
+        "occ/edit",
+        "occ failed",
+        "docs/record",
+        "bytes/key",
+        "visible p50",
+        "p99",
+        "local p50",
+        "p99",
+        "plain occ/edit",
+        "plain occ failed",
+        "plain docs/record",
+        "plain p50",
+        "plain p99",
+      ],
+      rows,
+      "Typing checks' costs against plain Convex's control (failed pushes: embedded:push runs " +
+        "that errored or lost their last retry, of all; occ: write conflicts a keystroke met, " +
+        "and the mutations failed after their retries; docs/record: documents read and written " +
+        "a keystroke; bytes/key: received by every device; visible: keystroke to shown on " +
+        "another device; local: a write's answer on its own device; plain: the same edits as " +
+        "plain Convex runs them, the answer's latency of a client's call)",
+      Array.from({ length: 14 }, (_, at) => at + 1),
+    );
+  }
+
   window(name: string): Window | undefined {
     return this.functions.windows.find((window) => window.name === name);
   }
@@ -706,12 +805,20 @@ export class Verdicts {
           : `${unchanged} (${(keystrokes ? unchanged / keystrokes : 0).toFixed(2)})`,
         conflicts,
         nearest,
-        `${text(happened.heads)}/${text(intended.heads)}`,
-        `${text(happened.rejected)}/${text(intended.rejected)}`,
-        `${text(cascade.count)} (${(100 * Number(cascade.fraction ?? 0)).toFixed(1)}%)`,
-        text(check.lost),
-        String(devices.filter((device) => !device.valuesMatch).length),
-        String(devices.filter((device) => !device.idle).length),
+        happened.heads === undefined ? "-" : `${text(happened.heads)}/${text(intended.heads)}`,
+        happened.rejected === undefined
+          ? "-"
+          : `${text(happened.rejected)}/${text(intended.rejected)}`,
+        cascade.count === undefined
+          ? "-"
+          : `${text(cascade.count)} (${(100 * Number(cascade.fraction ?? 0)).toFixed(1)}%)`,
+        check.lost === undefined ? "-" : text(check.lost),
+        devices.some((device) => device.valuesMatch === undefined)
+          ? "-"
+          : String(devices.filter((device) => !device.valuesMatch).length),
+        devices.some((device) => device.idle === undefined)
+          ? "-"
+          : String(devices.filter((device) => !device.idle).length),
       ];
     });
     for (const name of this.silent) rows.push([name, "red", ...Array<string>(15).fill("-")]);

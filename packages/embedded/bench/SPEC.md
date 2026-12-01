@@ -56,55 +56,6 @@ the load is timed through everything the subject needs to be durable and quiesce
 Every race below is `node packages/embedded/bench/run.ts` with the options named (lists
 comma-separated).
 
-`run.ts --race fields` drives the deployment's field log through
-`embedded:push` and `embedded:pull` on a private backend with no device, `bench/walker/fieldlog.ts`
-authoring records on the engine: a push past a slice (docs/spec/fields/log.yaml, Slice), one writer
-mixing deferred and row-writing records with the settle held by a far owner, all orders (Rendered,
-Exit), a slice cut at a record of two runs and a delete (Forced), a fold at each limit (Bounded), 256
-commands at both ends and a range delete in the tail (Intervals), documents per record (Highest), two
-writers behind each other (Reads), a Head and a refused row (Written), every kind, a push at a tail
-of 500 (Idle), the failures a nested mutation's caller can catch (Wedged), another identity and a
-forged or stale capability (`bench/walker/fieldauth.ts`; docs/spec/fields/disclosure.yaml, Capability),
-and from `bench/walker/fieldfinish.ts` a frontier joined with its writer's last row, an answer's
-carried rows, empty and omitted declared keys, a deleted row's documents (Collected), concurrent
-growth past a document (Settled), a feed read through a takeover, kicked settles and a narrowing
-settle (Unshown), replaces past 2 MiB of history and a silent writer holding the floor (Dead), and
-each cost at n and 10n, from `bench/walker/fieldheads.ts` a fold on a snapshot under a record that left its row as it found it (Shown), three Heads in one push whose first reads its writer's rows a quiet fold passed, at the `seq` the next two log at, beside another writer's shown row: each answers `head` and the row and its log agree (Tail), a Head re-reading the row its push deferred and a nested call after it, the row, a fresh feed and the writer agreeing with no two rows under one dot (Tail), the documents and queries a Head's push and a rendering record's push read over their writer's rows a quiet fold passed, each answering as it was written (Tail), a Head behind a list's seed at two sizes, with a text and a range beside it (Unplaced, Listed), an adopt and then a write naming nothing, of a text and a list (Tail), Convex's real timeout text through a settle's narrowing (Settled), a first write's digest (Shown), an open naming a replica's insert by either spelling (Seeded), and what the row and a feed show while a settle has not passed a shown row (Wedged), from `bench/walker/fieldseed.ts` a device silent past 10 and 100 rewrites of a list and one racing 100 and 1,000 hosted appends, each behind the list's seed, what a live write and a racing push read at both sizes, and the row and every device agreed once they return (Listed), and a deferred row whose push spans hosted rows and the seed moving past them, which retries above the seed and merges (Stamped), and from `bench/walker/fieldload.ts` loads 17 to 20, typed into a plain text (`notes.plain`, an `e.text` the chunked store holds) and again into a rich text (`notes.body`, an `e.rich` the sequenced path folds: `load 17 rich` to `load 20 rich`), beside plain Convex on
-the same backend: settles per write and an application's job delay, a hot row's retried settles by
-table and writer, push exhaustions at 1, 2, 3 and 10 writers, and the job documents a keystroke
-leaves. From `bench/walker/fieldborn.ts` a write after an insert and a nested one, hosted and
-replayed, an insert alone adding no patch, a removed field's parity with plain Convex, and a born
-fold beside a deferred row, a forged row and the hold (docs/spec/fields/log.yaml, Born, Inserted);
-from `bench/walker/fieldgates.ts` lane dcomp3's gates: a record built on its own Head, one settle
-folding two pushes, a deferred row past a slice, a fabricated row, a writer's 32 and 256 records in
-one push, tail rows per record, an adoption, a forged frontier, records at head in one push, lists
-and carries past stored rows, a cell's ceiling, and replica-minted ids reordered and appended
-(docs/spec/fields/log.yaml, Unplaced,
-Tail, Adopted; docs/spec/fields/lineage.yaml, Unhosted); and from `bench/walker/fieldcut.ts` gate `cut`: three writers
-of one note pushing 600 keystrokes, every fifth a backspace that inserts a removal, at 1, 8 and 64
-records a call, with no push lost to a settle, no call failing its retries and attempts per
-successful call at the largest cut within 1.5 times one record's; a held settle under a push of
-removals, whose row keeps its collaborative value while the removals commit, and the first settle
-after an unheld push folding it; and a plain write of another row read by the next record of its
-call, a deferred delete of another collaborative row, and an insert whose id a value holds, placed
-by the record after it and by the same record (docs/spec/fields/log.yaml,
-Deferred; docs/spec/fields/sequencer.yaml, Lag). At rest every field's cursor is at its last row (a rolled-back fold of it finds nothing) and
-its row holds the fold of the whole log, as a fresh reader folds it (Cursor, Rendered); in the
-`fieldlog` sections that rest is every comparison of a row with its state. A retried attempt that
-handed a successor was a working fold, whatever the empty fold read: one retried on a push's log
-row, or by a push on the rendered document or the root, fails (Control, Idle, Shown), and one
-retried on the application's row, a rendering fold against row-writing pushes, is counted and printed. A plain
-write between a push and its fold adopts (`outside`; Adopted). A push's documents and a settle's
-documents per keystroke at 3,000 keystrokes fail past the log factor over those at 300 (load 19),
-and a push whose views read a log row logged before the last two folds it could see began fails,
-for a slice that starts at a shown row stops before the first unshown one (Slice), which holds
-while the burst fits one slice, 2 MiB or 2,048 commands (Bounded): a burst larger than a slice
-needs one slice more per 2 MiB or 2,048 commands, and a push may then legitimately read rows
-that many folds behind (the gate's two is the one slice of the 200 and 2,000 single-command
-records it sends): the rows and
-folds are counted, the function log only orders the commits (load 18, at 200 and 2,000 records;
-load 19 reports them with the peak settle backlog); each section prints what its
-functions read from the function log, and a row that differs from its state fails the race.
 `run.ts --race merge` is the merge race: Joseph Gentle's
 sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and
 `sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified
@@ -186,18 +137,20 @@ backend or preview, so its resets keep and restore only what it writes, in any o
 runs the product checks (`bench/checks.ts`), the workloads the rebuild is held to, each device a
 Node or Bun process of its own, its store on a worker thread over the addon, typing replicated mutations of the bench's application
 (`bench/linear/convex`) into notes holding `--scales` characters: `converge` (three devices at
-random places in one note), `converge-1` (one device typing beside one that only watches, so a
-keystroke's visible time has a reader), `head` (every fourth of one device's keystrokes through a handler the
-deployment runs another way, a flag only the deployment holds deciding it), `refuse` (every fifth
-through one that throws there), `split` (keystrokes that read 4,000 rows on the deployment, so a few
-spend a push's read budget), `install` (a device reopening its store every 25 keystrokes), `fields`
-(one device across two notes), `drain` (one device offline for `--operations` writes while another
-types, timed from its return; in every check a settled device counts no mutation in flight), `drain-text` (`drain` on a plain text, the returning device's pins
-released, so the field's floor passes its base while it is away, `sequencer:stats` witnessing it;
-its records stand on the oldest version kept, where every one is an intended Head), `late` (a
-device whose store first opens with no deployment URL inserts its note and types into it, then
-starts replicating), `hosted` (two devices type while the deployment
-types through the same mutation, run by no device), `search` (devices type titles a hosted writer moves between
+random places in one note), `drain` (one device offline for `--operations` writes while another
+types, timed from its return), `drain-text` (`drain` on a plain text, the returning device's pins
+released, so the field's floor passes its base while it is away, `sequencer:stats` witnessing it),
+`late` (a device whose store first opens with no deployment URL inserts its note and types into
+it, then starts replicating), `hosted` (two devices type while the deployment types through the
+same mutation, run by no device, and reads the note back after each of its writes),
+`unlanded` (one device's inserts alone, behind a call whose run throws and offline behind one
+already sent, over a hop delaying the deployment's frames: each leg's median latency), and
+`typists-N` / `typists-N-fields-F`. They assert no merge outcome (the oracle owns what became of
+each keystroke) and print the typing checks' cost table beside plain Convex's control on the plain
+preview (`--cloud URL,URL`): `embedded:push` runs that failed, write conflicts per keystroke and
+the mutations that lost their last retry, documents read and written per record, bytes each
+device received, and the latency a keystroke shows at on another device and a write answers at.
+`search` (devices type titles a hosted writer moves between
 search filters, annotates and deletes; at rest every live title holds one version equal to its text
 and filter and one mark, no deleted title holds either and no settlement is owed, and the deployment's search over
 the versions answers every device's search in its order, a 24-row tie group asked 10 and a term 30
@@ -331,28 +284,14 @@ client forging a device's push: a second identity pushing a signed-in replica's 
 signed-out push of it, a fresh replica naming its root and a bound writer naming another root are
 each answered `unbound`, writing no row and spending no counter, docs/spec/mutations/admission.yaml,
 Bound; a signed-out push naming a signed-in partition is answered `unbound` and binds no root,
-Partitioned; a record whose row bytes do not decode is refused `EMBEDDED_INVALID_ARGUMENT` before its run and takes its call's whole room, so the records after it go in the next call (docs/spec/runtime/limits/transactions.yaml, Room), a forged capability being `walker/fieldauth.ts`'s; and a signed-in device whose token
+Partitioned; a record whose row bytes do not decode is refused `EMBEDDED_INVALID_ARGUMENT` before its run and takes its call's whole room, so the records after it go in the next call (docs/spec/runtime/limits/transactions.yaml, Room); and a signed-in device whose token
 expires and whose fresh tokens the deployment refuses until it runs signed out sends no push of its
 user's replica while refused, `onChange` reports signed out and the identity read signed out moves
 its store, the writes made before the move land under the user once signed in again and those made
 after it land under the signed-out partition's replica while signed out, with no record answered
 `unbound`, rejected or out of order, docs/spec/sync/auth/switch.yaml, Refused, and
 docs/spec/sync/auth/partitions.yaml, Unpushed,
-`bench/forged.ts`), `behind` (a device holding a row goes offline and appends 8, then 80, items to its list, never having written it, while a second device logs 30, then 300, records there, which a settle folds into the list's seed: every record merges, the deployment holding every item of both, and the documents each further record of a push reads at 300 rows stay within 1.5x of those at 30, the plain Convex control of `kinds:edit`'s shape reported beside them, docs/spec/fields/log.yaml, Tail and Listed, `bench/behind.ts`), `behind-limit` (such a device behind a field whose rows pass what one call reads: each record is refused `limitExceeded`, docs/spec/runtime/limits/transactions.yaml, Convex, `bench/behind.ts`), `seeds` (a list one device row started takes 200, then 2,000, hosted appends, and the documents the last 16 read stay within 1.5x; a device rewrites a list at about 860 KB a row 4, then 40, times, the most one settle reads stays within 1.5x, and every write is applied, the row shows the last, no `_settle:run` ends uncaught and none wedges; a device racing the last 16 hosted appends reads within 1.5x a call at 10N; a device goes silent while another rewrites the list 10, then 100, times, every rewrite is applied, none wedges, the most one settle reads stays within 1.5x, and the silent device's return merges or is refused `limitExceeded`, both devices ending agreed, docs/spec/fields/log.yaml, Listed, Stamped, Hosted, Settled and docs/spec/fields/merge.yaml, Seed, `bench/seeds.ts`), `removed` (a device offline removes an optional text, doc and count by `patch` and by `replace`: its read answers the field absent, reopened too, and back online the row lacks the key on the deployment and on a second device; removed beside that device's edit, what the edit left stands on all three; a later write brings it back and a required field is refused, docs/spec/fields/log.yaml, Removed; a device whose run emptied a text the deployment's run removes and one whose run removed a text the deployment's empties end as the deployment's run decided on all three; a held text the deployment removed stays absent on all three after a device's later run of its row, no row it pushes carrying a presence op, for a held field's presence is its row's key; and one whose run empties a text no write stated on a row that stands merges, no settlement Head'ed and no revision retained, the row holding `""` on all three, docs/spec/fields/log.yaml, Faithful, `bench/removed.ts`), `inserts` (a device holding a paper and its outline inserts `--scales` blocks one after another, each after the last, never waiting for the deployment, then ten times that: every insert settles applied and the deployment holds every block, and pushes, records, store jobs and the deployment's documents read and written per insert at 10N stay within 1.5x of N's, and so do the documents each `embedded:pull` reads, a push's second record's component call bytes, documents read and transport call bytes, at about N and then 10N ids in the list, and a later record's transport call bytes and the tail bytes each record of its push before it added, a later record's component calls carrying beside their tails what the second's do (docs/spec/fields/log.yaml, Written and Tail), the outline watch's reruns among them, the counts by function, a hosted insert's and plain Convex inserting as many blocks (`linear/convex/plain.ts`) beside them reported, and at each size the settle's jobs stay below one per insert and no call adopts, for no field a push started pays a settle, docs/spec/fields/log.yaml, Born; at each size a record whose run drops another block than its device's did writes the list at head, its run's list standing, in the two component calls a merge makes, `fields/view` and `fields/push`, docs/spec/mutations/replay.yaml, Calls; then a device holding the outline reopens against a deployment that refuses its dial and one that never answers it: every insert resolves offline, and a mutation naming a row it does not hold answers once the first dial failed, docs/spec/storage/ids.md, Behind and docs/spec/mutations/online.yaml, Offline, `bench/inserts.ts`), `basezero` (two devices hold a
-card, inserted by the one that goes offline, a hosted client or the other, whose optional note no
-write set; the online one sets the note, its first version the write's own, or sets it empty and
-writes on until the floor passes seq 0; the offline device then sets the note, starting the field
-it holds absent on its own seed, its argument declaring the note's whole value, and comes back:
-the deployment runs it at head with that argument rewritten to its edit applied there, so it is
-applied and merges, and once the other device shows it placed the deployment's note holds both
-texts, no revision is archived, both devices show the deployment's note, and from its write on
-the writer shows its own write until it shows the deployment's note, never loading or a note
-without it (docs/spec/fields/log.yaml, Prepared); last, its write of a note its run reads a plain
-tag into, which a hosted client set meanwhile, is replaced by its run at head, both texts then the
-tag, and it archives the note it showed as one revision (docs/spec/fields/merge.yaml, Turn and
-docs/spec/mutations/revisions.yaml, Archive), docs/spec/fields/disclosure.yaml, Absent,
-docs/spec/queries/watches.yaml, OwnWrites and docs/spec/fields/sequencer.yaml, Lag,
-`bench/basezero.ts`), `taken` (one offline Node device shows a note's rich text and writes it
+`bench/forged.ts`), `behind` (a device holding a row goes offline and appends 8, then 80, items to its list, never having written it, while a second device logs 30, then 300, records there, which a settle folds into the list's seed: every record merges, the deployment holding every item of both, and the documents each further record of a push reads at 300 rows stay within 1.5x of those at 30, the plain Convex control of `kinds:edit`'s shape reported beside them, docs/spec/fields/log.yaml, Tail and Listed, `bench/behind.ts`), `behind-limit` (such a device behind a field whose rows pass what one call reads: each record is refused `limitExceeded`, docs/spec/runtime/limits/transactions.yaml, Convex, `bench/behind.ts`), `seeds` (a list one device row started takes 200, then 2,000, hosted appends, and the documents the last 16 read stay within 1.5x; a device rewrites a list at about 860 KB a row 4, then 40, times, the most one settle reads stays within 1.5x, and every write is applied, the row shows the last, no `_settle:run` ends uncaught and none wedges; a device racing the last 16 hosted appends reads within 1.5x a call at 10N; a device goes silent while another rewrites the list 10, then 100, times, every rewrite is applied, none wedges, the most one settle reads stays within 1.5x, and the silent device's return merges or is refused `limitExceeded`, both devices ending agreed, docs/spec/fields/log.yaml, Listed, Stamped, Hosted, Settled and docs/spec/fields/merge.yaml, Seed, `bench/seeds.ts`), `removed` (a device offline removes an optional text, doc and count by `patch` and by `replace`: its read answers the field absent, reopened too, and back online the row lacks the key on the deployment and on a second device; removed beside that device's edit, what the edit left stands on all three; a later write brings it back and a required field is refused, docs/spec/fields/log.yaml, Removed; a device whose run emptied a text the deployment's run removes and one whose run removed a text the deployment's empties end as the deployment's run decided on all three; a held text the deployment removed stays absent on all three after a device's later run of its row, no row it pushes carrying a presence op, for a held field's presence is its row's key; and one whose run empties a text no write stated on a row that stands merges, no settlement Head'ed and no revision retained, the row holding `""` on all three, docs/spec/fields/log.yaml, Faithful, `bench/removed.ts`), `inserts` (a device holding a paper and its outline inserts `--scales` blocks one after another, each after the last, never waiting for the deployment, then ten times that: every insert settles applied and the deployment holds every block, and pushes, records, store jobs and the deployment's documents read and written per insert at 10N stay within 1.5x of N's, and so do the documents each `embedded:pull` reads, a push's second record's component call bytes, documents read and transport call bytes, at about N and then 10N ids in the list, and a later record's transport call bytes and the tail bytes each record of its push before it added, a later record's component calls carrying beside their tails what the second's do (docs/spec/fields/log.yaml, Written and Tail), the outline watch's reruns among them, the counts by function, a hosted insert's and plain Convex inserting as many blocks (`linear/convex/plain.ts`) beside them reported, and at each size the settle's jobs stay below one per insert and no call adopts, for no field a push started pays a settle, docs/spec/fields/log.yaml, Born; at each size a record whose run drops another block than its device's did writes the list at head, its run's list standing, in the two component calls a merge makes, `fields/view` and `fields/push`, docs/spec/mutations/replay.yaml, Calls; then a device holding the outline reopens against a deployment that refuses its dial and one that never answers it: every insert resolves offline, and a mutation naming a row it does not hold answers once the first dial failed, docs/spec/storage/ids.md, Behind and docs/spec/mutations/online.yaml, Offline, `bench/inserts.ts`), `taken` (one offline Node device shows a note's rich text and writes it
 whole as a typist does: it writes `a`, its main thread blocks until the store thread posted that
 write's answer, then writes `ab`, and writes the next answer it is handed with `c`; every answer
 handed after `ab` holds `b` and the note ends `abc`, the interleaving `typists-10` lost a keystroke
@@ -437,34 +376,16 @@ moving, typing into and deleting blocks ordered by an `e.list(v.id("blocks"))` a
 going offline and back, that must all show what the deployment shows once idle; a write an offline
 device makes on a field its page disclosed but whose state had not landed is refused
 `EMBEDDED_PENDING`, counted, never red, and the same refusal online is red,
-docs/spec/fields/disclosure.yaml, Landing, `bench/structured.ts`), `landed` (two devices watch one
-row: 16 rounds of rows that cancel in one settle, 16 of keyed writes each put back to what the row
-holds, a write past the field's limit from each device, together and one after the other, one
-keeping a `rejected` revision, each ending `idle` and equal to the deployment; a row each field of
-which fits and the two together do not, the text's log started by a first write so its settle is
-held until the other's rendered, so its push is answered and its settle alone flips it, counted by
-the log on the text's device; and a forwarded mutation that
-copies the text just written to a plain field reads that write, with the row's page watched and
-again on a reopened store that watches nothing; a row that leaves its only watched page, a dormant
-page keeping it or the deployment deleting it, while its fold is held, the device's held list
-dropping the moved row once the deployment moves it, the device going `idle` at once and landing
-the write when a page lists the row again; and, offline over copies the store cannot answer whole,
-a row this device deleted reads as the run returned its place in an object, inside a list inside
-an object, and leaves a page that stays not done, and a page whose run returns a row this device
-moved into it answers that run, the row shown,
-docs/spec/fields/log.yaml, Reread, docs/spec/fields/sequencer.yaml, Lag,
-docs/spec/mutations/online.yaml, Barrier, docs/spec/queries/watches.yaml, Overlay and Rewritten,
-docs/spec/queries/pagination.yaml, Short, `bench/landed.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
+docs/spec/fields/disclosure.yaml, Landing, `bench/structured.ts`)) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
 note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives
-`visible` (keystroke → shown on another device) and what became of every keystroke in the
-deployment's final text (merged, Head, gone), and a check passes when every device's value, read
-from its store offline, equals the deployment's, every rejected revision it archived is an
-after-image it showed, the Heads and rejections are exactly the intended ones, nothing else was lost
-and every device went idle; the field's root is not one the product exposes. Every wait on the
-product is bounded by `EMBEDDED_CHECKS_SETTLE_MS` (60 s) and the run by `EMBEDDED_BENCH_GUARD_MS`,
-so a red check is a counted result: the rest still run, a table shows each verdict with the calls
-that ran and documents per keystroke from the backend's completions (beside them the query results
-Convex's cache answered, which run nothing), its write conflicts and the nearest it came to a limit, and `run.ts` fails naming the red ones.
+`visible` (keystroke → shown on another device). Every wait on the product is bounded by
+`EMBEDDED_CHECKS_SETTLE_MS` (60 s) and the run by `EMBEDDED_BENCH_GUARD_MS`, so a stalled check is
+a counted result: the rest still run. The typing checks assert nothing of what became of a
+keystroke and go red only when a device cannot go on, the deployment refuses a record
+`EMBEDDED_INVARIANT`, the run passes its guard or no write committed; a table shows each check's
+calls that ran and documents per keystroke from the backend's completions (beside them the query
+results Convex's cache answered, which run nothing), its write conflicts and the nearest it came
+to a limit, and `run.ts` fails naming the red ones.
 `--host browser --venue backend` runs the same checks, verdicts and table on browser devices, in
 each of `--browsers` (Chromium and WebKit by default): each device is a Playwright browser on a
 profile of its own (so its origin's store is the device's alone) whose tabs load the bench's

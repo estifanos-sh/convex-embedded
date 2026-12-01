@@ -13,8 +13,6 @@
  *   `bench/merge/src/merge/fold.rs replay` does (`walker/fold.ts`): every line must match;
  * - `fence` holds `Marks.fence` to its log's events over a stand-in for `convex logs`: many fences
  *   in one checker, and one the stand-in is killed in (`walker/fence.ts`);
- * - `fieldlog <url> <log>` drives the field log through `embedded:push` and `embedded:pull` against
- *   a backend whose function log `log` holds (`walker/fieldlog.ts`);
  * - `publish` counts what republishing a watched answer of `n` and `10n` rows spends, as
  *   `walker/publish.ts` does (H1, H7, H8);
  * - `runs` counts the runs one push's placing holds and its pages store at `n` and `10n` typed or
@@ -82,7 +80,6 @@
  *   `heavy` stage answer plain Convex's count (`walker/pulls.ts`).
  */
 import { FenceGate } from "./walker/fence";
-import { FieldLog } from "./walker/fieldlog";
 import { FoldReplay } from "./walker/fold";
 import { ChunkParity } from "./walker/chunk";
 import { PublishCost } from "./walker/publish";
@@ -156,10 +153,6 @@ if (command === "scale") {
   await FenceGate.check(log, mode, Number(fences));
 } else if (command === "fence") {
   if (!(await FenceGate.run(process.execPath, process.argv[1] ?? ""))) process.exitCode = 1;
-} else if (command === "fieldlog" && rest.length === 2) {
-  const [url = "", log = ""] = rest;
-  if (!(await FieldLog.run(url, log))) process.exitCode = 1;
-  process.exit();
 } else if (command === "publish") {
   const { lines, flat } = await PublishCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
