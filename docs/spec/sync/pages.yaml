@@ -29,8 +29,9 @@ Watch:
     cursor, pinned end, bounds, fields and owed count the page's record holds, the fingerprints the
     store holds of the page and its part's hash, no replica and no page id, so devices holding the
     same rows of a span hold one subscription key and Convex runs it once for all of them (Caller).
-    It answers every row's fingerprint in page order and the rows it returns that are not among
-    those it names, with the part when its hash differs from the one it names; only that it holds
+    It answers every row's fingerprint in page order, a withheld row's only where its withheld rows
+    are not those it names (Withholds), and the rows it returns that are not among those it names,
+    with the part when its hash differs from the one it names; only that it holds
     when its rows are those it names and its part stands; or `split`; a change
     Convex runs it again for answers the changed rows in that round trip. Once the page holds other
     rows or another part than its watch names (an answer landed, Untaken), the device subscribes
@@ -200,8 +201,9 @@ Lean:
     each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
     fingerprint from what the change and its files carry, so no hash goes down
     (sync/contracts.yaml, Hasher); an open's or re-run's answer names its members only where its
-    changes are not all of them in order, and its result's rows only where they are not its
-    `page`'s items, each its member in order, naming once (`resultKeys`) the keys of each where
+    changes are not all of them in order, and its result's rows only where they are not its items
+    (a `page`'s, or a result that is an array), each its member in order, naming once
+    (`resultKeys`) the keys of each where
     every item is the same projection (Projected). So each fact goes down once, and an open's
     answer costs its rows' bodies.
   from: [Fingerprint, principles.Cost]
@@ -237,6 +239,30 @@ Unreturned:
         read set covers (`StateModification::QueryUpdated`)
       url: https://github.com/get-convex/convex-backend/blob/main/crates/sync_types/src/types.rs
   checked: [disclose, disclosed]
+
+Withholds:
+  rule: >-
+    A watch names, beside its fingerprints, the count of the withheld rows its page holds and the
+    sum of their fingerprints modulo 2⁶⁴ (`withholds`), which the device names from each held row's
+    table and id (Fingerprint), and names none for a page that holds no withheld row. A withheld
+    fingerprint changes only with the row's table and id, never with its body, so it says only that
+    the row is a member: Convex's subscription of the run's read ranges, not the fingerprint, runs
+    the watch again when a row it read changes. So a `rows` answer whose withheld rows are each
+    among the fingerprints its read names, and count and sum to what it names, leaves their
+    fingerprints out: it lists the rows it returns alone, in page order, and names that count and
+    sum. The device takes it up only while the withheld rows its page holds count and sum to them,
+    else it waits for the read subscribed again (Watch), so the answer stays whole at its snapshot:
+    the page it lands holds those withheld rows and the rows it lists. Any other answer lists every
+    row's fingerprint. A sum's collision costs what a fingerprint's does, a membership the device
+    holds of rows that carry no body: their ids are minted by Convex, so no one steers a sum.
+  from: [Watch, Fingerprint, Unreturned, principles.Cost]
+  source:
+    - name: AdHash
+      what: >-
+        a set's hash as the sum of its elements' hashes modulo a large number, the same for any order
+        of the set (Bellare and Micciancio, "A New Paradigm for Collision-free Hashing:
+        Incrementality at Reduced Cost", EUROCRYPT 1997)
+      url: https://cseweb.ucsd.edu/~mihir/papers/inchash.pdf
 
 Unchanged:
   rule: >-
@@ -578,7 +604,13 @@ Known:
 Cost:
   rule: >-
     A watch costs what the page returns, within a log factor, once for every device holding the
-    same rows of it. A change costs a watched page, per identity and held state (fingerprints and
+    same rows of it. On the wire an open's answer costs the bodies of the rows it returns once, the
+    part (the result with each returned row cut out, Projected), and each withheld row's
+    `table|id`; a change's answer costs the rows that changed, the part when its hash moved, and 8
+    bytes a returned row, plus 8 bytes a withheld row only when the withheld rows joined or left
+    (Withholds); and the watch held again names 8 bytes a row the page holds. A result object
+    holding a returned row with keys beyond the row's travels literally (Projected), so its part
+    moves with any change to the row and costs the whole result again. A change costs a watched page, per identity and held state (fingerprints and
     part digest) of the devices holding it, one run of its watch, which carries the rows it
     changed, and one run of the watch held again naming them, which carries none; K changes send K
     bodies, never K², since the answer is absolute: the device diffs fingerprints, the deployment

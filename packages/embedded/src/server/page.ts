@@ -33,6 +33,7 @@ import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Fingerprint,
   Known,
+  Withholds,
   Lean,
   Owed,
   Reduced,
@@ -117,6 +118,8 @@ export const rowsRequestValidator = () =>
     owed: v.optional(v.literal(true)),
     /** {@link Fingerprint}: the rows the device holds, 8 bytes each. */
     known: v.bytes(),
+    /** {@link Withholds} */
+    withholds: v.optional(v.bytes()),
     result: v.optional(v.string()),
     since: v.optional(v.int64()),
     follows: v.optional(
@@ -143,7 +146,12 @@ const spanRefusedValidator = () =>
 const splitValidator = () => v.object({ split: v.literal(true) });
 
 /** {@link Fingerprint}: each row's, in the page's order; {@link Tail}: the tails it carries. */
-const printed = { fingerprints: v.bytes(), tails: v.optional(v.array(tailedValidator())) };
+const printed = {
+  fingerprints: v.bytes(),
+  /** {@link Withholds} */
+  withholds: v.optional(v.bytes()),
+  tails: v.optional(v.array(tailedValidator())),
+};
 
 /**
  * A `rows` answer, read at its own snapshot: every row's fingerprint, the rows the device does
@@ -587,6 +595,7 @@ export class Page {
         const { answered, tails } = answer.rows;
         return {
           fingerprints: answered.prints,
+          ...(answered.withholds === undefined ? {} : { withholds: answered.withholds }),
           ...(tails.length === 0 ? {} : { tails }),
           ...(await this.answer(ctx, bounds, answered)),
           ...answered.part,
@@ -613,8 +622,13 @@ export class Page {
     const carried =
       answered.changes.length > 0 ||
       tails.length > 0 ||
-      answered.prints.byteLength !== request.known.byteLength;
+      answered.prints.byteLength + Page.withheld(answered) * 8 !== request.known.byteLength;
     return carried ? { kind: "rows", rows } : { kind: "same" };
+  }
+
+  /** {@link Withholds}: how many withheld rows the answer leaves out of its fingerprints. */
+  private static withheld({ withholds }: Answered): number {
+    return withholds === undefined ? 0 : new DataView(withholds).getUint32(0);
   }
 
   /** {@link Tail} */
@@ -688,6 +702,7 @@ export class Page {
     const covered = Page.covered(await bounds.open(request));
     const ask = {
       known: request.known,
+      ...(request.withholds === undefined ? {} : { withholds: request.withholds }),
       whole: false,
       ...(request.result === undefined ? {} : { result: request.result }),
       ...(request.follows === undefined || request.follows.length === 0

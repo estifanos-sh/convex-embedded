@@ -205,10 +205,14 @@ impl Span {
         known: Vec<u8>,
         (result, owed, since): (Option<&str>, bool, Option<i64>),
         follows: &[Follows],
+        withholds: Option<[u8; 12]>,
     ) -> ConvexArgs {
         let mut rows = Object::of(seam.clone())
             .text("kind", "rows")
             .value("known", Value::Bytes(known));
+        if let Some(withholds) = withholds {
+            rows = rows.value("withholds", Value::Bytes(withholds.to_vec()));
+        }
         if let Some(result) = result {
             rows = rows.text("result", result);
         }
@@ -249,8 +253,16 @@ impl Span {
             "resultKeys",
             "withheld",
             "resultHash",
+            "withholds",
         ])?;
-        let prints = Self::prints(&fields)?;
+        let mut prints = Self::prints(&fields)?;
+        if fields.present("withholds").is_some() {
+            let named = fields.bytes("withholds")?;
+            if Self::withholds(held).as_ref().map(<[u8; 12]>::as_slice) != Some(named.as_slice()) {
+                return Err(unwithheld());
+            }
+            prints.extend(Self::withheld(held).flat_map(|row| row.print));
+        }
         let tails = match fields.optional_array("tails")? {
             None => Vec::new(),
             Some(tails) => tails
@@ -264,6 +276,36 @@ impl Span {
             page_id: page_id.to_owned(),
             page,
         })))
+    }
+
+    /// docs/spec/sync/pages.yaml, Withholds: the count of the withheld rows `held` holds and the
+    /// sum of their fingerprints, none where it holds none.
+    #[must_use]
+    pub fn withholds(held: &[storage::RemotePrint]) -> Option<[u8; 12]> {
+        let mut count = 0_u32;
+        let mut sum = 0_u64;
+        for row in Self::withheld(held) {
+            count = count.wrapping_add(1);
+            sum = sum.wrapping_add(u64::from_be_bytes(row.print));
+        }
+        if count == 0 {
+            return None;
+        }
+        let mut withholds = [0_u8; 12];
+        for (slot, byte) in withholds
+            .iter_mut()
+            .zip(count.to_be_bytes().into_iter().chain(sum.to_be_bytes()))
+        {
+            *slot = byte;
+        }
+        Some(withholds)
+    }
+
+    /// The rows of `held` it does not return, whose fingerprint is their `table|id`'s
+    /// (docs/spec/sync/pages.yaml, Fingerprint).
+    fn withheld(held: &[storage::RemotePrint]) -> impl Iterator<Item = &storage::RemotePrint> {
+        held.iter()
+            .filter(|row| storage::Fingerprint::withheld(&row.table, &row.id).print == row.print)
     }
 
     fn prints(fields: &Spans<'_>) -> RemoteResult<Vec<u8>> {
@@ -418,4 +460,17 @@ impl PageAnswer {
         let page = PullPage::fields(fields, answer, Listed::Members(members), seam)?;
         Ok(Self::Rows { page_id, page })
     }
+}
+
+/// docs/spec/sync/pages.yaml, Withholds: an answer naming withheld rows other than the page's,
+/// which waits for the read subscribed again, as one naming a row the page does not hold.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unwithheld() -> RemoteError {
+    RemoteError::Storage(storage::StorageError::Desync {
+        table: "withholds".to_owned(),
+        row_id: String::new(),
+        lacks: "held withheld rows",
+    })
 }

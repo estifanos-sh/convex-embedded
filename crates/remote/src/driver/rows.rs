@@ -3457,6 +3457,7 @@ impl RowsLane {
                 page.again.as_ref().map(|again| again.since),
             ),
             &follows,
+            Span::withholds(&page.prints),
         );
         let watch = Box::new(PageWatch {
             subscriber_id: session.pull(args)?,

@@ -365,13 +365,19 @@ pub struct PullResultRow {
 }
 
 impl PullResultRow {
-    /// docs/spec/sync/pages.yaml, Lean
-    fn paged(members: &[PullMember], keys: &[String]) -> Vec<Self> {
+    /// docs/spec/sync/pages.yaml, Lean: the items of a `page`, or of `skeleton` where it is an
+    /// array.
+    fn paged(skeleton: &Value, members: &[PullMember], keys: &[String]) -> Vec<Self> {
+        let items = if matches!(skeleton, Value::Array(_)) {
+            ""
+        } else {
+            "/page"
+        };
         members
             .iter()
             .enumerate()
             .map(|(at, member)| Self {
-                path: format!("/page/{at}"),
+                path: format!("{items}/{at}"),
                 table: member.table.to_string(),
                 row_id: member.id.to_string(),
                 keys: keys.to_vec(),
@@ -639,16 +645,24 @@ impl PullPage {
         };
         let files = each(fields.array("files")?, PullFile::decode)?;
         let result = match fields.present("result") {
-            Some(skeleton) => PullPart::Whole(PullResult {
-                skeleton: Value::decode(skeleton)
-                    .map_err(|_| fields.invalid("result", "a value"))?,
-                rows: match fields.present("resultRows") {
+            Some(skeleton) => {
+                let skeleton =
+                    Value::decode(skeleton).map_err(|_| fields.invalid("result", "a value"))?;
+                let rows = match fields.present("resultRows") {
                     Some(rows) => PullResultRow::decode_all(rows)?,
-                    None => PullResultRow::paged(&members, &keys(fields.present("resultKeys"))?),
-                },
-                hash: Some(fields.string("resultHash")?),
-                withheld: fields.optional_boolean("withheld")? == Some(true),
-            }),
+                    None => PullResultRow::paged(
+                        &skeleton,
+                        &members,
+                        &keys(fields.present("resultKeys"))?,
+                    ),
+                };
+                PullPart::Whole(PullResult {
+                    skeleton,
+                    rows,
+                    hash: Some(fields.string("resultHash")?),
+                    withheld: fields.optional_boolean("withheld")? == Some(true),
+                })
+            }
             None if stands => PullPart::Stands,
             None => {
                 return Err(RemoteError::protocol(

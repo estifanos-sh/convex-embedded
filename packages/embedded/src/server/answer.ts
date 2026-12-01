@@ -22,6 +22,7 @@ import type { Installation } from "./installation";
 import { KnownPrints } from "./known";
 import { Position } from "./position";
 import { WithheldRow } from "./withheld";
+import { WithheldSum } from "./withholds";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
@@ -32,6 +33,7 @@ import type {
   Reduced,
   Stand,
   Unreturned,
+  Withholds,
 } from "../../../../docs/spec/sync/pages.yaml";
 
 /**
@@ -114,6 +116,8 @@ export const askValidator = () =>
     /** An open's run: its read compares no fingerprint and answers none, so it hashes no row. */
     prints: v.optional(v.literal(false)),
     follows: v.optional(v.array(v.string())),
+    /** {@link Withholds}: the count and sum of the withheld rows the device holds. */
+    withholds: v.optional(v.bytes()),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -142,6 +146,8 @@ export const answeredValidator = () =>
     part: v.optional(resultPartValidator()),
     resultHash: v.string(),
     followed: v.optional(v.array(v.string())),
+    /** {@link Withholds}: `prints` lists the returned rows alone; the withheld rows count and sum so. */
+    withholds: v.optional(v.bytes()),
   });
 export type Answered = Infer<ReturnType<typeof answeredValidator>>;
 
@@ -176,13 +182,16 @@ export class Answer {
     const hashes = new Prints();
     const sent: Sent[] = [];
     const none: string[] = [];
+    const withholds = new WithheldSum();
     for (let at = 0; at < rows.length; at += 1) {
       const row = rows[at];
       if (row === undefined) continue;
       if (!returned.has(row)) {
         if (printing) prints.set(hashes.withheld(row.table, row.rowId), at * 8);
-        if (!printing || ask.whole || !known.has(printed, at * 8))
+        if (!printing || ask.whole || !known.has(printed, at * 8)) {
           sent.push({ row, files: none, text: WithheldRow.encode(row.table, row.rowId) });
+          withholds.unknown();
+        } else withholds.add(memberKey(row.table, row.rowId), printed, at * 8);
         continue;
       }
       const files = await Answer.#stored(ctx, installation, row, stored);
@@ -207,8 +216,10 @@ export class Answer {
     }
     const part = resultPart(value, rows, returned, minted);
     const follows = new Set(ask.follows);
+    const left = !ask.whole && printing && withholds.names(ask.withholds);
     return {
-      prints: prints.buffer,
+      prints: left ? Answer.#returned(prints, rows, returned) : prints.buffer,
+      ...(left ? { withholds: withholds.encode() } : {}),
       ...(ask.follows === undefined
         ? {}
         : {
@@ -240,6 +251,19 @@ export class Answer {
       ...(part.resultHash === ask.result ? {} : { part: Answer.#part(value, rows, part) }),
       resultHash: part.resultHash,
     };
+  }
+
+  /** {@link Withholds}: the fingerprints of the rows `returned` holds, in page order. */
+  static #returned(
+    this: void,
+    prints: Uint8Array,
+    rows: readonly QueryRow[],
+    returned: ReadonlySet<QueryRow>,
+  ): ArrayBuffer {
+    const places = rows.flatMap((row, place) => (returned.has(row) ? [place] : []));
+    const kept = new Uint8Array(places.length * 8);
+    places.forEach((place, at) => kept.set(prints.subarray(place * 8, place * 8 + 8), at * 8));
+    return kept.buffer;
   }
 
   /** {@link Known}: a re-run's later run, which named no fingerprints, less each row `known` holds. */
@@ -289,7 +313,9 @@ export class Answer {
   /** {@link Lean}: the run's result part, naming its rows only where they are not its items. */
   static #part(this: void, value: unknown, rows: readonly QueryRow[], part: Part) {
     const { resultRows, ...rest } = part;
-    const items = record(value)?.page;
+    const listed = Array.isArray(value);
+    const items = listed ? value : record(value)?.page;
+    const path = listed ? "/" : "/page/";
     const held = (at: number) => {
       const item = Array.isArray(items) ? record(items[at]) : undefined;
       return resultRows[at]?.keys ?? (item === undefined ? undefined : Object.keys(item));
@@ -299,7 +325,7 @@ export class Answer {
       resultRows.length === rows.length &&
       resultRows.every(
         (row, at) =>
-          row.path === `/page/${at}` &&
+          row.path === `${path}${at}` &&
           rows[at]?.table === row.table &&
           rows[at]?.rowId === row.rowId &&
           (keys === undefined || held(at)?.join("\u0000") === keys.join("\u0000")),
