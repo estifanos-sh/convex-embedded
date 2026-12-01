@@ -9,6 +9,7 @@
 //! growing or shrinking a buffer, either of which copies what it held beside the copy: a run is
 //! never twice resident while it is made.
 
+use std::cmp::Ordering;
 use std::ops::Bound;
 
 use crate::Error;
@@ -68,12 +69,13 @@ struct Writer {
 }
 
 impl Writer {
-    /// A writer whose first slab is made with `room` bytes, at most a slab's.
-    fn new(room: usize) -> Self {
+    /// A writer whose first slab is made with `room` bytes, at most a slab's, for at most
+    /// `entries` entries in at most `room` bytes: its restarts are made once at what those need.
+    fn new(room: usize, entries: usize) -> Self {
         Self {
             slabs: vec![Vec::with_capacity(room.min(SLAB))],
             blocks: Vec::new(),
-            index: Vec::new(),
+            index: Vec::with_capacity(entries.div_ceil(RESTART) + room.div_ceil(BLOCK)),
             block: Vec::with_capacity(2 * BLOCK),
             restarts: Vec::with_capacity(BLOCK / RESTART),
             last: Vec::new(),
@@ -97,12 +99,12 @@ impl Writer {
             common(&self.last, key)
         };
         self.entries += 1;
+        let suffix = key.get(shared..).unwrap_or_default();
         varint(&mut self.block, shared);
-        varint(&mut self.block, key.len() - shared);
-        self.block
-            .extend_from_slice(key.get(shared..).unwrap_or_default());
-        self.last.clear();
-        self.last.extend_from_slice(key);
+        varint(&mut self.block, suffix.len());
+        self.block.extend_from_slice(suffix);
+        self.last.truncate(shared);
+        self.last.extend_from_slice(suffix);
         let own = key.len() as u64 + 9;
         self.len += 1;
         if let Some(value) = value {
@@ -172,59 +174,50 @@ impl Writer {
 impl Sorted {
     /// The newest version of each key `memtable` holds over the entries of `older`, the run its
     /// memtable was sorted into before, less what `ranges` hides of either: made at `stamp`, the
-    /// last operation either holds.
+    /// last operation either holds. One pass over both in key order, each key compared once and
+    /// each old entry's key rebuilt where it is read, never copied out.
     pub(crate) fn new(
         memtable: &Memtable,
         older: Option<&Self>,
         ranges: &Ranged,
         stamp: u64,
     ) -> Result<Self, Error> {
-        let mut writer = Writer::new(older.map_or_default(Self::held) + memtable.held());
-        let mut fresh = memtable.range(Bound::Unbounded, Bound::Unbounded, false, u64::MAX);
-        let mut fresh_key = Vec::new();
-        let mut fresh_head = fresh.next_into(&mut fresh_key);
-        let mut old = older.map(|older| older.entries(Bound::Unbounded, Bound::Unbounded, false));
-        let mut old_key = Vec::new();
-        let mut old_head = match old.as_mut() {
-            Some(entries) => entries.next_into(&mut old_key)?,
+        let mut writer = Writer::new(
+            older.map_or_default(Self::held) + memtable.held(),
+            older.map_or_default(Self::len) + memtable.len(),
+        );
+        let mut walk = Walk::default();
+        let mut old_head = match older {
+            Some(older) => walk.next(older)?,
             None => None,
         };
         let older_stamp = older.map_or_default(|older| older.stamp);
-        loop {
-            let take_fresh = match (fresh_head, &old_head) {
-                (None, None) => break,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (Some(_), Some(_)) => fresh_key <= old_key,
-            };
-            if take_fresh {
-                if let Some(spot) = fresh_head {
-                    let (at, write) = memtable.stamp(spot);
-                    if !ranges.hides(&fresh_key, at) {
-                        writer.push(&fresh_key, write.then(|| memtable.value(spot)));
+        memtable.newest(&mut |key, at, value| {
+            while let (Some(held), Some(older)) = (old_head, older) {
+                match walk.key.as_slice().cmp(key) {
+                    Ordering::Less => {
+                        if !ranges.hides(&walk.key, older_stamp) {
+                            writer.push(&walk.key, held.value());
+                        }
+                        old_head = walk.next(older)?;
                     }
+                    Ordering::Equal => {
+                        old_head = walk.next(older)?;
+                        break;
+                    }
+                    Ordering::Greater => break,
                 }
-                if old_head.is_some() && fresh_key == old_key {
-                    old_key.clear();
-                    old_head = match old.as_mut() {
-                        Some(entries) => entries.next_into(&mut old_key)?,
-                        None => None,
-                    };
-                }
-                fresh_key.clear();
-                fresh_head = fresh.next_into(&mut fresh_key);
-            } else {
-                if let Some(value) = old_head
-                    && !ranges.hides(&old_key, older_stamp)
-                {
-                    writer.push(&old_key, value.value());
-                }
-                old_key.clear();
-                old_head = match old.as_mut() {
-                    Some(entries) => entries.next_into(&mut old_key)?,
-                    None => None,
-                };
             }
+            if !ranges.hides(key, at) {
+                writer.push(key, value);
+            }
+            Ok(())
+        })?;
+        while let (Some(held), Some(older)) = (old_head, older) {
+            if !ranges.hides(&walk.key, older_stamp) {
+                writer.push(&walk.key, held.value());
+            }
+            old_head = walk.next(older)?;
         }
         Ok(writer.finish(stamp))
     }
@@ -316,9 +309,7 @@ impl Sorted {
             descending,
             started: false,
             ended: false,
-            block: 0,
-            at: 0,
-            key: Vec::new(),
+            walk: Walk::default(),
             run: Vec::new(),
             keys: Vec::new(),
         }
@@ -359,6 +350,49 @@ impl Sorted {
             key.clear();
         }
         Ok(values)
+    }
+}
+
+/// A run's entries from a place in one of its blocks to its end, each key rebuilt in [`Self::key`]
+/// over the one before, as the block shares its prefix.
+#[derive(Default)]
+struct Walk {
+    block: usize,
+    /// The next entry's offset in the block.
+    at: usize,
+    key: Vec<u8>,
+}
+
+impl Walk {
+    /// A walk from offset `at` in `block`, which a restart starts at.
+    const fn new(block: usize, at: usize) -> Self {
+        Self {
+            block,
+            at,
+            key: Vec::new(),
+        }
+    }
+
+    /// Rebuilds the next key of `sorted` in [`Self::key`] and answers what the run holds for it,
+    /// or `None` once the walk ends.
+    fn next<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
+        let mut view = sorted.view(self.block);
+        while self.at >= view.end() {
+            if self.block + 1 >= sorted.blocks() {
+                return Ok(None);
+            }
+            self.block += 1;
+            self.at = 0;
+            view = sorted.view(self.block);
+        }
+        let (entry, next) = view.entry(self.at)?;
+        rebuild(&mut self.key, &entry)?;
+        self.at = next;
+        let value = entry
+            .value
+            .map(|value| view.entries().get(value).ok_or_else(overrun))
+            .transpose()?;
+        Ok(Some(Kept::new(value)))
     }
 }
 
@@ -426,12 +460,9 @@ pub(crate) struct Entries<'a> {
     descending: bool,
     started: bool,
     ended: bool,
-    block: usize,
-    /// Ascending: the next entry's offset in the block. Descending: the restart runs of the block
-    /// still to read, the last one first.
-    at: usize,
-    /// Ascending: the key read last, the next one's prefix.
-    key: Vec<u8>,
+    /// Ascending: the walk itself. Descending: its block, the restart runs of the block still to
+    /// read (the last one first) as its offset, and its key the one read last.
+    walk: Walk,
     /// Descending: the run read last, its entries still to hand out.
     run: Vec<Held>,
     keys: Vec<u8>,
@@ -460,20 +491,22 @@ impl<'a> Entries<'a> {
                 Bound::Included(bound) | Bound::Excluded(bound) => view.run(bound)?,
                 Bound::Unbounded => view.restarts().checked_sub(1),
             };
-            self.block = block;
-            self.at = run.map_or_default(|run| run + 1);
+            self.walk.block = block;
+            self.walk.at = run.map_or_default(|run| run + 1);
         } else {
             let block = match self.lower {
                 Bound::Included(bound) | Bound::Excluded(bound) => sorted.block(bound)?,
                 Bound::Unbounded => None,
             };
-            self.block = block.unwrap_or(0);
-            let view = sorted.view(self.block);
+            let view = sorted.view(block.unwrap_or(0));
             let run = match (self.lower, block) {
                 (Bound::Included(bound) | Bound::Excluded(bound), Some(_)) => view.run(bound)?,
                 _ => None,
             };
-            self.at = run.map_or_default(|run| view.restart(run));
+            self.walk = Walk::new(
+                block.unwrap_or(0),
+                run.map_or_default(|run| view.restart(run)),
+            );
         }
         Ok(())
     }
@@ -492,36 +525,20 @@ impl<'a> Entries<'a> {
     }
 
     fn forth(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
-        let sorted = self.sorted;
         while !self.ended {
-            if self.block >= sorted.blocks() {
+            let Some(kept) = self.walk.next(self.sorted)? else {
+                self.ended = true;
+                break;
+            };
+            if past(&self.walk.key, self.upper) {
                 self.ended = true;
                 break;
             }
-            let view = sorted.view(self.block);
-            if self.at >= view.end() {
-                self.block += 1;
-                self.at = 0;
-                self.key.clear();
+            if short(&self.walk.key, self.lower) {
                 continue;
             }
-            let (entry, next) = view.entry(self.at)?;
-            rebuild(&mut self.key, &entry)?;
-            self.at = next;
-            if past(&self.key, self.upper) {
-                self.ended = true;
-                break;
-            }
-            if short(&self.key, self.lower) {
-                continue;
-            }
-            out.extend_from_slice(&self.key);
-            let entries = view.entries();
-            let value = entry
-                .value
-                .map(|value| entries.get(value).ok_or_else(overrun))
-                .transpose()?;
-            return Ok(Some(Kept::new(value)));
+            out.extend_from_slice(&self.walk.key);
+            return Ok(Some(kept));
         }
         Ok(None)
     }
@@ -533,7 +550,7 @@ impl<'a> Entries<'a> {
                 let (start, end) = (held.key.0 as usize, held.key.1 as usize);
                 out.extend_from_slice(self.keys.get(start..end).ok_or_else(overrun)?);
                 self.keys.truncate(start);
-                let entries = sorted.view(self.block).entries();
+                let entries = sorted.view(self.walk.block).entries();
                 let value = held
                     .value
                     .map(|(start, end)| {
@@ -547,33 +564,33 @@ impl<'a> Entries<'a> {
             if self.ended {
                 return Ok(None);
             }
-            if self.at == 0 {
-                if self.block == 0 {
+            if self.walk.at == 0 {
+                if self.walk.block == 0 {
                     self.ended = true;
                     return Ok(None);
                 }
-                self.block -= 1;
-                self.at = sorted.view(self.block).restarts();
+                self.walk.block -= 1;
+                self.walk.at = sorted.view(self.walk.block).restarts();
                 continue;
             }
-            self.at -= 1;
-            let view = sorted.view(self.block);
-            let (mut at, stop) = (view.restart(self.at), view.run_end(self.at));
-            self.key.clear();
+            self.walk.at -= 1;
+            let view = sorted.view(self.walk.block);
+            let (mut at, stop) = (view.restart(self.walk.at), view.run_end(self.walk.at));
+            self.walk.key.clear();
             self.keys.clear();
             while at < stop {
                 let (entry, next) = view.entry(at)?;
-                rebuild(&mut self.key, &entry)?;
+                rebuild(&mut self.walk.key, &entry)?;
                 at = next;
-                if past(&self.key, self.upper) {
+                if past(&self.walk.key, self.upper) {
                     break;
                 }
-                if short(&self.key, self.lower) {
+                if short(&self.walk.key, self.lower) {
                     self.ended = true;
                     continue;
                 }
                 let start = length(self.keys.len());
-                self.keys.extend_from_slice(&self.key);
+                self.keys.extend_from_slice(&self.walk.key);
                 self.run.push(Held {
                     key: (start, length(self.keys.len())),
                     value: entry

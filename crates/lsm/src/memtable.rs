@@ -34,6 +34,8 @@ use std::ops::Bound;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::Error;
+
 /// Bits of an address that name a word in its chunk; the rest name the chunk.
 const OFFSET: u32 = 14;
 const MASK: usize = (1 << OFFSET) - 1;
@@ -75,6 +77,9 @@ const SHELF: u32 = 8;
 const WRITE: u32 = 1 << 31;
 
 type Directory<T> = Box<[OnceLock<Box<[T]>>]>;
+/// What [`Memtable::newest`] hands each key's newest version to: the key, its stamp and its value,
+/// `None` for a deletion.
+pub(crate) type Newest<'a> = dyn FnMut(&[u8], u64, Option<&[u8]>) -> Result<(), Error> + 'a;
 /// A shelf's slot, set once by the writer before any version naming it is published.
 type Slot = OnceLock<Box<[u8]>>;
 
@@ -353,14 +358,6 @@ impl Memtable {
         (1 + drawn.trailing_zeros() as usize / 2).min(LEVELS)
     }
 
-    fn shape(&self, node: u32) -> (usize, usize) {
-        let shape = self.load(node, NODE_SHAPE);
-        (
-            usize::try_from(shape >> 8).unwrap_or(0),
-            usize::try_from(shape & 0xff).unwrap_or(0),
-        )
-    }
-
     fn next(&self, node: u32, level: usize) -> u32 {
         self.word(node, NODE_LINKS + level)
             .map_or(NIL, |link| link.load(Ordering::Acquire))
@@ -608,21 +605,67 @@ impl Memtable {
     }
 
     fn key(&self, node: u32, out: &mut Vec<u8>) {
-        let (len, height) = self.shape(node);
-        out.reserve(len);
-        let words = self
-            .record(node)
-            .get(NODE_LINKS + height..)
+        Self::spell(self.record(node), out);
+    }
+
+    /// Appends the key of the node whose record is `record` to `out`, each whole word one
+    /// fixed-width store rather than a copy, then the last word's bytes past them.
+    fn spell(record: &[AtomicU32], out: &mut Vec<u8>) {
+        let shape = record
+            .get(NODE_SHAPE)
+            .map_or_default(|word| word.load(Ordering::Relaxed));
+        let len = usize::try_from(shape >> 8).unwrap_or(0);
+        let height = usize::try_from(shape & 0xff).unwrap_or(0);
+        let words = record
+            .get(NODE_LINKS + height..NODE_LINKS + height + len.div_ceil(4))
             .unwrap_or_default();
-        let mut left = len;
-        for word in words {
-            if left == 0 {
-                break;
-            }
-            let take = left.min(4);
-            out.extend_from_slice(&word.load(Ordering::Relaxed).to_be_bytes()[..take]);
-            left -= take;
+        out.reserve(len);
+        let whole = len / 4;
+        for word in words.get(..whole).unwrap_or_default() {
+            out.extend_from_slice(&word.load(Ordering::Relaxed).to_be_bytes());
         }
+        if let Some(word) = words.get(whole) {
+            out.extend_from_slice(&word.load(Ordering::Relaxed).to_be_bytes()[..len % 4]);
+        }
+    }
+
+    /// Hands `visit` each key's newest version in key order. What a sort reads: each node's and
+    /// each version's words found once.
+    pub(crate) fn newest(&self, visit: &mut Newest<'_>) -> Result<(), Error> {
+        let load = |record: &[AtomicU32], at: usize| {
+            record
+                .get(at)
+                .map_or_default(|word| word.load(Ordering::Relaxed))
+        };
+        let mut key = Vec::new();
+        let mut node = self.next(HEAD, 0);
+        while node != NIL {
+            let record = self.record(node);
+            key.clear();
+            Self::spell(record, &mut key);
+            let chain = record
+                .get(NODE_CHAIN)
+                .map_or(NIL, |chain| chain.load(Ordering::Acquire));
+            if chain != NIL {
+                let version = self.record(chain);
+                let stamp = (u64::from(load(version, VERSION_STAMP)) << 32)
+                    | u64::from(load(version, VERSION_STAMP + 1));
+                let shape = load(version, VERSION_SHAPE);
+                let value = (shape & WRITE != 0).then(|| {
+                    let at = usize::try_from(load(version, VERSION_AT)).unwrap_or(usize::MAX);
+                    let len = usize::try_from(shape & !WRITE).unwrap_or(0);
+                    self.slot(load(version, VERSION_VALUE))
+                        .and_then(OnceLock::get)
+                        .and_then(|shelf| shelf.get(at..at.saturating_add(len)))
+                        .unwrap_or_default()
+                });
+                visit(&key, stamp, value)?;
+            }
+            node = record
+                .get(NODE_LINKS)
+                .map_or(NIL, |link| link.load(Ordering::Acquire));
+        }
+        Ok(())
     }
 
     /// The last node, or the head when there is none.
