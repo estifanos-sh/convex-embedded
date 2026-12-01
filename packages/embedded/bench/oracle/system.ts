@@ -1074,9 +1074,14 @@ export class System {
     this.#hold(`d${d + 1}'s view after a sync`, shown, this.#view(device));
   }
 
-  /** Every unsent record of device `d` keyed again from its intent over the field at `version`,
-   * its own logged records applied first, as a device keys its unsent writes on a state it landed
-   * (docs/spec/fields/log.yaml, Unlanded); the view they leave. */
+  /** Device `d`'s view over the field at `version`, as its held state lands it: its own logged
+   * records applied first, then each unsent one. A record keyed on the log keeps its ops, whose
+   * keys stand on any later head, a cell the head deleted anchoring its neighbours
+   * (docs/spec/fields/merge.yaml, Pending; docs/spec/fields/conflicts.yaml, Tombstone), stamped
+   * with the landed head's pair as the device stamps a record at send. Only one keyed on a seed is
+   * keyed again from its intent, a seed's keys being its value's positions
+   * (docs/spec/fields/log.yaml, Unlanded): an intent anchors an insert by the characters beside
+   * it, so one whose neighbours the head deleted would land at the end. */
   async #rekey(d: number, version: number): Promise<Value> {
     const device = this.#devices[d];
     if (device === undefined) return null;
@@ -1095,6 +1100,11 @@ export class System {
       const own = await System.#own(ctx, device.writer);
       for (const held of pending) {
         if (held.logged !== undefined) {
+          await System.#land(opened, held, own);
+          continue;
+        }
+        if (held.pair.control !== undefined && !unstarted) {
+          held.pair = this.#pair(opened, true, version);
           await System.#land(opened, held, own);
           continue;
         }
