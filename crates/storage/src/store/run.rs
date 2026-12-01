@@ -756,15 +756,17 @@ impl Txn<'_> {
         &self,
         read: &BTreeMap<String, std::collections::BTreeSet<Arc<str>>>,
         inserts: &[crate::push::Insert],
-    ) -> Vec<(String, String)> {
+    ) -> Result<Vec<(String, String)>, StorageError> {
         let inserted: FxHashSet<(&str, &str)> = inserts
             .iter()
             .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
             .collect();
         let mut out = Vec::new();
         for (table, ids) in read {
-            let Ok(runtime) = self.store().runtime(table) else {
-                continue;
+            let runtime = match self.store().runtime(table) {
+                Ok(runtime) => runtime,
+                Err(StorageError::InvalidIdent(_)) => continue,
+                Err(error) => return Err(error),
             };
             if runtime.def.placement != TablePlacement::Replicated
                 || !runtime.kinds.iter().any(super::held::holds)
@@ -777,7 +779,7 @@ impl Txn<'_> {
                     .map(|id| (table.clone(), id.to_string())),
             );
         }
-        out
+        Ok(out)
     }
 
     pub(super) fn run_start(&self, start: RunStart) -> Result<RunStarted, StorageError> {
@@ -1346,7 +1348,7 @@ impl Txn<'_> {
         run.spent();
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
         if let Some(push) = push.as_mut() {
-            push.reads = self.run_reads(&effects.read, &push.record.inserts);
+            push.reads = self.run_reads(&effects.read, &push.record.inserts)?;
         }
         if let (Some(push), Some(mut framed)) = (push.as_mut(), framed) {
             framed.frame.needs = self.session_needs(framed.frame.author, &effects.read)?;

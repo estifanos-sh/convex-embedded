@@ -143,7 +143,7 @@ pub struct EmbeddedStore {
     emptied: bool,
     #[cfg(not(target_arch = "wasm32"))]
     owner_lease: Guarded<Option<Arc<OwnerLease>>>,
-    tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
+    tables: Guarded<documents::Tables>,
     clock: Guarded<Clock>,
     replica_id: Guarded<Option<[u8; 16]>>,
     acks: Guarded<Vec<(String, String)>>,

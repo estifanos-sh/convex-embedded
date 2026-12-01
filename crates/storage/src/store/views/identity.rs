@@ -143,13 +143,10 @@ impl Identity<'_> {
             let kept = deferred.is_some();
             let replica_id = replica.id;
             txn.atomic(|| {
-                let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
+                let tables: Vec<_> = txn.store().tables.lock().defs().collect();
                 for table in tables {
-                    #[expect(
-                        clippy::redundant_closure_for_method_calls,
-                        reason = "the method's receiver lifetimes are not general enough for a path"
-                    )]
-                    txn.documents(&table, |documents| documents.clear())?;
+                    txn.driver
+                        .keys(&mut |keys| keys.documents_clear(&table.name, &identity_key))?;
                 }
                 txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key)?;

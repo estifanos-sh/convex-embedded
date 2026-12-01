@@ -28,7 +28,12 @@ Touched:
     the install is answered, and a later install of that digest opens nothing. The engine that runs
     is made by the first run, at the core's clock then, which is the open clock every top level
     reads (runtime/modules.yaml, Import); one that does not open refuses that run and every later
-    one `EMBEDDED_DEFINITION`.
+    one `EMBEDDED_DEFINITION`. A table's runtime (its compiled validators, its layout and row codec,
+    where its document types ids) is made at the table's first touch, the first read, write, index
+    or validator use of it, and kept for the store instance's life: a table nobody touches makes
+    none, and a table that does not build refuses that touch as its setup refused it before. The
+    first install's trial makes every table's runtime once and drops it, so a pack with a table that
+    does not build is refused by that install.
   from: [principles.Cost, Owned]
 
 Staged:

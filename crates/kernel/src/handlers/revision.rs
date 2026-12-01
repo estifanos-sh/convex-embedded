@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use storage::Filing;
 use storage::push::Checkpoint;
 use storage::walk::Walk;
+use storage::{Filing, StorageError};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::meter::Reference;
@@ -164,9 +164,14 @@ impl Session<'_, '_> {
         }
     }
 
-    /// Where `table`'s document validator types an id.
-    fn table_walk(&self, table: &str) -> Option<Arc<Walk>> {
-        self.env.store.walk(table).ok()?
+    /// Where `table`'s document validator types an id; `None` for a table the schema does not
+    /// declare.
+    fn table_walk(&self, table: &str) -> Result<Option<Arc<Walk>>, Fault> {
+        match self.env.store.walk(table) {
+            Ok(walk) => Ok(walk),
+            Err(StorageError::InvalidIdent(_)) => Ok(None),
+            Err(error) => Err(typed(error)),
+        }
     }
 
     /// The row as the transaction sees it now: its value, or its absence.
@@ -203,13 +208,13 @@ impl Session<'_, '_> {
     ) -> Result<(String, bool), Fault> {
         let mut value = row.value.clone();
         if let Some(value) = &mut value
-            && let Some(walk) = self.table_walk(&row.table)
+            && let Some(walk) = self.table_walk(&row.table)?
         {
             walk.rewrite(value, &mut |tables, id| {
                 let mut lineage = None;
                 if let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) {
                     for table in tables {
-                        if !self.env.store.named(table) {
+                        if !self.env.store.named(table)? {
                             continue;
                         }
                         let named = self.env.store.id().lineage(table, row)?;
@@ -230,7 +235,7 @@ impl Session<'_, '_> {
             .map_err(typed)?;
         }
         let lineage = match value::RowId::decode(&row.id) {
-            Some(id) if self.env.store.named(&row.table) => {
+            Some(id) if self.env.store.named(&row.table).map_err(typed)? => {
                 self.env.store.id().lineage(&row.table, id).map_err(typed)?
             }
             _ => row.id.clone(),
@@ -262,7 +267,8 @@ impl Session<'_, '_> {
     /// The revision with each id its table's validator types mapped to this replica's local one.
     fn revision_local(&self, revision: Value) -> Result<Value, Fault> {
         let table = text(&revision, "table").unwrap_or("").to_owned();
-        let (Some(Value::Object(_)), Some(walk)) = (revision.get("value"), self.table_walk(&table))
+        let (Some(Value::Object(_)), Some(walk)) =
+            (revision.get("value"), self.table_walk(&table)?)
         else {
             return Ok(revision);
         };

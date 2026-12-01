@@ -233,7 +233,7 @@ impl Txn<'_> {
             .tables
             .iter()
             .map(|table| table.name.as_str())
-            .filter(|table| held.contains_key(*table))
+            .filter(|table| held.def(table).is_some())
             .collect();
         drop(held);
         tables.sort_unstable();
@@ -333,8 +333,10 @@ impl Txn<'_> {
                 table: table_name,
                 row_id: document_id,
             }) = after_image;
-            let Some(table) = self.store().tables.lock().get(table_name).cloned() else {
-                continue;
+            let table = match self.store().runtime(table_name) {
+                Ok(table) => table,
+                Err(StorageError::InvalidIdent(_)) => continue,
+                Err(error) => return Err(error),
             };
             if table.def.placement != TablePlacement::Replicated {
                 continue;

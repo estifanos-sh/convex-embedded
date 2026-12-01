@@ -7,7 +7,7 @@ use crate::keyspace::bootstrap::{
 use crate::keyspace::bootstrap::{
     DeleteState, FinalizeState, Layout, MaterializeState, PolicyState,
 };
-use crate::store::documents::TableRuntime;
+use crate::store::documents::Tables;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
 use crate::store::migration::target::Target;
 use crate::store::{
@@ -143,7 +143,7 @@ impl Migration<'_> {
             }
             let previous_generation = txn.driver.generation();
             let previous_tables = txn.store().tables.lock().clone();
-            *txn.store().tables.lock() = TableRuntime::all(schema)?;
+            txn.store().tables.write(Tables::new(schema));
             txn.driver.generation_write(generation);
             let reset = txn.atomic(|| {
                 txn.reset_candidate_projection(schema, generation)?;

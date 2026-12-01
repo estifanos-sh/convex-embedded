@@ -6,8 +6,8 @@ use super::batch::BatchRows;
 use super::walk::Walk;
 use super::{
     Arc, ColValue, CommitOptions, CommitResult, DEFAULT_READ_PAGE, DeleteIn, DocWrite,
-    EmbeddedStore, FxHashMap, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef, Txn,
-    WriteBatch, resolve_pending_commit_ts,
+    EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef,
+    Txn, WriteBatch, resolve_pending_commit_ts,
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
@@ -28,31 +28,116 @@ pub(super) struct TableRuntime {
     pub(super) members: Vec<Option<value::Validator>>,
     /// Each collaborative field's kind, beside `def.merge_fields`.
     pub(super) kinds: Vec<Kind>,
-    /// docs/spec/fields/lineage.yaml, Filed: whether a collaborative field of any table types an
-    /// id of this one, so its rows keep the lineage a replica minted them under.
-    pub(super) named: bool,
 }
 
-impl TableRuntime {
-    /// Every table of `schema`, by name.
-    pub(super) fn all(
-        schema: &crate::types::StoreSchema,
-    ) -> Result<FxHashMap<String, Arc<Self>>, StorageError> {
+/// The active schema's tables, each one's runtime made at its first touch (a read, a write, an
+/// index or its validator) and kept for the instance's life: a table nobody touches never builds
+/// (docs/spec/runtime/handlers.yaml, Touched).
+#[derive(Clone, Default)]
+pub(super) struct Tables {
+    declared: FxHashMap<String, Table>,
+    /// docs/spec/fields/lineage.yaml, Filed: the tables a collaborative field of a replicated table
+    /// types an id of, read from those tables' walks at the first question.
+    named: Option<FxHashSet<String>>,
+}
+
+#[derive(Clone)]
+enum Table {
+    Declared(Arc<TableDef>),
+    Built(Arc<TableRuntime>),
+}
+
+impl Table {
+    fn def(&self) -> &Arc<TableDef> {
+        match self {
+            Self::Declared(def) => def,
+            Self::Built(runtime) => &runtime.def,
+        }
+    }
+}
+
+impl Tables {
+    /// Every table of `schema`, none built.
+    pub(super) fn new(schema: &crate::types::StoreSchema) -> Self {
+        Self {
+            declared: schema
+                .tables
+                .iter()
+                .map(|table| (table.name.clone(), Table::Declared(Arc::clone(table))))
+                .collect(),
+            named: None,
+        }
+    }
+
+    /// The definition of `table`, which builds nothing.
+    pub(super) fn def(&self, table: &str) -> Option<Arc<TableDef>> {
+        self.declared
+            .get(table)
+            .map(|table| Arc::clone(table.def()))
+    }
+
+    /// Every table's definition, in no order.
+    pub(super) fn defs(&self) -> impl Iterator<Item = Arc<TableDef>> + '_ {
+        self.declared.values().map(|table| Arc::clone(table.def()))
+    }
+
+    /// The runtime of `table`, built at this first touch; `None` for a table the schema does not
+    /// declare.
+    pub(super) fn runtime(
+        &mut self,
+        table: &str,
+    ) -> Result<Option<Arc<TableRuntime>>, StorageError> {
+        let Some(slot) = self.declared.get_mut(table) else {
+            return Ok(None);
+        };
+        let def = match slot {
+            Table::Built(runtime) => return Ok(Some(Arc::clone(runtime))),
+            Table::Declared(def) => Arc::clone(def),
+        };
         #[cfg(feature = "counters")]
-        let _phase = crate::Phase::enter("table runtimes");
-        let mut built = schema
-            .tables
+        let _phase = crate::Phase::enter("table runtime");
+        let runtime = Arc::new(TableRuntime::new(def)?);
+        *slot = Table::Built(Arc::clone(&runtime));
+        Ok(Some(runtime))
+    }
+
+    /// Every table's runtime, each built at this touch if none was.
+    pub(super) fn every(&mut self) -> Result<Vec<Arc<TableRuntime>>, StorageError> {
+        let names: Vec<String> = self.declared.keys().cloned().collect();
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            out.extend(self.runtime(&name)?);
+        }
+        Ok(out)
+    }
+
+    /// docs/spec/fields/lineage.yaml, Filed: whether a collaborative field of any replicated table
+    /// types an id of `table`, which touches each replicated table holding collaborative fields.
+    pub(super) fn named(&mut self, table: &str) -> Result<bool, StorageError> {
+        if !self.declared.contains_key(table) {
+            return Ok(false);
+        }
+        if let Some(named) = &self.named {
+            return Ok(named.contains(table));
+        }
+        let naming: Vec<String> = self
+            .declared
             .iter()
-            .map(|table| Ok((table.name.clone(), Self::new(Arc::clone(table))?)))
-            .collect::<Result<FxHashMap<String, Self>, StorageError>>()?;
-        let mut named: Vec<String> = Vec::new();
-        for runtime in built.values() {
+            .filter(|(_, held)| {
+                let def = held.def();
+                def.placement == crate::types::TablePlacement::Replicated
+                    && !def.merge_fields.is_empty()
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut named = FxHashSet::default();
+        for name in naming {
+            let Some(runtime) = self.runtime(&name)? else {
+                continue;
+            };
             let Some(walk) = &runtime.walk else {
                 continue;
             };
-            if runtime.def.placement != crate::types::TablePlacement::Replicated {
-                continue;
-            }
             let mut tables = Vec::new();
             for field in &runtime.merged {
                 if let Some(inside) = walk.field(field) {
@@ -61,17 +146,27 @@ impl TableRuntime {
             }
             named.extend(tables.into_iter().map(str::to_owned));
         }
-        for table in named {
-            if let Some(runtime) = built.get_mut(&table) {
-                runtime.named = true;
-            }
-        }
-        Ok(built
-            .into_iter()
-            .map(|(name, runtime)| (name, Arc::new(runtime)))
-            .collect())
+        let answer = named.contains(table);
+        self.named = Some(named);
+        Ok(answer)
     }
+}
 
+impl crate::types::StoreSchema {
+    /// Builds every table's runtime once and drops it, so a schema whose validators do not build
+    /// is refused before it is set up rather than at its first touch
+    /// (docs/spec/runtime/handlers.yaml, Touched).
+    ///
+    /// # Errors
+    /// The refusal the first table that does not build answers.
+    pub fn touch(&self) -> Result<(), StorageError> {
+        #[cfg(feature = "counters")]
+        let _phase = crate::Phase::enter("table runtimes");
+        Tables::new(self).every().map(drop)
+    }
+}
+
+impl TableRuntime {
     /// Builds what reads and writes of `def` need from its validators, each built from its
     /// encoding here and dropped once compiled.
     pub(super) fn new(def: Arc<TableDef>) -> Result<Self, StorageError> {
@@ -119,7 +214,6 @@ impl TableRuntime {
             validator,
             members,
             kinds,
-            named: false,
         })
     }
 }

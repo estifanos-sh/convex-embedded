@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::OwnerLease;
-use super::documents::TableRuntime;
+use super::documents::{TableRuntime, Tables};
 use super::{
     Arc, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, Guarded, IDENTITY_STATE_META,
     Ordering, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY, StorageError,
@@ -194,7 +194,7 @@ impl EmbeddedStore {
                 emptied: wiped,
                 #[cfg(not(target_arch = "wasm32"))]
                 owner_lease: Guarded::new(owner_lease.clone()),
-                tables: Guarded::new(FxHashMap::default()),
+                tables: Guarded::new(Tables::default()),
                 clock: Guarded::new(Clock::new(now)),
                 replica_id: Guarded::new(None),
                 acks: Guarded::new(Vec::new()),
@@ -339,7 +339,7 @@ impl EmbeddedStore {
     /// Lets go of everything a closed store keeps in memory: no call after close reads it, and a
     /// handle may outlive its close for as long as its owner keeps it.
     fn release(&self) {
-        self.tables.lock().clear();
+        self.tables.write(Tables::default());
         self.acks.lock().clear();
         self.commit_seq.write(None);
     }
@@ -441,7 +441,10 @@ impl EmbeddedStore {
     }
 
     pub(super) fn def(&self, table: &str) -> Result<Arc<TableDef>, StorageError> {
-        self.runtime(table).map(|table| Arc::clone(&table.def))
+        self.tables
+            .lock()
+            .def(table)
+            .ok_or_else(|| StorageError::InvalidIdent(table.to_owned()))
     }
 
     pub(super) fn replicated_def(&self, table: &str) -> Result<Arc<TableDef>, StorageError> {
@@ -482,7 +485,7 @@ impl EmbeddedStore {
 
     /// The definition of `table`, as the active schema declares it.
     pub fn table(&self, table: &str) -> Result<Arc<crate::types::TableDef>, StorageError> {
-        self.runtime(table).map(|runtime| Arc::clone(&runtime.def))
+        self.def(table)
     }
 
     /// Where `table`'s document types an id, as its schema declares it.
@@ -494,32 +497,26 @@ impl EmbeddedStore {
     /// docs/spec/fields/lineage.yaml, Filed: whether a collaborative value may name a row of
     /// `table`, so the deployment files the lineage of each row a replay inserts into it; a table
     /// the schema does not declare (a system one) is never named.
-    #[must_use]
-    pub fn named(&self, table: &str) -> bool {
-        self.tables
-            .lock()
-            .get(table)
-            .is_some_and(|runtime| runtime.named)
+    ///
+    /// # Errors
+    /// A collaborative table whose runtime does not build at this first touch.
+    pub fn named(&self, table: &str) -> Result<bool, StorageError> {
+        self.tables.lock().named(table)
     }
 
     /// Every table's definition, in ascending order of name.
     #[must_use]
     pub fn tables(&self) -> Vec<Arc<crate::types::TableDef>> {
-        let mut defs: Vec<Arc<crate::types::TableDef>> = self
-            .tables
-            .lock()
-            .values()
-            .map(|runtime| Arc::clone(&runtime.def))
-            .collect();
+        let mut defs: Vec<Arc<crate::types::TableDef>> = self.tables.lock().defs().collect();
         defs.sort_by(|a, b| a.name.cmp(&b.name));
         defs
     }
 
+    /// The runtime of `table`, built at its first touch (docs/spec/runtime/handlers.yaml, Touched).
     pub(super) fn runtime(&self, table: &str) -> Result<Arc<TableRuntime>, StorageError> {
         self.tables
             .lock()
-            .get(table)
-            .cloned()
+            .runtime(table)?
             .ok_or_else(|| StorageError::InvalidIdent(table.to_owned()))
     }
 }
@@ -813,15 +810,12 @@ impl Txn<'_> {
     }
 
     pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        self.activate_tables(TableRuntime::all(schema)?)
+        self.activate_tables(Tables::new(schema))
     }
 
-    pub(super) fn activate_tables(
-        &self,
-        tables: FxHashMap<String, Arc<TableRuntime>>,
-    ) -> Result<(), StorageError> {
+    pub(super) fn activate_tables(&self, tables: Tables) -> Result<(), StorageError> {
         self.store().reset_commit_seq_cache(self.commit_seq_high()?);
-        *self.store().tables.lock() = tables;
+        self.store().tables.write(tables);
         let high = self.creation_time_high()?;
         Self::seed(&mut self.store().clock.lock(), high);
         Ok(())
@@ -978,14 +972,13 @@ impl Txn<'_> {
     }
 
     pub(super) fn max_creation_time(&self) -> Result<f64, StorageError> {
-        let tables: Vec<Arc<TableRuntime>> = self.store().tables.lock().values().cloned().collect();
+        let tables: Vec<Arc<TableDef>> = self.store().tables.lock().defs().collect();
+        let identity = self.store().identity_key.read();
         let mut max = 0.0_f64;
         for table in tables {
-            #[expect(
-                clippy::redundant_closure_for_method_calls,
-                reason = "the method's receiver lifetimes are not general enough for a path"
-            )]
-            let high = self.documents(&table, |documents| documents.watermark())?;
+            let high = self
+                .driver
+                .keys(&mut |keys| keys.documents_watermark(&table.name, &identity))?;
             if let Some(high) = high {
                 max = max.max(high);
             }

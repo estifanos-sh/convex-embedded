@@ -96,6 +96,11 @@ impl Core {
         });
         match schema {
             Ok(Some((schema, sealer))) => {
+                if opened.is_some()
+                    && let Err(error) = schema.touch()
+                {
+                    return self.install_refused(now, call, &error.into());
+                }
                 match Setup::new(call, root, schema, Checked::new(sealer, opened)) {
                     Ok(setup) => self.setup = Some(setup),
                     Err(error) => self.install_refused(now, call, &error.into()),

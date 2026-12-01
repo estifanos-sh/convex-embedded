@@ -10,7 +10,7 @@ use crate::keyspace::bootstrap::{
     NEXT_GENERATION_KEY,
 };
 use crate::keyspace::record::Values;
-use crate::store::documents::TableRuntime;
+use crate::store::documents::Tables;
 use crate::store::{
     MigrationCandidate, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, StorageError, StoreContract,
     StoreSchema, Txn, contract_matches_current_layout,
@@ -44,9 +44,8 @@ pub(crate) struct ActiveStore {
 impl Txn<'_> {
     /// Lay out an empty store for `schema`.
     pub(crate) fn store_create(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        let tables = TableRuntime::all(schema)?;
         self.replace_store(schema, &schema.hash, &schema.encode())?;
-        self.activate_tables(tables)
+        self.activate_schema(schema)
     }
 
     /// Bind the driver to the bootstrapped active generation and read what it holds.
@@ -241,7 +240,7 @@ impl Txn<'_> {
         target: &StoreContract,
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
-        *self.store().tables.lock() = TableRuntime::all(schema)?;
+        self.store().tables.write(Tables::new(schema));
         self.driver.generation_write(generation);
         let highs = self
             .commit_seq_high()

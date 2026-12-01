@@ -719,6 +719,52 @@ pub fn keyed(n: u32, out: &mut String) -> u32 {
 }
 
 impl<'t> Keys<'t> {
+    /// The latest creation time any document of `table` holds in `identity`'s partition, which
+    /// reads no layout, so a scan of every table builds none of their runtimes.
+    pub(crate) fn documents_watermark(
+        &mut self,
+        table: &str,
+        identity: &str,
+    ) -> Result<Option<f64>, StorageError> {
+        let (Some(table), Some(identity)) = (
+            self.name(Kind::Table, table)?,
+            self.name(Kind::Identity, identity)?,
+        ) else {
+            return Ok(None);
+        };
+        let order = generation_key(self.generation)
+            .ordinal(table)
+            .ordinal(identity)
+            .tag(ORDER);
+        let last = self.scan(
+            Bound::Included(order.as_bytes()),
+            Bound::Excluded(&order.end()),
+            lsm::Order::Desc,
+            1,
+        )?;
+        last.first()
+            .map(|(key, _)| read_time(&mut Fields::new(key, order.as_bytes().len())))
+            .transpose()
+    }
+
+    /// Deletes every document of `table` in `identity`'s partition, which reads no layout.
+    pub(crate) fn documents_clear(
+        &mut self,
+        table: &str,
+        identity: &str,
+    ) -> Result<(), StorageError> {
+        if let (Some(ordinal), Some(owner)) = (
+            self.name(Kind::Table, table)?,
+            self.name(Kind::Identity, identity)?,
+        ) {
+            let prefix = generation_key(self.generation)
+                .ordinal(ordinal)
+                .ordinal(owner);
+            self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
+        }
+        self.rows_count_clear(identity, table)
+    }
+
     pub(crate) fn documents<'k>(
         &'k mut self,
         table: &'k str,
@@ -1192,35 +1238,9 @@ impl Documents<'_, '_> {
         Ok(true)
     }
 
-    /// Deletes every document of the partition.
-    pub(crate) fn clear(&mut self) -> Result<(), StorageError> {
-        if let Some(prefix) = self.partition(false)? {
-            self.keys
-                .delete_range(prefix.as_bytes().to_vec(), prefix.end());
-        }
-        self.keys.rows_count_clear(self.identity, self.table)
-    }
-
     /// The rows the partition holds, read from its counter.
     pub(crate) fn count(&mut self) -> Result<usize, StorageError> {
         self.keys.rows_count(self.identity, self.table)
-    }
-
-    /// The latest creation time any document of the partition holds.
-    pub(crate) fn watermark(&mut self) -> Result<Option<f64>, StorageError> {
-        let Some(prefix) = self.partition(false)? else {
-            return Ok(None);
-        };
-        let order = prefix.tag(ORDER);
-        let last = self.keys.scan(
-            Bound::Included(order.as_bytes()),
-            Bound::Excluded(&order.end()),
-            lsm::Order::Desc,
-            1,
-        )?;
-        last.first()
-            .map(|(key, _)| read_time(&mut Fields::new(key, order.as_bytes().len())))
-            .transpose()
     }
 
     /// The documents a scan finds, in its order, the first `bodies` of them read into `visit`.

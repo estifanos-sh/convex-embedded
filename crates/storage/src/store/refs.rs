@@ -314,8 +314,10 @@ impl Txn<'_> {
                 None => id,
             };
             // A table the schema no longer declares holds no row.
-            let Ok(runtime) = self.store().runtime(&table) else {
-                continue;
+            let runtime = match self.store().runtime(&table) {
+                Ok(runtime) => runtime,
+                Err(StorageError::InvalidIdent(_)) => continue,
+                Err(error) => return Err(error),
             };
             let Some(doc) = self.documents(&runtime, |documents| documents.read(&id))? else {
                 continue;
