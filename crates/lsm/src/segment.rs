@@ -703,7 +703,16 @@ impl<'a> View<'a> {
         let Some(run) = self.run(key)? else {
             return Ok(false);
         };
-        let (mut at, stop) = (self.restart(run), self.run_end(run));
+        self.walk(key, (self.restart(run), self.run_end(run)), visit)
+    }
+
+    /// [`Self::find`] within one restart run, its entries from `at` up to `stop`.
+    pub(crate) fn walk(
+        self,
+        key: &[u8],
+        (mut at, stop): (usize, usize),
+        visit: &mut dyn FnMut(Option<&'a [u8]>),
+    ) -> Result<bool, Error> {
         // The bytes the key before shares with `key`, and that key's length: a key sharing more
         // with the key before than that key shares with `key` orders as that key did, below.
         let (mut matched, mut previous) = (0, 0);

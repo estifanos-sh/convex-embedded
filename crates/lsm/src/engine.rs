@@ -431,10 +431,10 @@ impl Engine {
         let mut live_bytes = 0u64;
         let mut next = from;
         let mut broken = None;
-        let mut failed = None;
+        let mut unsorted = false;
         let mut durable = from;
         let mut apply = |sequence: u64, synced: u64, payload: &[u8]| {
-            if broken.is_some() || failed.is_some() {
+            if broken.is_some() || unsorted {
                 return;
             }
             if sequence != next {
@@ -463,17 +463,17 @@ impl Engine {
             for op in ops {
                 Self::replay(into, op, &mut along, stamp);
             }
-            if let Err(error) = into.settle(*stamp) {
-                failed = Some(error);
-            }
+            // A frame that opened is the store's: a sort of it that fails answers the open
+            // `Indeterminate`, which the owner retries, never `Corrupt`, which resets the store.
+            unsorted = into.settle(*stamp).is_err();
             next += 1;
             durable = durable.max(synced);
         };
         if !fresh {
             journal.replay(&manifest.store, from, &mut apply)?;
         }
-        if let Some(error) = failed {
-            return Err(error);
+        if unsorted {
+            return Err(Error::Indeterminate);
         }
         if broken.is_some() || next < manifest.first {
             return Err(Error::corrupt(
@@ -483,7 +483,7 @@ impl Engine {
         }
         let frozen = match frozen {
             Some((mut mem, bytes, generation)) => {
-                mem.sort(*stamp)?;
+                mem.sort(*stamp).map_err(|_| Error::Indeterminate)?;
                 Some((mem, bytes, generation))
             }
             None => None,
@@ -1018,16 +1018,74 @@ pub struct Probe {
     pub versions: u64,
     pub memtable_reads: u64,
     pub sorted_reads: u64,
+    pub sorts: Sorts,
+}
+
+/// What a log's commits cost in sorts (docs/spec/storage/segments.md, Sorted): the sorts, the
+/// bytes they wrote and the instructions their settles took, the most the memtable and run held
+/// at once (a sort's new run beside the old one and the memtable), and what the memtable and run
+/// held after each commit, summed.
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sorts {
+    pub sorts: u64,
+    pub written: u64,
+    pub instructions: u64,
+    pub peak: u64,
+    pub held: u64,
+    pub commits: u64,
+}
+
+/// Applies `batches` to one log's memtable as commits do, each settled as a commit settles it.
+#[cfg(feature = "counters")]
+fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Error> {
+    let held = |mem: &Mem| {
+        (mem.memtable.held()
+            + mem
+                .sorted
+                .as_deref()
+                .map_or_default(crate::sorted::Sorted::held)) as u64
+    };
+    let mut mem = Mem::default();
+    let mut stamp = 0u64;
+    let mut out = Sorts::default();
+    for batch in batches {
+        let mut along = mem.shelve(batch.ops.points.values().flatten().map(|value| &**value));
+        for (key, value) in &batch.ops.points {
+            stamp += 1;
+            let placed = value.as_ref().map(|value| along.place(value.len()));
+            mem.write(key, placed, stamp);
+        }
+        let before = held(&mem);
+        let run = mem.sorted.clone();
+        let start = instructions();
+        mem.settle(stamp)?;
+        let took = instructions() - start;
+        if let Some(sorted) = mem.sorted.as_ref()
+            && !run.as_ref().is_some_and(|run| Arc::ptr_eq(run, sorted))
+        {
+            out.sorts += 1;
+            out.instructions += took;
+            out.written += sorted.held() as u64;
+            out.peak = out.peak.max(before + sorted.held() as u64);
+        }
+        out.commits += 1;
+        out.held += held(&mem);
+        out.peak = out.peak.max(held(&mem));
+    }
+    Ok(out)
 }
 
 /// Applies `batches` to one memtable as commits do, sorts it into a run, and reads every key from
-/// each, the two alternating for `rounds` rounds, `instructions` read around each pass.
+/// each, the two alternating for `rounds` rounds, `instructions` read around each pass; and
+/// counts the sorts the same commits cost, each settled as a commit settles it.
 #[cfg(feature = "counters")]
 pub fn probe(
     batches: Vec<Batch>,
     instructions: &dyn Fn() -> u64,
     rounds: usize,
 ) -> Result<Probe, Error> {
+    let settled = sorts(&batches, instructions)?;
     let mem = Mem::default();
     let mut stamp = 0u64;
     let mut logged = 0u64;
@@ -1083,5 +1141,6 @@ pub fn probe(
         versions,
         memtable_reads: median(&mut reads[0]),
         sorted_reads: median(&mut reads[1]),
+        sorts: settled,
     })
 }

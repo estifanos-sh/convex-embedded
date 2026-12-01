@@ -54,7 +54,7 @@ pub use engine::{
     Admit, Batch, Counters, Engine, Options, Order, Row, STEP, Step, Transaction, Visit,
 };
 #[cfg(feature = "counters")]
-pub use engine::{Probe, probe};
+pub use engine::{Probe, Sorts, probe};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;

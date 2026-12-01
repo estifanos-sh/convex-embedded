@@ -58,11 +58,11 @@ pub(crate) fn varint(out: &mut Vec<u8>, value: usize) {
     value::Writer::varint(out, value as u64);
 }
 
-/// One entry a scan reads: borrowed from a transaction, a slot of the entries a memtable source
-/// copied out together, or a slot of a segment block whose keys the scan rebuilt.
+/// One entry a scan reads: borrowed from a transaction, a memtable's or its run's with its key
+/// copied out and its value borrowed, or a slot of a segment block whose keys the scan rebuilt.
 pub(crate) enum Item<'a> {
     Borrowed(&'a [u8], Option<&'a [u8]>),
-    Copied(Arc<Copied>, usize),
+    Copied(Arc<Copied>, Option<&'a [u8]>),
     Block(Arc<Keyed>, usize),
 }
 
@@ -70,7 +70,7 @@ impl Item<'_> {
     pub(crate) fn key(&self) -> &[u8] {
         match self {
             Self::Borrowed(key, _) => key,
-            Self::Copied(copied, at) => copied.key(*at),
+            Self::Copied(copied, _) => &copied.key,
             Self::Block(block, at) => block.key(*at),
         }
     }
@@ -78,8 +78,7 @@ impl Item<'_> {
     /// The value, or `None` for a deletion.
     pub(crate) fn value(&self) -> Option<&[u8]> {
         match self {
-            Self::Borrowed(_, value) => *value,
-            Self::Copied(copied, at) => copied.value(*at),
+            Self::Borrowed(_, value) | Self::Copied(_, value) => *value,
             Self::Block(block, at) => block.value(*at),
         }
     }

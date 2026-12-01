@@ -98,8 +98,8 @@ Why the device store is this engine at all, and not the SQLite-based store it re
 **Commit.** A transaction buffers its writes in an overlay. `commit` appends them to the log as one
 frame (`[length][sequence][synced]`, then `[salt]` on a log's first frame under it, then
 `[payload][tag]`, the payload sealed at its sequence under the salt) and
-inserts them into the memtable, a skip list whose readers take no lock; once it holds half the
-bytes of the log's sorted run, the commit sorts it into that run, one entry a key in a segment's
+inserts them into the memtable, a skip list whose readers take no lock; once it holds as many
+bytes as the log's sorted run, the commit sorts it into that run, one entry a key in a segment's
 block encoding, and a fresh memtable takes the next commits. A commit is durable only
 when it asks to be or when `flush` or `close` syncs the log; the store asks for durability on the
 commits its laws name.
@@ -167,10 +167,10 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
 ## Where the cost lives
 
 - **Commit:** one frame append and a skip-list insert, O(log n) in the memtable, and the sort
-  of the memtable into the run whenever it reaches half the run's bytes: about two rewrites of each
-  byte the run holds.
-- **Point read:** the memtables and their runs (a search of the run's blocks by first key, then
-  one block's restarts), then each segment newest first: a binary search of its table,
+  of the memtable into the run whenever it reaches the run's bytes: the sorts write about twice
+  the bytes logged.
+- **Point read:** the memtables and their runs (a search of the run's restarts by their keys,
+  then a walk of one restart run), then each segment newest first: a binary search of its table,
   the partition holding the key, a Bloom probe (one 64-byte line; none for a key the filters leave
   out), a binary search of the partition's block index, and a walk of at most 16 entries in one
   block. Blocks and partitions come through a CLOCK cache. `read_many` shares block lookups
@@ -181,7 +181,7 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
   ordered set, and memtable range deletions live in a [treap](https://doi.org/10.1007/BF01940876).
 - **Resident memory:** each segment's table, some 20 bytes and a key a partition
   (`Engine::resident`), the logs' writes up to `backlog` each (a sorted run, about half to four
-  fifths of its logged bytes, and a memtable within a third of the two), and the cache.
+  fifths of its logged bytes, and a memtable within half of the two), and the cache.
 
 ## Further reading
 

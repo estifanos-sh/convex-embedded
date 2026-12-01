@@ -125,22 +125,27 @@ has just emptied costs a few KiB, not a span.
 
 A log's writes are one memtable over one sorted run: the run holds each key's newest version once,
 in a segment's block encoding (prefix-shared keys in restart runs, each value after its key), laid
-in slabs made once at their size and filled by whole blocks. Once the memtable holds half the run's
-bytes, the commit that brought it there sorts it into the run: the run's entries and the memtable's
-newest versions merged, the memtable's winning a key both hold, an entry its log's range deletions
-hide left out, and the new run stamped at that commit, so a range deletion stamped later hides its
-entries and no earlier one does. A fresh memtable then takes the next commits. A freeze sorts the
-whole memtable, so the frozen log a fold reads is a run alone. A reader pinned before the sort keeps
-the memtable and run it pinned, every version it may read among them; a reader pinned after reads
-at a stamp no entry of the run is newer than. The memtable, which holds every version of each key,
-stays within a third of what the two hold; since it holds three to four times the bytes the run takes for the
-same writes, a sort adds about a fifth to the run, and the run is rewritten about five times per byte
-it holds (a geometric sum, linear in the bytes logged, never quadratic): a log's
-writes are resident at about half to four fifths of their logged bytes where every version in the
-memtable held 1.7 to 2 times them (`bench-store scale memtable`), and at most about three backlogs
-of log are resident (the live one and the frozen one while it folds). A point read searches the
-memtable, then the run's blocks by their first keys and one block's restarts; a scan merges the
-memtable and the run, the run carrying the log's range deletions.
+in slabs made once at their size and filled by whole blocks. Once the memtable holds as many bytes
+as the run, the commit that brought it there sorts it into the run: the run's entries and the
+memtable's newest versions merged, the memtable's winning a key both hold, an entry its log's range
+deletions hide left out, and the new run stamped at that commit, so a range deletion stamped later
+hides its entries and no earlier one does. A fresh memtable then takes the next commits. A freeze
+sorts the whole memtable, so the frozen log a fold reads is a run alone. The commit's frame has
+landed before its sort, so a sort that fails is not the commit's refusal: it answers
+`Indeterminate` and ends the engine, as a failed sync does, and one in a reopen's replay answers the
+open `Indeterminate`, which the owner retries, never `Corrupt`, which resets the store. A reader pinned before the
+sort keeps the memtable and run it pinned, every version it may read among them; a reader pinned
+after reads at a stamp no entry of the run is newer than. The memtable, which holds every version
+of each key, stays within half of what the two hold; since it holds three to four times the bytes
+the run takes for the same writes, a sort adds about a third to the run, and the sorts write about
+twice the bytes logged (a geometric sum, linear in the bytes logged, never quadratic; 1.8 to 2 in
+`bench-store scale memtable`): a log's writes are resident at about half to four fifths of their
+logged bytes where every version in the memtable held 1.7 to 2 times them, and at most about three
+backlogs of log are resident (the live one and the frozen one while it folds). A point read searches the
+memtable, then the run's restarts by their keys, compared where they lie, and walks one restart
+run; a scan merges the
+memtable and the run, the run carrying the log's range deletions, each value read where it lies and
+each key copied out once.
 
 ## Lengths
 

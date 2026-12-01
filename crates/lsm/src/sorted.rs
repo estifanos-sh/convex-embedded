@@ -2,8 +2,8 @@
 //! (docs/spec/storage/segments.md, Sorted): its blocks laid in slabs, each as a segment's block lies unpacked ([`View`]), keys
 //! sharing their prefixes within restart runs and each value after its key. Only a key's newest
 //! version is kept, and one a range deletion of its memtable hides is left out, so every entry
-//! stands at the stamp the run was made at. A point read searches the blocks' first keys, then one
-//! block's restarts, and walks one restart run; a scan rebuilds keys as it walks.
+//! stands at the stamp the run was made at. A point read searches every restart's key where it
+//! lies, and walks one restart run; a scan rebuilds keys as it walks.
 //!
 //! A slab is made once at its size and filled by whole blocks, so a run is written without
 //! growing or shrinking a buffer, either of which copies what it held beside the copy: a run is
@@ -29,6 +29,9 @@ pub(crate) struct Sorted {
     /// Each block's slab and where it starts there: it ends where the next in its slab starts, the
     /// last at the slab's end.
     blocks: Box<[(u32, u32)]>,
+    /// Every restart, in key order, so a point read compares whole keys where they lie rather
+    /// than parsing an entry at each step of its search.
+    restarts: Box<[Restart]>,
     /// The stamp of the last operation it holds: a range deletion stamped later hides its entries.
     pub(crate) stamp: u64,
     len: usize,
@@ -37,10 +40,19 @@ pub(crate) struct Sorted {
     deleted_work: u64,
 }
 
+/// A restart: its block, and where its entry starts there, a shared length of 0 and then its key
+/// as a field.
+#[derive(Clone, Copy)]
+struct Restart {
+    block: u32,
+    at: u32,
+}
+
 /// A run being written, one entry at a time, in key order.
 struct Writer {
     slabs: Vec<Vec<u8>>,
     blocks: Vec<(u32, u32)>,
+    index: Vec<Restart>,
     /// The open block.
     block: Vec<u8>,
     /// The open block's restarts.
@@ -61,6 +73,7 @@ impl Writer {
         Self {
             slabs: vec![Vec::with_capacity(room.min(SLAB))],
             blocks: Vec::new(),
+            index: Vec::new(),
             block: Vec::with_capacity(2 * BLOCK),
             restarts: Vec::with_capacity(BLOCK / RESTART),
             last: Vec::new(),
@@ -75,6 +88,10 @@ impl Writer {
     fn push(&mut self, key: &[u8], value: Option<&[u8]>) {
         let shared = if self.entries.is_multiple_of(RESTART) {
             self.restarts.push(length(self.block.len()));
+            self.index.push(Restart {
+                block: length(self.blocks.len()),
+                at: length(self.block.len()),
+            });
             0
         } else {
             common(&self.last, key)
@@ -82,7 +99,8 @@ impl Writer {
         self.entries += 1;
         varint(&mut self.block, shared);
         varint(&mut self.block, key.len() - shared);
-        self.block.extend_from_slice(&key[shared..]);
+        self.block
+            .extend_from_slice(key.get(shared..).unwrap_or_default());
         self.last.clear();
         self.last.extend_from_slice(key);
         let own = key.len() as u64 + 9;
@@ -141,6 +159,7 @@ impl Writer {
         Sorted {
             slabs: self.slabs.into_boxed_slice(),
             blocks: self.blocks.into_boxed_slice(),
+            restarts: self.index.into_boxed_slice(),
             stamp,
             len: self.len,
             work: self.work,
@@ -240,14 +259,46 @@ impl Sorted {
         Ok(low.checked_sub(1))
     }
 
-    /// What it holds for `key`, `None` for nothing.
+    /// The whole key `restart` holds, where it lies in its block.
+    fn restart_key(&self, restart: Restart) -> &[u8] {
+        let Some(&(slab, start)) = self.blocks.get(restart.block as usize) else {
+            return &[];
+        };
+        let from = start as usize + restart.at as usize + 1;
+        let laid = self.slabs.get(slab as usize).map_or_default(Vec::as_slice);
+        value::Lax::new(laid.get(from..).unwrap_or_default())
+            .field()
+            .unwrap_or_default()
+    }
+
+    /// What it holds for `key`, `None` for nothing: a search of every restart's key, then a walk
+    /// of one restart run.
     pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Kept<'_>>, Error> {
-        let Some(block) = self.block(key)? else {
+        let restarts = &*self.restarts;
+        let (mut low, mut high) = (0, restarts.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let below = restarts
+                .get(middle)
+                .is_some_and(|&restart| self.restart_key(restart) <= key);
+            if below {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let Some(&restart) = low.checked_sub(1).and_then(|run| restarts.get(run)) else {
             return Ok(None);
         };
+        let view = self.view(restart.block as usize);
+        let stop = match restarts.get(low) {
+            Some(next) if next.block == restart.block => next.at as usize,
+            _ => view.end(),
+        };
         let mut found = None;
-        self.view(block)
-            .find(key, &mut |value| found = Some(Kept::new(value)))?;
+        view.walk(key, (restart.at as usize, stop), &mut |value| {
+            found = Some(Kept::new(value));
+        })?;
         Ok(found)
     }
 
@@ -291,10 +342,11 @@ impl Sorted {
         self.deleted_work
     }
 
-    /// The bytes it holds: its slabs as made and where its blocks start.
+    /// The bytes it holds: its slabs as made, where its blocks start and its restarts.
     pub(crate) fn held(&self) -> usize {
         self.slabs.iter().map(Vec::capacity).sum::<usize>()
             + self.blocks.len() * size_of::<(u32, u32)>()
+            + self.restarts.len() * size_of::<Restart>()
     }
 
     /// Bytes of the values it holds, for the bench's resident count.
@@ -324,6 +376,13 @@ fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
         Bound::Excluded(bound) => key <= bound,
         Bound::Unbounded => false,
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn overrun() -> Error {
+    Error::corrupt("a sorted run", "an entry overruns its block")
 }
 
 /// What the run holds for a key: its value, borrowed from the run, or its deletion.
@@ -458,7 +517,11 @@ impl<'a> Entries<'a> {
             }
             out.extend_from_slice(&self.key);
             let entries = view.entries();
-            return Ok(Some(Kept::new(entry.value.map(|value| &entries[value]))));
+            let value = entry
+                .value
+                .map(|value| entries.get(value).ok_or_else(overrun))
+                .transpose()?;
+            return Ok(Some(Kept::new(value)));
         }
         Ok(None)
     }
@@ -468,13 +531,18 @@ impl<'a> Entries<'a> {
         loop {
             if let Some(held) = self.run.pop() {
                 let (start, end) = (held.key.0 as usize, held.key.1 as usize);
-                out.extend_from_slice(&self.keys[start..end]);
+                out.extend_from_slice(self.keys.get(start..end).ok_or_else(overrun)?);
                 self.keys.truncate(start);
                 let entries = sorted.view(self.block).entries();
-                return Ok(Some(Kept::new(
-                    held.value
-                        .map(|(start, end)| &entries[start as usize..end as usize]),
-                )));
+                let value = held
+                    .value
+                    .map(|(start, end)| {
+                        entries
+                            .get(start as usize..end as usize)
+                            .ok_or_else(overrun)
+                    })
+                    .transpose()?;
+                return Ok(Some(Kept::new(value)));
             }
             if self.ended {
                 return Ok(None);

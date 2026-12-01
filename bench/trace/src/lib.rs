@@ -29,6 +29,7 @@ pub use heap::phases;
 /// of its thread's tables allocates, which the caller's measures never see.
 pub fn phased() {
     storage::PHASES.get_or_init(|| (heap::phases::enter, heap::phases::leave));
+    lsm::counted::PHASES.get_or_init(|| (heap::phases::enter, heap::phases::leave));
     phases::enter("warmed");
     phases::leave();
     phases::clear();

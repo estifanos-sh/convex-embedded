@@ -8,7 +8,6 @@ use std::sync::Arc;
 use crate::Error;
 use crate::engine::{Admit, Order, Visit};
 use crate::filter;
-use crate::frame::length;
 use crate::frame::{Item, Overlay, Source};
 use crate::memtable::Memtable;
 use crate::merge::{Member, Merge};
@@ -95,14 +94,14 @@ impl Mem {
         self.memtable.is_empty() && self.sorted.is_none() && self.ranges.is_empty()
     }
 
-    /// Sorts the memtable into the run once it holds half the run's bytes, so the memtable, every
-    /// version of each key, stays within a third of what the two hold, and each sort adds about a
-    /// fifth to the run (docs/spec/storage/segments.md, Sorted). `stamp` is the last operation
-    /// applied.
+    /// Sorts the memtable into the run once it holds as many bytes as the run, so the memtable,
+    /// every version of each key, stays within half of what the two hold, the run grows by about a
+    /// third a sort, and the sorts write about twice the bytes logged
+    /// (docs/spec/storage/segments.md, Sorted). `stamp` is the last operation applied.
     pub(crate) fn settle(&mut self, stamp: u64) -> Result<(), Error> {
         let held = self.memtable.held();
         let sorted = self.sorted.as_deref().map_or_default(Sorted::held);
-        if self.memtable.is_empty() || held.saturating_mul(2) < sorted {
+        if self.memtable.is_empty() || held < sorted {
             return Ok(());
         }
         self.sort(stamp)
@@ -113,6 +112,8 @@ impl Mem {
         if self.memtable.is_empty() {
             return Ok(());
         }
+        #[cfg(feature = "counters")]
+        let _sort = crate::counted::Phase::enter("lsm sort");
         let sorted = Sorted::new(&self.memtable, self.sorted.as_deref(), &self.ranges, stamp)?;
         self.sorted = Some(Arc::new(sorted));
         self.memtable = Arc::new(Memtable::default());
@@ -150,13 +151,17 @@ impl Mem {
             }
             return Ok(Found::Value(self.memtable.value(spot)));
         }
-        if let Some(sorted) = &self.sorted
-            && let Some(held) = sorted.get(key)?
-        {
-            return Ok(match held {
-                Kept::Value(value) if !self.ranges.hides(key, sorted.stamp) => Found::Value(value),
-                _ => Found::Deleted,
-            });
+        if let Some(sorted) = &self.sorted {
+            #[cfg(feature = "counters")]
+            let _read = crate::counted::Phase::enter("lsm run read");
+            if let Some(held) = sorted.get(key)? {
+                return Ok(match held {
+                    Kept::Value(value) if !self.ranges.hides(key, sorted.stamp) => {
+                        Found::Value(value)
+                    }
+                    Kept::Value(_) | Kept::Deleted => Found::Deleted,
+                });
+            }
         }
         Ok(if self.ranges.covers(key) {
             Found::Deleted
@@ -166,8 +171,7 @@ impl Mem {
     }
 
     /// Its entries a reader at `stamp` sees within the bounds, `None` for a deletion, as merge
-    /// members: the memtable's, then the run's, which carries the log's range deletions, each
-    /// copied out a run at a time into buffers the source reuses.
+    /// members: the memtable's, then the run's, which carries the log's range deletions.
     pub(crate) fn members<'a>(
         &'a self,
         (lower, upper): (Bound<&'a [u8]>, Bound<&'a [u8]>),
@@ -179,11 +183,7 @@ impl Mem {
             Source::Mem(Copies {
                 cursor,
                 mem: self,
-                current: None,
-                spare: None,
-                at: 0,
-                take: 1,
-                failed: None,
+                keys: [None, None],
             })
         };
         let fresh = copies(Cursor::Fresh(
@@ -193,7 +193,10 @@ impl Mem {
             Some(sorted) => {
                 members.push(Member::new(fresh, &UNRANGED));
                 members.push(Member::new(
-                    copies(Cursor::Sorted(sorted.entries(lower, upper, descending))),
+                    copies(Cursor::Sorted(
+                        sorted.entries(lower, upper, descending),
+                        sorted.stamp,
+                    )),
                     &self.ranges,
                 ));
             }
@@ -203,105 +206,64 @@ impl Mem {
 }
 
 /// Where a memtable source reads its entries: the memtable's versions a reader sees, or the
-/// sorted run's.
+/// sorted run's, all stamped at the run's stamp.
 enum Cursor<'a> {
     Fresh(crate::memtable::Entries<'a>),
-    Sorted(crate::sorted::Entries<'a>),
+    Sorted(crate::sorted::Entries<'a>, u64),
 }
 
-/// Bytes of entries a memtable source copies out at most at once: about a segment block's.
-const COPIED: usize = 4 * 1024;
-
-/// Entries a memtable source copied out together: each key and then its value, end to end, which
-/// the items handing them out read in place.
-#[derive(Default)]
-pub(crate) struct Copied {
-    bytes: Vec<u8>,
-    slots: Vec<Slot>,
-}
-
-/// Where one entry lies in a run's bytes: its key from `start` to `key`, then its value up to
-/// `value`, `None` for a deletion.
-struct Slot {
-    start: u32,
-    key: u32,
-    value: Option<u32>,
-}
-
-impl Copied {
-    pub(crate) fn key(&self, at: usize) -> &[u8] {
-        let slot = &self.slots[at];
-        &self.bytes[slot.start as usize..slot.key as usize]
-    }
-
-    pub(crate) fn value(&self, at: usize) -> Option<&[u8]> {
-        let slot = &self.slots[at];
-        Some(&self.bytes[slot.key as usize..slot.value? as usize])
-    }
-}
-
-/// A memtable's or its sorted run's entries copied out a run at a time. A run takes twice the
-/// entries of the one before, up to `COPIED` bytes, so a short scan copies about what it reads; and
-/// it fills the buffers of the run before the last once nothing reads them, so a long walk, a
-/// fold's, copies every entry without allocating.
+/// A memtable's or its sorted run's entries as a scan reads them: each value borrowed where it
+/// lies, in the memtable's shelf or the run's slab, and each key copied out, since neither keeps
+/// it whole, into one of two buffers. The merge holds at most the item it hands out and the head
+/// it reads past, so a buffer no item holds any more is refilled, and a scan allocates two.
 pub(crate) struct Copies<'a> {
     cursor: Cursor<'a>,
     mem: &'a Mem,
-    current: Option<Arc<Copied>>,
-    /// The run before, whose buffers the next run reuses once no item holds them.
-    spare: Option<Arc<Copied>>,
-    /// The slot of `current` handed out next.
-    at: usize,
-    /// Entries the next run takes at most.
-    take: usize,
-    /// A failure reading the sorted run, which the next step answers.
-    failed: Option<Error>,
+    keys: [Option<Arc<Copied>>; 2],
 }
 
-impl Copies<'_> {
-    fn fill(&mut self, copied: &mut Copied) -> Result<(), Error> {
-        let memtable = &*self.mem.memtable;
-        let ranges = &self.mem.ranges;
-        copied.bytes.clear();
-        copied.slots.clear();
-        while copied.slots.len() < self.take && copied.bytes.len() < COPIED {
-            let start = copied.bytes.len();
-            let (held, at) = match &mut self.cursor {
-                Cursor::Fresh(entries) => {
-                    let Some(spot) = entries.next_into(&mut copied.bytes) else {
-                        break;
-                    };
-                    let (at, write) = memtable.stamp(spot);
-                    (write.then(|| memtable.value(spot)), at)
-                }
-                Cursor::Sorted(entries) => {
-                    let Some(held) = entries.next_into(&mut copied.bytes)? else {
-                        break;
-                    };
-                    let at = self
-                        .mem
-                        .sorted
-                        .as_deref()
-                        .map_or_default(|sorted| sorted.stamp);
-                    (held.value(), at)
-                }
-            };
-            let key = copied.bytes.len();
-            let value = match held {
-                Some(value) if !ranges.hides(&copied.bytes[start..key], at) => {
-                    copied.bytes.extend_from_slice(value);
-                    Some(length(copied.bytes.len()))
-                }
-                _ => None,
-            };
-            copied.slots.push(Slot {
-                start: length(start),
-                key: length(key),
-                value,
-            });
+/// One key a memtable source copied out.
+#[derive(Default, Clone)]
+pub(crate) struct Copied {
+    pub(crate) key: Vec<u8>,
+}
+
+impl<'a> Copies<'a> {
+    /// A buffer no item holds: one of its two, else a new one.
+    fn buffer(&mut self) -> Arc<Copied> {
+        for held in &mut self.keys {
+            if let Some(free) = held.take_if(|held| Arc::get_mut(held).is_some()) {
+                return free;
+            }
         }
-        self.take = self.take.saturating_mul(2);
-        Ok(())
+        Arc::default()
+    }
+
+    /// Copies the next key into `key` and answers its value, `None` for a deletion or a key a
+    /// range deletion stamped later hides; `None` once the walk ends.
+    #[expect(
+        clippy::option_option,
+        reason = "the walk's end and a deletion are both answers a step gives"
+    )]
+    fn read(&mut self, key: &mut Vec<u8>) -> Result<Option<Option<&'a [u8]>>, Error> {
+        let mem: &'a Mem = self.mem;
+        key.clear();
+        let (held, at) = match &mut self.cursor {
+            Cursor::Fresh(entries) => {
+                let Some(spot) = entries.next_into(key) else {
+                    return Ok(None);
+                };
+                let (at, write) = mem.memtable.stamp(spot);
+                (write.then(|| mem.memtable.value(spot)), at)
+            }
+            Cursor::Sorted(entries, stamp) => {
+                let Some(held) = entries.next_into(key)? else {
+                    return Ok(None);
+                };
+                (held.value(), *stamp)
+            }
+        };
+        Ok(Some(held.filter(|_| !mem.ranges.hides(key, at))))
     }
 }
 
@@ -309,32 +271,19 @@ impl<'a> Iterator for Copies<'a> {
     type Item = Result<Item<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(error) = self.failed.take() {
-            return Some(Err(error));
+        let mut key = self.buffer();
+        let read = self.read(&mut Arc::make_mut(&mut key).key);
+        let value = match read {
+            Ok(Some(value)) => value,
+            Ok(None) => return None,
+            Err(error) => return Some(Err(error)),
+        };
+        let back = Arc::clone(&key);
+        match self.keys.iter_mut().find(|held| held.is_none()) {
+            Some(free) => *free = Some(back),
+            None => self.keys[0] = Some(back),
         }
-        let held = self
-            .current
-            .as_ref()
-            .map_or_default(|copied| copied.slots.len());
-        if self.at == held {
-            let mut run = self.spare.take().unwrap_or_default();
-            if Arc::get_mut(&mut run).is_none() {
-                run = Arc::default();
-            }
-            if let Some(copied) = Arc::get_mut(&mut run)
-                && let Err(error) = self.fill(copied)
-            {
-                self.failed = Some(error);
-            }
-            self.spare = self.current.replace(run);
-            self.at = 0;
-        }
-        let current = self.current.as_ref()?;
-        if self.at == current.slots.len() {
-            return None;
-        }
-        self.at += 1;
-        Some(Ok(Item::Copied(Arc::clone(current), self.at - 1)))
+        Some(Ok(Item::Copied(key, value)))
     }
 }
 

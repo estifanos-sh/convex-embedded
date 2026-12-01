@@ -2,7 +2,9 @@
 //! counted in one process on the same commits: the memtable that takes a log's commits, every
 //! version of each key, against the sorted run it is sorted into, one entry a key, each at 4 MiB
 //! of framed log (the store's backlog), and a point read of every key from each, the two
-//! alternating over the rounds, in the instructions this process retired (`proc_pid_rusage`).
+//! alternating over the rounds, in the instructions this process retired (`proc_pid_rusage`); and
+//! the sorts the same commits cost settled one by one, the bytes they wrote a logged byte and what
+//! the memtable and run held.
 //! Two shapes: a held page's write, 17 records of about 58 bytes over 12 keys, five rewritten by
 //! a later commit (docs/spec/sync/pages.yaml, Held), and replicated inserts, a 100-byte row and
 //! eleven index keys a row, 1,000 rows a commit. Reported, never gated.
@@ -134,6 +136,20 @@ fn print(shape: &str, probe: &Probe) {
         read(probe.memtable_reads),
         read(probe.sorted_reads),
         probe.sorted_reads as f64 / probe.memtable_reads.max(1) as f64,
+    );
+    let sorts = &probe.sorts;
+    println!(
+        "memtable {shape} settled: {} sorts over {} commits, {} B written ({:.3} a logged byte) in {} instructions ({:.2} a byte written), peak {} B ({:.3} a logged byte), mean held {:.0} B ({:.3} a logged byte)",
+        sorts.sorts,
+        sorts.commits,
+        sorts.written,
+        per(sorts.written),
+        sorts.instructions,
+        sorts.instructions as f64 / sorts.written.max(1) as f64,
+        sorts.peak,
+        per(sorts.peak),
+        sorts.held as f64 / sorts.commits.max(1) as f64,
+        sorts.held as f64 / sorts.commits.max(1) as f64 / probe.logged.max(1) as f64,
     );
 }
 

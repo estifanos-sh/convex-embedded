@@ -369,6 +369,7 @@ name = "bench-trace"
 version = "0.0.0"
 dependencies = [
  "heap",
+ "lsm",
  "rustc-hash",
  "serde_json",
  "storage",

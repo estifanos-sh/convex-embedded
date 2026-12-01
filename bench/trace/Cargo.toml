@@ -13,6 +13,7 @@ doctest = false
 
 [dependencies]
 heap = { workspace = true }
+lsm = { workspace = true, features = ["counters"] }
 rustc-hash = { workspace = true }
 serde_json = { workspace = true }
 storage = { workspace = true, features = ["counters"] }

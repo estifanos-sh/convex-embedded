@@ -115,10 +115,12 @@ impl Engine {
         }
         let fresh = state.live.memtable.deleted().saturating_sub(deleted);
         let stamp = state.stamp;
-        if let Err(error) = state.live.settle(stamp) {
+        // The frame landed: a sort that fails is not the commit's to refuse, and the engine ends
+        // with its durability unknown, as a failed sync ends it, so the reopen's replay sorts again.
+        if state.live.settle(stamp).is_err() {
             self.end(&mut state);
             self.publish(&mut state);
-            return Err(error);
+            return Err(Error::Indeterminate);
         }
         let appended = state.log.size().saturating_sub(before);
         let owed = Self::owed(&state);

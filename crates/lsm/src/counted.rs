@@ -405,3 +405,31 @@ impl Touched {
             .unwrap_or_default()
     }
 }
+
+/// The two hooks the bench installs to count the work inside a named phase of the engine: entering
+/// it and leaving it, as `storage::PHASES` has them.
+pub static PHASES: std::sync::OnceLock<Hooks> = std::sync::OnceLock::new();
+
+/// A phase's hooks: what enters it and what leaves it.
+pub type Hooks = (fn(&'static str), fn());
+
+/// A named phase of the engine's work, entered when built and left when dropped.
+#[must_use]
+pub struct Phase;
+
+impl Phase {
+    pub fn enter(label: &'static str) -> Self {
+        if let Some((enter, _)) = PHASES.get() {
+            enter(label);
+        }
+        Self
+    }
+}
+
+impl Drop for Phase {
+    fn drop(&mut self) {
+        if let Some((_, leave)) = PHASES.get() {
+            leave();
+        }
+    }
+}
