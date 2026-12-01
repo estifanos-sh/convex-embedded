@@ -52,7 +52,7 @@ impl Containers {
         self.unnote(dot);
         self.frames.resets.unfile(dot);
         self.ranks.remove(&self.rank(&record));
-        self.stale |= record.sequence <= self.jumped;
+        self.stale |= record.sequence <= self.unfolded;
         let named = self.departed(&record).unwrap_or_else(|_| {
             self.stale = true;
             true

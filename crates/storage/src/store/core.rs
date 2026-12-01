@@ -278,9 +278,14 @@ impl EmbeddedStore {
                 Ok(true)
             };
         }
+        let durable = !self.path_key.starts_with(":memory:");
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            txn.driver
-                .close_step(!self.path_key.starts_with(":memory:"))
+            // docs/spec/storage/durability.md, Marker: the close's fence syncs the commit that
+            // clears it, taken before the first unit fences every commit to its target.
+            if durable && txn.driver.committing() {
+                txn.atomic(|| txn.replica_disarm())?;
+            }
+            txn.driver.close_step(durable)
         }))
         .unwrap_or_else(|panic| Err(self.panicked(&*panic)));
         if !matches!(step, Ok(false)) {

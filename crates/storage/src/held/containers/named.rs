@@ -86,6 +86,33 @@ impl Rename {
         Ok((true, ordered))
     }
 
+    /// Whether `chunk` names the writer, read without changing it.
+    fn touches(self, chunk: &Chunk) -> bool {
+        chunk.text.segs.iter().any(|seg| self.names(&seg.run))
+            || chunk.ahead.segs.iter().any(|seg| self.names(&seg.run))
+            || chunk
+                .items
+                .as_ref()
+                .is_some_and(|held| held.list.iter().any(|item| self.named(&item.id)))
+    }
+
+    /// Whether `ids` names the writer, read without changing it.
+    fn touches_ids(self, ids: &Ids) -> bool {
+        let hung = |hung: &Hung| matches!(hung, Hung::Under(id) if self.named(id));
+        ids.entries.iter().any(|placed| {
+            self.named(&placed.id)
+                || self.names(&placed.run)
+                || placed
+                    .node
+                    .as_ref()
+                    .and_then(|node| node.parent.as_ref())
+                    .is_some_and(|parent| self.named(parent))
+        }) || ids.kept.iter().any(|kept| {
+            self.named(&kept.id)
+                || matches!(&kept.then, Then::Move { run, parent, .. } if self.names(run) || hung(parent))
+        }) || ids.sets.iter().any(|set| self.named(&set.id))
+    }
+
     /// `chunk` renamed where it stands, and whether it named the writer. A key's name is read
     /// only once the rest of it is equal (`lean/Embedded/Named.lean`, `last_keeps`), so a chunk
     /// left out of key order is two writers' ties colliding, refused for the view to fold every
@@ -273,25 +300,57 @@ impl Containers {
     /// answer folds an own record into the head (docs/spec/fields/log.yaml, Born), so the head
     /// holds a writer's items under the index the view held them under then; a writer that
     /// retires or is named takes them there too, or the view's next fold would read them under
-    /// the index it left.
+    /// the index it left. Each document naming the writer is renamed as a copy, and the head takes
+    /// the copies only once every one renamed, so a refusal leaves the head as it stood. Nothing
+    /// indexes which documents name a writer, so every one is read, and counted.
     pub(super) fn rename_head(&mut self, from: u32, to: u32) -> Result<(), StorageError> {
         let rename = Rename {
             from: Who::Index(from),
             to: Who::Index(to),
         };
-        for (at, head) in self.head.iter_mut().enumerate() {
-            for chunk in head.chunks.values_mut() {
-                if rename.chunk(chunk, &head.router)? {
-                    self.unsaved_docs.insert((at, Doc::Chunk, chunk.inc));
+        let mut walked = 0usize;
+        let mut renamed = Vec::with_capacity(self.head.len());
+        for head in &self.head {
+            let mut chunks = Vec::new();
+            for (inc, chunk) in &head.chunks {
+                walked += 1 + chunk.text.segs.len() + chunk.ahead.segs.len();
+                walked += chunk
+                    .items
+                    .as_ref()
+                    .map_or_default(|items| items.list.len());
+                if !rename.touches(chunk) {
+                    continue;
+                }
+                let mut copy = chunk.clone();
+                if rename.chunk(&mut copy, &head.router)? {
+                    chunks.push((*inc, copy));
                 }
             }
+            let mut ids = Vec::new();
             let mut taken = Vec::new();
-            for (number, ids) in &mut head.ids {
-                let (renamed, moved) = rename.ids(ids, &head.index)?;
-                if renamed {
-                    self.unsaved_docs.insert((at, Doc::Ids, *number));
+            for (number, held) in &head.ids {
+                walked += 1 + held.entries.len() + held.kept.len() + held.sets.len();
+                if !rename.touches_ids(held) {
+                    continue;
+                }
+                let mut copy = held.clone();
+                let (named, moved) = rename.ids(&mut copy, &head.index)?;
+                if named {
+                    ids.push((*number, copy));
                 }
                 taken.extend(moved);
+            }
+            renamed.push((chunks, ids, taken));
+        }
+        self.folds.renamed += walked as u64;
+        for (at, (head, (chunks, ids, taken))) in self.head.iter_mut().zip(renamed).enumerate() {
+            for (inc, chunk) in chunks {
+                head.chunks.insert(inc, chunk);
+                self.unsaved_docs.insert((at, Doc::Chunk, inc));
+            }
+            for (number, held) in ids {
+                head.ids.insert(number, held);
+                self.unsaved_docs.insert((at, Doc::Ids, number));
             }
             for (to, moved) in taken {
                 let ids = head

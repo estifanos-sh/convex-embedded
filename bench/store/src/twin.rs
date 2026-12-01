@@ -18,14 +18,15 @@
 //! the row after a settle is the model. A crash drops the store unclosed and opens it again, a
 //! reopen closes it first: every record not yet settled is still held, the unsent ones the
 //! outbox's (its push lane walks them again), and the view is the one stored. The power cut is
-//! the adopted design's (`lean/Embedded/Cut.lean`, `fresh`), which the store does not build yet:
-//! a close is a fence that clears the store's marker, and the first send after an open is a
-//! fence that sets it; a power cut takes the store back to what its last fence synced, and the
-//! device's view back to its view then (docs/spec/storage/durability.md, Commit). A store that
-//! opens with its marker set, after a cut or a crash, takes a fresh writer before anything is
-//! written, its retired writer's records going first as they stand under it
-//! (docs/spec/sync/reclaim.yaml, Owners), so a record the deployment admitted since the fence is
-//! the deployment's and none is answered `taken`. At the end every
+//! the store's (`lean/Embedded/Cut.lean`, `fresh`): a close is a fence that clears the store's
+//! marker, and the first send after an open is the store's arming, a fence that sets it
+//! (docs/spec/storage/durability.md, Marker); a power cut takes the store back to what its last
+//! fence synced, and the device's view back to its view then (docs/spec/storage/durability.md,
+//! Commit). A store that opens with its marker set, after a cut or a crash, draws a fresh
+//! replica before anything is written, and the device takes a fresh writer with it, its retired
+//! writer's records going first as they stand under it (docs/spec/sync/reclaim.yaml, Fresh,
+//! Owners), so a record the deployment admitted since the fence is the deployment's and none is
+//! answered `taken`. At the end every
 //! device comes online, pushes, the field settles and each lands: every write is folded or
 //! refused with a typed code (docs/spec/principles.yaml, `NoLoss`), none `EMBEDDED_INVARIANT`.
 //!
@@ -300,21 +301,15 @@ enum Excused {
     Unpaired,
 }
 
-/// `lean/Embedded/Cut.lean`, `arm`: the store's marker, and whether this open's stretch fenced
-/// it at its first send.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Marker {
-    Clear,
-    Set,
-    Armed,
-}
-
 struct Device {
     index: u32,
     writer: Writer,
     /// Every writer it wrote under and the index the twin's dictionary gives it.
     indexes: Vec<(Writer, u32)>,
-    marker: Marker,
+    /// The store's replica, which a fresh one succeeds where the store opens with its marker set,
+    /// and the opens so far, each drawing its entropy from its own seed.
+    replica: [u8; 16],
+    opens: u8,
     db: String,
     store: Option<EmbeddedStore>,
     fields: Fields,
@@ -360,9 +355,9 @@ struct Fenced {
     delivered: BTreeSet<usize>,
     registered: Option<u32>,
     gate: bool,
-    marker: Marker,
     writer: Writer,
     index: u32,
+    replica: [u8; 16],
 }
 
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
@@ -427,10 +422,12 @@ fn files(db: &str) -> Out<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn opened(db: &str) -> Out<EmbeddedStore> {
+/// The store at `db`, its `opens`th open seeding its entropy apart, so a fresh replica it draws
+/// is not the one an earlier open drew.
+fn opened(db: &str, opens: u8) -> Out<EmbeddedStore> {
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(db, "", "identity", [9; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = EmbeddedStore::open(db, "", "identity", [opens; 32], bench_trace::KEY, now)
+        .map_err(held)?;
     store
         .migration()
         .prepare(&StoreSchema {
@@ -455,12 +452,15 @@ impl Device {
             .join(format!("device{index}.db"))
             .to_string_lossy()
             .into_owned();
+        let store = opened(&db, 0)?;
+        let replica = store.replica().id().map_err(|error| error.to_string())?;
         let mut device = Self {
             index,
             writer,
             indexes: vec![(writer, index)],
-            marker: Marker::Clear,
-            store: Some(opened(&db)?),
+            replica,
+            opens: 0,
+            store: Some(store),
             db,
             fields,
             held,
@@ -646,6 +646,12 @@ impl Device {
         (refused, unpaired)
     }
 
+    /// docs/spec/storage/durability.md, Marker: the store arms before a send, whether it fenced.
+    fn arm(&mut self) -> Out<bool> {
+        let store = self.store.as_ref().ok_or("no store")?;
+        store.replica().arm().map_err(held)
+    }
+
     /// A fence: the store's files as a power cut keeps them, and what the twin keeps beside.
     fn fence(&mut self) -> Out<()> {
         let kept = PathBuf::from(format!("{}.fenced", self.db));
@@ -663,9 +669,9 @@ impl Device {
             delivered: self.delivered.clone(),
             registered: self.registered,
             gate: self.gate,
-            marker: self.marker,
             writer: self.writer,
             index: self.index,
+            replica: self.replica,
         });
         Ok(())
     }
@@ -693,39 +699,40 @@ impl Device {
         self.delivered = fenced.delivered;
         self.registered = fenced.registered;
         self.gate = fenced.gate;
-        self.marker = fenced.marker;
         self.writer = fenced.writer;
         self.index = fenced.index;
+        self.replica = fenced.replica;
         Ok(())
     }
 
     /// The process ends (`close` false: without closing its store) and the store opens again:
-    /// the field from what it stored, under `fresh` where it opened with its marker set
-    /// (`lean/Embedded/Cut.lean`, `fresh`), the driver's held state resumed as the reopened
-    /// core resumes it (`remote/src/driver/dispatch.rs`, `resumed`).
+    /// the field from what it stored, under the writer `fresh` names where the store opened with
+    /// its marker set and drew a fresh replica (`lean/Embedded/Cut.lean`, `fresh`), the driver's
+    /// held state resumed as the reopened core resumes it (`remote/src/driver/dispatch.rs`,
+    /// `resumed`).
     fn reopen(
         &mut self,
         kind: &sequence::Kind,
         close: bool,
-        fresh: Option<(Writer, u32)>,
+        fresh: &mut dyn FnMut(u32) -> (Writer, u32),
     ) -> Out<Option<String>> {
         if let Some(store) = self.store.take() {
             if close {
                 store.close().map_err(held)?;
-                self.marker = Marker::Clear;
             }
             drop(store);
         }
-        if self.marker == Marker::Armed {
-            self.marker = Marker::Set;
-        }
-        if let Some((writer, index)) = fresh {
+        self.fields.clear();
+        self.opens = self.opens.wrapping_add(1);
+        let store = opened(&self.db, self.opens)?;
+        let replica = store.replica().id().map_err(held)?;
+        if replica != self.replica {
+            self.replica = replica;
+            let (writer, index) = fresh(self.index);
             self.writer = writer;
             self.index = index;
             self.indexes.push((writer, index));
         }
-        self.fields.clear();
-        let store = opened(&self.db)?;
         let stored = store
             .held()
             .read(at())
@@ -1765,8 +1772,7 @@ impl<'a> System<'a> {
         if went > 0 {
             device.persist()?;
             // A frame is a send (`lean/Embedded/Cut.lean`, `arm`).
-            if device.marker != Marker::Armed {
-                device.marker = Marker::Armed;
+            if device.arm()? {
                 device.fence()?;
                 self.marks += 1;
                 self.model.send(&format!("copy at{from} fence{from}"))?;
@@ -1950,9 +1956,8 @@ impl<'a> System<'a> {
         probe.add(device.store.as_ref());
         // `lean/Embedded/Cut.lean`, `arm`: the first send of an open's stretch follows
         // the fence that keeps the marker, its mint and its writer.
-        if device.marker != Marker::Armed {
-            device.marker = Marker::Armed;
-            device.persist()?;
+        device.persist()?;
+        if device.arm()? {
             device.fence()?;
             self.marks += 1;
             self.model.send(&format!("copy at{d} fence{d}"))?;
@@ -2183,18 +2188,27 @@ impl<'a> System<'a> {
         Ok(said.join(", "))
     }
 
-    /// The writer device `d` opens under: a fresh one where its store's marker is set, the
-    /// dictionary giving it an index of its own (`lean/Embedded/Cut.lean`, `fresh`).
-    fn fresh(&mut self, d: usize) -> Out<Option<(Writer, u32)>> {
-        let device = self.devices.get(d).ok_or("no device")?;
-        if device.marker == Marker::Clear {
-            return Ok(None);
-        }
-        self.rotations += 1;
-        let index = FRESH + self.rotations;
-        let writer = Writer::replica(&format!("twin device {} fresh {index}", device.index));
-        self.deployment.name(index, writer.tie());
-        Ok(Some((writer, index)))
+    /// Device `d`'s store opens again; where it drew a fresh replica the device writes under a
+    /// fresh writer, the dictionary giving it an index of its own (`lean/Embedded/Cut.lean`,
+    /// `fresh`).
+    fn reopened(
+        &mut self,
+        d: usize,
+        kind: &sequence::Kind,
+        close: bool,
+    ) -> Result<Out<Option<String>>, Failure> {
+        let Some(device) = self.devices.get_mut(d) else {
+            return Err(self.fail("threw", "no device".to_owned()));
+        };
+        let (rotations, deployment) = (&mut self.rotations, &mut self.deployment);
+        let mut fresh = |device: u32| {
+            *rotations += 1;
+            let index = FRESH + *rotations;
+            let writer = Writer::replica(&format!("twin device {device} fresh {index}"));
+            deployment.name(index, writer.tie());
+            (writer, index)
+        };
+        Ok(device.reopen(kind, close, &mut fresh))
     }
 
     /// The device loses power (docs/spec/storage/durability.md, Commit).
@@ -2203,10 +2217,8 @@ impl<'a> System<'a> {
         let kind = self.kind.clone();
         let restored = self.device(d)?.cut();
         self.guard(restored)?;
-        let fresh = self.fresh(d);
-        let fresh = self.guard(fresh)?;
+        let cut = self.reopened(d, &kind, false)?;
         let device = self.device(d)?;
-        let cut = device.reopen(&kind, false, fresh);
         let carried = device.unsettled();
         self.carried = carried;
         if let Some(lost) = self.guard(cut)? {
@@ -2255,12 +2267,10 @@ impl<'a> System<'a> {
     fn reopen(&mut self, d: usize, close: bool) -> Result<(), Failure> {
         self.arrive(d)?;
         let kind = self.kind.clone();
-        let fresh = if close { Ok(None) } else { self.fresh(d) };
-        let fresh = self.guard(fresh)?;
-        let device = self.device(d)?;
         let probe = growth::Probe::now(None);
-        let reopened = device.reopen(&kind, close, fresh);
+        let reopened = self.reopened(d, &kind, close)?;
         probe.add(None);
+        let device = self.device(d)?;
         let carried = device.unsettled();
         self.carried = carried;
         if let Some(lost) = self.guard(reopened)? {

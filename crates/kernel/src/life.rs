@@ -21,7 +21,7 @@ impl Core {
     /// nothing until [`Self::resume`] (docs/spec/storage/owner.yaml, Suspended).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn suspend(&self) -> Result<(), StorageError> {
-        self.fence()?;
+        self.edge()?;
         self.store.suspend()?;
         self.store.maintenance().uncache();
         self.release_pages();

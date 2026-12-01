@@ -77,6 +77,8 @@ impl Identity<'_> {
             let held = txn
                 .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
                 .is_some_and(|held| held == state);
+            let open = txn.store().replica_id.lock().is_none()
+                || *txn.identity_key.read() != *identity_key;
             let replica_id = txn.atomic(|| {
                 if !held {
                     txn.write_meta_for_identity(
@@ -87,7 +89,7 @@ impl Identity<'_> {
                 }
                 if bootstrapped {
                     return txn
-                        .ensure_replica_for_identity(identity_key)
+                        .ensure_replica_for_identity(identity_key, open)
                         .map(|replica| Some(replica.id));
                 }
                 Ok(None)
@@ -135,13 +137,11 @@ impl Identity<'_> {
                     let id = txn.store().entropy.lock().uuid();
                     // The partition keeps its root, so the prefixes its runtime mints under stay
                     // its own.
-                    ReplicaRecord {
-                        id,
-                        root: left.map_or(id, |left| left.root),
-                    }
+                    ReplicaRecord::new(id, left.map_or(id, |left| left.root))
                 }
             };
             let kept = deferred.is_some();
+            let replica_id = replica.id;
             txn.atomic(|| {
                 let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
                 for table in tables {
@@ -156,13 +156,13 @@ impl Identity<'_> {
                     keys.origin_identity_clear(&identity_key)
                 })?;
                 txn.holds_release_identity(&identity_key)?;
-                txn.write_replica_for_identity(&identity_key, replica)?;
+                txn.write_replica_for_identity(&identity_key, &replica)?;
                 match deferred {
                     Some(deferred) => txn.replica_defer(&identity_key, deferred),
                     None => txn.commit_seq_high_delete(),
                 }
             })?;
-            *txn.store().replica_id.lock() = Some(replica.id);
+            *txn.store().replica_id.lock() = Some(replica_id);
             txn.store().partition_forget();
             if !kept {
                 txn.store().reset_commit_seq_cache(0);

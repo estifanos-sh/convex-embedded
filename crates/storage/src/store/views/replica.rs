@@ -24,4 +24,53 @@ impl Replica<'_> {
     pub fn rotate(&self) -> Result<[u8; 16], StorageError> {
         self.store.lock().replica_rotate()
     }
+
+    /// docs/spec/storage/durability.md, Marker: before the first send of a stretch, a push or a
+    /// frame, sets the store's marker and fences it with the writer and every record that send
+    /// carries; a later send of the stretch finds it set and fences nothing. Whether it fenced.
+    pub fn arm(&self) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            if !txn.atomic(|| txn.replica_arm())? {
+                return Ok(false);
+            }
+            txn.driver.wal_fence_write()?;
+            Ok(true)
+        })
+    }
+
+    /// docs/spec/storage/durability.md, Marker, Edges: a lifecycle edge's fence, which clears the
+    /// marker in the commit it syncs.
+    pub fn edge(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| txn.replica_disarm())?;
+            txn.driver.wal_fence_write()
+        })
+    }
+
+    /// The writer the queued record committed at `commit_seq` goes under: a retired one's
+    /// through its last queued record, the current one's after (docs/spec/sync/reclaim.yaml,
+    /// Owners).
+    pub fn writer_of(&self, commit_seq: i64) -> Result<[u8; 16], StorageError> {
+        self.store
+            .read(|txn| Ok(txn.replica_record()?.writer_of(commit_seq)))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh: the writers the replica retired, oldest first, each
+    /// with the commit sequence of its last queued record.
+    pub fn retired(&self) -> Result<Vec<([u8; 16], i64)>, StorageError> {
+        self.store.read(|txn| {
+            Ok(txn
+                .replica_record()?
+                .retired
+                .iter()
+                .map(|retired| (retired.id, retired.through))
+                .collect())
+        })
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh: the retired writers none of whose records the queue
+    /// holds leave the replica.
+    pub fn drained(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.atomic(|| txn.replica_drained()))
+    }
 }

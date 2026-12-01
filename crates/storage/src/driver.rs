@@ -692,6 +692,17 @@ impl Driver {
         }
     }
 
+    /// Whether a commit still lands: the store laid out, live, and its close not begun.
+    pub(crate) fn committing(&self) -> bool {
+        self.live().is_ok()
+            && self.setup.load(Ordering::Acquire) == LAID
+            && self
+                .engine
+                .maintenance()
+                .read()
+                .is_ok_and(|state| state.phase == lsm::Phase::Open)
+    }
+
     pub(crate) fn ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
     }

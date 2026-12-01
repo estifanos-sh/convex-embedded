@@ -2023,9 +2023,6 @@ fn land(
             if let (Some(index), true) = (asked, retired) {
                 field.named_as(writer, index)?;
             }
-            if retired {
-                field.whole();
-            }
             let own = asked.filter(|_| !retired).or_else(|| field.own());
             if raw.is_none() {
                 match field {
@@ -2037,6 +2034,9 @@ fn land(
                             land_containers(held, own, (containers, docs), maps, (seed, foreign))?;
                     }
                 }
+            }
+            if retired {
+                field.whole();
             }
             field.raw_as(raw);
             field.started();

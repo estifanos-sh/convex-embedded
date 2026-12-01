@@ -49,6 +49,9 @@ struct Call {
     landed: Vec<(String, Value)>,
     /// What each record of `sent` went as.
     went: VecDeque<Entry>,
+    /// Whether it carries a retired writer's records (docs/spec/sync/reclaim.yaml, Fresh), whose
+    /// answers move none of the current writer's acknowledgements.
+    retired: bool,
 }
 
 impl Call {
@@ -57,6 +60,7 @@ impl Call {
         ready: Vec<Ready>,
         sent_at: u64,
         held: Option<&HeldCall>,
+        retired: bool,
     ) -> Self {
         let went = ready.iter().map(|ready| ready.went).collect();
         let sent = ready
@@ -76,6 +80,7 @@ impl Call {
             held: held.map(|_| Vec::new()),
             whole: held.is_some_and(|held| held.whole),
             landed: Vec::new(),
+            retired,
         }
     }
 
@@ -593,6 +598,8 @@ pub(crate) struct PushLane {
     committed_at: Option<Timestamp>,
     /// The replica the lane's counters and acknowledgements are of.
     replica: Option<ReplicaId>,
+    /// The writer the lane's last call went under, whose failures its next call carries.
+    batch: Option<ReplicaId>,
     /// docs/spec/mutations/admission.yaml, Unbound
     unbound: bool,
     /// The calls let go while their socket can still answer them, released from the client once
@@ -1140,8 +1147,10 @@ impl PushLane {
             first = false;
             ran += 1;
             self.failure.settled(wire, ran);
-            self.crossed.take_if(|crossed| wire >= crossed.counter);
-            self.answers.settled(fences, wire);
+            if !call.retired {
+                self.crossed.take_if(|crossed| wire >= crossed.counter);
+                self.answers.settled(fences, wire);
+            }
             call.sent.pop_front();
             call.went.pop_front();
         }
@@ -1411,16 +1420,16 @@ impl PushLane {
         Ok(())
     }
 
-    /// docs/spec/mutations/admission.yaml, Partitioned
-    fn partition(&self, session: &Session) -> RemoteResult<Option<String>> {
-        if self.acked.is_some() {
-            return Ok(None);
-        }
-        session.store.partition().map(Some)
-    }
-
     /// Send the next batch: every queued mutation, once no call is on the wire.
-    fn limit(&self, failed: &Failed, carries: usize) -> Limit {
+    fn limit(&self, failed: &Failed, carries: usize, retired: bool) -> Limit {
+        if retired {
+            return Limit {
+                records: carries,
+                through: failed.through(),
+                below: None,
+                asked: None,
+            };
+        }
         Limit {
             records: carries,
             through: [self.reclaimed, failed.through()]
@@ -1430,6 +1439,30 @@ impl PushLane {
             below: self.shared,
             asked: [self.asked, self.unasked].into_iter().flatten().min(),
         }
+    }
+
+    /// Whether a call goes now: records or a cut's remainder wait, and the session is open.
+    fn due(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<bool> {
+        self.load(session)?;
+        if self.reclaim(session)? {
+            told(tick, self.rotated(session)?);
+            self.load(session)?;
+        }
+        let queued = session
+            .store
+            .read(|store| Ok(store.remote().pending().read()?))?
+            .mutations
+            > 0;
+        if !self.remainder && !queued {
+            self.failure = Failure::default();
+            return Ok(false);
+        }
+        session.need()?;
+        if !session.open() {
+            return Ok(false);
+        }
+        self.name(session)?;
+        Ok(true)
     }
 
     pub(crate) fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
@@ -1442,34 +1475,25 @@ impl PushLane {
         let Some(epoch) = session.epoch()? else {
             return Ok(tick);
         };
-        self.load(session)?;
-        if self.reclaim(session)? {
-            told(&mut tick, self.rotated(session)?);
-            self.load(session)?;
-        }
-        let queued = session
-            .store
-            .read(|store| Ok(store.remote().pending().read()?))?
-            .mutations
-            > 0;
-        if !self.remainder && !queued {
-            self.failure = Failure::default();
+        if !self.due(session, &mut tick)? {
             return Ok(tick);
         }
-        session.need()?;
-        if !session.open() {
-            return Ok(tick);
-        }
-        self.name(session)?;
-        let replica = session.replica()?;
+        let current_replica = session.replica()?;
         let root = session.root()?;
-        let partition = self.partition(session)?;
-        let writer = Writer::replica(replica.as_str());
+        let writer = Writer::replica(current_replica.as_str());
+        let (replica, retired) = self.batch(session, current_replica)?;
+        let acknowledged = if retired { None } else { self.acked };
+        // docs/spec/mutations/admission.yaml, Partitioned
+        let partition = match acknowledged {
+            Some(_) => None,
+            None => Some(session.store.partition()?),
+        };
         let current = session.config.runtime.clone();
         let failed = self.failure.state.clone();
         let carries = self.failure.carries();
         let carries = self.window.map_or(carries, |window| carries.min(window));
-        let limit = self.limit(&failed, carries);
+        let limit = self.limit(&failed, carries, retired);
+        let batch = Writer::replica(replica.as_str());
         let (held, bound) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
         if held.writer != writer {
             return Ok(tick);
@@ -1481,7 +1505,7 @@ impl PushLane {
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
-            acked: self.acked,
+            acked: acknowledged,
             low: Some(sequence::SAFE),
             from: Some(sequence::SAFE),
             held: Some(&bound),
@@ -1489,10 +1513,16 @@ impl PushLane {
             records: Vec::new(),
         }
         .measure();
-        let (ready, cut, member) = match session
-            .store
-            .write(|store| Self::next(store, (writer, held), &current, frame, &failed, limit))?
-        {
+        let (ready, cut, member) = match session.store.write(|store| {
+            Self::next(
+                store,
+                (writer, batch, held),
+                &current,
+                frame,
+                &failed,
+                limit,
+            )
+        })? {
             Next::Hold => return Ok(tick),
             Next::Drained => {
                 self.remainder = false;
@@ -1505,6 +1535,9 @@ impl PushLane {
                 (ready, cut, held)
             }
         };
+        // docs/spec/storage/durability.md, Marker: the first send of the stretch follows the fence
+        // that keeps the marker, its writer and every record it carries.
+        session.store.read(|store| Ok(store.replica().arm()?))?;
         let low = low(session, &ready, cut)?;
         self.remainder = cut;
         tick.push_attempted += ready.len();
@@ -1516,9 +1549,13 @@ impl PushLane {
             replica: &replica,
             root: &root,
             runtime: &session.config.runtime,
-            acked: self.acked,
+            acked: acknowledged,
             low,
-            from: succeeded(session, &ready)?,
+            from: if retired {
+                None
+            } else {
+                succeeded(session, &ready)?
+            },
             held: member.as_ref(),
             asked: asked.then(|| Ready::entries(&ready, true)),
             records: Ready::entries(&ready, false),
@@ -1530,8 +1567,48 @@ impl PushLane {
             ready,
             session.clock.monotonic_ms(),
             member.as_ref(),
+            retired,
         ));
         Ok(tick)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners: a call carries one writer's records, the queue's
+    /// first, a retired writer's before the current one's; a new writer starts its own window.
+    fn batch(&mut self, session: &Session, current: ReplicaId) -> RemoteResult<(ReplicaId, bool)> {
+        let front = Self::front(session)?;
+        let retired = front.is_some();
+        let replica = front.unwrap_or(current);
+        if self.batch.as_ref() != Some(&replica) {
+            self.failure = Failure::default();
+            self.window = None;
+            self.batch = Some(replica.clone());
+        }
+        Ok((replica, retired))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners: the retired writer whose records head the queue, none
+    /// where the current writer's do.
+    fn front(session: &Session) -> RemoteResult<Option<ReplicaId>> {
+        let (id, drained) = session.store.read(|store| {
+            let retired = store.replica().retired()?;
+            if retired.is_empty() {
+                return Ok((None, false));
+            }
+            let front = store.remote().envelope().after(None)?;
+            let front = front.map_or(i64::MAX, |front| front.push.commit_seq);
+            let drained = retired.iter().any(|(_, through)| front > *through);
+            let id = retired
+                .into_iter()
+                .find(|(_, through)| front <= *through)
+                .map(|(id, _)| id);
+            Ok((id, drained))
+        })?;
+        if drained {
+            session
+                .store
+                .write(|store| Ok(store.replica().drained()?))?;
+        }
+        Ok(id.and_then(ReplicaId::decode))
     }
 
     /// The batch the store holds: each queued mutation, oldest first, bound to the hosted ids the
@@ -1547,7 +1624,7 @@ impl PushLane {
     )]
     fn next(
         store: &EmbeddedStore,
-        (writer, held): (Writer, &mut Held),
+        (writer, batch, held): (Writer, Writer, &mut Held),
         runtime: &RuntimeWireIdentity,
         frame: usize,
         failed: &Failed,
@@ -1563,6 +1640,7 @@ impl PushLane {
                 "the store's records are another deployment's or replica's".to_owned(),
             ));
         }
+        let record = store.replica().retired()?;
         let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
         let mut used = 0;
         let mut ready: Vec<Ready> = Vec::new();
@@ -1571,6 +1649,13 @@ impl PushLane {
         let mut queued = Some(front);
         while let Some(item) = queued.take() {
             if fields.landing(&item.push)? {
+                break;
+            }
+            let of = record
+                .iter()
+                .find(|(_, through)| item.push.commit_seq <= *through)
+                .map_or(writer, |(id, _)| Writer::replica(&value::Hex::encode(id)));
+            if of != batch {
                 break;
             }
             let mut envelope = PushEnvelope::decode(&fields, item)?;

@@ -18,11 +18,22 @@ process (storage/opfs.md, Written), and syncs nothing: a power cut keeps it once
 (Fence). Each host's sync is its own: `flush()` of the sync access handle on OPFS, `F_FULLFSYNC` on
 Apple, `fdatasync` on Android and Linux. One fence syncs once however many commits it covers, at
 the edges (Edges), a `flush` or `close`, and a sequencer batch of answers (sync/push.yaml,
-Durable); a migration's cutover commits FULL, each synced before it returns. A sent record a power
-cut took back is answered from its receipt when the device holds it again, and the record that took
-its counter after the cut is answered `taken` and re-minted under a fresh writer, a rotation
-fenced before its first push (sync/reclaim.yaml, Taken): the deployment's record is adopted as
-any admitted write, neither is refused, and none runs twice.
+Durable); a migration's cutover commits FULL, each synced before it returns. A store that may have
+sent records a power cut took back opens with its marker set (Marker) and writes under a fresh
+writer from then on, so no record it mints after the cut takes the counter of one it sent before
+(sync/reclaim.yaml, Fresh): a sent record the cut took back is answered from its receipt when the
+device holds it again, the deployment's record of one the store no longer holds is adopted as any
+admitted write, neither is refused, and none runs twice.
+
+## Marker
+
+The first send after an open or an edge, a push or a frame, follows a fence that keeps the
+store's marker and its writer; a `flush` or a batch fence keeps the marker, and only an edge's
+fence or a `close` clears it, in the commit it syncs. A store that opens with its marker set may
+have sent records a power cut took back, and takes a fresh writer (sync/reclaim.yaml, Fresh). One
+fence a stretch that sends, however many records it sends. A host whose edge reaches the core as
+its `flush` keeps the marker over that edge, so a process ended after it reopens under a fresh
+writer though it lost nothing; iOS's background edge, the store's letting its lease go, clears it.
 
 ## Edges
 

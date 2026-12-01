@@ -160,7 +160,7 @@ impl Txn<'_> {
         self.driver.generation_write(candidate_generation);
         let written = self.atomic(|| {
             for replica in &page {
-                self.write_replica_for_identity(&replica.identity_key, replica.replica)?;
+                self.write_replica_for_identity(&replica.identity_key, &replica.replica)?;
             }
             self.candidate_replica_cursor_write(&next)
         });

@@ -5,7 +5,7 @@ use value::Hex;
 
 use crate::keyspace::counts::Count;
 use crate::keyspace::fields::Place;
-use crate::keyspace::replicas::ReplicaRecord;
+use crate::keyspace::replicas::{ReplicaRecord, Retired};
 use crate::keyspace::table::{Entries, Table};
 use crate::types::{IdMapping, IdMappingContent, OriginKind};
 
@@ -34,25 +34,131 @@ impl Txn<'_> {
     pub(super) fn write_replica_for_identity(
         &self,
         identity_key: &str,
-        replica: ReplicaRecord,
+        replica: &ReplicaRecord,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            keys.replica_write(identity_key, &replica)?;
+            keys.replica_write(identity_key, replica)?;
             Ok(())
         })
     }
 
+    /// This identity's replica, minted at its first need; with `open`, the store's first reading
+    /// of it since it opened or moved to the identity, a fresh writer drawn where it holds its
+    /// marker (docs/spec/sync/reclaim.yaml, Fresh).
     pub(super) fn ensure_replica_for_identity(
         &self,
         identity_key: &str,
+        open: bool,
     ) -> Result<ReplicaRecord, StorageError> {
         if let Some(replica) = self.read_replica_for_identity(identity_key)? {
+            if open && replica.marker {
+                return self.replica_fresh(identity_key, replica);
+            }
             return Ok(replica);
         }
         let id = self.store().entropy.lock().uuid();
-        let replica = ReplicaRecord { id, root: id };
-        self.write_replica_for_identity(identity_key, replica)?;
+        let replica = ReplicaRecord::new(id, id);
+        self.write_replica_for_identity(identity_key, &replica)?;
         Ok(replica)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh: the replica opened with its marker set, so records it
+    /// sent a power cut may have taken back, and it takes a fresh writer under its root before
+    /// anything is written, landed or sent under it. Its queued records keep the writer they were
+    /// minted under, which retires through the last of them; the fresh writer counts from 0 and
+    /// nothing is moved. Nothing was sent under it, so the draw needs no fence: a cut that takes
+    /// it back leaves the marker set and the next open draws another.
+    fn replica_fresh(
+        &self,
+        identity: &str,
+        mut replica: ReplicaRecord,
+    ) -> Result<ReplicaRecord, StorageError> {
+        let id = self.store().entropy.lock().uuid();
+        let through = self
+            .driver
+            .keys(&mut |keys| keys.remote_seq_high(identity))?;
+        replica.retired.push(Retired {
+            id: replica.id,
+            through,
+        });
+        replica.id = id;
+        replica.marker = false;
+        self.store().custody.lock().clear();
+        let fresh = Writer::replica(&Hex::encode(&id));
+        self.driver.keys(&mut |keys| {
+            keys.replica_write(identity, &replica)?;
+            let mut fields = keys.field_replica_read(identity)?;
+            if fields.writer.is_some() {
+                fields.base += fields.next;
+            }
+            fields.writer = Some(fresh);
+            fields.next = 0;
+            fields.clock = 1;
+            fields.reclaimed = None;
+            fields.from = None;
+            keys.field_replica_write(identity, &fields)
+        })?;
+        self.store().fields.lock().clear();
+        Ok(replica)
+    }
+
+    /// docs/spec/storage/durability.md, Marker: the first send of a stretch sets the marker, in a
+    /// commit its caller fences before the send; whether it set it.
+    pub(super) fn replica_arm(&self) -> Result<bool, StorageError> {
+        self.replica_id()?;
+        let identity = self.identity_key.read();
+        let mut replica = self.ensure_replica_for_identity(&identity, false)?;
+        if replica.marker {
+            return Ok(false);
+        }
+        replica.marker = true;
+        self.write_replica_for_identity(&identity, &replica)?;
+        Ok(true)
+    }
+
+    /// docs/spec/storage/durability.md, Marker: an edge's fence or a close clears the marker in the
+    /// commit it syncs; whether it was set.
+    pub(super) fn replica_disarm(&self) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        let Some(mut replica) = self.read_replica_for_identity(&identity)? else {
+            return Ok(false);
+        };
+        if !replica.marker {
+            return Ok(false);
+        }
+        replica.marker = false;
+        self.write_replica_for_identity(&identity, &replica)?;
+        Ok(true)
+    }
+
+    /// The replica as it stands: its writer and the retired ones, oldest first.
+    pub(super) fn replica_record(&self) -> Result<ReplicaRecord, StorageError> {
+        self.replica_id()?;
+        self.ensure_replica_for_identity(&self.identity_key.read(), false)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh: each retired writer none of whose records the queue
+    /// holds leaves the replica; the queue holds each retired writer's records before the
+    /// current one's, so they are those through the queue's front.
+    pub(super) fn replica_drained(&self) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let Some(mut replica) = self.read_replica_for_identity(&identity)? else {
+            return Ok(());
+        };
+        if replica.retired.is_empty() {
+            return Ok(());
+        }
+        let front = self
+            .driver
+            .keys(&mut |keys| keys.remote_queued(&identity, None, 1))?
+            .first()
+            .map_or(i64::MAX, |(commit_seq, _)| *commit_seq);
+        let before = replica.retired.len();
+        replica.retired.retain(|retired| front <= retired.through);
+        if replica.retired.len() == before {
+            return Ok(());
+        }
+        self.write_replica_for_identity(&identity, &replica)
     }
 
     /// A fresh id for this identity's replica, under the root it keeps, in one transaction with
@@ -61,10 +167,14 @@ impl Txn<'_> {
         let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
         self.atomic(|| {
-            let root = self
-                .read_replica_for_identity(&identity_key)?
-                .map_or(id, |left| left.root);
-            self.write_replica_for_identity(&identity_key, ReplicaRecord { id, root })?;
+            let replica = match self.read_replica_for_identity(&identity_key)? {
+                Some(mut left) => {
+                    left.id = id;
+                    left
+                }
+                None => ReplicaRecord::new(id, id),
+            };
+            self.write_replica_for_identity(&identity_key, &replica)?;
             self.fields_rotate(Writer::replica(&Hex::encode(&id)))
         })?;
         *self.store().replica_id.lock() = Some(id);
@@ -190,14 +300,14 @@ impl Txn<'_> {
         if let Some(replica_id) = held {
             return Ok(replica_id);
         }
-        let replica = self.ensure_replica_for_identity(&self.identity_key.read())?;
+        let replica = self.ensure_replica_for_identity(&self.identity_key.read(), true)?;
         *self.store().replica_id.lock() = Some(replica.id);
         Ok(replica.id)
     }
 
     pub(super) fn replica_root(&self) -> Result<[u8; 16], StorageError> {
         Ok(self
-            .ensure_replica_for_identity(&self.identity_key.read())?
+            .ensure_replica_for_identity(&self.identity_key.read(), false)?
             .root)
     }
 }

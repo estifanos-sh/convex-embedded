@@ -596,7 +596,8 @@ pub struct Folds {
     /// readers below the asking record that `stands` looked at, over the documents it read.
     pub named: u64,
     /// The documents, the segments and entries in them, and the pending records' reads a
-    /// naming walked to rename the view where it stands (Indexed).
+    /// naming walked to rename the view where it stands (Indexed), and the head's documents a
+    /// retiring or named writer's rename read (docs/spec/sync/reclaim.yaml, Owners).
     pub renamed: u64,
     /// List and tree chunks a re-cut of the deployment's made the view cut again, and items a
     /// landing took from one chunk of the view and put in another.
@@ -899,7 +900,7 @@ pub struct Containers {
     landed: Vec<Rc<Draft>>,
     /// The sequence at the last landing the records laid through it never folded over
     /// ([`Containers::whole`]): such a record leaving folds the view again whole.
-    jumped: u64,
+    unfolded: u64,
     pub own: Option<u32>,
     /// The tie of the writer this device mints under ([`sequence::Writer::tie`]).
     pub tie: Tie,
@@ -1073,7 +1074,7 @@ impl Containers {
             retired: BTreeSet::new(),
             was: vec![None; head_len],
             landed: Vec::new(),
-            jumped: 0,
+            unfolded: 0,
             own: None,
             tie: 0,
             owners: Owners::default(),

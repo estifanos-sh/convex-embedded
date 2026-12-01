@@ -119,7 +119,10 @@ fn removal(case: &Case, dir: &std::path::Path) -> Out<bool> {
     deployment.name(1, device.writer.tie());
     let first = wrote(&mut device, &Value::Null)?;
     let view = device.read()?;
-    device.reopen(&case.kind, true, None)?;
+    {
+        let writer = device.writer;
+        device.reopen(&case.kind, true, &mut |index| (writer, index))?
+    };
     let reopened = device.read()?;
     let again = wrote(&mut device, &Value::Null)?;
     deployment.plain(&mut |_| case.moved.clone())?;

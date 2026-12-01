@@ -162,29 +162,56 @@ Wait:
 Taken:
   rule: >-
     A record whose counter the deployment's receipt holds under another seed is answered `taken`
-    and never refused: a power cut took back a record the device had sent before a fence kept it
-    (storage/durability.md, Commit), or a copy pushed its own there, and the device's record took
-    the counter again. A seed is drawn fresh at each mint and every record that ran ran at its own
-    counter, so the device's record ran nowhere, and the deployment's record is one the device
-    adopts as any admitted write it learns of, by the feed. The device rotates at once (Rotate):
-    every record before it is answered, and it and every later one are the store's alone, so all
-    move to the fresh writer in counter order, minted again there, and each runs once, after the
-    deployment's record. The rotation is fenced before any record goes under the fresh writer: a
-    fresh writer is drawn from the device's entropy, and a cut that took the rotation back would
-    rotate again to another and run a moved record a second time (`lean/Embedded/Remint.lean`,
-    `unfenced_runs_twice`). The held fields take the fresh writer over before any chunk answer held
-    back lands (Wait), for until then the moved records stand unanswered under the retired writer
-    and an answer of that writer landing as the device's own would take their rows. The takeover
-    waits on nothing: a field's answered rows of the retired writer stay its own (Owners). The
-    deployment answers every record of the call after it out of
-    order, so none runs under the old writer after it; one at or below the acknowledged counter is
-    answered `acked`, whose seed the retired receipt no longer holds, as Settled answers it.
-  from: [Settled, Rotate, Owners, mutations/admission.Resend, principles.NoLoss]
+    and never refused: a restored copy pushed its own there, and the device's record took the
+    counter again (Copies); a power cut never does, for a store that may have sent records a cut
+    took back writes under a fresh writer from its open (Fresh). A seed is drawn fresh at each
+    mint and every record that ran ran at its own counter, so the device's record ran nowhere, and
+    the deployment's record is one the device adopts as any admitted write it learns of, by the
+    feed. The device rotates at once (Rotate): every record before it is answered, and it and
+    every later one are the store's alone, so all move to the fresh writer in counter order,
+    minted again there, and each runs once, after the deployment's record. The rotation is fenced
+    before any record goes under the fresh writer: a fresh writer is drawn from the device's
+    entropy, and a cut that took the rotation back would rotate again to another and run a moved
+    record a second time (`lean/Embedded/Remint.lean`, `unfenced_runs_twice`). The held fields
+    take the fresh writer over before any chunk answer held back lands (Wait), for until then the
+    moved records stand unanswered under the retired writer and an answer of that writer landing
+    as the device's own would take their rows. The takeover waits on nothing: a field's answered
+    rows of the retired writer stay its own (Owners). The deployment answers every record of the
+    call after it out of order, so none runs under the old writer after it; one at or below the
+    acknowledged counter is answered `acked`, whose seed the retired receipt no longer holds, as
+    Settled answers it.
+  from: [Settled, Rotate, Owners, Copies, mutations/admission.Resend, principles.NoLoss]
+
+Fresh:
+  rule: >-
+    A store that opens with its marker set (storage/durability.md, Marker) takes a fresh writer
+    under its root in the open, before any record is written, any answer lands or anything is
+    sent, and writes every record from then on under it, counted from 0. The records it holds
+    queued keep the writer, counter, seed and bytes they were minted with, the replica naming
+    each retired writer with the commit sequence of its last queued record, and go first, as they
+    stand: the queue is each retired writer's records, then the current one's, and a call carries
+    one writer's, the queue's first (Owners). The deployment answers each from its receipt or runs
+    it at its counter (mutations/admission.yaml, Resend), for the store minted nothing at a
+    counter after the cut, so none can hold another seed. A record the cut took back that the
+    deployment ran is adopted by the feed as any admitted write: its counter is past every record
+    the store holds of that writer, so it lands as another writer's and settles no record of the
+    store's (`lean/Embedded/Cut.lean`, `fresh_untaken`, `fresh_once`, `fresh_drains`). No record
+    changes writer and none is answered `taken` for a cut. A fresh writer nothing was sent under
+    needs no fence: a cut that takes it back took back only records never sent, and the open
+    takes another. A retired writer leaves the replica once the queue holds none of its records.
+  from:
+    [
+      Owners,
+      storage/durability.Marker,
+      mutations/admission.Resend,
+      mutations/admission.Counter,
+      principles.NoLoss,
+    ]
 
 Owners:
   rule: >-
     A held field's own records stand under the writer each was written under: the current one, and
-    each one a rotation retired while the field holds a record of it, oldest first, each retired
+    each one a rotation or a fresh writer at an open retired while the field holds a record of it, oldest first, each retired
     writer's records the counters through the one the field held when it retired, past the
     writer's before it. A record is minted, spelled, sent and answered under its own writer, and
     its rows renamed by that writer's entry alone; a call carries one writer's records, the queue's
@@ -245,7 +272,10 @@ Peered:
     ]
 
 Copies:
-  rule: Two live copies of one store each rotate on their first reclaimed or taken answer.
+  rule: >-
+    Two live copies of one store each rotate on their first reclaimed or taken answer. A copy of a
+    store closed clean holds no marker (storage/durability.md, Marker), so its open takes no fresh
+    writer and its records meet the other copy's as Taken states.
   from: [Refused]
 
 Cost:

@@ -200,7 +200,9 @@ impl Containers {
     /// The writer this device writes under from now on (docs/spec/sync/reclaim.yaml, Owners): one
     /// other than the current one succeeds it, the current one retiring with every record the
     /// field holds of it, which keep their keys, ids and tie; its items in the view go under a
-    /// held index of their own until the dictionary names it, where they stand. Nothing moves.
+    /// held index of their own until the dictionary names it, where they stand, and the head's
+    /// documents naming its unnamed index are renamed to that held index (`rename_head`). No
+    /// record moves.
     pub fn write_as(&mut self, writer: Writer) {
         match self.owners.writer {
             Some(current) if current == writer => {}
@@ -238,7 +240,7 @@ impl Containers {
     /// holds (docs/spec/sync/reclaim.yaml, Owners). Each of them leaving folds the view again
     /// whole, never as the names it touched.
     pub const fn whole(&mut self) {
-        self.jumped = self.sequence;
+        self.unfolded = self.sequence;
     }
 
     /// docs/spec/sync/peers.yaml, Indexed: a writer of this device's holds `index` in the field's

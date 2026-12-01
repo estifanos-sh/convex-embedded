@@ -238,6 +238,16 @@ impl Core {
         })
     }
 
+    /// A lifecycle edge's fence: [`Self::fence`]'s, its commit clearing the store's marker
+    /// (docs/spec/storage/durability.md, Marker).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn edge(&self) -> Result<(), StorageError> {
+        self.stored(&mut |store| {
+            store.mutation().receipt().flush()?;
+            store.replica().edge()
+        })
+    }
+
     /// Runs `work` as one store job on the owning thread.
     pub(super) fn stored<T>(
         &self,

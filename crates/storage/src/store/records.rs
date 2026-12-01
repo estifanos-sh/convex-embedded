@@ -907,6 +907,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             &crate::keyspace::replicas::ReplicaRecord {
                 id: OWNER,
                 root: [8; 16],
+                marker: true,
+                retired: vec![crate::keyspace::replicas::Retired {
+                    id: [6; 16],
+                    through: 5,
+                }],
             },
         )?,
         Table::Files => {

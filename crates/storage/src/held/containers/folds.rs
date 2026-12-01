@@ -205,6 +205,7 @@ impl Containers {
         self.fine.clear();
         self.note(&traced);
         self.stale = false;
+        self.unfolded = 0;
         self.cleared();
         Ok(())
     }
