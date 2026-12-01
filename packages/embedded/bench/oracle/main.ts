@@ -356,9 +356,23 @@ const carry = async (): Promise<boolean> => {
   return held;
 };
 
+/** {@link Reruns} at 1 and 10 open held fields: reported, not gated. */
+const reruns = async (): Promise<void> => {
+  for (const fields of [1, 10]) {
+    const { open, again, unadmitted, read } = await new Carry(1, fields).reruns();
+    process.stdout.write(
+      `reruns: ${open} chunks answer(s) open for one writer, one push of it naming one field runs again ${again} (${unadmitted} without the admission read); ${read.toFixed(1)} reads an answer\n`,
+    );
+  }
+};
+
 const main = async (args: readonly string[]): Promise<number> => {
   const began = performance.now();
   if (args[0] === "carry") return (await carry()) ? 0 : 1;
+  if (args[0] === "reruns") {
+    await reruns();
+    return 0;
+  }
   const cpu = process.cpuUsage();
   if (args[0] === "replay") {
     const parsed: unknown = JSON.parse(args[1] ?? "{}");

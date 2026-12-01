@@ -786,6 +786,24 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held hot: {}", red.join("; ")))
             };
         }
+        [command, kind, records] if command == "sends" => {
+            let records = records
+                .parse()
+                .map_err(|_| "chunk held sends <kind> <records>")?;
+            println!("{}", super::heldsession::sends(kind, records)?);
+            return Ok(());
+        }
+        [command, records, seed] if command == "frozen" => {
+            let number = |n: &String| -> Out<usize> {
+                n.parse()
+                    .map_err(|_| "chunk held frozen <records> <seed chars>".to_owned())
+            };
+            println!(
+                "{}",
+                super::heldsession::frozen(number(records)?, number(seed)?)?
+            );
+            return Ok(());
+        }
         [command] if command == "release" => {
             let mut red = Vec::new();
             super::heldsession::released(&mut red)?;
@@ -803,7 +821,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<seed>]]]] | release | late | collide | hot | trace <file> [plain]]"
+                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<seed>]]]] | sends <kind> <records> | frozen <records> <seed chars> | release | late | collide | hot | trace <file> [plain]]"
                     .to_owned(),
             )
         }

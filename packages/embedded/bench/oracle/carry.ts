@@ -19,6 +19,8 @@ import { convexToJson, type Value } from "convex/values";
 import { Meter } from "../../src/component/meter";
 import { LIMITS_DECLARATION } from "../../src/contract/limits";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { Answers } from "../../src/component/chunked/answer";
+import { ConvexReads } from "../../src/component/chunked/reads";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { digest } from "../../src/component/chunked/version";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
@@ -143,6 +145,18 @@ export interface Siblings {
   readonly after: ReadonlyMap<string, number>;
   /** The first push's reads the second's writes land in, by table and index. */
   readonly before: ReadonlyMap<string, number>;
+}
+
+/** The `chunks` subscriptions (`component/chunks.ts`) a device of one writer holds open, one per
+ * held field of a row, and how many of them one later push of that writer, naming one field,
+ * runs again (its writes land in their read sets, as Convex's OCC check finds them): with the
+ * writer's admission read beside each answer, as the query reads it, and without it. */
+export interface Reruns {
+  readonly open: number;
+  readonly again: number;
+  readonly unadmitted: number;
+  /** The index ranges and point reads one answer with its admission takes, on average. */
+  readonly read: number;
 }
 
 /** How the rows a wide record names stand before it: holding no chunk (`unstarted`), started by a
@@ -687,6 +701,83 @@ export class Carry {
 
   /** {@link Siblings}: where `started`, a call before them named both fields and held them. */
   async siblings(started: boolean): Promise<Siblings> {
+    const { store, push } = await this.#pusher();
+    if (started) await push(WRITER, this.#names, 1);
+    const at = store.now;
+    const first = await push("a1".repeat(16), ["f0"], 1);
+    store.drop(at);
+    const second = await push("b1".repeat(16), ["f1"], 1);
+    const tables = (reads: readonly Read[]): ReadonlyMap<string, number> => {
+      const out = new Map<string, number>();
+      for (const read of reads) {
+        const at = `${read.table}.${"index" in read ? read.index : "get"}`;
+        out.set(at, (out.get(at) ?? 0) + 1);
+      }
+      return out;
+    };
+    return {
+      started,
+      first: { reads: first.reads.length, writes: first.writes.length },
+      second: { reads: second.reads.length, writes: second.writes.length },
+      after: tables(store.overlap(second.reads, first.writes)),
+      before: tables(store.overlap(first.reads, second.writes)),
+    };
+  }
+
+  /** {@link Reruns}: every held field of the call's row started by one push of {@link WRITER},
+   * then a second push of it naming the first field alone. */
+  async reruns(): Promise<Reruns> {
+    const { store, deployment, push } = await this.#pusher();
+    await push(WRITER, this.#names, 1);
+    const rowId = Carry.#row(0);
+    const opened = async (name: string, admitted: boolean): Promise<readonly Read[]> => {
+      const at = store.now;
+      await store.write(async (ctx) => {
+        const answers: Answers = Reflect.construct(Answers, [
+          Reflect.construct(ConvexReads, [deployment.ctx(ctx, store.now)]),
+        ]);
+        await answers.chunks(
+          Lineage.ref(TABLE, rowId, name),
+          this.shape.kind,
+          this.shape.items,
+          undefined,
+          undefined,
+          WRITER,
+        );
+        if (admitted) await answers.admitted(WRITER);
+      });
+      const reads = store.footprint.reads;
+      store.drop(at);
+      return reads;
+    };
+    const admitted: (readonly Read[])[] = [];
+    const bare: (readonly Read[])[] = [];
+    for (const name of this.#names) {
+      admitted.push(await opened(name, true));
+      bare.push(await opened(name, false));
+    }
+    const second = await push(WRITER, ["f0"], 2);
+    const again = (each: readonly (readonly Read[])[]): number =>
+      each.filter((reads) => store.overlap(reads, second.writes).length > 0).length;
+    return {
+      open: this.#names.length,
+      again: again(admitted),
+      unadmitted: again(bare),
+      read: admitted.reduce((sum, reads) => sum + reads.length, 0) / Math.max(1, admitted.length),
+    };
+  }
+
+  /** A store holding the deployment's contract and secret, and a push of `writer` naming `names`
+   * of the call's first row, each a held field at `counter` with no ops, answering its footprint. */
+  async #pusher(): Promise<{
+    store: Versions;
+    deployment: Deployment;
+    push: (
+      writer: string,
+      names: readonly string[],
+      counter: number,
+    ) => Promise<{ reads: readonly Read[]; writes: readonly Write[] }>;
+  }> {
     const { store, deployment } = this.#open();
     const rowId = Carry.#row(0);
     const held = (names: readonly string[], counter: number): HeldField[] =>
@@ -742,26 +833,7 @@ export class Carry {
       });
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
     });
-    if (started) await push(WRITER, this.#names, 1);
-    const at = store.now;
-    const first = await push("a1".repeat(16), ["f0"], 1);
-    store.drop(at);
-    const second = await push("b1".repeat(16), ["f1"], 1);
-    const tables = (reads: readonly Read[]): ReadonlyMap<string, number> => {
-      const out = new Map<string, number>();
-      for (const read of reads) {
-        const at = `${read.table}.${"index" in read ? read.index : "get"}`;
-        out.set(at, (out.get(at) ?? 0) + 1);
-      }
-      return out;
-    };
-    return {
-      started,
-      first: { reads: first.reads.length, writes: first.writes.length },
-      second: { reads: second.reads.length, writes: second.writes.length },
-      after: tables(store.overlap(second.reads, first.writes)),
-      before: tables(store.overlap(first.reads, second.writes)),
-    };
+    return { store, deployment, push };
   }
 
   /** {@link Lists}: one record writing each of the call's rows, each an insert holding one held

@@ -7,7 +7,7 @@
 //! pushing its own records up to the first that waits, member 1's records no other member's saw
 //! refused. What each member's view shows at each step is the held trace's
 //! (`chunk held trace`, `lean/Oracle/Held.lean`, every kind and mix), which also counts its
-//! landings' cost at four members; these rows count it at eight.
+//! landings' cost at four members; these rows count it at eight, or at the members named.
 //!
 //! Counted: the bytes of a record's rows as a frame carries them, the bytes a placement
 //! allocates, and the records a release or a landing folds again, an own record's beside a placed
@@ -1591,6 +1591,82 @@ fn wrongs(line: &Json) -> Vec<String> {
     wrong
 }
 
+/// docs/spec/sync/peers.yaml, Chain, Stamp: `records` own records written offline into one
+/// field, each under its queuing commit's stamp, then sent in counter order, each first send
+/// giving the record its chain and a stamp past every commit's: the records each first send folds
+/// again and what it allocates, at the records pending above it.
+pub(super) fn sends(name: &str, records: usize) -> Out<Json> {
+    let kind = kind_of(name);
+    let mut field = opened(name, &kind)?;
+    field.name(Some(0));
+    let mut random = Random::new(23);
+    let mut counters = Vec::with_capacity(records);
+    for index in 0..records {
+        let unique = u32::try_from(index + 1).map_err(|_| "records")?;
+        field.frame_as(PRINCIPAL, Some(writer(0)), u64::from(unique));
+        field.write_as(writer(0));
+        if let Some(counter) = author(name, &mut field, &mut random, unique)? {
+            counters.push(counter);
+        }
+    }
+    let folds = |field: &mut Field| -> Out<u64> {
+        Ok(field.containers_mut().ok_or("a kind")?.folds.records)
+    };
+    let (mut chain_folds, mut chain_bytes, mut stamp_folds, mut stamp_bytes) = (0, 0, 0, 0);
+    let late = u64::try_from(records).map_err(|_| "records")?;
+    for (at, &counter) in counters.iter().enumerate() {
+        let before = folds(&mut field)?;
+        let (usage, done) = HEAP.measure(|| field.chained(counter, chained(0, counter)));
+        done.map_err(held)?;
+        let between = folds(&mut field)?;
+        chain_folds += between - before;
+        chain_bytes += usage.allocated;
+        let stamp = late + 1 + u64::try_from(at).map_err(|_| "records")?;
+        let (usage, done) = HEAP.measure(|| field.restamp(counter, stamp));
+        done.map_err(held)?;
+        stamp_folds += folds(&mut field)? - between;
+        stamp_bytes += usage.allocated;
+    }
+    let sent = counters.len().max(1) as f64;
+    Ok(json!({
+        "table": "first sends",
+        "kind": name,
+        "records": counters.len(),
+        "chainFolds/send": chain_folds as f64 / sent,
+        "chainBytes/send": chain_bytes as f64 / sent,
+        "stampFolds/send": stamp_folds as f64 / sent,
+        "stampBytes/send": stamp_bytes as f64 / sent,
+    }))
+}
+
+/// docs/spec/mutations/revisions.yaml, Shown: a text seeded `seed` chars long, then `records`
+/// own one-char inserts at random places left pending, then the ten oldest refused in order, each
+/// refusal keeping the image of every record after it: what the first refusal and each later one
+/// allocate, at the records pending above them.
+pub(super) fn frozen(records: usize, seed: usize) -> Out<Json> {
+    let mut chars = storage::held::Chars::seed(&"a".repeat(seed)).map_err(held)?;
+    let mut random = Random::new(31);
+    let mut counters = Vec::with_capacity(records);
+    for at in 0..records {
+        let place = u64::try_from(random.below(seed + at + 1)).map_err(|_| "place")?;
+        counters.push(chars.insert(place, "x").map_err(held)?);
+    }
+    let mut refusals = Vec::new();
+    for &counter in counters.iter().take(10) {
+        let (usage, refused) = HEAP.measure(|| chars.refuse(counter));
+        refused.map_err(held)?;
+        refusals.push(usage.allocated);
+    }
+    let later = refusals.get(1..).unwrap_or_default();
+    Ok(json!({
+        "table": "text refusals",
+        "records": records,
+        "seed": seed,
+        "firstBytes": refusals.first(),
+        "laterBytes/refusal": later.iter().sum::<u64>() as f64 / later.len().max(1) as f64,
+    }))
+}
+
 pub(super) fn run(
     red: &mut Vec<String>,
     only: Option<&str>,
@@ -1603,10 +1679,7 @@ pub(super) fn run(
         if only.is_some_and(|only| only != name) {
             continue;
         }
-        for members in [8] {
-            if size.is_some_and(|size| size != members) {
-                continue;
-            }
+        for members in size.map_or_else(|| vec![8], |size| vec![size]) {
             let mut first: Option<[(&str, f64); 8]> = None;
             for records in count.map_or_else(|| vec![1000, 10_000], |count| vec![count]) {
                 let line = match row(name, members, records, seed) {

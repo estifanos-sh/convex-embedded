@@ -1738,6 +1738,22 @@ fn sizes() -> Result<(Sized, Sized, Sized, Sized), SealError> {
     ))
 }
 
+/// Relay's revoke with devices and audiences apart: the audiences it rotates and what each
+/// costs, against the devices the rotated account wraps its key to.
+fn revokes(lines: &mut Vec<String>) -> Result<(), SealError> {
+    for (devices, exchanges, seed) in [(5, 100, [8; 32]), (50, 10, [9; 32])] {
+        for (name, at) in &relay(seed, devices, exchanges)?.acts {
+            lines.push(format!(
+                "seal: {name}, {devices} devices and {exchanges} audiences: audiences rotated {}, aead {}; {}",
+                at.appends.saturating_sub(1),
+                at.aead,
+                at.text()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn run() -> Result<Vec<String>, String> {
     let fail = |error: SealError| error.to_string();
     let mut lines = Vec::new();
@@ -1785,6 +1801,7 @@ pub fn run() -> Result<Vec<String>, String> {
             at_m.text()
         ));
     }
+    revokes(&mut lines).map_err(fail)?;
     for (unit, n, m) in [
         ("rows", small.retained, large.retained),
         (
