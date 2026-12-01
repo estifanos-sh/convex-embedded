@@ -28,7 +28,7 @@ pub(crate) struct Txn<'a> {
 /// lock, or one pinned engine version, which a read answers from whatever store job runs.
 pub(crate) struct Source<'a> {
     driver: &'a Driver,
-    snapshot: Option<RefCell<lsm::Transaction>>,
+    snapshot: Option<RefCell<(lsm::Transaction, Option<u64>)>>,
 }
 
 impl Source<'_> {
@@ -39,7 +39,10 @@ impl Source<'_> {
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         match &self.snapshot {
-            Some(snapshot) => self.driver.snapshot_keys(&mut snapshot.borrow_mut(), work),
+            Some(snapshot) => {
+                let (snapshot, stamp) = &mut *snapshot.borrow_mut();
+                self.driver.snapshot_keys((snapshot, *stamp), work)
+            }
             None => self.driver.keys(work),
         }
     }
@@ -144,7 +147,7 @@ impl EmbeddedStore {
         &self,
         read: impl FnOnce(&Txn<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let snapshot = self.driver.snapshot()?;
+        let snapshot = self.driver.pinned()?;
         read(&Txn {
             store: self,
             driver: Source {

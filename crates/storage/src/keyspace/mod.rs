@@ -12,6 +12,7 @@ pub(crate) mod fields;
 pub(crate) mod fronts;
 pub(crate) mod held;
 pub(crate) mod hosted;
+pub(crate) mod kept;
 pub(crate) mod key;
 pub(crate) mod keyrings;
 pub(crate) mod ledger;
@@ -59,6 +60,8 @@ pub(crate) fn engine(error: lsm::Error) -> StorageError {
 pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
     names: &'t Guarded<names::Names>,
+    kept: &'t Guarded<kept::Kept>,
+    reads: kept::Reads,
     pub(crate) generation: i64,
     /// Whether it may stage writes, a name's ordinal among them: a snapshot read may not.
     writable: bool,
@@ -73,7 +76,7 @@ pub(crate) struct Keys<'t> {
 impl<'t> Keys<'t> {
     pub(crate) fn new(
         txn: &'t mut lsm::Transaction,
-        names: &'t Guarded<names::Names>,
+        (names, kept): (&'t Guarded<names::Names>, &'t Guarded<kept::Kept>),
         generation: i64,
         writable: bool,
         spare: Vec<Vec<u8>>,
@@ -81,6 +84,8 @@ impl<'t> Keys<'t> {
         Self {
             txn,
             names,
+            kept,
+            reads: kept::Reads::Locked,
             generation,
             writable,
             handed: spare.len(),
@@ -126,13 +131,16 @@ impl<'t> Keys<'t> {
     /// Keyspaces over `txn` that only read: a name they do not find they read as absent.
     pub(crate) fn reading(
         txn: &'t mut lsm::Transaction,
-        names: &'t Guarded<names::Names>,
+        (names, kept): (&'t Guarded<names::Names>, &'t Guarded<kept::Kept>),
         generation: i64,
+        stamp: Option<u64>,
         spare: Vec<Vec<u8>>,
     ) -> Self {
         Self {
             txn,
             names,
+            kept,
+            reads: kept::Reads::Pinned(stamp),
             generation,
             writable: false,
             handed: spare.len(),
@@ -214,10 +222,14 @@ impl<'t> Keys<'t> {
     fn write_owned(&mut self, key: Owned, value: Vec<u8>) {
         match key {
             Owned::Built(key) => {
+                self.kept.lock().write(key.as_bytes(), Some(&value));
                 self.txn.write(key.as_bytes(), value);
                 self.done(Spelled::Built(key));
             }
-            Owned::Bytes(key) => self.txn.write(key, value),
+            Owned::Bytes(key) => {
+                self.kept.lock().write(&key, Some(&value));
+                self.txn.write(key, value);
+            }
         }
     }
 
@@ -228,10 +240,14 @@ impl<'t> Keys<'t> {
     fn delete_owned(&mut self, key: Owned) {
         match key {
             Owned::Built(key) => {
+                self.kept.lock().write(key.as_bytes(), None);
                 self.txn.delete(key.as_bytes());
                 self.done(Spelled::Built(key));
             }
-            Owned::Bytes(key) => self.txn.delete(key),
+            Owned::Bytes(key) => {
+                self.kept.lock().write(&key, None);
+                self.txn.delete(key);
+            }
         }
     }
 
@@ -244,6 +260,7 @@ impl<'t> Keys<'t> {
     }
 
     pub(crate) fn delete_range(&mut self, lower: Vec<u8>, upper: Vec<u8>) {
+        self.kept.lock().range(&lower, &upper);
         self.txn.delete_range(lower, upper);
     }
 

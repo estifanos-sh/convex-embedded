@@ -37,7 +37,7 @@ impl Deployment<'_> {
     /// Epoch), or `None` before an identity read named one.
     pub fn epoch(&self) -> Result<Option<Epoch>, StorageError> {
         self.store.snapshot(|txn| {
-            txn.bootstrap_read(EPOCH_KEY)?
+            txn.bootstrap_kept(EPOCH_KEY)?
                 .map(|bytes| Epoch::decode(&bytes))
                 .transpose()
         })
@@ -47,7 +47,7 @@ impl Deployment<'_> {
         let bytes = epoch.encode();
         self.store.read(|txn| {
             txn.atomic(|| {
-                if txn.bootstrap_read(EPOCH_KEY)?.as_deref() != Some(bytes.as_slice()) {
+                if txn.bootstrap_kept(EPOCH_KEY)?.as_deref() != Some(bytes.as_slice()) {
                     txn.write_bootstrap(EPOCH_KEY, &bytes)?;
                 }
                 Ok(())

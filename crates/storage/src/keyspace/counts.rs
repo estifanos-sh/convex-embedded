@@ -34,7 +34,7 @@ impl Keys<'_> {
     }
 
     fn count_held(&mut self, key: &[u8]) -> Result<usize, StorageError> {
-        let Some(bytes) = self.read(key)? else {
+        let Some(bytes) = self.kept(key)? else {
             return Ok(0);
         };
         let held = Values::new(&bytes).int()?;
@@ -87,7 +87,7 @@ impl Keys<'_> {
 
     /// The rows the count at `key` holds, and the number its table's last inserted row took.
     fn rows_held(&mut self, key: &[u8]) -> Result<(i64, i64), StorageError> {
-        let Some(bytes) = self.read(key)? else {
+        let Some(bytes) = self.kept(key)? else {
             return Ok((0, 0));
         };
         let mut values = Values::new(&bytes);

@@ -74,6 +74,15 @@ impl Keys<'_> {
         self.read(&self.meta_key(identity, key)?)
     }
 
+    /// [`Self::meta_read`] of a key read every commit and rarely written ([`Keys::kept`]).
+    pub(crate) fn meta_kept(
+        &mut self,
+        identity: &str,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        self.kept(&self.meta_key(identity, key)?)
+    }
+
     pub(crate) fn meta_write(
         &mut self,
         identity: &str,

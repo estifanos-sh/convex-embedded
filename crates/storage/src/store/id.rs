@@ -43,7 +43,7 @@ impl Txn<'_> {
         at: i64,
     ) -> Result<(), StorageError> {
         let key = format!("{HOSTED_TABLE_META}{table}");
-        let held = self.read_meta(&key)?.and_then(|bytes| {
+        let held = self.meta_kept(&key)?.and_then(|bytes| {
             let (held, seen) = bytes.split_first_chunk()?;
             Some((
                 u32::from_le_bytes(*held),
@@ -120,7 +120,7 @@ impl Txn<'_> {
 
     /// The deployment table number of `table`'s rows, once a page or settlement carried one.
     pub(super) fn hosted_number(&self, table: &str) -> Result<Option<u32>, StorageError> {
-        let Some(held) = self.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
+        let Some(held) = self.meta_kept(&format!("{HOSTED_TABLE_META}{table}"))? else {
             return Ok(None);
         };
         let number = held

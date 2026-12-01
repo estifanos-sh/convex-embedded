@@ -92,6 +92,7 @@ pub(crate) struct Driver {
     arenas: Arenas,
     open: Guarded<Open>,
     names: Guarded<Names>,
+    kept: Guarded<crate::keyspace::kept::Kept>,
     /// The buffers the store's keyspaces build keys in, kept from one operation to the next.
     spare: Guarded<Vec<Vec<u8>>>,
     generation: AtomicI64,
@@ -186,6 +187,7 @@ pub(crate) struct Savepoint {
     frames: usize,
     joined: usize,
     names: crate::keyspace::names::Mark,
+    kept: crate::keyspace::kept::Mark,
 }
 
 impl Driver {
@@ -410,6 +412,7 @@ impl Driver {
                 commit_seq: 0,
             }),
             names: Guarded::new(Names::default()),
+            kept: Guarded::new(crate::keyspace::kept::Kept::default()),
             spare: Guarded::new(Vec::new()),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
@@ -652,7 +655,7 @@ impl Driver {
             let mut open = self.open.lock();
             open.txn = None;
             open.frames.clear();
-            self.names.lock().rollback();
+            self.rolled_back();
         }
         self.live()?;
         if !durable {
@@ -774,6 +777,7 @@ impl Driver {
             ));
         }
         open.txn = Some(self.engine.writing());
+        self.kept.lock().begin();
         open.creation_time = 0.0;
         open.commit_seq = 0;
         if setup {
@@ -796,7 +800,7 @@ impl Driver {
         })?;
         let frames = std::mem::take(&mut open.frames);
         if !self.writable() && staged.staged() {
-            self.names.lock().rollback();
+            self.rolled_back();
             return Err(unset());
         }
         // docs/spec/storage/outbox.md, Batch: the transaction's frames ride in the frame of its
@@ -811,11 +815,11 @@ impl Driver {
             Err(error) => Err(self.withdrawn(error)),
         };
         if let Err(error) = committed {
-            self.names.lock().rollback();
+            self.rolled_back();
             self.set_up(false);
             return Err(error);
         }
-        self.names.lock().commit();
+        self.committed();
         self.set_up(true);
         #[cfg(feature = "counters")]
         if wrote && !self.durable() {
@@ -827,6 +831,18 @@ impl Driver {
         Ok(())
     }
 
+    /// The transaction in flight committed: what it named and kept is the store's.
+    fn committed(&self) {
+        self.names.lock().commit();
+        self.kept.lock().commit();
+    }
+
+    /// The transaction in flight is gone, and what it named and kept with it.
+    fn rolled_back(&self) {
+        self.names.lock().rollback();
+        self.kept.lock().rollback();
+    }
+
     pub(crate) fn rollback(&self) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
@@ -836,7 +852,7 @@ impl Driver {
                 "cannot rollback - no transaction is active".into(),
             ));
         }
-        self.names.lock().rollback();
+        self.rolled_back();
         self.set_up(false);
         Ok(())
     }
@@ -854,6 +870,7 @@ impl Driver {
             frames: open.frames.len(),
             joined: open.frames.last().map_or_default(Frame::joined),
             names: self.names.lock().mark(),
+            kept: self.kept.lock().mark(),
         })
     }
 
@@ -873,6 +890,7 @@ impl Driver {
             last.unjoin(savepoint.joined);
         }
         self.names.lock().rollback_to(&savepoint.names);
+        self.kept.lock().rollback_to(&savepoint.kept);
         Ok(())
     }
 
@@ -884,6 +902,7 @@ impl Driver {
             return Err(unopened());
         };
         txn.release(savepoint.staged);
+        self.kept.lock().release(&savepoint.kept);
         Ok(())
     }
 
@@ -1069,14 +1088,21 @@ impl Driver {
         let writable = self.writable();
         let spare = std::mem::take(&mut *self.spare.lock());
         if let Some(txn) = &mut open.txn {
-            let mut keys = Keys::new(txn, &self.names, generation, writable, spare);
+            let mut keys = Keys::new(txn, (&self.names, &self.kept), generation, writable, spare);
             let done = work(&mut keys);
             keys.names_flush();
             *self.spare.lock() = keys.spare();
             return done.map_err(|error| self.found(error));
         }
         let mut alone = self.engine.transaction();
-        let mut keys = Keys::new(&mut alone, &self.names, generation, writable, spare);
+        self.kept.lock().begin();
+        let mut keys = Keys::new(
+            &mut alone,
+            (&self.names, &self.kept),
+            generation,
+            writable,
+            spare,
+        );
         let done = work(&mut keys);
         keys.names_flush();
         *self.spare.lock() = keys.spare();
@@ -1094,7 +1120,7 @@ impl Driver {
         });
         match committed {
             Ok(()) => {
-                self.names.lock().commit();
+                self.committed();
                 if wrote {
                     self.owe();
                 }
@@ -1111,14 +1137,27 @@ impl Driver {
         self.engine.snapshot().map_err(|error| self.failed(error))
     }
 
+    /// [`Self::snapshot`], with the stamp what memory keeps had before it was pinned
+    /// ([`crate::keyspace::kept::Kept::stamp`]).
+    pub(crate) fn pinned(&self) -> Result<(lsm::Transaction, Option<u64>), StorageError> {
+        let stamp = self.kept.lock().stamp();
+        Ok((self.snapshot()?, stamp))
+    }
+
     /// Runs `work`, which only reads, on the store's keyspaces in `snapshot`.
     pub(crate) fn snapshot_keys<T>(
         &self,
-        snapshot: &mut lsm::Transaction,
+        (snapshot, stamp): (&mut lsm::Transaction, Option<u64>),
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let spare = std::mem::take(&mut *self.spare.lock());
-        let mut keys = Keys::reading(snapshot, &self.names, self.generation(), spare);
+        let mut keys = Keys::reading(
+            snapshot,
+            (&self.names, &self.kept),
+            self.generation(),
+            stamp,
+            spare,
+        );
         let out = work(&mut keys);
         *self.spare.lock() = keys.spare();
         let out = out.map_err(|error| self.found(error))?;

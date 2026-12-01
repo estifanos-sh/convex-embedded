@@ -137,6 +137,11 @@ impl Keys<'_> {
         self.read(self.table(Table::Bootstrap).text(key))
     }
 
+    /// [`Self::bootstrap_read`] of a key read every commit and rarely written ([`Keys::kept`]).
+    pub(crate) fn bootstrap_kept(&mut self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        self.kept(self.table(Table::Bootstrap).text(key))
+    }
+
     pub(crate) fn bootstrap_write(&mut self, key: &str, value: &[u8]) {
         let key = self.table(Table::Bootstrap).text(key).into_bytes();
         self.write(key, value.to_vec());

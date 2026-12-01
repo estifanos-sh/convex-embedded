@@ -38,7 +38,7 @@ impl Keys<'_> {
     /// The key no entry of `queue` lies below.
     pub(crate) fn queue_front(&self, queue: &Queue) -> Result<Vec<u8>, StorageError> {
         Ok(self
-            .read(&queue.front)?
+            .kept(&queue.front)?
             .unwrap_or_else(|| queue.prefix.as_bytes().to_vec()))
     }
 
