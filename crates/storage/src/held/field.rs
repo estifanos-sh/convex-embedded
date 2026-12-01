@@ -188,16 +188,14 @@ impl Field {
 
     /// The writer changed (docs/spec/sync/reclaim.yaml, Rotate): the dictionary names the fresh
     /// one apart.
-    pub fn disown(&mut self, fresh: Writer) {
+    pub fn disown(&mut self, fresh: Writer) -> Result<(), StorageError> {
         match self {
             Self::Text(chars) => {
                 chars.own = None;
                 chars.tie = fresh.tie();
+                Ok(())
             }
-            Self::Kinds(containers) => {
-                containers.own = None;
-                containers.retie(fresh.tie());
-            }
+            Self::Kinds(containers) => containers.rotate(fresh.tie()),
         }
     }
 

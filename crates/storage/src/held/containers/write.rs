@@ -133,22 +133,45 @@ impl Containers {
         own: Option<u32>,
         foreign: bool,
     ) -> Result<Vec<Unkeyed>, StorageError> {
-        self.rekeyed(heads, own, (foreign, None))
+        self.stand();
+        let held = self.own_index();
+        self.rekeyed(heads, own, (foreign, None), held)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: the own records go on under a fresh writer of tie
+    /// `fresh`, each unsent record's keys minted again on the head under its name as a landing
+    /// re-keys them, so each stands where it was written (fields/log.yaml, Unlanded), and each
+    /// item id one minted under the retired writer's index put under the name. Over its own head
+    /// the map is the identity, so a re-key that refuses a record is a broken field.
+    pub fn rotate(&mut self, fresh: Tie) -> Result<(), StorageError> {
+        let held = self.own_index();
+        if let Some(own) = self.own.take() {
+            self.unname(own);
+        }
+        self.tie = fresh;
+        if !self
+            .records
+            .values()
+            .any(|record| record.phase == Phase::Local)
+        {
+            return Ok(());
+        }
+        match self.rekeyed(Vec::new(), None, (false, None), held)?.pop() {
+            Some(unkeyed) => Err(unkeyed.refusal),
+            None => Ok(()),
+        }
     }
 
     /// [`Containers::reseed`]; `bare`, the index the view holds this writer's items under and
-    /// the one a bare hold named them under, which the log's ids spell.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the map, the rewrite, the jump and the lay of one re-key, each counted"
-    )]
+    /// the one a bare hold named them under, which the log's ids spell; `held`, the index the
+    /// head holds this writer's cells under, which its records' keys name by its name.
     fn rekeyed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
         (foreign, bare): (bool, Option<(u32, u32)>),
+        held: u32,
     ) -> Result<Vec<Unkeyed>, StorageError> {
-        self.stand();
         let unsent: Vec<i64> = self
             .records
             .values()
@@ -160,7 +183,6 @@ impl Containers {
             self.stale |= foreign;
             return Ok(Vec::new());
         }
-        let held = self.own_index();
         if self.own.is_none()
             && let Some(own) = own
         {
@@ -303,8 +325,10 @@ impl Containers {
         let addresses = first.addresses.clone();
         let maps = vec![Vec::new(); addresses.len()];
         let heads = first.answered(addresses, maps)?;
-        let bare = bare.map(|index| (self.own_index(), index));
-        let unkeyed = self.rekeyed(heads, own, (false, bare))?;
+        let held = self.own_index();
+        let bare = bare.map(|index| (held, index));
+        self.stand();
+        let unkeyed = self.rekeyed(heads, own, (false, bare), held)?;
         if let Some(bare) = bare {
             self.respell(bare);
         }

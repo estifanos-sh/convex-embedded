@@ -17,7 +17,12 @@
 //! applied (docs/spec/fields/log.yaml, Unlanded; docs/spec/principles.yaml, `Deterministic`), and
 //! the row after a settle is the model. A crash drops the store unclosed and opens it again, a
 //! reopen closes it first: every record not yet settled is still held, the unsent ones the
-//! outbox's (its push lane walks them again), and the view is the one stored. At the end every
+//! outbox's (its push lane walks them again), and the view is the one stored. A close is a fence,
+//! and so is a rotation; a power cut takes the store back to what its last fence synced, and the
+//! device's view back to its view then (docs/spec/storage/durability.md, Commit): a record the
+//! deployment admitted since is the deployment's, and a record that takes its counter again is
+//! answered `taken`, the device rotating to a fresh writer, fenced, and sending it again there
+//! (docs/spec/sync/reclaim.yaml, Taken). At the end every
 //! device comes online, pushes, the field settles and each lands: every write is folded or
 //! refused with a typed code (docs/spec/principles.yaml, `NoLoss`), none `EMBEDDED_INVARIANT`.
 //!
@@ -69,6 +74,10 @@ use values::{By, Intent, Tokens, hosted, observe, shown};
 type Out<T> = Result<T, String>;
 
 const NAME: &str = "body";
+
+/// The dictionary index of a device's first fresh writer, past every device's and outside
+/// writer's.
+const FRESH: u32 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -224,8 +233,11 @@ enum Fate {
     Refused(Code),
 }
 
+#[derive(Clone)]
 struct Kept {
     counter: i64,
+    /// Drawn fresh at its write, as a record's seed is at its mint: no cut takes it back.
+    seed: u64,
     intent: Intent,
     refuse: bool,
     handler: Handler,
@@ -313,6 +325,16 @@ struct Device {
     /// text waits on; both kept in the store, so a reopen keeps them.
     registered: Option<u32>,
     gate: bool,
+    /// What its last fence synced of what the twin keeps beside the store, which a power cut
+    /// takes it back to.
+    fenced: Option<Fenced>,
+}
+
+#[derive(Clone)]
+struct Fenced {
+    records: Vec<Kept>,
+    archived: BTreeSet<i64>,
+    at: u32,
 }
 
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
@@ -334,6 +356,8 @@ struct Flight {
     bare: bool,
     /// The places of the authors whose status its chunks answered.
     heard: Vec<u32>,
+    /// A record of the call was answered `taken` (docs/spec/sync/reclaim.yaml, Taken).
+    taken: bool,
 }
 
 /// The counters of `records` answered replaced.
@@ -349,6 +373,28 @@ fn replaced<T>(records: &[(String, i64, T)], verdicts: &[Verdict]) -> Vec<i64> {
 
 fn at() -> FieldAt<'static> {
     FieldAt::new("notes", "notes|row", NAME)
+}
+
+/// The store's files at `db`: its pool's slots, its outbox and its lease, each named from it.
+fn files(db: &str) -> Out<Vec<PathBuf>> {
+    let path = std::path::Path::new(db);
+    let dir = path.parent().ok_or("a store with no directory")?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("a store with no name")?;
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let file = entry.file_name();
+        let named = file.to_str().is_some_and(|file| {
+            file.starts_with(name) && !file.ends_with(".fenced") && entry.path().is_file()
+        });
+        if named {
+            files.push(entry.path());
+        }
+    }
+    Ok(files)
 }
 
 fn opened(db: &str) -> Out<EmbeddedStore> {
@@ -397,6 +443,7 @@ impl Device {
             statused: BTreeSet::new(),
             registered: None,
             gate: false,
+            fenced: None,
         };
         device.persist()?;
         Ok(device)
@@ -532,6 +579,45 @@ impl Device {
         (refused, unpaired)
     }
 
+    /// A fence: the store's files as a power cut keeps them, and what the twin keeps beside.
+    fn fence(&mut self) -> Out<()> {
+        let kept = PathBuf::from(format!("{}.fenced", self.db));
+        std::fs::remove_dir_all(&kept).ok();
+        std::fs::create_dir_all(&kept).map_err(|error| error.to_string())?;
+        for file in files(&self.db)? {
+            let name = file.file_name().ok_or("a store file with no name")?;
+            std::fs::copy(&file, kept.join(name)).map_err(|error| error.to_string())?;
+        }
+        self.fenced = Some(Fenced {
+            records: self.records.clone(),
+            archived: self.archived.clone(),
+            at: self.at,
+        });
+        Ok(())
+    }
+
+    /// The device loses power: its store is what its last fence synced, a call on the wire lost
+    /// with its answer, and it opens again.
+    fn cut(&mut self, kind: &sequence::Kind) -> Out<Option<String>> {
+        let fenced = self.fenced.clone().ok_or("a cut before any fence")?;
+        drop(self.store.take());
+        self.flight = None;
+        for file in files(&self.db)? {
+            std::fs::remove_file(file).map_err(|error| error.to_string())?;
+        }
+        let kept = PathBuf::from(format!("{}.fenced", self.db));
+        let dir = kept.parent().ok_or("a store with no directory")?;
+        for entry in std::fs::read_dir(&kept).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            std::fs::copy(entry.path(), dir.join(entry.file_name()))
+                .map_err(|error| error.to_string())?;
+        }
+        self.records = fenced.records;
+        self.archived = fenced.archived;
+        self.at = fenced.at;
+        self.reopen(kind, false)
+    }
+
     /// The process ends (`close` false: without closing its store) and the store opens again:
     /// the field from what it stored, the driver's held state resumed as the reopened core
     /// resumes it (`remote/src/driver/dispatch.rs`, `resumed`).
@@ -635,6 +721,12 @@ struct System<'a> {
     /// Frames delivered, placed, delivered again and placed nothing, pushes held on a placed
     /// record, and sends a shut gate held.
     frames: [u64; 5],
+    /// The next write's seed, and the seeds of the records the model's row applied.
+    seeds: u64,
+    applied: BTreeSet<u64>,
+    /// Power cuts so far, and the fresh writers the devices rotated to.
+    cuts: u64,
+    rotations: u32,
 }
 
 /// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
@@ -816,6 +908,9 @@ struct Ran {
     /// shut gate held.
     frames: [u64; 5],
     peered: bool,
+    /// Power cuts drawn, and the rotations a `taken` answer made.
+    cuts: u64,
+    rotations: u32,
 }
 
 impl<'a> System<'a> {
@@ -843,6 +938,10 @@ impl<'a> System<'a> {
             wire: Vec::new(),
             committed: BTreeMap::new(),
             frames: [0; 5],
+            seeds: 0,
+            applied: BTreeSet::new(),
+            cuts: 0,
+            rotations: 0,
         }
     }
 
@@ -876,6 +975,8 @@ impl<'a> System<'a> {
             renamed: self.renamed,
             frames: self.frames,
             peered: self.history.peered,
+            cuts: self.cuts,
+            rotations: self.rotations,
         }
     }
 
@@ -959,8 +1060,10 @@ impl<'a> System<'a> {
                 device.field()?.frame_as(PRINCIPAL, Some(writer), 0);
             }
             self.deployment.name(index, device.writer.tie());
+            device.fence()?;
             self.devices.push(device);
             self.model.send(&format!("copy main at{d}"))?;
+            self.model.send(&format!("copy at{d} fence{d}"))?;
         }
         Ok(())
     }
@@ -991,6 +1094,7 @@ impl<'a> System<'a> {
             }
             Step::Crash { d } => self.reopen(d, false),
             Step::Reopen { d } => self.reopen(d, true),
+            Step::Cut { d } => self.cut(d),
             Step::Fly { d } => self.launch(d),
             Step::Frame { from, to, pick } => self.frame(from, to, pick),
             Step::Session { d, place } => {
@@ -1117,11 +1221,14 @@ impl<'a> System<'a> {
             self.say(format!("d{} wrote nothing", d + 1));
             return Ok(());
         };
+        let seed = self.seeds;
+        self.seeds += 1;
         let device = self.device(d)?;
         device.held.author(NAME, counter, 0);
         device.queue.push(counter);
         device.records.push(Kept {
             counter,
+            seed,
             intent: intent.clone(),
             refuse,
             handler,
@@ -1235,6 +1342,7 @@ impl<'a> System<'a> {
         if !self.ready(d)? {
             return Ok(());
         }
+        let rotations = self.rotations;
         let pushed = self.call(d, lost);
         let verdicts = self.guard(pushed)?;
         self.say(format!(
@@ -1246,7 +1354,12 @@ impl<'a> System<'a> {
                 ""
             }
         ));
-        self.hold(d, "view after its push")
+        self.hold(d, "view after its push")?;
+        // docs/spec/sync/reclaim.yaml, Taken: the re-minted records go at once, as Resend does.
+        if self.rotations > rotations {
+            return self.push(d, false);
+        }
+        Ok(())
     }
 
     /// `fly`: the device's unsent records on the wire, committed at once, their answer held.
@@ -1680,6 +1793,12 @@ impl<'a> System<'a> {
             _ if kind == Kind::Paper => Wrote::More,
             _ => Wrote::As,
         };
+        let seeds: BTreeMap<i64, u64> = device
+            .records
+            .iter()
+            .map(|kept| (kept.counter, kept.seed))
+            .collect();
+        let seed = |counter: i64| seeds.get(&counter).copied().unwrap_or(u64::MAX);
         let (tokens, count) = (&mut self.tokens, &mut self.renamed);
         let mut more: BTreeMap<i64, Intent> = BTreeMap::new();
         let mut draw = |counter: i64, expected: &Value| {
@@ -1698,17 +1817,18 @@ impl<'a> System<'a> {
             (device.index, tie)
         };
         let sent = (call.records.as_slice(), call.pairs.as_slice());
-        let mut verdicts = self
-            .deployment
-            .push(whom, sent, (&refused, &handler), &mut draw)?;
+        let mut verdicts =
+            self.deployment
+                .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
         if lost {
             verdicts = self
                 .deployment
-                .push(whom, sent, (&refused, &handler), &mut draw)?;
+                .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
         }
+        let taken = self.deployment.taken.take();
         let version = self.deployment.version;
-        let (said, fates) = judged(
-            (d, device, &mut *self.model),
+        let (mut said, fates) = judged(
+            (d, device, &mut *self.model, &mut self.applied),
             &call.records,
             &verdicts,
             (&more, &self.deployment.unkeyed, whom.0, version),
@@ -1740,10 +1860,14 @@ impl<'a> System<'a> {
                     }),
             );
         }
+        if let Some(counter) = taken {
+            said.push(format!("#{counter} taken"));
+        }
         let device = self.devices.get_mut(d).ok_or("no device")?;
         device.sent(&call.records);
         self.model.send(&format!("copy main fl{d}"))?;
         Ok(Flight {
+            taken: taken.is_some(),
             version,
             page: self.deployment.page(),
             first: self.deployment.first(),
@@ -1828,7 +1952,57 @@ impl<'a> System<'a> {
         device.persist()?;
         probe.add(device.store.as_ref());
         self.took(d, flight.version, &flight.page, &format!("fl{d}"))?;
+        if flight.taken {
+            said.push(self.remint(d)?);
+        }
         Ok(said.join(", "))
+    }
+
+    /// A record of the device's call was answered `taken`: the device rotates to a fresh writer,
+    /// the dictionary giving it an index of its own, every record it holds unresolved re-minted
+    /// there, and the rotation fenced before any of them goes (docs/spec/sync/reclaim.yaml, Taken).
+    fn remint(&mut self, d: usize) -> Out<String> {
+        self.rotations += 1;
+        let index = FRESH + self.rotations;
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        let fresh = Writer::replica(&format!("twin device {} rotation {index}", device.index));
+        if !device
+            .held
+            .rotate(&mut device.fields, fresh)
+            .map_err(|error| format!("its rotation: {error}"))?
+        {
+            return Err("its rotation waits on a call or an unnamed row".to_owned());
+        }
+        device.writer = fresh;
+        device.index = index;
+        device.queue = device
+            .field()?
+            .recorded()
+            .filter(|record| record.phase == Phase::Local)
+            .map(|record| record.counter)
+            .collect();
+        device.queue.sort_unstable();
+        device.persist()?;
+        device.fence()?;
+        self.deployment.name(index, fresh.tie());
+        self.model.send(&format!("copy at{d} fence{d}"))?;
+        Ok(format!("rotated to #{index}"))
+    }
+
+    /// The device loses power (docs/spec/storage/durability.md, Commit).
+    fn cut(&mut self, d: usize) -> Result<(), Failure> {
+        self.cuts += 1;
+        let kind = self.kind.clone();
+        let device = self.device(d)?;
+        let cut = device.cut(&kind);
+        let carried = device.unsettled();
+        self.carried = carried;
+        if let Some(lost) = self.guard(cut)? {
+            return Err(self.fail("lost", format!("d{}'s store after a cut: {lost}", d + 1)));
+        }
+        let copied = self.model.send(&format!("copy fence{d} at{d}"));
+        self.guard(copied)?;
+        self.hold(d, "view after a power cut")
     }
 
     /// A write from outside the replicated functions: a server mutation's, or with `plain` a
@@ -1884,6 +2058,12 @@ impl<'a> System<'a> {
                     if close { "reopen" } else { "crash" }
                 ),
             ));
+        }
+        if close {
+            let fenced = self.device(d)?.fence();
+            self.guard(fenced)?;
+            let copied = self.model.send(&format!("copy at{d} fence{d}"));
+            self.guard(copied)?;
         }
         self.hold(d, "view after its store opened again")
     }
@@ -1967,7 +2147,7 @@ fn handled(
     reason = "the said lines and each record's fate, folded at `version`"
 )]
 fn judged(
-    (d, device, model): (usize, &Device, &mut Model),
+    (d, device, model, applied): (usize, &Device, &mut Model, &mut BTreeSet<u64>),
     records: &[(String, i64, Vec<sequence::chunk::fold::Edited>)],
     verdicts: &[Verdict],
     (more, unkeyed, index, version): (&BTreeMap<i64, Intent>, &BTreeSet<(u32, i64)>, u32, u32),
@@ -1985,7 +2165,11 @@ fn judged(
         match verdict {
             Verdict::Applied | Verdict::Replaced => {
                 fates.push((*counter, Fate::Sent, Some(version)));
-                let owner = format!("d{}.{counter}", d + 1);
+                // A record a cut took back and sent again was applied at its first answer.
+                if !applied.insert(kept.seed) {
+                    continue;
+                }
+                let owner = format!("d{}.{}", d + 1, kept.seed);
                 if unkeyed.contains(&(index, *counter)) {
                     said.push("ran at head, its ops dropped".to_owned());
                 } else {
@@ -2310,7 +2494,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
     let (mut runs, mut commits) = (0, 0u64);
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
-    let mut answered = [0u64; 4];
+    let mut answered = [0u64; 6];
     let mut aligned = Aligned::default();
     let mut phased = Phased::default();
     let mut first = None;
@@ -2332,6 +2516,8 @@ pub fn run(args: &[String]) -> ExitCode {
         for (held, count) in frames.iter_mut().skip(1).zip(ran.frames) {
             *held += count;
         }
+        answered[4] += ran.cuts;
+        answered[5] += u64::from(ran.rotations);
         aligned.add(ran.aligned);
         phased.merge(&ran.phased);
         let Some(failure) = ran.failure else {
@@ -2369,12 +2555,14 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} minted refs renamed, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} minted refs renamed, {} power cuts, {} taken rotations, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],
         answered[2],
         answered[3],
+        answered[4],
+        answered[5],
         classes.len(),
         f64::from(runs) / wall,
         model.lines,

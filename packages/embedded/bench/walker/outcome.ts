@@ -59,6 +59,7 @@ const decodeAdmit = (name: string): Admit => {
     case "after":
     case "retired":
     case "other":
+    case "taken":
     case "past":
     case "behind":
     case "stale":
@@ -124,6 +125,7 @@ const answerJson = (answer: Answer): Json => {
     case "acked":
     case "clock":
     case "unbound":
+    case "taken":
       return answer;
     case "out-of-order":
       return "outOfOrder";

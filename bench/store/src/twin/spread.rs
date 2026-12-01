@@ -103,7 +103,7 @@ pub(super) fn pushed(
     let verdicts = deployment.push(
         whom,
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&BTreeSet::new(), &|_| Ran::More),
+        (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs),
         &mut |_, _| wrote(&read),
     )?;
     let said = format!("{verdicts:?}");

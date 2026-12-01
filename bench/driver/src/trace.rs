@@ -31,6 +31,7 @@ fn admit_of(name: &str) -> Option<Admit> {
         "after" => Some(Admit::After),
         "retired" => Some(Admit::Retired),
         "other" => Some(Admit::Other),
+        "taken" => Some(Admit::Taken),
         "past" => Some(Admit::Past),
         "behind" => Some(Admit::Behind),
         "stale" => Some(Admit::Stale),
@@ -97,6 +98,7 @@ fn answer_json(answer: Answer) -> Json {
         Answer::OutOfOrder => json!("outOfOrder"),
         Answer::Clock => json!("clock"),
         Answer::Unbound => json!("unbound"),
+        Answer::Taken => json!("taken"),
     }
 }
 
@@ -138,6 +140,7 @@ fn effect_json(effect: Effect) -> Json {
         Effect::Receipt => json!("receipt"),
         Effect::Register => json!("register"),
         Effect::Reclaim => json!("reclaim"),
+        Effect::Remint => json!("remint"),
         Effect::Reclock => json!("reclock"),
         Effect::Resend => json!("resend"),
         Effect::Unbind => json!("unbind"),

@@ -311,7 +311,11 @@ fn pushed(copy: &mut Device, deployment: &mut Deployment, next: fn(&Value) -> Va
     let verdicts = deployment.push(
         (copy.index, copy.writer.tie()),
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&std::collections::BTreeSet::new(), &|_| Ran::As),
+        (
+            &std::collections::BTreeSet::new(),
+            &|_| Ran::As,
+            &i64::unsigned_abs,
+        ),
         &mut |_, expected| expected.clone(),
     )?;
     if verdicts.iter().any(|verdict| *verdict != Verdict::Applied) {

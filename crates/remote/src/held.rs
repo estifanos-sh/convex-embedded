@@ -1742,7 +1742,7 @@ impl Held {
                 held.release(counter)?;
                 released.push((name.clone(), counter));
             }
-            held.disown(fresh);
+            held.disown(fresh)?;
         }
         for (name, counter) in released {
             self.flip(&name, counter);

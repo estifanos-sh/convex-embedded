@@ -80,10 +80,12 @@ Resend:
   rule: >-
     A settled counter resent with the same claim is answered from its receipt as it was first
     answered (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
-    error), and its handler does not run again; one resent with another claim is answered
-    `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), and one at or below the acknowledged counter `acked`,
-    which retired its receipt, `acked`. A component call that settles records keeps their receipts
-    in one document of their writer, each at its counter's place from the first through the last,
+    error), and its handler does not run again; one resent with another claim of its seed is
+    answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), one whose receipt holds another seed,
+    another record, `taken` (sync/reclaim.yaml, Taken), and one at or below the acknowledged
+    counter `acked`, which retired its receipt, `acked`. A component call that settles records
+    keeps their receipts in one document of their writer, each at its counter's place from the
+    first through the last,
     and starts another only where the next would carry one past Convex's document bounds, so a call
     writes one receipt document however many records it settles; a counter's receipt is the one at
     its place in the first such document whose last counter is at or past it. A receipt keeps its
@@ -106,14 +108,14 @@ Asked:
     A push may ask, before its records, the answers of the counters it heard a carrier's push
     admitted, each named by its counter and its seed and no body, in counter order: the call's admit,
     its one component call before its records (runtime/limits/transactions.yaml, Replay), answers
-    them all from their receipts, under the replica's Bound as its records run, each
-    as Resend answers it, a seed its receipt does not hold answered `reclaimed`, a counter past the
-    replica's `readyThrough` `out-of-order`; its receipt holds the seed for this. So an author pays
-    for what custody pushed for it the bytes of a counter and a seed, never the record again. The
-    seed stands in for Resend's claim: it is the record's own, drawn fresh at the record's mint from
-    the device's entropy, which every open seeds anew from its host, so a restored copy that mints
-    another record at the same counter names another seed and is answered `reclaimed`; and a
-    record in a neighbour's custody is never rewritten, its device refusing the rewrite
+    them all from their receipts, under the replica's Bound as its records run, each as Resend
+    answers it, a seed its receipt does not hold answered `taken`, a counter past the replica's
+    `readyThrough` `out-of-order`; its receipt holds the seed for this. So an author pays for what
+    custody pushed for it the bytes of a counter and a seed, never the record again. The seed
+    stands in for Resend's claim: it is the record's own, drawn fresh at the record's mint from the
+    device's entropy, which every open seeds anew from its host, so a restored copy that mints
+    another record at the same counter names another seed and is answered `taken`; and a record
+    in a neighbour's custody is never rewritten, its device refusing the rewrite
     `EMBEDDED_INVARIANT` (Lowered and Close rewrite only records standing on rows a session placed,
     which custody never hands), so the record the carrier pushed is the one its author holds. A
     list out of counter order, or naming a counter twice, is refused `EMBEDDED_INVALID_ARGUMENT`;

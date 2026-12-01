@@ -10,8 +10,9 @@ Refused:
 Settled:
   rule: >-
     At or below `readyThrough` a record goes under the old writer until answered: by its receipt if
-    the copy pushed it (its true outcome), else `reclaimed`, settled rejected and archived, never sent
-    again. No record past it goes under the old writer once one was answered so, so the rotation moves
+    the copy pushed it (its true outcome), `taken` where the deployment holds another record of
+    another seed there (Taken), else `reclaimed`, settled rejected and archived, never sent again.
+    No record past it goes under the old writer once one was answered so, so the rotation moves
     none the deployment admitted, whatever a crash takes of a settle.
   from: [Refused, principles.NoLoss]
 
@@ -148,14 +149,32 @@ Wait:
     through that push, or the store rotated, as the device's own once it rotated, for no record of
     that writer is unanswered then. A record whose push is at or below that admission goes as it
     stands, keyed on no answer (fields/log.yaml, Unlanded): the deployment answers that push from
-    its receipt or refuses it `reclaimed`, never running its rows (mutations/admission.yaml,
-    Resend), and while an answer waits the queue's first push is at or below it, so the queue goes
-    on and every such wait ends within the pushes up to that admission. A chunk read is asked as
-    its writer, so a rotation asks it again.
+    its receipt, refuses it `reclaimed` or answers it `taken`, never running its rows
+    (mutations/admission.yaml, Resend), and while an answer waits the queue's first push is at or
+    below it, so the queue goes on and every such wait ends within the pushes up to that admission.
+    A chunk read is asked as its writer, so a rotation asks it again.
   from: [Settled, sync/push.Waiting, fields/log.Unlanded, mutations/admission.Resend]
 
+Taken:
+  rule: >-
+    A record whose counter the deployment's receipt holds under another seed is answered `taken`
+    and never refused: a power cut took back a record the device had sent before a fence kept it
+    (storage/durability.md, Commit), or a copy pushed its own there, and the device's record took
+    the counter again. A seed is drawn fresh at each mint and every record that ran ran at its own
+    counter, so the device's record ran nowhere, and the deployment's record is one the device
+    adopts as any admitted write it learns of, by the feed. The device rotates at once (Rotate):
+    every record before it is answered, and it and every later one are the store's alone, so all
+    move to the fresh writer in counter order, minted again there, and each runs once, after the
+    deployment's record. The rotation is fenced before any record goes under the fresh writer: a
+    fresh writer is drawn from the device's entropy, and a cut that took the rotation back would
+    rotate again to another and run a moved record a second time (`lean/Embedded/Remint.lean`,
+    `unfenced_runs_twice`). The deployment answers every record of the call after it out of order,
+    so none runs under the old writer after it; one at or below the acknowledged counter is
+    answered `acked`, whose seed the retired receipt no longer holds, as Settled answers it.
+  from: [Settled, Rotate, mutations/admission.Resend, principles.NoLoss]
+
 Copies:
-  rule: Two live copies of one store each rotate on their first reclaimed answer.
+  rule: Two live copies of one store each rotate on their first reclaimed or taken answer.
   from: [Refused]
 
 Cost:

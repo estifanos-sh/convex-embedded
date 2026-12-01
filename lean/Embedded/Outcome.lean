@@ -11,7 +11,7 @@ copy's stale stamp, `docs/spec/fields/conflicts.yaml, Front`) and its run (Verdi
 `docs/spec/mutations/settlement.yaml`, Outcomes, Oversized); the device takes the answer
 (`docs/spec/sync/push.yaml`: Settles, Untyped, Closed, Stub; Unbound; `docs/spec/sync/reset.md`,
 Forgotten; `docs/spec/storage/outbox.md`, Reconcile; `docs/spec/sync/reclaim.yaml`, Rotate,
-Reclaimed).
+Reclaimed, Taken).
 
 An event a state does not take changes nothing and does nothing, as a stale completion the
 driver's table of operations drops.
@@ -51,6 +51,8 @@ inductive Answer where
   | outOfOrder
   | clock
   | unbound
+  /-- Its counter holds another record, of another seed (sync/reclaim.yaml, Taken). -/
+  | taken
 deriving DecidableEq, Repr
 
 /-- What a receipt holds as a settled record's outcome (`settledValidator`). -/
@@ -63,14 +65,16 @@ deriving DecidableEq, Repr
 /-- What the deployment admits a record on, in the order its facts decide (admission.yaml): its push
 under another identity than its replica's (Bound); a record of its call answered past it before it
 (sync/reclaim.yaml, Settled); its counter retired (at or below `acked`), its receipt holding another
-claim, its receipt, or past the next; at the next counter, minting below its replica's clock
-(Clock), its stamp at or below its replica's low (fields/conflicts.yaml, Front), or neither. Each
+claim of its seed, another record's seed (sync/reclaim.yaml, Taken), its receipt, or past the
+next; at the next counter, minting below its replica's clock (Clock), its stamp at or below its
+replica's low (fields/conflicts.yaml, Front), or neither. Each
 is one variant, so no combination that cannot happen is written. -/
 inductive Admit where
   | unbound
   | after
   | retired
   | other
+  | taken
   | receipted (r : Receipt)
   | past
   | behind
@@ -162,6 +166,9 @@ inductive Effect where
   | register
   /-- The replica is reclaimed through the answer's `readyThrough`. -/
   | reclaim
+  /-- The replica rotates before it goes again, the record and every later one moved to the
+  fresh writer (sync/reclaim.yaml, Taken). -/
+  | remint
   | reclock
   /-- It goes again, and every record after it in its call. -/
   | resend
@@ -200,6 +207,7 @@ def admitted : Entry → Admit → State × List Effect
   | e, .after | e, .past => (.wire e (.answered .outOfOrder), [.answer .outOfOrder])
   | e, .retired => (.wire e (.answered .acked), [.answer .acked])
   | e, .other => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
+  | e, .taken => (.wire e (.answered .taken), [.answer .taken])
   | e, .receipted r => (.wire e (.answered r.answer), [.receipted])
   | .asked, .behind | .asked, .stale | .asked, .next =>
     (.wire .asked (.answered .outOfOrder), [.answer .outOfOrder])
@@ -217,9 +225,10 @@ def Ran.answer : Ran → Answer
   | .oversized | .limit => .refused .inadmissible
 
 /-- docs/spec/sync/push.yaml, Settles; mutations/admission.yaml, Unbound, Asked;
-sync/reset.md, Forgotten; sync/reclaim.yaml, Reclaimed: an asked record registers nothing and an
-answer that does not admit it pushes it whole from then on; a record the deployment did not settle
-goes again, and every later one with it (`resend`). -/
+sync/reset.md, Forgotten; sync/reclaim.yaml, Reclaimed, Taken: an asked record registers nothing
+and an answer that does not admit it pushes it whole from then on; a record the deployment did not
+settle goes again, and every later one with it (`resend`), a record whose counter holds another's
+under a fresh writer (`remint`). -/
 def delivered (gap : Bool) : Entry → Answer → State × List Effect
   | .asked, .applied v => (.applied v, [.apply v])
   | _, .applied v => (.applied v, [.register, .apply v])
@@ -232,6 +241,8 @@ def delivered (gap : Bool) : Entry → Answer → State × List Effect
     | false => (.queued, [.resend])
   | _, .clock => (.queued, [.reclock, .resend])
   | _, .unbound => (.queued, [.unbind, .resend])
+  | _, .taken => (.queued, [.remint, .resend])
+
 def step : State → Event → State × List Effect
   | .queued, .send => (.wire .pushed .sent, [.push])
   | .queued, .ask => (.wire .asked .sent, [.asks])
@@ -319,6 +330,12 @@ theorem delivered_held (gap : Bool) (entry : Entry) (a : Answer) :
       (delivered gap entry a).1 = .forgotten := by
   cases entry <;> cases a <;> (try rename_i c; cases c) <;> cases gap <;>
     simp [delivered, State.final]
+
+/-- A record whose counter holds another record is never refused: it goes again, moved to a
+fresh writer, with every later one (sync/reclaim.yaml, Taken). -/
+theorem taken_kept (gap : Bool) (entry : Entry) :
+    delivered gap entry .taken = (.queued, [.remint, .resend]) := by
+  cases entry <;> rfl
 
 /-- A run's answer, kept as its receipt, is the answer a resend of the same claim meets. -/
 def Ran.receipt : Ran → Receipt

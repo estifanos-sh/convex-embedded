@@ -15,6 +15,7 @@ import type {
   Reclaimed,
   Rotate,
   Settled as Rotated,
+  Taken,
 } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Forgotten } from "../../../../docs/spec/sync/reset.md";
 import type { Reconcile } from "../../../../docs/spec/storage/outbox.md";
@@ -29,8 +30,17 @@ export type Code = "rejected" | "inadmissible" | "reclaimed";
 /** How the deployment refuses a record, as its receipt keeps it. */
 export type Refusal = Exclude<Settled, Verdict>;
 
-/** How the deployment answers a record, as the wire spells it ({@link VerdictLaw}). */
-export type Answer = Settled | "reclaimed" | "acked" | "out-of-order" | "clock" | "unbound";
+/**
+ * How the deployment answers a record, as the wire spells it ({@link VerdictLaw}, {@link Taken}).
+ */
+export type Answer =
+  | Settled
+  | "reclaimed"
+  | "acked"
+  | "out-of-order"
+  | "clock"
+  | "unbound"
+  | "taken";
 
 /** What holds a receipted record's outcome: a receipt, or in the model its outcome alone. */
 export interface Receipted {
@@ -39,10 +49,11 @@ export interface Receipted {
 
 /**
  * What the deployment admits a record on, one case for each its facts decide, in their order
- * ({@link Bound}, {@link Rotated}, {@link Counter}, {@link Resend}, {@link Clock}, {@link Front}):
- * its push under another identity, a record of its call answered past it, its counter retired,
- * its receipt holding another claim, its receipt, past the next counter, or at the next counter
- * minting below its replica's clock, with a stale stamp, or as it should.
+ * ({@link Bound}, {@link Rotated}, {@link Counter}, {@link Resend}, {@link Clock}, {@link Front},
+ * {@link Taken}): its push under another identity, a record of its call answered past it, its
+ * counter retired, its receipt holding another claim of its seed or another record's seed, its
+ * receipt, past the next counter, or at the next counter minting below its replica's clock, with a
+ * stale stamp, or as it should.
  */
 export type Admit<R extends Receipted = Receipted> =
   | {
@@ -51,6 +62,7 @@ export type Admit<R extends Receipted = Receipted> =
         | "after"
         | "retired"
         | "other"
+        | "taken"
         | "past"
         | "behind"
         | "stale"
@@ -101,6 +113,7 @@ export type Effect<R extends Receipted = Receipted> =
         | "receipt"
         | "register"
         | "reclaim"
+        | "remint"
         | "reclock"
         | "resend"
         | "unbind"
@@ -135,7 +148,8 @@ const STUB: State = { kind: "stub" };
  * record's admission and its run ({@link Bound}, {@link Counter}, {@link Clock}, {@link Resend},
  * {@link Asked}, {@link Rotated}, {@link Front}, {@link Oversized}); the device's answer, entries,
  * failures, closes, replays and rotations ({@link Settles}, {@link Unbound}, {@link Untyped},
- * {@link Closed}, {@link Forgotten}, {@link Reconcile}, {@link Rotate}, {@link Reclaimed}) are the
+ * {@link Closed}, {@link Forgotten}, {@link Reconcile}, {@link Rotate}, {@link Reclaimed},
+ * {@link Taken}) are the
  * model's, held here so the trace replays the whole machine. A caller performs what a step
  * returns and decides nothing it decided. An event a state does not take changes nothing and does
  * nothing.
@@ -197,12 +211,13 @@ export class Outcome {
     }
   }
 
-  /** {@link Rotated}, {@link Asked}: whether a call cuts every record after one that went as
-   * `entry` and was answered `answer`: the device, delivered it, reclaims its replica, or pushes
-   * the asked record and every later one whole. */
+  /** {@link Rotated}, {@link Asked}, {@link Taken}: whether a call cuts every record after one
+   * that went as `entry` and was answered `answer`: the device, delivered it, reclaims its
+   * replica, re-mints it and every later one under a fresh writer, or pushes the asked record and
+   * every later one whole. */
   static cuts(this: void, answer: Answer, entry: Entry): boolean {
     return Outcome.#delivered(entry, answer, false).effects.some(
-      ({ kind }) => kind === "reclaim" || kind === "unask",
+      ({ kind }) => kind === "reclaim" || kind === "remint" || kind === "unask",
     );
   }
 
@@ -353,6 +368,8 @@ export class Outcome {
         return Outcome.#told(entry, "acked");
       case "other":
         return Outcome.#told(entry, "reclaimed");
+      case "taken":
+        return Outcome.#told(entry, "taken");
       case "receipted":
         return Outcome.#answered(entry, admit.receipt.outcome, {
           kind: "receipted",
@@ -418,9 +435,10 @@ export class Outcome {
     return { state: { kind: "wire", entry, wire: { kind: "answered", answer } }, effect };
   }
 
-  /** {@link Settles}, {@link Unbound}, {@link Asked}, {@link Forgotten}, {@link Reclaimed}: an
-   * asked record registers nothing, an answer that does not admit it pushes it whole from then
-   * on, and a record the deployment did not settle goes again with every later one. */
+  /** {@link Settles}, {@link Unbound}, {@link Asked}, {@link Forgotten}, {@link Reclaimed},
+   * {@link Taken}: an asked record registers nothing, an answer that does not admit it pushes it
+   * whole from then on, and a record the deployment did not settle goes again with every later
+   * one, under a fresh writer where its counter holds another record. */
   static #delivered<R extends Receipted>(
     this: void,
     entry: Entry,
@@ -468,6 +486,8 @@ export class Outcome {
         return again("reclock");
       case "unbound":
         return again("unbind");
+      case "taken":
+        return { state: QUEUED, effects: [{ kind: "remint" }, { kind: "resend" }] };
       default:
         return Outcome.#never(answer);
     }

@@ -177,7 +177,7 @@ fn answered(
     let verdicts = deployment.push(
         (index, device.writer.tie()),
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&BTreeSet::new(), &|_| Ran::As),
+        (&BTreeSet::new(), &|_| Ran::As, &i64::unsigned_abs),
         &mut |_, expected| expected.clone(),
     )?;
     let chunks = deployment.chunks(device.writer, index, since(device))?;

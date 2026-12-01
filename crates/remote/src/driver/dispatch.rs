@@ -567,6 +567,11 @@ pub(crate) struct PushLane {
     /// an older copy of itself, docs/spec/sync/reclaim.yaml, Rotate). Once every record through it
     /// is answered, the store takes a fresh replica and the rest go under it.
     reclaimed: Option<u64>,
+    /// The first push answered `taken`: its counter holds another record, so the store rotates
+    /// before the next call, every record it holds unresolved re-minted under the fresh writer
+    /// (docs/spec/sync/reclaim.yaml, Taken). Held only until the rotation, for the record goes
+    /// again under the old writer and meets the same answer if it is lost.
+    taken: Option<u64>,
     /// The records past what the last call answered go at once: a split at a record boundary or a
     /// resend from `readyThrough + 1`.
     remainder: bool,
@@ -1052,6 +1057,10 @@ impl PushLane {
                             reclaimed.max(Some(u64::try_from(answer.ready_through).unwrap_or(0)));
                         continue;
                     }
+                    Effect::Remint => {
+                        self.taken = Some(self.taken.map_or(wire, |at| at.min(wire)));
+                        continue;
+                    }
                     Effect::Unask => {
                         self.unasked = Some(self.unasked.map_or(wire, |at| at.min(wire)));
                         continue;
@@ -1302,21 +1311,31 @@ impl PushLane {
     /// (a receipt for one the copy pushed as this store holds it, `reclaimed` or `acked` for any
     /// other, which settles rejected and is archived). Then the store takes a fresh replica in one
     /// transaction: every record the store holds unresolved goes again under the fresh writer from
-    /// counter 0 (docs/spec/sync/reclaim.yaml, Rotate). Whether it rotated.
+    /// counter 0 (docs/spec/sync/reclaim.yaml, Rotate). A push answered `taken` rotates at once:
+    /// the records before it are answered, and it and every later one are this store's alone, run
+    /// nowhere (docs/spec/sync/reclaim.yaml, Taken). The rotation is fenced before any record goes
+    /// under the fresh writer, so no power cut takes it back to rotate again to another and run a
+    /// record the fresh writer ran twice. Whether it rotated.
     fn reclaim(&mut self, session: &Session) -> RemoteResult<bool> {
         self.reclaimed = session.store.read(|store| Ok(store.fields().reclaim()?))?;
-        let Some(through) = self.reclaimed else {
-            return Ok(false);
+        let through = match (self.reclaimed, self.taken.take()) {
+            (_, Some(_)) => None,
+            (Some(through), None) => Some(through),
+            (None, None) => return Ok(false),
         };
         let rotated = session.store.write(move |store| {
             let queue = store.remote().envelope();
-            if let Some(front) = queue.after(None)?
+            if let Some(through) = through
+                && let Some(front) = queue.after(None)?
                 && front.push.counter <= through
             {
                 return Ok(None);
             }
             Ok(Some(store.replica().rotate()?))
         })?;
+        if rotated.is_some() {
+            session.store.read(|store| Ok(store.wal().fence_write()?))?;
+        }
         if let Some(fresh) = rotated {
             if let Some(held) = self.held.as_mut() {
                 held.succeed(Writer::replica(&value::Hex::encode(&fresh)));

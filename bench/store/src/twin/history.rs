@@ -16,7 +16,11 @@
 //! (docs/spec/fields/log.yaml, Born), that device writing on before the bare answer lands. A
 //! fifth stream peers half the started histories, every device a member of one session, and
 //! draws `frame` steps between them: a device's frames go out stamped and reach another member
-//! out of order or again (docs/spec/sync/peers.yaml, Stamp, Placed, Released).
+//! out of order or again (docs/spec/sync/peers.yaml, Stamp, Placed, Released). A sixth stream
+//! draws, in a history not peered, a power cut after a device's push or call on the wire, which
+//! takes the device back to what its last fence synced, the deployment having admitted what it
+//! sent since, then a write of that device, which takes the counter of a record the cut took
+//! back, and its push (docs/spec/sync/reclaim.yaml, Taken).
 
 use serde_json::{Value as Json, json};
 
@@ -94,6 +98,11 @@ pub(super) enum Step {
     Reopen {
         d: usize,
     },
+    /// The device loses power: its store keeps what its last fence synced, and opens again
+    /// (docs/spec/storage/durability.md, Commit).
+    Cut {
+        d: usize,
+    },
     /// The device's call reaches the deployment, the answer is lost with the socket, and the
     /// call goes again on the next one.
     Reconnect {
@@ -138,6 +147,7 @@ impl Step {
             | Self::Online { d }
             | Self::Crash { d }
             | Self::Reopen { d }
+            | Self::Cut { d }
             | Self::Reconnect { d }
             | Self::Fly { d }
             | Self::Session { d, .. }
@@ -156,6 +166,7 @@ impl Step {
             Self::Online { .. } => Self::Online { d },
             Self::Crash { .. } => Self::Crash { d },
             Self::Reopen { .. } => Self::Reopen { d },
+            Self::Cut { .. } => Self::Cut { d },
             Self::Reconnect { .. } => Self::Reconnect { d },
             Self::Fly { .. } => Self::Fly { d },
             Self::Session { place, .. } => Self::Session { d, place },
@@ -198,6 +209,7 @@ impl Step {
             Self::Online { d } => format!("online d{}", d + 1),
             Self::Crash { d } => format!("crash d{}", d + 1),
             Self::Reopen { d } => format!("reopen d{}", d + 1),
+            Self::Cut { d } => format!("cut d{}", d + 1),
             Self::Reconnect { d } => format!("reconnect d{}", d + 1),
             Self::Fly { d } => format!("fly d{}", d + 1),
             Self::Session { d, place } => match place {
@@ -228,6 +240,7 @@ impl Step {
             Self::Online { d } => json!({"t": "online", "d": d}),
             Self::Crash { d } => json!({"t": "crash", "d": d}),
             Self::Reopen { d } => json!({"t": "reopen", "d": d}),
+            Self::Cut { d } => json!({"t": "cut", "d": d}),
             Self::Reconnect { d } => json!({"t": "reconnect", "d": d}),
             Self::Fly { d } => json!({"t": "fly", "d": d}),
             Self::Session { d, place } => json!({"t": "session", "d": d, "place": place}),
@@ -264,6 +277,7 @@ impl Step {
             "online" => Self::Online { d },
             "crash" => Self::Crash { d },
             "reopen" => Self::Reopen { d },
+            "cut" => Self::Cut { d },
             "reconnect" => Self::Reconnect { d },
             "fly" => Self::Fly { d },
             "session" => Self::Session {
@@ -377,6 +391,8 @@ const WAITED: f64 = 0.5;
 
 /// A `frame` delivers one its member placed already below this pick.
 pub(super) const DUPLICATE: f64 = 0.25;
+/// A power cut after a device's push or call on the wire this often.
+const CUT: f64 = 0.2;
 
 impl History {
     /// `history.ts`, `Histories.draw`, word for word, then the twin's own steps.
@@ -462,6 +478,9 @@ impl History {
         let peered = !unstarted && fifth.next() < PEERED;
         if peered {
             steps = Self::framed(&mut fifth, steps, devices);
+        }
+        if !peered {
+            steps = Self::cut(&mut Random::new(seed ^ 0x6375_7400), steps);
         }
         Self {
             seed,
@@ -635,6 +654,32 @@ impl History {
             flown.push(step);
         }
         flown
+    }
+
+    /// `steps` with a power cut after a device's push or call on the wire this often, and a write
+    /// of that device at once, before any landing.
+    fn cut(sixth: &mut Random, steps: Vec<Step>) -> Vec<Step> {
+        let mut cut = Vec::with_capacity(steps.len() + steps.len() / 4);
+        for step in steps {
+            let after = match step {
+                Step::Push { d, .. } | Step::Fly { d } => Some(d),
+                _ => None,
+            };
+            cut.push(step);
+            if let Some(d) = after
+                && sixth.next() < CUT
+            {
+                cut.push(Step::Cut { d });
+                cut.push(Step::Write {
+                    d,
+                    pick: sixth.next(),
+                    at: sixth.next(),
+                    run: sixth.next(),
+                });
+                cut.push(Step::Push { d, stale: 0 });
+            }
+        }
+        cut
     }
 
     /// The call inserting a born row: device 1's writes, its call on the wire, and the writes it

@@ -33,6 +33,8 @@ pub enum Answer {
     Clock,
     /// docs/spec/mutations/admission.yaml, Unbound
     Unbound,
+    /// Its counter holds another record, of another seed (docs/spec/sync/reclaim.yaml, Taken).
+    Taken,
 }
 
 /// What a receipt holds as a settled record's outcome.
@@ -44,8 +46,8 @@ pub enum Receipt {
 }
 
 /// What the deployment admits a record on, one variant for each case its facts decide, in their
-/// order (docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend; docs/spec/sync/reclaim.yaml,
-/// Settled; docs/spec/fields/conflicts.yaml, Front).
+/// order (docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend;
+/// docs/spec/sync/reclaim.yaml, Settled, Taken; docs/spec/fields/conflicts.yaml, Front).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admit {
     /// Its push is under another identity than its replica's.
@@ -54,8 +56,10 @@ pub enum Admit {
     After,
     /// Its counter is at or below the replica's `acked`, its receipt retired.
     Retired,
-    /// Its receipt holds another claim.
+    /// Its receipt holds another claim of its seed.
     Other,
+    /// Its receipt holds another record's seed.
+    Taken,
     Receipted(Receipt),
     /// Past the next counter.
     Past,
@@ -152,6 +156,9 @@ pub enum Effect {
     /// The replica is reclaimed through the answer's `readyThrough` (docs/spec/sync/reclaim.yaml,
     /// Settled).
     Reclaim,
+    /// The replica rotates, fenced, before the record goes again, it and every later one moved to
+    /// the fresh writer (docs/spec/sync/reclaim.yaml, Taken).
+    Remint,
     Reclock,
     /// It goes again, and every record after it in its call.
     Resend,
@@ -321,6 +328,7 @@ fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
         | (Entry::Asked, Admit::Behind | Admit::Stale | Admit::Next) => told(Answer::OutOfOrder),
         (_, Admit::Retired) => told(Answer::Acked),
         (_, Admit::Other | Admit::Stale) => told(Answer::Refused(RejectionCode::Reclaimed)),
+        (_, Admit::Taken) => told(Answer::Taken),
         (_, Admit::Receipted(receipt)) => (
             State::Wire(entry, Wire::Answered(receipt.answer())),
             Effects::one(Effect::Receipted),
@@ -339,9 +347,10 @@ fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
 }
 
 /// docs/spec/sync/push.yaml, Settles; docs/spec/mutations/admission.yaml, Unbound, Asked;
-/// docs/spec/sync/reset.md, Forgotten; docs/spec/sync/reclaim.yaml, Reclaimed: an asked record
-/// registers nothing, an answer that does not admit it pushes it whole from then on, and a record
-/// the deployment did not settle goes again with every later one (`Resend`).
+/// docs/spec/sync/reset.md, Forgotten; docs/spec/sync/reclaim.yaml, Reclaimed, Taken: an asked
+/// record registers nothing, an answer that does not admit it pushes it whole from then on, and a
+/// record the deployment did not settle goes again with every later one (`Resend`), under a fresh
+/// writer where its counter holds another record (`Remint`).
 const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) {
     const RECLAIMED: RejectionCode = RejectionCode::Reclaimed;
     match (entry, answer, gap) {
@@ -371,5 +380,6 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
         (_, Answer::OutOfOrder, false) => (State::Queued, Effects::one(Effect::Resend)),
         (_, Answer::Clock, _) => (State::Queued, Effects::two(Effect::Reclock, Effect::Resend)),
         (_, Answer::Unbound, _) => (State::Queued, Effects::two(Effect::Unbind, Effect::Resend)),
+        (_, Answer::Taken, _) => (State::Queued, Effects::two(Effect::Remint, Effect::Resend)),
     }
 }

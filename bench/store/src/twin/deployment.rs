@@ -6,7 +6,9 @@
 //! admitted as `Check` and `Head` admit them (a place or item another author minted, a tie the
 //! dictionary does not give its index: `EMBEDDED_INVARIANT`) and receipted by writer and counter, so
 //! a call sent again is answered from its receipts and folds nothing twice
-//! (docs/spec/mutations/admission.yaml, Resend).
+//! (docs/spec/mutations/admission.yaml, Resend); a record of another seed than its counter's
+//! receipt is answered `taken`, it and every later record of its call not run
+//! (docs/spec/sync/reclaim.yaml, Taken).
 //!
 //! A push's replayed handler is drawn as the TypeScript oracle draws it (`history.ts`,
 //! `decodeHandler`): one that writes its record's value is applied; one that writes more is folded
@@ -89,7 +91,11 @@ pub(super) struct Deployment {
     ties: BTreeMap<u32, Tie>,
     /// The writers a fold gave their index, which a chunk answer names.
     named: BTreeSet<u32>,
-    receipts: BTreeMap<(u32, i64), Verdict>,
+    /// Each record's verdict and seed, by its writer's tie and counter: the component keys
+    /// receipts by replica, whichever index the field gave it.
+    receipts: BTreeMap<(Tie, i64), (Verdict, u64)>,
+    /// The counter of the last call's record answered `taken`.
+    pub taken: Option<i64>,
     /// Each writer's last record logged, its admission a chunk answer names
     /// (docs/spec/sync/reclaim.yaml, Wait): a record is a push here.
     admitted: BTreeMap<u32, i64>,
@@ -136,6 +142,7 @@ impl Deployment {
             ties: BTreeMap::new(),
             named: BTreeSet::new(),
             receipts: BTreeMap::new(),
+            taken: None,
             admitted: BTreeMap::new(),
             outside: 0,
             corrected: BTreeMap::new(),
@@ -562,20 +569,27 @@ impl Deployment {
     }
 
     /// A call of the writer at `index` (tie `tie`), keyed against `pairs`: each record its
-    /// receipt answers, refused where `refused` names it (its handler threw), or logged as
-    /// `handler` says its handler wrote ([`Ran`]), `more` drawing what one that writes more writes
-    /// over its ops' render. A call keyed on a seed of a value the field's first state is not the
-    /// seed of runs at head (`Head.moved`, docs/spec/fields/log.yaml, Unlanded): its ops dropped,
+    /// receipt of its `seed` answers, a receipt of another seed answering it `taken` and every
+    /// later one of the call not run (docs/spec/sync/reclaim.yaml, Taken); refused where
+    /// `refused` names it (its handler threw), or logged as `handler` says its handler wrote
+    /// ([`Ran`]), `more` drawing what one that writes more writes over its ops' render. A call
+    /// keyed on a seed of a value the field's first state is not the seed of runs at head
+    /// (`Head.moved`, docs/spec/fields/log.yaml, Unlanded): its ops dropped,
     /// a handler that leaves the field or writes it as it read it retracted, one that writes more
     /// replaced by the correction from `S` to what it wrote, each to `unkeyed`; such a call that
     /// logs nothing starts nothing, as no row of it is logged.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a call's receipts, its admission and its fold, each counted"
+    )]
     pub(super) fn push(
         &mut self,
         (index, tie): (u32, Tie),
         (records, pairs): (&[Pushed], &[(String, Pair)]),
-        (refused, handler): (&BTreeSet<i64>, &dyn Fn(i64) -> Ran),
+        (refused, handler, seed): Judges<'_>,
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Vec<Verdict>> {
+        self.taken = None;
         let first = if self.started {
             self.first
         } else {
@@ -585,7 +599,7 @@ impl Deployment {
             pair.control.is_none() && pair.seed.is_some_and(|seed| Some(seed) != first)
         });
         let logs = records.iter().any(|(_, counter, _)| {
-            !self.receipts.contains_key(&(index, *counter)) && !refused.contains(counter)
+            !self.receipts.contains_key(&(tie, *counter)) && !refused.contains(counter)
         });
         if !moved || logs {
             self.start()?;
@@ -595,7 +609,16 @@ impl Deployment {
         let mut logged = false;
         let version = self.version + 1;
         for (_, counter, edits) in records {
-            if let Some(verdict) = self.receipts.get(&(index, *counter)) {
+            if self.taken.is_some() {
+                verdicts.push(Verdict::NotRun);
+                continue;
+            }
+            if let Some((verdict, held)) = self.receipts.get(&(tie, *counter)) {
+                if *held != seed(*counter) {
+                    self.taken = Some(*counter);
+                    verdicts.push(Verdict::NotRun);
+                    continue;
+                }
                 self.receipted += 1;
                 verdicts.push(verdict.clone());
                 continue;
@@ -669,7 +692,11 @@ impl Deployment {
             self.named.insert(index);
         }
         for ((_, counter, _), verdict) in records.iter().zip(&verdicts) {
-            self.receipts.insert((index, *counter), verdict.clone());
+            if *verdict != Verdict::NotRun {
+                self.receipts
+                    .entry((tie, *counter))
+                    .or_insert_with(|| (verdict.clone(), seed(*counter)));
+            }
         }
         Ok(verdicts)
     }
@@ -767,6 +794,14 @@ impl Deployment {
         Ok(())
     }
 }
+
+/// What a call's records are judged by, by counter: whether a handler threw, what it wrote, and
+/// the record's seed.
+pub(super) type Judges<'a> = (
+    &'a BTreeSet<i64>,
+    &'a dyn Fn(i64) -> Ran,
+    &'a dyn Fn(i64) -> u64,
+);
 
 /// One record's ops folded, admitted first unless the deployment authored them itself (a
 /// correction).

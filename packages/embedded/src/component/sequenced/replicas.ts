@@ -43,6 +43,7 @@ import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.y
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
 import type { Moved, Signed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
+import type { Taken } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export interface Claimed {
@@ -179,11 +180,10 @@ export class Replicas {
       bound: true,
       answers: asked.records.map(({ counter, seed }, at): Answered => {
         const receipt = found[at];
-        const admit = Replicas.#admit(
-          counter,
-          readyThrough,
-          receipt,
-          (held) => Bytes.hex(Bytes.of(held.seed)) === Bytes.hex(new TextEncoder().encode(seed)),
+        const admit = Replicas.#admit(counter, readyThrough, receipt, (held) =>
+          Bytes.hex(Bytes.of(held.seed)) === Bytes.hex(new TextEncoder().encode(seed))
+            ? "receipted"
+            : "taken",
         );
         return Replicas.#answered(Outcome.admit("asked", admit), readyThrough) ?? Replicas.#ran();
       }),
@@ -212,22 +212,24 @@ export class Replicas {
     return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1 };
   }
 
-  /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Front}: what admits `counter`
-   * against `readyThrough`, its receipt holding its claim when `same` says so; `behind` and
-   * `stale` say how a record at the next counter stands against its replica's clock and low. */
+  /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Front}, {@link Taken}: what admits
+   * `counter` against `readyThrough`, `held` saying whether its receipt holds the record's claim,
+   * only its seed, or another record's seed; `behind` and `stale` say how a record at the next
+   * counter stands against its replica's clock and low. */
   static #admit(
     this: void,
     counter: number,
     readyThrough: number,
     receipt: Receipt | null | undefined,
-    same: (receipt: Receipt) => boolean,
+    held: (receipt: Receipt) => "receipted" | "other" | "taken",
     behind = false,
     stale = false,
   ): Admit<Receipt> {
     if (counter > readyThrough + 1) return { kind: "past" };
     if (counter > readyThrough) return { kind: behind ? "behind" : stale ? "stale" : "next" };
     if (receipt === null || receipt === undefined) return { kind: "retired" };
-    return same(receipt) ? { kind: "receipted", receipt } : { kind: "other" };
+    const kind = held(receipt);
+    return kind === "receipted" ? { kind, receipt } : { kind };
   }
 
   /** The answer a record's admission gives unrun; none when it runs. */
@@ -331,7 +333,12 @@ export class Replicas {
       envelope.mutationId,
       readyThrough,
       this.receipt,
-      (receipt) => receipt.claim === Claim.of(envelope, rows),
+      (receipt) =>
+        receipt.claim === Claim.of(envelope, rows)
+          ? "receipted"
+          : Bytes.hex(Bytes.of(receipt.seed)) === Bytes.hex(Bytes.of(envelope.randomSeed))
+            ? "other"
+            : "taken",
       clock < held,
       stamp !== undefined && stamp <= (this.row?.low ?? 0),
     );

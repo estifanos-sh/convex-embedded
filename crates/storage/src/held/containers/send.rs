@@ -1,12 +1,16 @@
 //! Minting, stamping and sending the own records.
 
+use rustc_hash::FxHashSet;
+
 use crate::error::StorageError;
 use crate::held::record::{Dot, Pair, Phase};
 use crate::held::session;
 use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{self, Edited};
-use sequence::chunk::key::Tie;
+use sequence::chunk::items::ItemId;
+use sequence::chunk::key::{Author, Tie, Who};
+use sequence::chunk::op::Op;
 use value::Value;
 
 use super::{Containers, UNINDEXED};
@@ -216,6 +220,56 @@ impl Containers {
         self.stale |= moved;
     }
 
+    /// docs/spec/sync/reclaim.yaml, Rotate: each item id an unsent own record minted under the
+    /// retired writer's index `own` put under its own writer's name (`Who::OWN`) wherever an
+    /// unsent record names it; an item a logged record minted keeps the index the deployment
+    /// holds it under.
+    pub(super) fn unname(&mut self, own: u32) {
+        let index = Who::Index(own);
+        let mut minted = FxHashSet::default();
+        for record in self
+            .records
+            .values()
+            .filter(|record| record.phase == Phase::Local)
+        {
+            for op in record.edits.iter().flat_map(|edited| &edited.ops) {
+                if let Op::Put { items, .. } | Op::Nest { items, .. } = op {
+                    minted.extend(
+                        items
+                            .iter()
+                            .filter(|item| item.id.author.who() == index)
+                            .map(|item| item.id.counter),
+                    );
+                }
+            }
+        }
+        if minted.is_empty() {
+            return;
+        }
+        let mut moved = false;
+        for record in self
+            .records
+            .values_mut()
+            .filter(|record| record.phase == Phase::Local)
+        {
+            let mut renamed = false;
+            for op in record.edits.iter_mut().flat_map(|edited| &mut edited.ops) {
+                ids(op, &mut |id| {
+                    let own = id.author.who() == index && minted.contains(&id.counter);
+                    if own {
+                        id.author = Author::new(Who::OWN, id.author.minter());
+                    }
+                    renamed |= own;
+                });
+            }
+            if renamed {
+                self.unsaved_records.push(Dot::own(record.counter));
+            }
+            moved |= renamed;
+        }
+        self.stale |= moved;
+    }
+
     /// The view as it showed once the record `counter` was written: the head taken back over
     /// every landing since, and over it the own records through `counter`, pending or left since,
     /// and the placed ones the view held then.
@@ -232,5 +286,35 @@ impl Containers {
             Some(_) => record.sequence <= at,
         })?;
         fold::render(&self.kind, &self.over(Some(&base))).map_err(crate::fields::engine)
+    }
+}
+
+/// Each item id `op` names put through `id`.
+fn ids(op: &mut Op, id: &mut dyn FnMut(&mut ItemId)) {
+    match op {
+        Op::Put { items, .. } => {
+            for item in items {
+                id(&mut item.id);
+            }
+        }
+        Op::Nest { parent, items, .. } => {
+            if let Some(parent) = parent {
+                id(parent);
+            }
+            for item in items {
+                id(&mut item.id);
+            }
+        }
+        Op::Drop { id: item } | Op::Set { id: item, .. } | Op::Move { id: item, .. } => id(item),
+        Op::Hang {
+            id: item, parent, ..
+        } => {
+            id(item);
+            if let Some(parent) = parent {
+                id(parent);
+            }
+        }
+        Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } | Op::Keyed { .. } => {}
+        Op::Ahead(inner) => ids(inner, id),
     }
 }

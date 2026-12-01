@@ -19,8 +19,10 @@ process (storage/opfs.md, Written), and syncs nothing: a power cut keeps it once
 Apple, `fdatasync` on Android and Linux. One fence syncs once however many commits it covers, at
 the edges (Edges), a `flush` or `close`, and a sequencer batch of answers (sync/push.yaml,
 Durable); a migration's cutover commits FULL, each synced before it returns. A sent record a power
-cut took back is answered from its receipt or `reclaimed` (sync/reclaim.yaml, Settled), never run
-twice.
+cut took back is answered from its receipt when the device holds it again, and the record that took
+its counter after the cut is answered `taken` and re-minted under a fresh writer, a rotation
+fenced before its first push (sync/reclaim.yaml, Taken): the deployment's record is adopted as
+any admitted write, neither is refused, and none runs twice.
 
 ## Edges
 

@@ -122,6 +122,7 @@ export const answerValidator = () =>
       v.literal("out-of-order"),
       v.literal("clock"),
       v.literal("unbound"),
+      v.literal("taken"),
     ),
     readyThrough: v.number(),
     clock: v.optional(v.number()),

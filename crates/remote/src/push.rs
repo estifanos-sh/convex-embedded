@@ -1080,6 +1080,7 @@ impl RecordAnswer {
             ("unbound", None) => Answer::Unbound,
             ("clock", None) if answer.clock.is_some() => Answer::Clock,
             ("reclaimed", None) => Answer::Refused(RejectionCode::Reclaimed),
+            ("taken", None) => Answer::Taken,
             (outcome @ ("rejected" | "limitExceeded"), Some((code, reason, refusal, data))) => {
                 answer.reason = reason.map(|reason| reason.chars().take(PUSH_REASON_MAX).collect());
                 answer.refused(outcome, &code, refusal.as_deref(), data)?

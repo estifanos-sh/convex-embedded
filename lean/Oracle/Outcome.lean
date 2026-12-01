@@ -15,7 +15,7 @@ to and the effects of the step. `crates/remote/src/driver/outcome.rs` (through
 `packages/embedded/bench/walker/outcome.ts`) print the same lines over the real steps.
 
 The trace: `domain`, `seed`, `n` and `ops`, each `["send", r]`, `["ask", r]`, `["past", r]`,
-`["admit", r, admit]` (`admit` one of `unbound`, `after`, `retired`, `other`, `past`, `behind`,
+`["admit", r, admit]` (`admit` one of `unbound`, `after`, `retired`, `other`, `taken`, `past`, `behind`,
 `stale`, `next` or a receipt's outcome `merge`, `head`, `none`, `rejected`, `limitExceeded`),
 `["ran", r, run]` (`merge`, `head`, `none`, `threw`, `oversized`, `limit`), `["deliver", r, gap]`,
 `["lose", r]`, `["fail", r, alone]`, `["close", r, alone]`, `["replay", r]` or `["rotate", r]`.
@@ -42,6 +42,7 @@ def answerJson : Answer → Json
   | .outOfOrder => "outOfOrder"
   | .clock => "clock"
   | .unbound => "unbound"
+  | .taken => "taken"
 
 def entryJson : Entry → Json
   | .pushed => "pushed"
@@ -71,6 +72,7 @@ def effectJson : Effect → Json
   | .archive c => Json.arr #["archive", codeJson c]
   | .register => "register"
   | .reclaim => "reclaim"
+  | .remint => "remint"
   | .reclock => "reclock"
   | .resend => "resend"
   | .unbind => "unbind"
@@ -90,6 +92,7 @@ def admitName : Admit → String
   | .after => "after"
   | .retired => "retired"
   | .other => "other"
+  | .taken => "taken"
   | .past => "past"
   | .behind => "behind"
   | .stale => "stale"
@@ -105,6 +108,7 @@ def admitOf : String → Except String Admit
   | "after" => .ok .after
   | "retired" => .ok .retired
   | "other" => .ok .other
+  | "taken" => .ok .taken
   | "past" => .ok .past
   | "behind" => .ok .behind
   | "stale" => .ok .stale
@@ -191,7 +195,7 @@ def Gen.pick {α : Type} (g : Gen) (xs : Array α) (default : α) : Gen × α :=
 
 def admissions : Array Admit :=
   #[.next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .behind,
-    .stale, .unbound, .after, .past, .retired, .other, .receipted (.applied .merge),
+    .stale, .unbound, .after, .past, .retired, .other, .taken, .receipted (.applied .merge),
     .receipted (.applied .head), .receipted (.applied .none), .receipted .rejected,
     .receipted .limitExceeded]
 
