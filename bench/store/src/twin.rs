@@ -17,12 +17,15 @@
 //! applied (docs/spec/fields/log.yaml, Unlanded; docs/spec/principles.yaml, `Deterministic`), and
 //! the row after a settle is the model. A crash drops the store unclosed and opens it again, a
 //! reopen closes it first: every record not yet settled is still held, the unsent ones the
-//! outbox's (its push lane walks them again), and the view is the one stored. A close is a fence,
-//! and so is a rotation; a power cut takes the store back to what its last fence synced, and the
-//! device's view back to its view then (docs/spec/storage/durability.md, Commit): a record the
-//! deployment admitted since is the deployment's, and a record that takes its counter again is
-//! answered `taken`, the device rotating to a fresh writer, fenced, and sending it again there
-//! (docs/spec/sync/reclaim.yaml, Taken). At the end every
+//! outbox's (its push lane walks them again), and the view is the one stored. The power cut is
+//! the adopted design's (`lean/Embedded/Cut.lean`, `fresh`), which the store does not build yet:
+//! a close is a fence that clears the store's marker, and the first send after an open is a
+//! fence that sets it; a power cut takes the store back to what its last fence synced, and the
+//! device's view back to its view then (docs/spec/storage/durability.md, Commit). A store that
+//! opens with its marker set, after a cut or a crash, takes a fresh writer before anything is
+//! written, its retired writer's records going first as they stand under it
+//! (docs/spec/sync/reclaim.yaml, Owners), so a record the deployment admitted since the fence is
+//! the deployment's and none is answered `taken`. At the end every
 //! device comes online, pushes, the field settles and each lands: every write is folded or
 //! refused with a typed code (docs/spec/principles.yaml, `NoLoss`), none `EMBEDDED_INVARIANT`.
 //!
@@ -76,7 +79,7 @@ type Out<T> = Result<T, String>;
 const NAME: &str = "body";
 
 /// The dictionary index of a device's first fresh writer, past every device's and outside
-/// writer's.
+/// writer's (`lean/Embedded/Cut.lean`, `fresh`).
 const FRESH: u32 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,12 +300,21 @@ enum Excused {
     Unpaired,
 }
 
+/// `lean/Embedded/Cut.lean`, `arm`: the store's marker, and whether this open's stretch fenced
+/// it at its first send.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Marker {
+    Clear,
+    Set,
+    Armed,
+}
+
 struct Device {
     index: u32,
     writer: Writer,
-    /// The writer its store rotated to while its held state still stands on `writer`
-    /// (docs/spec/sync/reclaim.yaml, Taken): the writer the driver states it heard under.
-    successor: Option<Writer>,
+    /// Every writer it wrote under and the index the twin's dictionary gives it.
+    indexes: Vec<(Writer, u32)>,
+    marker: Marker,
     db: String,
     store: Option<EmbeddedStore>,
     fields: Fields,
@@ -348,6 +360,9 @@ struct Fenced {
     delivered: BTreeSet<usize>,
     registered: Option<u32>,
     gate: bool,
+    marker: Marker,
+    writer: Writer,
+    index: u32,
 }
 
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
@@ -359,10 +374,8 @@ struct Flight {
     first: Option<u128>,
     row: Value,
     verdicts: Vec<Verdict>,
-    /// The field's chunks at the commit, none where a record was answered `taken` and the call
-    /// logged nothing: the answer carries only a field the call folded in its write
-    /// (`server/batch.ts`, `landedValidator`).
-    chunks: Option<Chunks>,
+    /// The field's chunks at the commit.
+    chunks: Chunks,
     /// Each record's fate as its verdict sets it, and the counters answered replaced.
     fates: Vec<(i64, Fate, Option<u32>)>,
     replaced: Vec<i64>,
@@ -372,8 +385,6 @@ struct Flight {
     bare: bool,
     /// The places of the authors whose status its chunks answered.
     heard: Vec<u32>,
-    /// A record of the call was answered `taken` (docs/spec/sync/reclaim.yaml, Taken).
-    taken: bool,
 }
 
 /// The counters of `records` answered replaced.
@@ -444,7 +455,8 @@ impl Device {
         let mut device = Self {
             index,
             writer,
-            successor: None,
+            indexes: vec![(writer, index)],
+            marker: Marker::Clear,
             store: Some(opened(&db)?),
             db,
             fields,
@@ -504,10 +516,20 @@ impl Device {
             .map(|kept| kept.counter)
             .min()
             .unwrap_or(next);
-        (
-            self.successor.unwrap_or(self.writer),
-            u64::try_from(front).unwrap_or_default(),
-        )
+        let writer = self
+            .fields
+            .get(NAME)
+            .and_then(|field| field.writer_of(front))
+            .unwrap_or(self.writer);
+        (writer, u64::try_from(front).unwrap_or_default())
+    }
+
+    /// The index the twin's dictionary gives `writer`, one of this device's.
+    fn index_of(&self, writer: Writer) -> u32 {
+        self.indexes
+            .iter()
+            .find(|(held, _)| *held == writer)
+            .map_or(self.index, |(_, index)| *index)
     }
 
     /// The records not yet settled: unsent, or answered and not yet landed folded.
@@ -638,13 +660,16 @@ impl Device {
             delivered: self.delivered.clone(),
             registered: self.registered,
             gate: self.gate,
+            marker: self.marker,
+            writer: self.writer,
+            index: self.index,
         });
         Ok(())
     }
 
     /// The device loses power: its store is what its last fence synced, a call on the wire lost
-    /// with its answer, and it opens again.
-    fn cut(&mut self, kind: &sequence::Kind) -> Out<Option<String>> {
+    /// with its answer; it opens again with `fresh` where its marker was set.
+    fn cut(&mut self) -> Out<()> {
         let fenced = self.fenced.clone().ok_or("a cut before any fence")?;
         drop(self.store.take());
         self.flight = None;
@@ -665,18 +690,36 @@ impl Device {
         self.delivered = fenced.delivered;
         self.registered = fenced.registered;
         self.gate = fenced.gate;
-        self.reopen(kind, false)
+        self.marker = fenced.marker;
+        self.writer = fenced.writer;
+        self.index = fenced.index;
+        Ok(())
     }
 
     /// The process ends (`close` false: without closing its store) and the store opens again:
-    /// the field from what it stored, the driver's held state resumed as the reopened core
-    /// resumes it (`remote/src/driver/dispatch.rs`, `resumed`).
-    fn reopen(&mut self, kind: &sequence::Kind, close: bool) -> Out<Option<String>> {
+    /// the field from what it stored, under `fresh` where it opened with its marker set
+    /// (`lean/Embedded/Cut.lean`, `fresh`), the driver's held state resumed as the reopened
+    /// core resumes it (`remote/src/driver/dispatch.rs`, `resumed`).
+    fn reopen(
+        &mut self,
+        kind: &sequence::Kind,
+        close: bool,
+        fresh: Option<(Writer, u32)>,
+    ) -> Out<Option<String>> {
         if let Some(store) = self.store.take() {
             if close {
                 store.close().map_err(held)?;
+                self.marker = Marker::Clear;
             }
             drop(store);
+        }
+        if self.marker == Marker::Armed {
+            self.marker = Marker::Set;
+        }
+        if let Some((writer, index)) = fresh {
+            self.writer = writer;
+            self.index = index;
+            self.indexes.push((writer, index));
         }
         self.fields.clear();
         let store = opened(&self.db)?;
@@ -690,14 +733,15 @@ impl Device {
         let mut resumed = Vec::new();
         let mut queue = Vec::new();
         for record in field.recorded() {
-            if record.phase == Phase::Local {
+            if record.phase != Phase::Sent {
                 queue.push(record.counter);
-            } else {
+            }
+            if record.phase != Phase::Local {
                 resumed.push(Resumed {
                     name: NAME.to_owned(),
                     counter: record.counter,
                     writer: record.writer,
-                    answered: true,
+                    answered: record.phase == Phase::Sent,
                 });
             }
         }
@@ -774,9 +818,11 @@ struct System<'a> {
     /// The next write's seed, and the seeds of the records the model's row applied.
     seeds: u64,
     applied: BTreeSet<u64>,
-    /// Power cuts so far, and the fresh writers the devices rotated to.
+    /// Power cuts so far, the fresh writers the devices opened under, and the fences that set
+    /// a marker.
     cuts: u64,
     rotations: u32,
+    marks: u64,
 }
 
 /// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
@@ -958,9 +1004,10 @@ struct Ran {
     /// gate held, and frames under a record held above them at their counter.
     frames: [u64; 6],
     peered: bool,
-    /// Power cuts drawn, and the rotations a `taken` answer made.
+    /// Power cuts drawn, the fresh writers opened, and the marker's fences.
     cuts: u64,
     rotations: u32,
+    marks: u64,
 }
 
 impl<'a> System<'a> {
@@ -992,6 +1039,7 @@ impl<'a> System<'a> {
             applied: BTreeSet::new(),
             cuts: 0,
             rotations: 0,
+            marks: 0,
         }
     }
 
@@ -1027,6 +1075,7 @@ impl<'a> System<'a> {
             peered: self.history.peered,
             cuts: self.cuts,
             rotations: self.rotations,
+            marks: self.marks,
         }
     }
 
@@ -1356,6 +1405,13 @@ impl<'a> System<'a> {
                 refused.join(", ")
             ));
         }
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        // docs/spec/sync/reclaim.yaml, Wait: an answer held back leaves the view at its last
+        // landing.
+        if device.held.deferring().iter().any(|name| name == NAME) {
+            self.say(format!("d{} holds its chunk answer back", d + 1));
+            return Ok(());
+        }
         let page = self.deployment.page();
         self.took(d, version, &page, "main")
     }
@@ -1394,7 +1450,6 @@ impl<'a> System<'a> {
         if !self.ready(d)? {
             return Ok(());
         }
-        let rotations = self.rotations;
         let pushed = self.call(d, lost);
         let verdicts = self.guard(pushed)?;
         self.say(format!(
@@ -1406,12 +1461,7 @@ impl<'a> System<'a> {
                 ""
             }
         ));
-        self.hold(d, "view after its push")?;
-        // docs/spec/sync/reclaim.yaml, Taken: the re-minted records go at once, as Resend does.
-        if self.rotations > rotations {
-            return self.push(d, false);
-        }
-        Ok(())
+        self.hold(d, "view after its push")
     }
 
     /// `fly`: the device's unsent records on the wire, committed at once, their answer held.
@@ -1498,13 +1548,25 @@ impl<'a> System<'a> {
         Ok(true)
     }
 
-    /// How many of the device's unsent records go: those before the first that stands on a
-    /// placed record its author's push has not carried (docs/spec/sync/peers.yaml, Waited).
+    /// How many of the device's unsent records go: those of the writer the queue's front is,
+    /// the current writer's only once no retired writer's items wait on an index
+    /// (docs/spec/sync/reclaim.yaml, Owners), before the first that stands on a placed record its
+    /// author's push has not carried (docs/spec/sync/peers.yaml, Waited).
     fn sendable(&mut self, d: usize) -> Out<usize> {
         let committed = &self.committed;
         let device = self.devices.get_mut(d).ok_or("no device")?;
         let queue = device.queue.clone();
+        let mut batch = None;
         for (at, counter) in queue.iter().enumerate() {
+            let writer = device.field()?.writer_of(*counter).unwrap_or(device.writer);
+            let goes = device
+                .held
+                .goes(&mut device.fields, NAME, writer)
+                .map_err(|error| error.to_string())?;
+            if batch.is_some_and(|batch| batch != writer) || !goes {
+                return Ok(at);
+            }
+            batch = Some(writer);
             let Some((place, on)) = device.field()?.resting(*counter).map_err(held)? else {
                 continue;
             };
@@ -1528,27 +1590,44 @@ impl<'a> System<'a> {
         let Some(device) = self.devices.get(d) else {
             return (Vec::new(), Vec::new());
         };
-        let mut authors: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut authors: BTreeMap<(u32, Writer), usize> = BTreeMap::new();
         for placed in device.placed.iter().filter(|placed| !placed.released) {
-            authors.insert(placed.place, placed.author);
+            authors.insert((placed.place, placed.writer), placed.author);
         }
         let mut status = Vec::with_capacity(authors.len());
         let mut places = Vec::with_capacity(authors.len());
-        for (place, author) in authors {
+        for ((place, writer), author) in authors {
             let Some(author) = self.devices.get(author) else {
                 continue;
             };
             // The dictionary gives a writer its index at its first admitted push.
-            let ready = self.deployment.ready(author.index);
+            let index = author.index_of(writer);
+            let ready = self.deployment.ready(index);
             status.push((
-                author.writer,
+                writer,
                 remote::held::Admission {
                     ready,
-                    index: ready.map(|_| author.index),
+                    index: ready.map(|_| index),
                     next: None,
                 },
             ));
-            places.push(place);
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        if let Some(field) = device.fields.get(NAME) {
+            for retired in &field.owners().retired {
+                let index = device.index_of(retired.writer);
+                let ready = self.deployment.written(retired.writer.tie());
+                status.push((
+                    retired.writer,
+                    remote::held::Admission {
+                        ready,
+                        index: ready.map(|_| index),
+                        next: None,
+                    },
+                ));
+            }
         }
         (status, places)
     }
@@ -1631,9 +1710,8 @@ impl<'a> System<'a> {
             ));
             return Ok(0);
         }
-        let writer = device.writer;
-        device.field()?.frame_as(PRINCIPAL, Some(writer), 0);
         let mut went = 0;
+        let mut batch = None;
         let queued: Vec<i64> = device.queue.clone();
         for counter in queued {
             let Some(kept) = device.records.iter().find(|kept| kept.counter == counter) else {
@@ -1642,6 +1720,17 @@ impl<'a> System<'a> {
             if kept.stamp > 0 {
                 continue;
             }
+            let writer = device.field()?.writer_of(counter).unwrap_or(device.writer);
+            if batch.is_some_and(|batch| batch != writer) {
+                break;
+            }
+            if batch.is_none() {
+                batch = Some(writer);
+                device.field()?.frame_as(PRINCIPAL, Some(writer), 0);
+            }
+            let Some(kept) = device.records.iter().find(|kept| kept.counter == counter) else {
+                break;
+            };
             if kept.refuse || kept.handler != Handler::As || kept.place != Some(place) {
                 break;
             }
@@ -1672,6 +1761,13 @@ impl<'a> System<'a> {
         }
         if went > 0 {
             device.persist()?;
+            // A frame is a send (`lean/Embedded/Cut.lean`, `arm`).
+            if device.marker != Marker::Armed {
+                device.marker = Marker::Armed;
+                device.fence()?;
+                self.marks += 1;
+                self.model.send(&format!("copy at{from} fence{from}"))?;
+            }
             self.say(format!("d{} sent {went} frame(s)", from + 1));
         }
         Ok(went)
@@ -1849,6 +1945,16 @@ impl<'a> System<'a> {
             .fly(&mut device.fields, &entries, fence)
             .map_err(|error| format!("its call: {error}"))?;
         probe.add(device.store.as_ref());
+        // `lean/Embedded/Cut.lean`, `arm`: the first send of an open's stretch follows
+        // the fence that keeps the marker, its mint and its writer.
+        if device.marker != Marker::Armed {
+            device.marker = Marker::Armed;
+            device.persist()?;
+            device.fence()?;
+            self.marks += 1;
+            self.model.send(&format!("copy at{d} fence{d}"))?;
+        }
+        let device = self.devices.get_mut(d).ok_or("no device")?;
         self.carried = call.records.len() as u64;
         let ops: usize = call
             .records
@@ -1896,16 +2002,15 @@ impl<'a> System<'a> {
             }
             next
         };
-        let tie = device.writer.tie();
+        let tie = call.writer.tie();
         let whom = if bare {
             let unnamed = self.deployment.unnamed();
             self.deployment.name(unnamed, tie);
             (unnamed, tie)
         } else {
-            (device.index, tie)
+            (device.index_of(call.writer), tie)
         };
         let sent = (call.records.as_slice(), call.pairs.as_slice());
-        let before = self.deployment.version;
         let mut verdicts =
             self.deployment
                 .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
@@ -1914,9 +2019,13 @@ impl<'a> System<'a> {
                 .deployment
                 .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
         }
-        let taken = self.deployment.taken.take();
+        if let Some(counter) = self.deployment.taken.take() {
+            return Err(format!(
+                "#{counter} answered taken: a receipt of another seed at its writer and counter"
+            ));
+        }
         let version = self.deployment.version;
-        let (mut said, fates) = judged(
+        let (said, fates) = judged(
             (d, device, &mut *self.model, &mut self.applied),
             &call.records,
             &verdicts,
@@ -1929,13 +2038,12 @@ impl<'a> System<'a> {
                 own: Some(whom.0),
             }
         } else {
-            self.deployment.chunks(device.writer, device.index, None)?
+            self.deployment.chunks(call.writer, whom.0, None)?
         };
         let mut chunks = chunks;
         if let Chunks::Started { admitted, .. } = &mut chunks {
             *admitted = None;
         }
-        let logged = bare || taken.is_none() || self.deployment.version > before;
         for (counter, fate, folded) in &fates {
             if let (Fate::Sent, Some(version)) = (fate, folded) {
                 self.committed.insert((d, *counter), *version);
@@ -1953,21 +2061,17 @@ impl<'a> System<'a> {
                     }),
             );
         }
-        if let Some(counter) = taken {
-            said.push(format!("#{counter} taken"));
-        }
         let device = self.devices.get_mut(d).ok_or("no device")?;
         device.sent(&call.records);
         self.model.send(&format!("copy main fl{d}"))?;
         Ok(Flight {
-            taken: taken.is_some(),
             version,
             page: self.deployment.page(),
             first: self.deployment.first(),
             row: self.deployment.value.clone(),
             replaced: replaced(&call.records, &verdicts),
             verdicts,
-            chunks: logged.then_some(chunks),
+            chunks,
             fates,
             said,
             ops,
@@ -2001,7 +2105,7 @@ impl<'a> System<'a> {
         }
         let foreign = device.foreign(flight.first)?;
         let was = device.rekeyed();
-        let answer = flight.chunks.as_ref().map_or(0, Aligned::answer);
+        let answer = Aligned::answer(&flight.chunks);
         let verdicts = flight.verdicts.clone();
         bench_trace::phases::clear();
         growth::wire(flight.ops as u64, answer);
@@ -2013,11 +2117,7 @@ impl<'a> System<'a> {
                 Answer::Ran {
                     ts: u64::from(flight.version),
                     verdicts: flight.verdicts,
-                    chunks: flight
-                        .chunks
-                        .into_iter()
-                        .map(|chunks| (NAME.to_owned(), chunks))
-                        .collect(),
+                    chunks: vec![(NAME.to_owned(), flight.chunks)],
                 },
             )
         });
@@ -2049,82 +2149,39 @@ impl<'a> System<'a> {
         let probe = growth::Probe::now(device.store.as_ref());
         device.persist()?;
         probe.add(device.store.as_ref());
-        self.took(d, flight.version, &flight.page, &format!("fl{d}"))?;
-        if flight.taken {
-            said.push(self.remint(d)?);
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        if device.held.deferring().iter().any(|name| name == NAME) {
+            said.push("holds its chunks back".to_owned());
+            return Ok(said.join(", "));
         }
+        self.took(d, flight.version, &flight.page, &format!("fl{d}"))?;
         Ok(said.join(", "))
     }
 
-    /// A record of the device's call was answered `taken`: the device rotates to a fresh writer,
-    /// the dictionary giving it an index of its own, every record it holds unresolved re-minted
-    /// there, and the rotation fenced before any of them goes (docs/spec/sync/reclaim.yaml, Taken).
-    /// It steps as the driver does: the store rotates (`reclaim`), each chunk answer held back
-    /// lands as the retired writer's own (`held_heard`), then the held state takes the fresh
-    /// writer over (`held_of`), waiting while a field holds an answered row of the retired writer
-    /// it holds no index of, its push held until the field's chunk answer, asked as the retired
-    /// writer, lands and names it.
-    fn remint(&mut self, d: usize) -> Out<String> {
+    /// The writer device `d` opens under: a fresh one where its store's marker is set, the
+    /// dictionary giving it an index of its own (`lean/Embedded/Cut.lean`, `fresh`).
+    fn fresh(&mut self, d: usize) -> Out<Option<(Writer, u32)>> {
+        let device = self.devices.get(d).ok_or("no device")?;
+        if device.marker == Marker::Clear {
+            return Ok(None);
+        }
         self.rotations += 1;
         let index = FRESH + self.rotations;
-        let device = self.devices.get_mut(d).ok_or("no device")?;
-        let fresh = Writer::replica(&format!("twin device {} rotation {index}", device.index));
-        device.successor = Some(fresh);
-        let mut said = Vec::new();
-        if !device
-            .held
-            .rotate(&mut device.fields, fresh)
-            .map_err(|error| format!("its rotation: {error}"))?
-        {
-            said.push("its rotation waits on its index: lands its chunk answer first".to_owned());
-            self.land(d)?;
-            let device = self.devices.get_mut(d).ok_or("no device")?;
-            if !device
-                .held
-                .rotate(&mut device.fields, fresh)
-                .map_err(|error| format!("its rotation: {error}"))?
-            {
-                return Err("its rotation waits on a call or an unnamed row".to_owned());
-            }
-        }
-        let device = self.devices.get_mut(d).ok_or("no device")?;
-        let heard = Some(device.front());
-        let settled = device
-            .held
-            .hear(&mut device.fields, heard)
-            .map_err(|error| format!("its rotation's landing: {error}"))?;
-        let foreign = device.foreign(self.deployment.first())?;
-        let (refused, unpaired) =
-            device.take(settled, self.history.kind, &self.deployment.value, foreign);
-        self.aligned.unpaired += unpaired;
-        let device = self.devices.get_mut(d).ok_or("no device")?;
-        device.successor = None;
-        device.writer = fresh;
-        device.index = index;
-        device.queue = device
-            .field()?
-            .recorded()
-            .filter(|record| record.phase == Phase::Local)
-            .map(|record| record.counter)
-            .collect();
-        device.queue.sort_unstable();
-        device.persist()?;
-        device.fence()?;
-        self.deployment.name(index, fresh.tie());
-        self.model.send(&format!("copy at{d} fence{d}"))?;
-        said.insert(0, format!("rotated to #{index}"));
-        if !refused.is_empty() {
-            said.push(format!("its landing refusing {}", refused.join(", ")));
-        }
-        Ok(said.join(", "))
+        let writer = Writer::replica(&format!("twin device {} fresh {index}", device.index));
+        self.deployment.name(index, writer.tie());
+        Ok(Some((writer, index)))
     }
 
     /// The device loses power (docs/spec/storage/durability.md, Commit).
     fn cut(&mut self, d: usize) -> Result<(), Failure> {
         self.cuts += 1;
         let kind = self.kind.clone();
+        let restored = self.device(d)?.cut();
+        self.guard(restored)?;
+        let fresh = self.fresh(d);
+        let fresh = self.guard(fresh)?;
         let device = self.device(d)?;
-        let cut = device.cut(&kind);
+        let cut = device.reopen(&kind, false, fresh);
         let carried = device.unsettled();
         self.carried = carried;
         if let Some(lost) = self.guard(cut)? {
@@ -2173,9 +2230,11 @@ impl<'a> System<'a> {
     fn reopen(&mut self, d: usize, close: bool) -> Result<(), Failure> {
         self.arrive(d)?;
         let kind = self.kind.clone();
+        let fresh = if close { Ok(None) } else { self.fresh(d) };
+        let fresh = self.guard(fresh)?;
         let device = self.device(d)?;
         let probe = growth::Probe::now(None);
-        let reopened = device.reopen(&kind, close);
+        let reopened = device.reopen(&kind, close, fresh);
         probe.add(None);
         let carried = device.unsettled();
         self.carried = carried;
@@ -2205,7 +2264,15 @@ impl<'a> System<'a> {
         for _ in 0..self.devices.len() {
             for d in 0..self.devices.len() {
                 self.device(d)?.online = true;
-                self.push(d, false)?;
+                // A call carries one writer's records (docs/spec/sync/reclaim.yaml, Owners).
+                loop {
+                    let queued = self.device(d)?.queue.len();
+                    self.push(d, false)?;
+                    let left = self.device(d)?.queue.len();
+                    if left == 0 || left == queued {
+                        break;
+                    }
+                }
             }
         }
         self.settle("the row after the last settle")?;
@@ -2624,7 +2691,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
     let (mut runs, mut commits) = (0, 0u64);
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
-    let mut answered = [0u64; 6];
+    let mut answered = [0u64; 7];
     let mut aligned = Aligned::default();
     let mut phased = Phased::default();
     let mut first = None;
@@ -2648,6 +2715,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         answered[4] += ran.cuts;
         answered[5] += u64::from(ran.rotations);
+        answered[6] += ran.marks;
         aligned.add(ran.aligned);
         phased.merge(&ran.phased);
         let Some(failure) = ran.failure else {
@@ -2685,7 +2753,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} minted refs renamed, {} power cuts, {} taken rotations, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} minted refs renamed, {} power cuts, {} fresh writers, {} marker fences, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],
@@ -2693,6 +2761,7 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[3],
         answered[4],
         answered[5],
+        answered[6],
         classes.len(),
         f64::from(runs) / wall,
         model.lines,

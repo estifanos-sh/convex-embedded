@@ -16,6 +16,7 @@ use sequence::chunk::text::{Seg, Text, count};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::Chars;
+use super::owners::Owners;
 use super::record::Dot;
 use super::saved::{Kept, Landing, Saved};
 use super::view::{State, lost};
@@ -74,10 +75,13 @@ pub(super) fn landing_number(sequence: u64) -> Result<Inc, StorageError> {
 /// whether the head is still the device's own seed no chunk answer confirmed, the digest of the
 /// value it was seeded from while no started answer laid it, and whether that value named its
 /// items by `_id` (docs/spec/fields/log.yaml, Unlanded).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Writing {
     pub containers: bool,
     pub own: Option<u32>,
+    /// The writer `own` is, and each it succeeded whose records the field holds
+    /// (docs/spec/sync/reclaim.yaml, Owners).
+    pub owners: Owners,
     pub counter: i64,
     pub offs: i64,
     pub seeded: bool,
@@ -92,6 +96,7 @@ impl Writing {
         let mut out = Bytes::new();
         out.byte(u8::from(self.containers));
         out.option(self.own.as_ref(), &mut |out, own| out.u32(*own));
+        self.owners.encode(&mut out);
         out.i64(self.counter);
         out.i64(self.offs);
         out.byte(u8::from(self.seeded));
@@ -108,6 +113,7 @@ impl Writing {
         let read = |reader: &mut Reader<'_>| -> Result<Self, Refusal> {
             let containers = reader.bool()?;
             let own = reader.option(&mut |reader| reader.u32())?;
+            let owners = Owners::decode(reader)?;
             let counter = reader.i64()?;
             let offs = reader.i64()?;
             let seeded = reader.bool()?;
@@ -118,6 +124,7 @@ impl Writing {
             Ok(Self {
                 containers,
                 own,
+                owners,
                 counter,
                 offs,
                 seeded,
@@ -248,6 +255,8 @@ pub struct Unsaved {
     refs: FxHashMap<i64, Vec<i64>>,
     /// The kept landings put or taken out, by sequence.
     arrived: BTreeSet<u64>,
+    /// Whether the field's writers changed (docs/spec/sync/reclaim.yaml, Owners).
+    owned: bool,
 }
 
 impl Unsaved {
@@ -265,6 +274,10 @@ impl Unsaved {
 
     pub(super) fn mapped(&mut self, map: &Map) {
         self.maps.push(map.clone());
+    }
+
+    pub(super) const fn owned(&mut self) {
+        self.owned = true;
     }
 
     pub(super) fn record(&mut self, counter: i64) {
@@ -306,6 +319,7 @@ impl Unsaved {
             && self.arrived.is_empty()
             && !self.routed
             && !self.raw
+            && !self.owned
             && counter <= self.saved
     }
 
@@ -317,6 +331,7 @@ impl Unsaved {
         self.raw = false;
         self.records.clear();
         self.arrived.clear();
+        self.owned = false;
         self.saved = counter;
     }
 }
@@ -334,6 +349,7 @@ impl Chars {
         Writing {
             containers: false,
             own: self.own,
+            owners: self.owners.clone(),
             counter: self.counter,
             offs: self.offs,
             seeded: false,
@@ -372,10 +388,12 @@ impl Chars {
     /// What changed since the last flush, for its store to write; the field holds it as stored
     /// after.
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
+        self.retire_spent();
         let mut flush = Flush {
             head: self.head_bytes(),
             ..Flush::default()
         };
+        self.unsaved.owned = false;
         if std::mem::take(&mut self.unsaved.routed) {
             flush.docs.push((
                 0,
@@ -501,6 +519,7 @@ impl Saved {
             offs: writing.offs,
             counter: writing.counter,
             own: writing.own,
+            owners: writing.owners,
             raw,
             origin: writing.origin,
             sequence: writing.sequence,

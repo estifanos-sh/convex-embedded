@@ -7,7 +7,7 @@
 use sequence::chunk::codec::Names;
 use sequence::chunk::fold::Edited;
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, El, Part, Run, Tie, Who};
+use sequence::chunk::key::{Author, Run, Tie, Who};
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -34,7 +34,11 @@ pub(super) const fn member(place: u32) -> Who {
 /// The session place an index holds, when it is one.
 const fn place(who: Who) -> Option<u32> {
     match who {
-        Who::Index(index) if index >= MEMBER && index < u32::MAX => Some(index - MEMBER),
+        Who::Index(index)
+            if index >= MEMBER && index <= super::owners::RETIRED - super::owners::RETIRING =>
+        {
+            Some(index - MEMBER)
+        }
         Who::Index(_) | Who::Named(_) => None,
     }
 }
@@ -157,8 +161,13 @@ pub(super) fn read_from(
 }
 
 /// `ops` with member `place`'s index put as the dictionary's `index`, and whether any named it.
-pub(super) fn indexed(ops: &mut [Op], place: u32, index: u32) -> bool {
-    let from = member(place);
+pub(super) fn indexed(ops: &mut [Op], place: u32, to: u32) -> bool {
+    moved(ops, index(place), to)
+}
+
+/// `ops` with the writer held under index `from` put under `index`, and whether any named it.
+pub(super) fn moved(ops: &mut [Op], from: u32, index: u32) -> bool {
+    let from = Who::Index(from);
     let mut renamed = false;
     for op in ops {
         rename(op, &mut |who| {
@@ -236,43 +245,6 @@ pub(super) fn rename(op: &mut Op, who: &mut dyn FnMut(Who) -> Who) {
         Op::Keyed { item, .. } => item.iter_mut().for_each(&mut id),
         Op::Ahead(inner) => rename(inner, who),
     }
-}
-
-/// `op` with every place its own writer's name (`Who::OWN`) holds put under tie `to`, and whether
-/// one moved: the name always stands for the writer the device writes under, a rotation's fresh
-/// one too (docs/spec/sync/reclaim.yaml, Rotate). An item's id carries no tie.
-pub(super) fn retie(op: &mut Op, to: Tie) -> bool {
-    let own = |element: &El| {
-        element
-            .author()
-            .is_some_and(|author| author.who() == Who::OWN && element.tie() != Some(to))
-    };
-    let spans = match op {
-        Op::Insert { spans, .. }
-        | Op::Delete { spans }
-        | Op::Mark { spans, .. }
-        | Op::Put { spans, .. }
-        | Op::Nest { spans, .. } => spans.as_mut_slice(),
-        Op::Move { span, .. } | Op::Hang { span, .. } => std::slice::from_mut(span),
-        Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } => &mut [],
-        Op::Ahead(inner) => return retie(inner, to),
-    };
-    let mut moved = false;
-    for span in spans {
-        if !span.run.iter().any(own) {
-            continue;
-        }
-        moved = true;
-        span.run = span
-            .run
-            .iter()
-            .map(|element| match element.part() {
-                Part::At(position, author, _) if own(element) => El::at(position, author, to),
-                _ => element.clone(),
-            })
-            .collect();
-    }
-    moved
 }
 
 /// `span`'s run with each author put through `who`, by way of an item id's author.

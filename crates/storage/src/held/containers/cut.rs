@@ -820,7 +820,6 @@ impl Containers {
             return Ok(());
         }
         let readers = self.readers.take(&doc);
-        let own = self.own_index();
         let (Some(address), Some(head)) = (self.addresses.get(at), self.head.get(at)) else {
             return Err(lost("container"));
         };
@@ -838,6 +837,9 @@ impl Containers {
                 reached.extend_from_slice(incs);
             } else {
                 let mut spans = ops().flat_map(|op| op.spans().iter());
+                let own = self
+                    .pending(dot)
+                    .map_or_else(|| self.own_index(), |record| self.names_of(record));
                 reach(&head.maps, inc, incs, &mut spans, own, &mut reached)?;
             }
             let rank = self.rank_of(dot);

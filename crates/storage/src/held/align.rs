@@ -35,6 +35,17 @@ pub(super) struct Counted {
     pub(super) steps: u64,
 }
 
+impl Counted {
+    /// What it counted, summed into the view's `folds`.
+    pub(super) fn add(&self, folds: &mut crate::held::Folds) {
+        folds.aligned += self.aligned;
+        folds.keyed += self.keyed;
+        folds.span += self.span;
+        folds.edits += self.edits;
+        folds.steps += self.steps;
+    }
+}
+
 impl Snakes {
     /// Each stretch `ours` and `theirs` keep, from their offsets in the seed and in the log,
     /// pushed onto `matched` as the seed's symbol, the log's, and its length, in no order.

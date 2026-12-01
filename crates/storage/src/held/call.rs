@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use sequence::Writer;
 #[cfg(feature = "counters")]
 use sequence::chunk::key::El;
-use sequence::chunk::key::{Author, Key, Run, Tie, Who};
+use sequence::chunk::key::{Author, Key, Run, Tie};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
@@ -76,18 +77,11 @@ pub(super) fn oversized(bytes: usize, bound: usize) -> StorageError {
 }
 
 impl Chars {
-    fn author(&self) -> (Author, Tie) {
-        (
-            Author::device(self.own.map_or(Who::OWN, Who::Index)),
-            self.tie,
-        )
-    }
-
     /// C2: keys the local records among the first `limit` unsent ones, in counter order. Each gap
     /// of the view, between two keyed cells (a ghost is one), takes one minted run for every char
     /// of those records it holds, in view order; each record's row is then its deletes and its
     /// insert's spans in those keys.
-    pub fn mint(&mut self, limit: usize) -> Result<Sweep, StorageError> {
+    pub fn mint(&mut self, limit: usize, writer: Option<Writer>) -> Result<Sweep, StorageError> {
         let mut sweep = Sweep {
             base: self.offs,
             ..Sweep::default()
@@ -102,7 +96,21 @@ impl Chars {
             .filter(|record| record.phase == Phase::Local)
             .map(|record| record.counter)
             .collect();
-        self.key(&chosen, &mut sweep)?;
+        let mut groups: Vec<(Option<Writer>, Vec<i64>)> = Vec::new();
+        for counter in &chosen {
+            let under = self
+                .owners
+                .of(*counter)
+                .map_or(writer, |retired| Some(retired.writer));
+            match groups.last_mut() {
+                Some((held, group)) if *held == under => group.push(*counter),
+                _ => groups.push((under, vec![*counter])),
+            }
+        }
+        for (under, group) in &groups {
+            let author = self.author_as(*under);
+            self.key(group, author, &mut sweep)?;
+        }
         for counter in &chosen {
             let row = self.row(*counter)?;
             let record = self
@@ -119,7 +127,12 @@ impl Chars {
 
     /// Keys the chars of the local records `chosen`: each gap of the view, between two keyed
     /// cells, takes one minted run for every char of theirs it holds, in view order.
-    pub(super) fn key(&mut self, chosen: &[i64], sweep: &mut Sweep) -> Result<(), StorageError> {
+    pub(super) fn key(
+        &mut self,
+        chosen: &[i64],
+        author: (Author, Tie),
+        sweep: &mut Sweep,
+    ) -> Result<(), StorageError> {
         let mut gaps: BTreeMap<u64, Vec<(u64, Handle)>> = BTreeMap::new();
         for counter in chosen {
             let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
@@ -134,7 +147,7 @@ impl Chars {
         }
         for (gap, mut cells) in gaps.into_iter().rev() {
             cells.sort_unstable();
-            self.key_gap(gap, &cells, sweep)?;
+            self.key_gap(gap, &cells, author, sweep)?;
         }
         Ok(())
     }
@@ -187,6 +200,7 @@ impl Chars {
         &mut self,
         gap: u64,
         cells: &[(u64, Handle)],
+        author: (Author, Tie),
         sweep: &mut Sweep,
     ) -> Result<(), StorageError> {
         let (below, above) = (gap.checked_sub(1), Some(gap));
@@ -204,7 +218,6 @@ impl Chars {
         sweep.gaps += 1;
         let left_key = left.as_ref().map(|(run, off)| Key::char(run, *off));
         let right_key = right.as_ref().map(|(run, off)| Key::char(run, *off));
-        let author = self.author();
         let made = mint(
             left_key.as_ref(),
             right_key.as_ref(),
@@ -298,7 +311,10 @@ impl Chars {
             let row = Row {
                 ops: record.row().to_vec(),
             }
-            .encode(Row::OWN, Some(self.tie))
+            .encode(
+                Row::OWN,
+                Some(self.author_as(self.owners.writer_of(record.counter)).1),
+            )
             .map_err(crate::fields::engine)?
             .len()
                 + RECORD_FRAME;

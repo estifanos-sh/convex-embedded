@@ -299,16 +299,23 @@ impl Minting {
                 entry.row_id = hosted;
             }
             let mut at = self.cursors.get(&entry.held).copied();
-            let (ops, pair, stamp, fence) = fields.minted(&entry.held, |holds| {
-                held.minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+            let (ops, pair, stamp, fence, writer) = fields.minted(&entry.held, |holds| {
+                let (ops, pair, stamp, fence) = held
+                    .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                let writer = holds
+                    .fields
+                    .get(&entry.held)
+                    .and_then(|field| field.writer_of(entry.counter))
+                    .unwrap_or(held.writer);
+                Ok((ops, pair, stamp, fence, writer))
             })?;
             self.fence |= fence;
             if let Some(at) = at {
                 self.cursors.insert(entry.held.clone(), at);
             }
             let mut rows = Vec::with_capacity(ops.len());
-            let own = held.writer.tie();
+            let own = writer.tie();
             for edited in ops {
                 let row = sequence::chunk::op::Row { ops: edited.ops }
                     .encode(sequence::chunk::op::Row::OWN, Some(own))
@@ -785,8 +792,7 @@ impl PushLane {
     /// The replica's held state under `writer`, a writer the replica rotated to taking it over
     /// (docs/spec/sync/reclaim.yaml, Rotate), and the most a call's held member measures. A
     /// writer the lane did not rotate to stands on a cleared store: its held state is resumed
-    /// from the store. A takeover that waits ([`Held::rotate`]) leaves it under the retired
-    /// writer, and no push goes until it took over (docs/spec/sync/reclaim.yaml, Taken).
+    /// from the store.
     fn held_of<'h>(
         slot: &'h mut Option<Held>,
         watch: &super::held::Watch,

@@ -293,6 +293,7 @@ impl Containers {
             && self.unsaved_maps.is_empty()
             && self.unsaved_landings.is_empty()
             && !self.unsaved_raw
+            && !self.unsaved_owners
             && self.seed != Seed::Stood
     }
 
@@ -302,10 +303,13 @@ impl Containers {
         if self.seed == Seed::Stood {
             self.seed = Seed::Landed;
         }
+        self.retire_spent();
+        self.unsaved_owners = false;
         let mut flush = Flush {
             head: Writing {
                 containers: true,
                 own: self.own,
+                owners: self.owners.clone(),
                 counter: self.counter,
                 offs: self.offs,
                 seeded: self.seed == Seed::Own,
@@ -432,6 +436,7 @@ impl Containers {
         let writing = Writing::decode(&stored.head)?;
         let mut field = Self::empty(kind)?;
         field.own = writing.own;
+        field.writes(&writing.owners);
         field.counter = writing.counter;
         field.offs = writing.offs;
         field.sequence = writing.sequence;

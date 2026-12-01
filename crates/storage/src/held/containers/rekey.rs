@@ -137,9 +137,6 @@ struct Lane {
 /// docs/spec/fields/log.yaml, Unlanded: every container's map from the seed to the landed log.
 pub(super) struct Rekey {
     addresses: Vec<Vec<String>>,
-    /// The index the head holds this writer's cells under, which its records' keys name by its
-    /// name.
-    own: u32,
     lanes: Vec<Lane>,
     /// The log was born from another value than the seed's, so the seed's item ids name none of
     /// the log's.
@@ -200,12 +197,12 @@ impl<'a> Laid<'a> {
 impl Rekey {
     /// The map from `seed`'s cells to `theirs`, read once: each text's chars by the alignment of
     /// the two texts ([`aligned`]), each list's and tree's items by exact identity ([`paired`]),
-    /// and the keys `records` minted over the seed in its key order; `own`, the index the seed's
-    /// head holds this writer's cells under.
+    /// and the keys `records` minted over the seed in its key order, each beside the index the
+    /// seed's head holds its writer's cells under.
     pub(super) fn new(
         seed: &Containers,
         theirs: &Theirs<'_>,
-        (records, own): (&[&Draft], u32),
+        records: &[(&Draft, u32, (Author, Tie))],
         snakes: &mut Snakes,
     ) -> Result<Self, StorageError> {
         let head = |address: &[String]| {
@@ -256,28 +253,28 @@ impl Rekey {
             #[cfg(feature = "counters")]
             let _minting = crate::Phase::enter("rekey: minted");
             lane.router = now.router.clone();
-            lane.minted(address, &ours.router, records, own)?;
+            lane.minted(address, &ours.router, records)?;
             lanes.push(lane);
         }
         Ok(Self {
             addresses: seed.addresses.clone(),
-            own,
             lanes,
             foreign: theirs.foreign,
         })
     }
 
     /// `record`'s ops on the log: each key or id it names taken through the map, each key it
-    /// minted minted again on the log under `author` from `counter`; or its refusal, which
-    /// leaves the map as it stood.
+    /// minted minted again on the log under `author` from `counter`, its own keys read under
+    /// `own`, the index the head holds its writer's cells under; or its refusal, which leaves the
+    /// map as it stood.
     pub(super) fn record(
         &mut self,
         record: &Draft,
-        author: (Author, Tie),
+        (own, author): (u32, (Author, Tie)),
         counter: &mut i64,
     ) -> Result<Vec<Edited>, StorageError> {
         let mut keyed = Vec::new();
-        let rewritten = self.rewrite(record, author, counter, &mut keyed);
+        let rewritten = self.rewrite(record, (own, author), counter, &mut keyed);
         if rewritten.is_err() {
             for (lane, at) in keyed {
                 if let Some(lane) = self.lanes.get_mut(lane) {
@@ -294,7 +291,7 @@ impl Rekey {
     fn rewrite(
         &mut self,
         record: &Draft,
-        author: (Author, Tie),
+        (own, author): (u32, (Author, Tie)),
         counter: &mut i64,
         keyed: &mut Vec<(usize, usize)>,
     ) -> Result<Vec<Edited>, StorageError> {
@@ -309,7 +306,7 @@ impl Rekey {
             let lane = self.lanes.get_mut(at).ok_or_else(|| lost("container"))?;
             let mut ops = Vec::with_capacity(edited.ops.len());
             for op in &edited.ops {
-                let op = owned(op, self.own)?;
+                let op = owned(op, own)?;
                 let mut placed = Vec::new();
                 let rewritten = lane.op(&op, self.foreign, (author, counter), &mut placed);
                 keyed.extend(placed.into_iter().map(|own| (at, own)));
@@ -475,14 +472,13 @@ impl Lane {
         &mut self,
         address: &[String],
         router: &Router,
-        records: &[&Draft],
-        own: u32,
+        records: &[(&Draft, u32, (Author, Tie))],
     ) -> Result<(), StorageError> {
         let mut keys: Vec<(Run, i64)> = Vec::new();
-        for edited in records
+        for (edited, own) in records
             .iter()
-            .flat_map(|record| record.edits.iter())
-            .filter(|edited| edited.address == address)
+            .flat_map(|(record, own, _)| record.edits.iter().map(move |edited| (edited, *own)))
+            .filter(|(edited, _)| edited.address == address)
         {
             for op in &edited.ops {
                 for span in placements(op) {

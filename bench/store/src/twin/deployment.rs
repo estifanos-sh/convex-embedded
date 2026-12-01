@@ -99,6 +99,9 @@ pub(super) struct Deployment {
     /// Each writer's last record logged, its admission a chunk answer names
     /// (docs/spec/sync/reclaim.yaml, Wait): a record is a push here.
     admitted: BTreeMap<u32, i64>,
+    /// The same by writer, whichever index the judge logged it under (docs/spec/fields/log.yaml,
+    /// Born): what a status of the writer shows admitted.
+    written: BTreeMap<Tie, i64>,
     /// Writes from outside so far.
     outside: u32,
     /// Each pusher's next correction offset under the deployment's author.
@@ -144,6 +147,7 @@ impl Deployment {
             receipts: BTreeMap::new(),
             taken: None,
             admitted: BTreeMap::new(),
+            written: BTreeMap::new(),
             outside: 0,
             corrected: BTreeMap::new(),
             folded: 0,
@@ -286,6 +290,13 @@ impl Deployment {
     pub(super) fn ready(&self, index: u32) -> Option<u64> {
         self.admitted
             .get(&index)
+            .and_then(|counter| u64::try_from(*counter).ok())
+    }
+
+    /// The push through which the writer of tie `tie` is decided, whichever index logged it.
+    pub(super) fn written(&self, tie: Tie) -> Option<u64> {
+        self.written
+            .get(&tie)
             .and_then(|counter| u64::try_from(*counter).ok())
     }
 
@@ -479,10 +490,10 @@ impl Deployment {
         self.start()?;
         self.outside += 1;
         let index = OUTSIDE + self.outside;
-        let tie = Writer::replica(&format!("twin outside {index}")).tie();
-        self.ties.insert(index, tie);
+        let outside = Writer::replica(&format!("twin outside {index}"));
+        self.ties.insert(index, outside.tie());
         let mut writer = Containers::empty(self.kind.clone()).map_err(held)?;
-        writer.retie(tie);
+        writer.write_as(outside);
         writer.ack(0, 0);
         writer.jump(self.full()?, Some(index)).map_err(held)?;
         let read = writer.read().map_err(held)?;
@@ -630,6 +641,8 @@ impl Deployment {
             logged = true;
             let admitted = self.admitted.entry(index).or_default();
             *admitted = (*admitted).max(*counter);
+            let written = self.written.entry(tie).or_default();
+            *written = (*written).max(*counter);
             if moved {
                 self.unkeyed.insert((index, *counter));
                 self.moved += 1;

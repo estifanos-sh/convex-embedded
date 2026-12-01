@@ -326,7 +326,7 @@ fn pushed(copy: &mut Device, deployment: &mut Deployment, next: fn(&Value) -> Va
 
 /// The device's store closed and opened again.
 fn reopen(device: &mut Device, kind: &sequence::Kind) -> Out<()> {
-    match device.reopen(kind, true)? {
+    match device.reopen(kind, true, None)? {
         Some(lost) => Err(lost),
         None => Ok(()),
     }

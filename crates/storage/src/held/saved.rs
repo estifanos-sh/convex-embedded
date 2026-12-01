@@ -7,13 +7,14 @@
 use rustc_hash::FxHashSet;
 use sequence::Writer;
 use sequence::chunk::codec::{self, Chunk, Names};
-use sequence::chunk::key::{Run, resolve};
+use sequence::chunk::key::Run;
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text};
 use value::{Reader, Refusal, Writer as Bytes};
 
+use super::owners::Owners;
 use super::record::{Anchor, Delete, Insert, Mutation, Pair, Phase, Record, Target, Version};
 use super::view::{Cell, Handle, State, inc_of, lost};
 use super::{Arrived, Chars};
@@ -65,6 +66,7 @@ pub struct Saved {
     pub offs: i64,
     pub counter: i64,
     pub own: Option<u32>,
+    pub owners: Owners,
     pub raw: Option<value::Value>,
     /// The digest of the value the head was seeded from ([`Chars::origin`]).
     pub origin: Option<u128>,
@@ -319,6 +321,7 @@ impl Chars {
             offs: self.offs,
             counter: self.counter,
             own: self.own,
+            owners: self.owners.clone(),
             raw: self.raw.as_deref().cloned(),
             origin: self.origin,
             sequence: self.sequence,
@@ -331,13 +334,10 @@ impl Chars {
     }
 
     fn current_of(&self, span: &Span) -> Result<Vec<Span>, StorageError> {
-        let span = match self.own {
-            Some(own) => Span {
-                run: resolve(&span.run, &[own]).map_err(crate::fields::engine)?,
-                off: span.off,
-                len: span.len,
-            },
-            None => span.clone(),
+        let span = Span {
+            run: self.named(&span.run),
+            off: span.off,
+            len: span.len,
         };
         self.maps
             .current(&span, u32::MAX, &mut FxHashSet::default())
@@ -351,6 +351,8 @@ impl Chars {
         field.offs = saved.offs;
         field.counter = saved.counter;
         field.own = saved.own;
+        field.owners.clone_from(&saved.owners);
+        field.tie = saved.owners.writer.map_or_default(|writer| writer.tie());
         field.raw = saved.raw.clone().map(Box::new);
         field.origin = saved.origin;
         field.gaps(&saved.landings)?;

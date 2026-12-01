@@ -1380,7 +1380,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     field.insert(1, "z")?;
     field.delete(0, 1)?;
     field.delete(1, 1)?;
-    field.mint(1)?;
+    field.mint(1, None)?;
     let mut flush = field.flush()?;
     let map = Map {
         inc: 1,

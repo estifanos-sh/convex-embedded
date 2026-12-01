@@ -615,6 +615,9 @@ pub struct Held {
     next: u64,
     cost: BTreeMap<(String, i64), u64>,
     flight: Option<Vec<(u64, String, i64)>>,
+    /// The writer the call on the wire carries the records of: one writer's a call
+    /// (docs/spec/sync/reclaim.yaml, Owners).
+    flown: Writer,
     /// The parts of a closed call and the kept tails to send before anything new, each a count
     /// of the minted records leading `order` (C9, §1).
     parts: VecDeque<usize>,
@@ -638,10 +641,13 @@ pub struct Held {
     waiting: bool,
     /// The last queued push, by its commit and id, whose held fields a stopped dispatch held.
     behind: Option<(i64, String)>,
-    /// docs/spec/sync/reclaim.yaml, Wait: the store's writer and how many of its pushes the
-    /// device holds answers for, which the driver states before each transition and answer;
-    /// none where it states nothing, every answer landing as it names.
+    /// docs/spec/sync/reclaim.yaml, Wait: the writer of the store's queue's front and how many
+    /// of its pushes the device holds answers for, which the driver states before each
+    /// transition and answer; none where it states nothing, every answer landing as it names.
     pub heard: Option<(Writer, u64)>,
+    /// docs/spec/sync/reclaim.yaml, Owners: the push through which a status read admitted each
+    /// retired writer of the store's.
+    admitted: BTreeMap<Writer, u64>,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -658,6 +664,7 @@ impl Held {
             next: 0,
             cost: BTreeMap::new(),
             flight: None,
+            flown: writer,
             parts: VecDeque::new(),
             whole: false,
             revised: BTreeSet::new(),
@@ -670,6 +677,7 @@ impl Held {
             waiting: false,
             behind: None,
             heard: None,
+            admitted: BTreeMap::new(),
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -686,19 +694,19 @@ impl Held {
         let mut held = Self::new(writer);
         for record in minted {
             held.hold(&record.name);
+            let under = record.writer.unwrap_or(writer);
+            if under != writer && !held.retired.contains(&under) {
+                held.retired.push(under);
+            }
             if !record.answered {
                 continue;
             }
             let Some(holding) = held.fields.get_mut(&record.name) else {
                 continue;
             };
-            let under = record.writer.unwrap_or(writer);
             holding
                 .pending
                 .insert(Dot::own(record.counter), Pending::own(under, 0, None));
-            if under != writer && !held.retired.contains(&under) {
-                held.retired.push(under);
-            }
         }
         held
     }
@@ -805,12 +813,16 @@ impl Held {
             .fields
             .get_mut(name)
             .ok_or_else(|| broken("a held field"))?;
-        let decided = holding.deferred.as_ref().is_some_and(|(chunks, _)| {
-            matches!(chunks, Chunks::Started { writer, admitted: Some(admitted), .. }
+        let decided = holding
+            .deferred
+            .as_ref()
+            .is_some_and(|(chunks, _)| match self.heard {
+                Some((front, _)) if front != self.writer => true,
+                _ => matches!(chunks, Chunks::Started { writer, admitted: Some(admitted), .. }
                 if *writer == self.writer
                     && self.heard.is_some_and(|(current, _)| current == *writer)
-                    && push.is_some_and(|push| push <= admitted.ready))
-        });
+                    && push.is_some_and(|push| push <= admitted.ready)),
+            });
         let keyed = match holding.answered {
             _ if holding.refused || decided => true,
             None if born => true,
@@ -985,10 +997,21 @@ impl Held {
         let mut chosen: Vec<(u64, String, i64)> = Vec::new();
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let (mut runs, mut in_run, mut total) = (1usize, 0u64, 0u64);
+        let mut batch: Option<Writer> = None;
+        let mut unnamed = false;
         for (seq, (name, counter)) in &self.order {
             if !keyed.contains(name) {
                 break;
             }
+            let writer = self.writer_of(fields, name, *counter)?;
+            if batch.is_some_and(|batch| batch != writer) {
+                break;
+            }
+            if !self.goes(fields, name, writer)? {
+                unnamed = true;
+                break;
+            }
+            batch = Some(writer);
             let micros = self
                 .cost
                 .get(&(name.clone(), *counter))
@@ -1012,7 +1035,9 @@ impl Held {
             *counts.entry(name.clone()).or_default() += 1;
             chosen.push((*seq, name.clone(), *counter));
         }
+        self.waiting |= unnamed;
         let mut fence = false;
+        let writer = batch.unwrap_or(self.writer);
         for (name, count) in &counts {
             let held = field(fields, name)?;
             let pair = self
@@ -1020,7 +1045,7 @@ impl Held {
                 .get(name)
                 .ok_or_else(|| broken("field"))?
                 .pair(held);
-            let minted = held.mint(*count, self.writer, pair)?;
+            let minted = held.mint(*count, writer, pair)?;
             fence |= !minted.is_empty();
         }
         let mut cut = chosen.len();
@@ -1077,8 +1102,9 @@ impl Held {
             limit
         };
         *cursor = Some((counter, limit));
+        let writer = held.writer_of(counter).unwrap_or(self.writer);
         let pair = self.holding(name)?.pair(held);
-        let minted = held.mint(limit, self.writer, pair)?;
+        let minted = held.mint(limit, writer, pair)?;
         let (pair, stamp) = held
             .record(counter)
             .map(|record| (record.pair, record.stamp))
@@ -1105,6 +1131,58 @@ impl Held {
             .map(|(name, counter)| (0, name.clone(), *counter))
             .collect();
         self.carry(fields, chosen, fence)
+    }
+
+    /// The writer `name`'s own record `counter` was written under, whose call carries it.
+    fn writer_of(&self, fields: &mut Fields, name: &str, counter: i64) -> Out<Writer> {
+        Ok(field(fields, name)?
+            .writer_of(counter)
+            .unwrap_or(self.writer))
+    }
+
+    /// Whether a record of `writer` in `name` may go: a retired writer's always, in its own
+    /// call, for it waits on nothing but its own index as any first write does; the current
+    /// writer's once the field holds no retired writer's items under an index no dictionary gave
+    /// (docs/spec/sync/reclaim.yaml, Owners).
+    pub fn goes(&self, fields: &mut Fields, name: &str, writer: Writer) -> Out<bool> {
+        Ok(writer != self.writer || !field(fields, name)?.unnamed())
+    }
+
+    /// A status read admitted `writer` through `admission.ready`: kept where it is a retired
+    /// writer of the store's, whose admitted records a chunk answer may hold rows of while the
+    /// field holds them unanswered (docs/spec/sync/reclaim.yaml, Owners).
+    fn admit(&mut self, fields: &Fields, name: &str, writer: Writer, admission: Admission) {
+        let (Some(ready), Some(held)) = (admission.ready, fields.get(name)) else {
+            return;
+        };
+        if held
+            .owners()
+            .retired
+            .iter()
+            .any(|retired| retired.writer == writer)
+        {
+            let admitted = self.admitted.entry(writer).or_default();
+            *admitted = (*admitted).max(ready);
+        }
+    }
+
+    /// The statuses `chunks` carries of the field's members, each admission kept as
+    /// [`Self::admit`] keeps it.
+    fn admit_members(&mut self, fields: &Fields, name: &str, chunks: &Chunks) {
+        let (Chunks::Started { members, .. }, Some(held)) = (chunks, fields.get(name)) else {
+            return;
+        };
+        for named in members {
+            let retired = held
+                .owners()
+                .retired
+                .iter()
+                .find(|retired| Hex::encode(&retired.writer.0) == named.writer);
+            if let (Some(retired), Some(ready)) = (retired, named.admission.ready) {
+                let admitted = self.admitted.entry(retired.writer).or_default();
+                *admitted = (*admitted).max(ready);
+            }
+        }
     }
 
     /// Runs of a call's records at the user Line.
@@ -1145,6 +1223,10 @@ impl Held {
         }
         let mut rows: BTreeMap<(String, i64), Vec<Edited>> = BTreeMap::new();
         let mut pairs = Vec::new();
+        let writer = match chosen.first() {
+            Some((_, name, counter)) => self.writer_of(fields, name, *counter)?,
+            None => self.writer,
+        };
         for (name, counters) in &by_field {
             let holding = self.fields.get(name).ok_or_else(|| broken("field"))?;
             let held = field(fields, name)?;
@@ -1182,8 +1264,9 @@ impl Held {
             }
         }
         self.flight = Some(chosen);
+        self.flown = writer;
         let mut call = Call {
-            writer: self.writer,
+            writer,
             records,
             pairs,
             runs: Vec::new(),
@@ -1229,7 +1312,7 @@ impl Held {
                 if verdicts.len() != flight.len() {
                     return Err(broken("a verdict a record"));
                 }
-                let writer = self.writer;
+                let writer = self.flown;
                 let mut tail = 0usize;
                 let mut done = BTreeSet::new();
                 for ((seq, name, counter), verdict) in flight.iter().zip(verdicts) {
@@ -1297,6 +1380,14 @@ impl Held {
     /// tells them apart, and lands as any writer's otherwise. Once the store rotated past the
     /// writer, none of its records is unanswered, and the answer lands as the device's own.
     fn admits(&self, name: &str, chunks: &Chunks, held: &Field) -> Admits {
+        if let Chunks::Started { .. } = chunks {
+            if self.retired_waits(name, held) {
+                return Admits::Wait;
+            }
+            if self.heard.is_some_and(|(front, _)| front != self.writer) {
+                return Admits::Own;
+            }
+        }
         let Chunks::Started {
             writer,
             admitted: Some(admitted),
@@ -1322,6 +1413,22 @@ impl Held {
         }
     }
 
+    /// docs/spec/sync/reclaim.yaml, Owners: whether the field holds a record of a writer its store
+    /// retired that a status read showed admitted while its answer has not landed: a chunk answer
+    /// holds its row, beside the record, until that answer lands.
+    fn retired_waits(&self, name: &str, held: &Field) -> bool {
+        let answered = self.fields.get(name).map(|holding| &holding.pending);
+        held.recorded().any(|record| {
+            held.writer_of(record.counter)
+                .filter(|writer| *writer != self.writer)
+                .and_then(|writer| self.admitted.get(&writer))
+                .is_some_and(|ready| {
+                    u64::try_from(record.counter).is_ok_and(|counter| counter <= *ready)
+                })
+                && answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
+        })
+    }
+
     /// Lands `chunks`, the answer of `name` read at `ts`, at the transition `at`, or holds it back
     /// while it waits (docs/spec/sync/reclaim.yaml, Wait).
     fn arrive(
@@ -1330,6 +1437,7 @@ impl Held {
         (name, chunks): (&str, Chunks),
         (ts, at): (u64, u64),
     ) -> Out<Vec<Settled>> {
+        self.admit_members(fields, name, &chunks);
         let admits = self.admits(name, &chunks, field(fields, name)?);
         let current = (admits == Admits::Own).then_some(self.writer);
         let Some(holding) = self.fields.get_mut(name) else {
@@ -1406,18 +1514,26 @@ impl Held {
                     holding,
                     field(fields, &name)?,
                     &name,
-                    (self.writer, ts),
+                    (self.flown, ts),
                     (page.digest, *own),
                 )?;
                 settled.extend(folded);
                 settled.extend(self.unkeyed(&name, unkeyed));
+            }
+            if matches!(chunks, Chunks::Started { .. })
+                && self.retired_waits(&name, field(fields, &name)?)
+                && let Some(holding) = self.fields.get_mut(&name)
+            {
+                self.counts.deferred += 1;
+                holding.deferred = Some((chunks, ts));
+                continue;
             }
             if let Some(holding) = self.fields.get_mut(&name) {
                 let unkeyed = landing(
                     holding,
                     field(fields, &name)?,
                     chunks,
-                    Some(self.writer),
+                    Some(self.flown),
                     (ts, at),
                 )?;
                 holding.deferred.take_if(|(_, read)| *read <= ts);
@@ -1527,6 +1643,7 @@ impl Held {
         let mut settled = self.marked(fields, &transition.markers, ts)?;
         for (writer, name, status, admission) in &transition.status {
             mark(&mut self.dirty, name);
+            self.admit(fields, name, *writer, *admission);
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
@@ -1718,19 +1835,10 @@ impl Held {
 
     /// Rotation (C8, sync/reclaim.yaml, Rotate): where nothing is on the wire, a fresh writer
     /// pushes the rest, and every minted row the deployment never logged goes back to its
-    /// anchors (C6). It waits while a field holds a logged row keyed under the writer before
-    /// the field's dictionary named it, which only that writer's index resolves: the field's
-    /// chunk answer, asked as that writer, names it, and its landing ends the wait
-    /// (docs/spec/sync/reclaim.yaml, Taken).
+    /// anchors (C6). The records already answered stay the retired writer's in each field
+    /// (docs/spec/sync/reclaim.yaml, Owners), so the rotation waits on nothing.
     pub fn rotate(&mut self, fields: &mut Fields, fresh: Writer) -> Out<bool> {
         if self.flight.is_some() {
-            return Ok(false);
-        }
-        if self.fields.iter().any(|(name, holding)| {
-            holding.pending.keys().any(|dot| dot.owned().is_some())
-                && fields.get(name).is_none_or(|field| field.own().is_none())
-        }) {
-            self.waiting = true;
             return Ok(false);
         }
         let mut released = Vec::new();
@@ -1901,9 +2009,16 @@ fn land(
             ..
         } => {
             let foreign = field.foreign(seed);
-            let own = own
-                .filter(|_| Some(writer) == current)
-                .or_else(|| field.own());
+            let asked = own.filter(|_| Some(writer) == current);
+            let retired = field
+                .owners()
+                .retired
+                .iter()
+                .any(|retired| retired.writer == writer);
+            if let (Some(index), true) = (asked, retired) {
+                field.named_as(writer, index)?;
+            }
+            let own = asked.filter(|_| !retired).or_else(|| field.own());
             if raw.is_none() {
                 match field {
                     Field::Text(chars) => {
@@ -2125,6 +2240,15 @@ fn placed_status(
             ),
             (at, ts),
         )?;
+    }
+    if let Some(index) = admission.index
+        && held
+            .owners()
+            .retired
+            .iter()
+            .any(|retired| retired.writer == writer)
+    {
+        held.named_as(writer, index)?;
     }
     holding.placed(held, writer, admission)?;
     for (dot, pending) in &mut holding.pending {

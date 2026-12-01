@@ -152,8 +152,12 @@ Wait:
     its receipt, refuses it `reclaimed` or answers it `taken`, never running its rows
     (mutations/admission.yaml, Resend), and while an answer waits the queue's first push is at or
     below it, so the queue goes on and every such wait ends within the pushes up to that admission.
-    A chunk read is asked as its writer, so a rotation asks it again.
-  from: [Settled, sync/push.Waiting, fields/log.Unlanded, mutations/admission.Resend]
+    A chunk answer, asked as any writer and a push's answer among them, waits likewise while the
+    field holds a record of a writer the store retired (Owners) that a status of that writer showed
+    admitted and whose answer has not landed: the answer holds that record's row beside the
+    record, and lands once its answer did; such a record goes as it stands meanwhile. A chunk read
+    is asked as its writer, so a rotation asks it again.
+  from: [Settled, Owners, sync/push.Waiting, fields/log.Unlanded, mutations/admission.Resend]
 
 Taken:
   rule: >-
@@ -171,12 +175,28 @@ Taken:
     `unfenced_runs_twice`). The held fields take the fresh writer over before any chunk answer held
     back lands (Wait), for until then the moved records stand unanswered under the retired writer
     and an answer of that writer landing as the device's own would take their rows. The takeover
-    waits while a field holds an answered row of the retired writer whose index it does not hold,
-    which alone resolves the row; no push goes meanwhile, and the field's chunk answer, asked as
-    the retired writer, names it. The deployment answers every record of the call after it out of
+    waits on nothing: a field's answered rows of the retired writer stay its own (Owners). The
+    deployment answers every record of the call after it out of
     order, so none runs under the old writer after it; one at or below the acknowledged counter is
     answered `acked`, whose seed the retired receipt no longer holds, as Settled answers it.
-  from: [Settled, Rotate, mutations/admission.Resend, principles.NoLoss]
+  from: [Settled, Rotate, Owners, mutations/admission.Resend, principles.NoLoss]
+
+Owners:
+  rule: >-
+    A held field's own records stand under the writer each was written under: the current one, and
+    each one a rotation retired while the field holds a record of it, oldest first, each retired
+    writer's records the counters through the one the field held when it retired, past the
+    writer's before it. A record is minted, spelled, sent and answered under its own writer, and
+    its rows renamed by that writer's entry alone; a call carries one writer's records, the queue's
+    first. A retired writer's items stand in the view under the field's dictionary index of it
+    where an answer named one, otherwise under a held index of its own past every dictionary and
+    member index (sync/peers.yaml, Indexed), renamed where they stand once a status of it or a
+    chunk answer asked as it names its index; the current writer's records, which can name those
+    items, go only once no retired writer's items stand unnamed. A retired writer's records wait
+    on nothing but that, as any writer's first records do, and a record of its that settled leaves
+    every other record naming its items under the dictionary's index. A retired writer leaves the
+    field once the field holds none of its records.
+  from: [Rotate, sync/peers.Indexed, sync/push.Serial, principles.NoLoss]
 
 Peered:
   rule: >-

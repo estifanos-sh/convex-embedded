@@ -6,6 +6,7 @@ use crate::held::flush::{Doc, relaid};
 use crate::held::record::{Mutation, Phase};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
 use sequence::chunk::items::{Ids, ItemId};
@@ -19,7 +20,7 @@ use std::collections::VecDeque;
 use value::Value;
 
 use super::rekey::{Rekey, Theirs};
-use super::{Containers, Docs, Draft, Head, Landed, Seed, Traces, undeclared};
+use super::{Containers, Docs, Draft, Head, Landed, Retired, Seed, Traces, undeclared};
 use crate::held::align::Snakes;
 
 impl Containers {
@@ -143,12 +144,35 @@ impl Containers {
     /// re-keys them, so each stands where it was written (fields/log.yaml, Unlanded), and each
     /// item id one minted under the retired writer's index put under the name. Over its own head
     /// the map is the identity, so a re-key that refuses a record is a broken field.
-    pub fn rotate(&mut self, fresh: Tie) -> Result<(), StorageError> {
-        let held = self.own_index();
-        if let Some(own) = self.own.take() {
-            self.unname(own);
+    ///
+    /// The records its push answered stay the current writer's, which retires with them
+    /// (docs/spec/sync/reclaim.yaml, Owners): their rows await their status under it.
+    pub fn rotate(&mut self, fresh: Writer) -> Result<(), StorageError> {
+        let mut held = self.own_index();
+        let answered = self
+            .records
+            .values()
+            .filter(|record| record.phase == Phase::Sent)
+            .map(|record| record.counter)
+            .max();
+        let own = self.own.take();
+        if self.owners.writer != Some(fresh)
+            && let Some(through) = answered
+        {
+            let ready = self.ready();
+            if let Some(retired) = self.owners.retire(own, through) {
+                if own.is_none() {
+                    self.rename(ready, held, retired.held);
+                }
+                held = retired.holds();
+            }
         }
-        self.tie = fresh;
+        if let Some(own) = own {
+            self.unname(own, answered.unwrap_or(i64::MIN));
+        }
+        self.owners.writer = Some(fresh);
+        self.tie = fresh.tie();
+        self.unsaved_owners = true;
         if !self
             .records
             .values()
@@ -190,8 +214,12 @@ impl Containers {
         }
         let records = unsent
             .iter()
-            .map(|counter| self.records.get(counter).ok_or_else(|| lost("record")))
-            .collect::<Result<Vec<&Draft>, StorageError>>()?;
+            .map(|counter| {
+                let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
+                let held = self.owners.of(*counter).map_or(held, Retired::holds);
+                Ok((record, held, self.author_of(*counter)))
+            })
+            .collect::<Result<Vec<(&Draft, u32, (Author, Tie))>, StorageError>>()?;
         let mut snakes = Snakes::default();
         let theirs = Theirs {
             heads: &heads,
@@ -200,29 +228,25 @@ impl Containers {
         };
         #[cfg(feature = "counters")]
         let mapping = crate::Phase::enter("reseed: map");
-        let rekey = Rekey::new(self, &theirs, (&records, held), &mut snakes);
+        let rekey = Rekey::new(self, &theirs, &records, &mut snakes);
         #[cfg(feature = "counters")]
         drop(mapping);
         let Snakes { counted, .. } = snakes;
         let mut rekey = rekey?;
         #[cfg(feature = "counters")]
         let rewriting = crate::Phase::enter("reseed: rewrite");
-        let (author, mut offs) = (self.author(), self.offs);
+        let mut offs = self.offs;
         let mut rewritten = Vec::with_capacity(records.len());
         let mut refused = Vec::new();
-        for (at, record) in records.iter().enumerate() {
-            match rekey.record(record, author, &mut offs) {
+        for (at, (record, held, author)) in records.iter().enumerate() {
+            match rekey.record(record, (*held, *author), &mut offs) {
                 Ok(edits) => rewritten.push((at, edits)),
                 Err(refusal) => refused.push((at, refusal)),
             }
         }
         drop(rekey);
         self.offs = offs;
-        self.folds.aligned += counted.aligned;
-        self.folds.keyed += counted.keyed;
-        self.folds.span += counted.span;
-        self.folds.edits += counted.edits;
-        self.folds.steps += counted.steps;
+        counted.add(&mut self.folds);
         let seed = self.head.clone();
         let mut taken = Vec::with_capacity(unsent.len());
         for counter in &unsent {
@@ -270,6 +294,7 @@ impl Containers {
         before.own = self.own;
         before.session = self.session;
         before.tie = self.tie;
+        before.owners = self.owners.clone();
         before.unkeyed(&taken.iter().collect::<Vec<&Draft>>(), refused)
     }
 

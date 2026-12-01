@@ -186,25 +186,61 @@ impl Field {
         }
     }
 
-    /// The writer changed (docs/spec/sync/reclaim.yaml, Rotate): the dictionary names the fresh
-    /// one apart.
+    /// docs/spec/sync/reclaim.yaml, Rotate: a restored copy's collision moves every record no
+    /// answer reached to `fresh`; the dictionary names it apart.
     pub fn disown(&mut self, fresh: Writer) -> Result<(), StorageError> {
         match self {
             Self::Text(chars) => {
-                chars.own = None;
-                chars.tie = fresh.tie();
+                chars.disown(fresh);
                 Ok(())
             }
-            Self::Kinds(containers) => containers.rotate(fresh.tie()),
+            Self::Kinds(containers) => containers.rotate(fresh),
         }
     }
 
-    /// The writer this device writes under from now on, whose tie its keys take.
+    /// The writer this device writes under from now on, whose tie its keys take: another than
+    /// the current one succeeds it, which retires with the records it wrote, none moved
+    /// (docs/spec/sync/reclaim.yaml, Owners).
     pub fn write_as(&mut self, writer: Writer) {
         match self {
-            Self::Text(chars) => chars.tie = writer.tie(),
-            Self::Kinds(containers) => containers.retie(writer.tie()),
+            Self::Text(chars) => chars.write_as(writer),
+            Self::Kinds(containers) => containers.write_as(writer),
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed: a writer of this device's holds `index` in the
+    /// field's dictionary, as a chunk answer asked as it or a status of it names.
+    pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.named_as(writer, index),
+            Self::Kinds(containers) => {
+                containers.named_as(writer, index);
+                Ok(())
+            }
+        }
+    }
+
+    /// The writers its own records stand under (docs/spec/sync/reclaim.yaml, Owners).
+    #[must_use]
+    pub const fn owners(&self) -> &super::Owners {
+        match self {
+            Self::Text(chars) => &chars.owners,
+            Self::Kinds(containers) => &containers.owners,
+        }
+    }
+
+    /// The writer own record `counter` was written under, whose call carries it.
+    #[must_use]
+    pub fn writer_of(&self, counter: i64) -> Option<Writer> {
+        self.owners().writer_of(counter)
+    }
+
+    /// Whether the current writer's records wait for a retired writer's index: its items stand
+    /// in the view under an index no dictionary gave, which no call of the current writer can
+    /// name (docs/spec/sync/reclaim.yaml, Owners).
+    #[must_use]
+    pub fn unnamed(&self) -> bool {
+        self.owners().unnamed()
     }
 
     /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
@@ -533,9 +569,8 @@ impl Field {
         writer: Writer,
         pair: Pair,
     ) -> Result<Vec<i64>, StorageError> {
-        self.write_as(writer);
         let minted = match self {
-            Self::Text(chars) => chars.mint(limit)?.minted,
+            Self::Text(chars) => chars.mint(limit, Some(writer))?.minted,
             Self::Kinds(containers) => containers.mint(limit),
         };
         match self {

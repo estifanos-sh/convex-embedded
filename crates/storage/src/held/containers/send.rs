@@ -9,7 +9,7 @@ use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{self, Edited};
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, Tie, Who};
+use sequence::chunk::key::{Author, Who};
 use sequence::chunk::op::Op;
 use value::Value;
 
@@ -197,39 +197,108 @@ impl Containers {
         }
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the own records go on under a writer of tie `fresh`,
-    /// every key they minted under the writer's name moved to it, and the view folds every record
-    /// again rather than renaming in place, for the moved keys order by the fresh tie.
-    pub fn retie(&mut self, fresh: Tie) {
-        if std::mem::replace(&mut self.tie, fresh) == fresh {
+    /// The writer this device writes under from now on (docs/spec/sync/reclaim.yaml, Owners): one
+    /// other than the current one succeeds it, the current one retiring with every record the
+    /// field holds of it, which keep their keys, ids and tie; its items in the view go under a
+    /// held index of their own until the dictionary names it, where they stand. Nothing moves.
+    pub fn write_as(&mut self, writer: Writer) {
+        match self.owners.writer {
+            Some(current) if current == writer => {}
+            Some(_) => {
+                let ours = self
+                    .records
+                    .keys()
+                    .next_back()
+                    .is_some_and(|last| self.owners.of(*last).is_none());
+                if ours {
+                    let held = self.own_index();
+                    let ready = self.ready();
+                    if let Some(retired) = self.owners.retire(self.own, self.counter)
+                        && self.own.is_none()
+                    {
+                        self.rename(ready, held, retired.held);
+                    }
+                }
+                self.owners.writer = Some(writer);
+                self.own = None;
+                self.unsaved_owners = true;
+            }
+            None => {
+                self.owners.writer = Some(writer);
+                self.unsaved_owners = true;
+            }
+        }
+        self.tie = writer.tie();
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed: a writer of this device's holds `index` in the field's
+    /// dictionary, as a chunk answer asked as it or a status of it names: a retired one's items
+    /// held under its held index take `index`, in every record naming them and in the view where
+    /// it stands.
+    pub fn named_as(&mut self, writer: Writer, index: u32) {
+        if self.owners.writer == Some(writer) {
+            if self.own.is_none() {
+                self.owned(index);
+            }
             return;
         }
-        let mut moved = false;
-        for record in self.records.values_mut() {
-            let mut retied = false;
-            for edited in &mut record.edits {
-                for op in &mut edited.ops {
-                    retied |= session::retie(op, fresh);
-                }
-            }
-            if retied {
-                self.unsaved_records.push(Dot::own(record.counter));
-            }
-            moved |= retied;
+        let ready = self.ready();
+        let Some(retired) = self.owners.named(writer) else {
+            return;
+        };
+        if retired.index.is_some() {
+            return;
         }
-        self.stale |= moved;
+        let held = retired.held;
+        retired.index = Some(index);
+        self.unsaved_owners = true;
+        self.unkeep();
+        for record in self.records.values_mut().chain(self.foreign.values_mut()) {
+            let mut renamed = false;
+            for edited in &mut record.edits {
+                renamed |= session::moved(&mut edited.ops, held, index);
+            }
+            if renamed {
+                self.unsaved_records.push(record.dot());
+            }
+        }
+        self.rename(ready, held, index);
+    }
+
+    /// The retired writers none of whose records the field holds leave it: a status of the
+    /// writer named its index in the transition that settled its last record, or none of its
+    /// records reached the dictionary.
+    pub(super) fn retire_spent(&mut self) {
+        let mut floor = i64::MIN;
+        let mut kept = Vec::with_capacity(self.owners.retired.len());
+        for retired in &self.owners.retired {
+            let holds = self
+                .records
+                .range(floor.saturating_add(1)..=retired.through)
+                .next()
+                .is_some();
+            floor = retired.through;
+            if holds {
+                kept.push(*retired);
+            }
+        }
+        if kept.len() != self.owners.retired.len() {
+            self.owners.retired = kept;
+            self.unsaved_owners = true;
+        }
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: each item id an unsent own record minted under the
     /// retired writer's index `own` put under its own writer's name (`Who::OWN`) wherever an
     /// unsent record names it; an item a logged record minted keeps the index the deployment
     /// holds it under.
-    pub(super) fn unname(&mut self, own: u32) {
+    pub(super) fn unname(&mut self, own: u32, past: i64) {
         let index = Who::Index(own);
         let mut minted = FxHashSet::default();
         for record in self
             .records
-            .values()
+            .range(past.saturating_add(1)..)
+            .map(|(_, record)| record)
             .filter(|record| record.phase == Phase::Local)
         {
             for op in record.edits.iter().flat_map(|edited| &edited.ops) {
@@ -249,7 +318,8 @@ impl Containers {
         let mut moved = false;
         for record in self
             .records
-            .values_mut()
+            .range_mut(past.saturating_add(1)..)
+            .map(|(_, record)| record)
             .filter(|record| record.phase == Phase::Local)
         {
             let mut renamed = false;

@@ -14,6 +14,7 @@ mod field;
 mod fine;
 mod flush;
 mod image;
+mod owners;
 pub(crate) mod paged;
 mod readers;
 mod record;
@@ -27,9 +28,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
-use sequence::chunk::key::{El, Inc, Run, Tie, Who, author, resolve};
+use sequence::chunk::key::{Author, El, Inc, Part, Run, Tie, Who, author, resolve};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
@@ -45,6 +47,7 @@ pub use field::{Field, Recorded, Spelling, digest};
 pub use flush::{
     Doc, Flush, Stored, Unsaved, Writing, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
 };
+pub use owners::{Owners, Retired};
 pub use record::{
     Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Target, Version,
 };
@@ -114,6 +117,9 @@ pub struct Chars {
     pub own: Option<u32>,
     /// The tie of the writer this device mints under ([`sequence::Writer::tie`]).
     pub tie: Tie,
+    /// The writer `own` and `tie` are, and each writer it succeeded whose records the field still
+    /// holds, its keys told apart by their tie (docs/spec/sync/reclaim.yaml, Owners).
+    pub owners: Owners,
     /// The device's last record counter.
     pub counter: i64,
     /// The writer's key counter: the offset its next minted run starts at.
@@ -203,6 +209,7 @@ impl Chars {
             maps,
             own: None,
             tie: 0,
+            owners: Owners::default(),
             counter: 0,
             offs: 1,
             records: Records::default(),
@@ -343,10 +350,164 @@ impl Chars {
         own: Option<u32>,
     ) -> Result<(), StorageError> {
         if let (None, Some(index)) = (self.own, own) {
-            self.resolve(index)?;
+            self.resolve(self.tie, index)?;
         }
         let writer = self.own;
-        self.land(records, made, router, &|index| writer == Some(index))
+        let retired: Vec<u32> = self
+            .owners
+            .retired
+            .iter()
+            .filter_map(|retired| retired.index)
+            .collect();
+        self.land(records, made, router, &|index| {
+            writer == Some(index) || retired.contains(&index)
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed: a writer of this device's, current or retired, holds
+    /// `index` in the field's dictionary: its keys the view holds under its name, told by its
+    /// tie, take the index.
+    pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
+        if self.owners.writer == Some(writer) {
+            if self.own.is_none() {
+                self.resolve(self.tie, index)?;
+            }
+            return Ok(());
+        }
+        let Some(retired) = self.owners.named(writer) else {
+            return Ok(());
+        };
+        if retired.index.is_some() {
+            return Ok(());
+        }
+        retired.index = Some(index);
+        self.unsaved.owned();
+        self.resolve(writer.tie(), index)
+    }
+
+    /// The writer this device writes under from now on (docs/spec/sync/reclaim.yaml, Owners): one
+    /// other than the current one succeeds it, the current one retiring with every record the
+    /// field holds of it, which keep their keys and tie; nothing is moved.
+    pub fn write_as(&mut self, writer: Writer) {
+        match self.owners.writer {
+            Some(current) if current == writer => {}
+            Some(_) => {
+                if self
+                    .records
+                    .values()
+                    .next_back()
+                    .is_some_and(|record| self.owners.of(record.counter).is_none())
+                {
+                    self.owners.retire(self.own, self.counter);
+                }
+                self.owners.writer = Some(writer);
+                self.own = None;
+                self.unsaved.owned();
+            }
+            None => {
+                self.owners.writer = Some(writer);
+                self.unsaved.owned();
+            }
+        }
+        self.tie = writer.tie();
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: a restored copy's collision moves every record its
+    /// push has not answered to `fresh`; those answered stay the current writer's, which retires
+    /// with them.
+    pub fn disown(&mut self, fresh: Writer) {
+        let sent = self
+            .records
+            .values()
+            .filter(|record| record.phase == Phase::Sent)
+            .map(|record| record.counter)
+            .max();
+        if self.owners.writer != Some(fresh)
+            && let Some(through) = sent
+        {
+            self.owners.retire(self.own, through);
+        }
+        self.owners.writer = Some(fresh);
+        self.own = None;
+        self.tie = fresh.tie();
+        self.unsaved.owned();
+    }
+
+    /// The retired writers none of whose records the field holds leave it (Containers'
+    /// `retire_spent`).
+    pub(super) fn retire_spent(&mut self) {
+        let mut floor = i64::MIN;
+        let records = &self.records;
+        let before = self.owners.retired.len();
+        self.owners.retired.retain(|retired| {
+            let from = floor.saturating_add(1);
+            floor = retired.through;
+            records
+                .range(from..)
+                .next()
+                .is_some_and(|(counter, _)| *counter <= retired.through)
+        });
+        if self.owners.retired.len() != before {
+            self.unsaved.owned();
+        }
+    }
+
+    /// `run` with each key a writer of this device minted under its name (`Who::OWN`), told by
+    /// its tie, under the index the field's dictionary gave that writer; one not yet given keeps
+    /// the name.
+    pub(super) fn named(&self, run: &Run) -> Run {
+        let index = |tie: Tie| {
+            if tie == self.tie {
+                return self.own;
+            }
+            self.owners
+                .retired
+                .iter()
+                .find(|retired| retired.writer.tie() == tie)
+                .and_then(|retired| retired.index)
+        };
+        let own = |element: &El| {
+            element
+                .author()
+                .is_some_and(|author| author.who() == Who::OWN)
+                && element.tie().and_then(index).is_some()
+        };
+        if !run.iter().any(own) {
+            return Run::clone(run);
+        }
+        run.iter()
+            .map(|element| match element.part() {
+                Part::At(position, author, tie) if own(element) => match index(tie) {
+                    Some(index) => El::at(
+                        position,
+                        Author::new(Who::Index(index), author.minter()),
+                        tie,
+                    ),
+                    None => element.clone(),
+                },
+                _ => element.clone(),
+            })
+            .collect()
+    }
+
+    /// The author the writer `writer` of this device mints keys under: the current one's, or a
+    /// retired one's by its index once named and its tie.
+    pub(super) fn author_as(&self, writer: Option<Writer>) -> (Author, Tie) {
+        match writer.and_then(|writer| {
+            self.owners
+                .retired
+                .iter()
+                .find(|retired| retired.writer == writer)
+        }) {
+            Some(retired) => (
+                Author::device(retired.index.map_or(Who::OWN, Who::Index)),
+                retired.writer.tie(),
+            ),
+            None => (
+                Author::device(self.own.map_or(Who::OWN, Who::Index)),
+                self.tie,
+            ),
+        }
     }
 
     /// [`Chars::apply`], with `mine` naming the writer indexes whose records are this device's
@@ -550,7 +711,13 @@ impl Chars {
     /// Whether `run` is a run this device's writer minted.
     fn authored(&self, run: &[El]) -> bool {
         author(run).is_some_and(|author| {
-            author.who() == Who::OWN || self.own.is_some_and(|own| author.who() == Who::Index(own))
+            author.who() == Who::OWN
+                || self.own.is_some_and(|own| author.who() == Who::Index(own))
+                || self.owners.retired.iter().any(|retired| {
+                    retired
+                        .index
+                        .is_some_and(|own| author.who() == Who::Index(own))
+                })
         })
     }
 
@@ -689,32 +856,51 @@ impl Chars {
         Ok(())
     }
 
-    /// Every key naming the writer by name (`Who::OWN`) names the writer's index `own` from now on: the view's cells and
-    /// the rows minted but not sent.
-    fn resolve(&mut self, own: u32) -> Result<(), StorageError> {
-        let names = |run: &Run| {
-            run.iter().any(|element| {
-                element
-                    .author()
-                    .is_some_and(|author| author.who() == Who::OWN)
-            })
+    /// Every key a writer of this device of tie `tie` minted under its name (`Who::OWN`) names
+    /// that writer's index `own` from now on: the view's cells, every record's deletes of them,
+    /// and the rows minted but not sent;
+    /// `own` is this field's own index when `tie` is the current writer's.
+    fn resolve(&mut self, tie: Tie, own: u32) -> Result<(), StorageError> {
+        let named = |element: &El| {
+            element
+                .author()
+                .is_some_and(|author| author.who() == Who::OWN)
+                && element.tie() == Some(tie)
+        };
+        let rename = |run: &Run| -> Run {
+            run.iter()
+                .map(|element| match element.part() {
+                    Part::At(position, author, at) if named(element) => {
+                        El::at(position, Author::new(Who::Index(own), author.minter()), at)
+                    }
+                    _ => element.clone(),
+                })
+                .collect()
         };
         let pieces: Vec<(Handle, u32, Run, i64)> = self
             .view
             .pieces()
             .filter_map(|piece| match &piece.cell {
-                Cell::Keyed { run, off } if names(run) => {
+                Cell::Keyed { run, off } if run.iter().any(named) => {
                     Some((piece.first, piece.len, Run::clone(run), *off))
                 }
                 _ => None,
             })
             .collect();
         for (handle, len, run, off) in pieces {
-            let run = resolve(&run, &[own]).map_err(crate::fields::engine)?;
+            let run = rename(&run);
             self.unsaved.changed(inc_of(&run)?);
             self.view.rekey(handle, len as usize, &run, off)?;
         }
         for record in self.records.values_mut() {
+            for delete in &mut record.deletes {
+                if let Target::Key(run, _, _) = &mut delete.target
+                    && run.iter().any(named)
+                {
+                    *run = rename(run);
+                    self.unsaved.record(record.counter);
+                }
+            }
             if record.phase != Phase::Minted {
                 continue;
             }
@@ -738,11 +924,15 @@ impl Chars {
                     Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } | Op::Ahead(_) => &mut [],
                 };
                 for span in spans {
-                    span.run = resolve(&span.run, &[own]).map_err(crate::fields::engine)?;
+                    if span.run.iter().any(named) {
+                        span.run = rename(&span.run);
+                    }
                 }
             }
         }
-        self.own = Some(own);
+        if tie == self.tie {
+            self.own = Some(own);
+        }
         Ok(())
     }
 
@@ -754,7 +944,8 @@ impl Chars {
     /// (docs/spec/fields/base.yaml, Device). It lands as no client's call, so a base handed before
     /// it lacks it, and nothing of it stays pending or goes on the wire.
     pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
-        self.key(&[counter], &mut Sweep::default())?;
+        let author = self.author_as(self.owners.writer);
+        self.key(&[counter], author, &mut Sweep::default())?;
         let record = self
             .records
             .remove(&counter)

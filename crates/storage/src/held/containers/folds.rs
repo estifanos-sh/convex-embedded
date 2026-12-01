@@ -1,6 +1,7 @@
 //! The view's fold of the pending records over the head, and its landing.
 
 use crate::error::StorageError;
+use crate::fields::engine;
 use crate::held::BOUND;
 use crate::held::fine::Reading;
 use crate::held::record::Dot;
@@ -63,7 +64,6 @@ impl Containers {
             Cut::Head(next) => (next, true),
         };
         let mut refusal = None;
-        let own = self.own_index();
         for (at, head) in self.head.iter().enumerate() {
             let address = self.addresses.get(at).ok_or_else(|| lost("container"))?;
             let edits = || {
@@ -130,11 +130,11 @@ impl Containers {
                 fold.ranked(self.framing(record));
                 #[cfg(feature = "counters")]
                 let recording = crate::Phase::enter("fold: record");
-                let refused = fold.record(ops, &[own]).map_err(crate::fields::engine)?;
+                let refused = fold.record(ops, &[self.names_of(record)]).map_err(engine)?;
                 #[cfg(feature = "counters")]
                 drop(recording);
                 if let Some(refused) = refused {
-                    refusal.get_or_insert_with(|| crate::fields::engine(refused));
+                    refusal.get_or_insert_with(|| engine(refused));
                 }
                 traced.add(record.dot(), at, &mut fold);
             }
@@ -144,9 +144,7 @@ impl Containers {
                 Some(next) => (&BOUND, next),
                 None => (&UNBOUNDED, &mut never),
             };
-            let mut folded = fold
-                .finish(bound, counter, 0)
-                .map_err(crate::fields::engine)?;
+            let mut folded = fold.finish(bound, counter, 0).map_err(engine)?;
             if content == Content::Marks {
                 revalued(&mut folded, &mut reader, headed.then_some((bound, counter)))?;
             }
@@ -383,7 +381,7 @@ impl Containers {
             Read::Ids(number) => drop(view.ids.remove(&number)),
             Read::Slots(number) => drop(view.slots.remove(&number)),
             Read::Entry(id) => {
-                let number = head.index.find(&id).map_err(crate::fields::engine)?;
+                let number = head.index.find(&id).map_err(engine)?;
                 let standing = head.ids.get(&number).and_then(|held| held.get(&id));
                 let itemwise = matches!(self.contents.get(at), Some(Content::List | Content::Tree));
                 if itemwise {
@@ -401,9 +399,7 @@ impl Containers {
                         let key = standing_key(&head.maps, &stood)?;
                         taken_from = Some(inc_of(&key.run)?);
                         if let Some(chunk) = view.chunks.get_mut(&inc_of(&key.run)?) {
-                            chunk
-                                .take(&head.router, &key)
-                                .map_err(crate::fields::engine)?;
+                            chunk.take(&head.router, &key).map_err(engine)?;
                         }
                     }
                     if let Some(placed) = standing {
@@ -425,7 +421,7 @@ impl Containers {
                             };
                             chunk
                                 .put(&head.router, keys, vec![item.clone()])
-                                .map_err(crate::fields::engine)?;
+                                .map_err(engine)?;
                         }
                     }
                     self.folds.resets += 1;
@@ -680,7 +676,7 @@ fn revalued(
                 counter,
                 0,
             )
-            .map_err(crate::fields::engine)?;
+            .map_err(engine)?;
         entered.extend(
             applied
                 .written

@@ -45,6 +45,7 @@ use crate::held::readers::{FIRST_DOT, Readers};
 use crate::held::record::{Dot, Mutation, Pair, Phase, Place, Version};
 
 use super::BOUND;
+use super::owners::{Owners, Retired};
 use super::session;
 use crate::error::StorageError;
 use crate::held::undo::undone;
@@ -846,6 +847,10 @@ pub(crate) enum Seed {
     Stood,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the field: its view stale, a naming's fold, its raw value and its writers unsaved"
+)]
 pub struct Containers {
     pub kind: Kind,
     pub addresses: Vec<Vec<String>>,
@@ -895,6 +900,9 @@ pub struct Containers {
     pub own: Option<u32>,
     /// The tie of the writer this device mints under ([`sequence::Writer::tie`]).
     pub tie: Tie,
+    /// The writer `own` and `tie` are, and each writer it succeeded whose records the field still
+    /// holds (docs/spec/sync/reclaim.yaml, Owners).
+    pub owners: Owners,
     pub counter: i64,
     /// The writer's key counter: the next key or id a diff mints.
     pub offs: i64,
@@ -947,8 +955,9 @@ pub struct Containers {
     /// (docs/spec/mutations/revisions.yaml, Shown).
     unsaved_landings: BTreeSet<u64>,
     stored_landings: BTreeSet<u64>,
-    /// Whether the field's raw value changed.
+    /// Whether the field's raw value changed, and whether its writers did.
     unsaved_raw: bool,
+    unsaved_owners: bool,
     /// The pages the store holds of each list chunk and index chunk.
     paged: Paged,
 }
@@ -1063,6 +1072,7 @@ impl Containers {
             landed: Vec::new(),
             own: None,
             tie: 0,
+            owners: Owners::default(),
             counter: 0,
             offs: 1,
             records: BTreeMap::new(),
@@ -1090,6 +1100,7 @@ impl Containers {
             unsaved_landings: BTreeSet::new(),
             stored_landings: BTreeSet::new(),
             unsaved_raw: false,
+            unsaved_owners: false,
             paged: Paged::default(),
         })
     }
@@ -1111,6 +1122,39 @@ impl Containers {
     pub(super) fn own_index(&self) -> u32 {
         self.own
             .unwrap_or_else(|| self.session.map_or(UNINDEXED, session::index))
+    }
+
+    /// The writers `owners` names, the tie its current one mints under this field's.
+    pub(crate) fn writes(&mut self, owners: &Owners) {
+        self.owners.clone_from(owners);
+        self.tie = owners.writer.map_or_default(|writer| writer.tie());
+    }
+
+    /// The index the view holds the items of own record `counter`'s writer under.
+    pub(super) fn held_of(&self, counter: i64) -> u32 {
+        self.owners
+            .of(counter)
+            .map_or_else(|| self.own_index(), Retired::holds)
+    }
+
+    /// The index a pending record's own writer's name (`Who::OWN`) folds as: its writer's, for
+    /// an own record; a placed record names its author by member index.
+    pub(super) fn names_of(&self, record: &Draft) -> u32 {
+        match record.author {
+            Some(_) => self.own_index(),
+            None => self.held_of(record.counter),
+        }
+    }
+
+    /// The author own record `counter`'s keys and ids are minted under.
+    pub(super) fn author_of(&self, counter: i64) -> (Author, Tie) {
+        match self.owners.of(counter) {
+            Some(retired) => (
+                Author::device(retired.index.map_or(Who::OWN, Who::Index)),
+                retired.writer.tie(),
+            ),
+            None => self.author(),
+        }
     }
 
     /// The pending record `dot` names, own or placed.
