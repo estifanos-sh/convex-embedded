@@ -739,7 +739,7 @@ impl Field {
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, sent with `stamp` in
     /// its frame `frame` of its writer's push `push`, chained `chain`, its `rows` as that frame
-    /// carries them; whether it was not placed before.
+    /// carries them; the dot it placed, none where it was placed before.
     pub fn place(
         &mut self,
         author: (u32, Writer),
@@ -747,9 +747,9 @@ impl Field {
         (stamp, frame, push, chain): (u64, u64, u64, [u8; sequence::chunk::rank::CHAIN]),
         rows: &[u8],
         principal: [u8; sequence::chunk::rank::PRINCIPAL],
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<Dot>, StorageError> {
         let Self::Kinds(containers) = self else {
-            return Ok(false);
+            return Ok(None);
         };
         #[cfg(feature = "counters")]
         let framed = crate::Phase::enter("place: frame rows");
@@ -835,27 +835,27 @@ impl Field {
         }
     }
 
-    /// Each record another member's frame placed, by its author, its counter, the writer it
-    /// pushes under, its frame and the push its frame named.
+    /// Each record another member's frame placed, by its author, its dot, the writer it pushes
+    /// under, its frame and the push its frame named.
     #[must_use]
-    pub fn placed(&self) -> Vec<(u32, i64, Writer, u64, u64)> {
+    pub fn placed(&self) -> Vec<(u32, Dot, Writer, u64, u64)> {
         match self {
             Self::Text(_) => Vec::new(),
             Self::Kinds(containers) => {
                 let mut placed: Vec<_> = containers
                     .foreign
-                    .values()
-                    .filter_map(|record| {
+                    .iter()
+                    .filter_map(|(dot, record)| {
                         Some((
                             record.author?,
-                            record.counter,
+                            *dot,
                             record.writer?,
                             record.frame,
                             record.push,
                         ))
                     })
                     .collect();
-                placed.sort_unstable_by_key(|(author, counter, ..)| (*author, *counter));
+                placed.sort_unstable_by_key(|(author, dot, ..)| (*author, *dot));
                 placed
             }
         }

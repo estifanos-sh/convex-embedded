@@ -470,10 +470,11 @@ Two ways a member keys an author's frames are weighed:
   leaves the member's held indexes once a read shows a row of it (the dictionary names it) or shows
   it sealed, and a placed record once a read shows a row at its counter or its writer sealed.
 
-A frame's rank breaks a stamp tie by the writer's order before the counter: a cut takes the clock
+A frame's rank breaks a stamp tie by the writer before the counter: a cut takes the clock
 back, so the lost frame and the fresh writer's first carry one stamp (`stamps_tie`), while under
 one writer stamps follow counters, and no two frames share a rank (`ranks_distinct`,
-`ranks_follow`). Every frame a fresh writer sends first names the writer it succeeds
+`ranks_follow`). Writers are drawn in order here; the distinctness needs only a key one writer
+has alone, which the product takes as the writer's tie, the same on every member. Every frame a fresh writer sends first names the writer it succeeds
 (`succession_stated`).
 -/
 

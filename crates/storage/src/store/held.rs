@@ -784,14 +784,14 @@ impl Txn<'_> {
                 };
                 field.name(Some(me));
                 field.frame_as(principal, own, 0);
-                if field.place(
+                if let Some(dot) = field.place(
                     (author, writer),
                     *counter,
                     (stamp, frame, push, chain),
                     rows,
                     principal,
                 )? {
-                    placed.push((name.clone(), *counter));
+                    placed.push((name.clone(), dot));
                 }
             }
             Ok(())
@@ -815,6 +815,20 @@ impl Txn<'_> {
             return Ok(None);
         }
         Ok(Some(own_writer(&self.replica_id()?).0.to_vec()))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Peered: the writer the current one succeeded at its store's
+    /// open, which the frame of its first record, push `counter` 0, names; none for any later
+    /// record, or where the store retired none (`lean/Embedded/Cut.lean`, `Peers.write`).
+    pub(super) fn held_succeeds(&self, counter: u64) -> Result<Option<Vec<u8>>, StorageError> {
+        if counter != 0 {
+            return Ok(None);
+        }
+        Ok(self
+            .replica_record()?
+            .retired
+            .last()
+            .map(|retired| own_writer(&retired.id).0.to_vec()))
     }
 
     /// docs/spec/fields/conflicts.yaml, Framed: the principal this device's records rank under,
@@ -989,7 +1003,7 @@ impl Txn<'_> {
 }
 
 /// The rows a placement's views moved, and each record it placed as `(field, counter)`.
-type Placement = (Vec<(String, String)>, Vec<(String, i64)>);
+type Placement = (Vec<(String, String)>, Vec<(String, crate::held::Dot)>);
 
 fn own_writer(replica: &[u8; 16]) -> sequence::Writer {
     sequence::Writer::replica(&value::Hex::encode(replica))

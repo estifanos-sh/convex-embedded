@@ -398,7 +398,7 @@ impl Chars {
                     .next_back()
                     .is_some_and(|record| self.owners.of(record.counter).is_none())
                 {
-                    self.owners.retire(self.own, self.counter);
+                    self.owners.retire(self.own, self.counter, &|_| false);
                 }
                 self.owners.writer = Some(writer);
                 self.own = None;
@@ -425,7 +425,7 @@ impl Chars {
         if self.owners.writer != Some(fresh)
             && let Some(through) = sent
         {
-            self.owners.retire(self.own, through);
+            self.owners.retire(self.own, through, &|_| false);
         }
         self.owners.writer = Some(fresh);
         self.own = None;
@@ -436,18 +436,20 @@ impl Chars {
     /// The retired writers none of whose records the field holds leave it (Containers'
     /// `retire_spent`).
     pub(super) fn retire_spent(&mut self) {
+        let mut floors = Vec::with_capacity(self.owners.retired.len());
         let mut floor = i64::MIN;
-        let records = &self.records;
-        let before = self.owners.retired.len();
-        self.owners.retired.retain(|retired| {
-            let from = floor.saturating_add(1);
+        for retired in &self.owners.retired {
+            floors.push(floor);
             floor = retired.through;
+        }
+        let records = &self.records;
+        if self.owners.spend(&|at, retired| {
+            let from = floors.get(at).copied().unwrap_or(i64::MIN);
             records
-                .range(from..)
+                .range(from.saturating_add(1)..)
                 .next()
                 .is_some_and(|(counter, _)| *counter <= retired.through)
-        });
-        if self.owners.retired.len() != before {
+        }) {
             self.unsaved.owned();
         }
     }

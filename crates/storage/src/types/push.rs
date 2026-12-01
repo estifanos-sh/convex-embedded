@@ -368,6 +368,7 @@ pub struct Frame {
     pub fields: Vec<FieldRow>,
     pub held: Vec<HeldWrite>,
     pub writer: Option<Vec<u8>>,
+    pub succeeds: Option<Vec<u8>>,
     pub images: Vec<Image>,
     pub unset: Vec<Unset>,
 }
@@ -393,6 +394,9 @@ impl Frame {
         out.option(self.writer.as_ref(), &mut |out, v0| {
             out.bytes(v0);
         });
+        out.option(self.succeeds.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
+        });
         out.list(&self.images, &mut |out, v0| {
             v0.encode(out);
         });
@@ -412,6 +416,7 @@ impl Frame {
             fields: input.list(&mut |input| FieldRow::decode(input))?,
             held: input.list(&mut |input| HeldWrite::decode(input))?,
             writer: input.option(&mut |input| input.bytes())?,
+            succeeds: input.option(&mut |input| input.bytes())?,
             images: input.list(&mut |input| Image::decode(input))?,
             unset: input.list(&mut |input| Unset::decode(input))?,
         })

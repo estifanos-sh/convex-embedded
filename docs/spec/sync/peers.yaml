@@ -681,12 +681,20 @@ Indexed:
   rule: >-
     A session writer the field's dictionary has not indexed is held under an index of its own past
     every index the dictionary gives: a writer is its author's place and its tie, and member `m`'s
-    first writer the field holds takes `2^31 + m`, on every member alike, its own included, while
-    each later writer of the same place, a fresh writer its author took at an open, takes a slot from the top of those indexes down, which no place
-    reaches, kept with the field's head; with no session open the device's own writer is held
-    under `2^32 - 1`, past every member's. Two writers of one author are never held under one
-    index, which a chunk could not spell (`lean/Embedded/Cut.lean`, `place_two_ties`), and each is
-    indexed and decided through its own pushes alone. Which index a member holds a writer under
+    first writer the field holds takes `2^31 + m`, its own included, while each later writer of
+    the same place, a fresh writer its author took at an open, takes the highest of those indexes
+    no writer holds, kept with the field's head; the device's own retired writers take theirs from
+    `2^32 - 2` down in the same space, the highest none holds, so however many writers retire or
+    join no two are held under one index and no bound is set between the two; with no session
+    open the device's own writer is held under `2^32 - 1`, past every other. Two writers of one
+    author are never held under one index, which a chunk could not spell
+    (`lean/Embedded/Cut.lean`, `place_two_ties`), and each is indexed and decided through its own
+    pushes alone. A placed record is held by the slot of its writer and its counter, so a fresh
+    writer's record at a counter a cut took back from its author stands beside the record framed
+    there before, never over it (`writer_unequivocal`). A member's frame naming this member's own
+    writer by this member's place and its tie names it under the index this member holds it by:
+    its current writer's, a retired one's, or, once the field holds none of a retired writer's
+    records, the index the dictionary gave it, kept for that writer by its tie. Which index a member holds a writer under
     changes no order, for a place orders by its writer's tie before its name (below). The status
     a member reads for a placed record names its author's writer's index
     once the deployment folded a record of it in the field, and the member's own chunks name its

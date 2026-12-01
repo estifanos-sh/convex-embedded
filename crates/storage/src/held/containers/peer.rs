@@ -231,16 +231,18 @@ impl Containers {
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, pushed under
     /// `writer` as `push`, sent with `stamp` in its frame `frame` chained `chain`, its `edits` as
     /// that frame spells them, renamed where they stand and folded over the view as it arrives
-    /// ([`Containers::enter`]). A placed record is its author's writer and counter: each writer
-    /// of an author is held under its own index and decided through its own pushes, so a fresh
-    /// writer at its author's open stands apart from the one it succeeds
-    /// (docs/spec/sync/reclaim.yaml, Fresh). A record placed already, or one its writer's pushes
-    /// are decided through, places nothing, and answers false; one whose writer no status has
-    /// answered here is held out of the view until one does (docs/spec/sync/peers.yaml,
-    /// Released). Another record at a counter of its author this member holds, a restored
-    /// copy's, stands there only above the one held, by stamp then writer, which leaves pending
-    /// as a released one does, so every member holds one record there whatever order the two
-    /// reach it in (docs/spec/sync/reclaim.yaml, Peered).
+    /// ([`Containers::enter`]). A placed record is its author's writer and counter, its dot the
+    /// slot the field holds that writer under: each writer of an author is held under its own
+    /// index and decided through its own pushes, so a fresh writer at its author's open stands
+    /// apart from the one it succeeds, and its record at a counter a cut took back from its author
+    /// stands beside the one framed there before (docs/spec/sync/reclaim.yaml, Fresh;
+    /// `lean/Embedded/Cut.lean`, `writer_unequivocal`). A record placed already, or one its
+    /// writer's pushes are decided through, places nothing, and answers none; one whose writer no
+    /// status has answered here is held out of the view until one does
+    /// (docs/spec/sync/peers.yaml, Released). Another record at a counter of its writer this
+    /// member holds, a restored copy's, stands there only above the one held, by stamp, which
+    /// leaves pending as a released one does, so every member holds one record there whatever
+    /// order the two reach it in (docs/spec/sync/reclaim.yaml, Peered). Answers the dot it placed.
     pub fn place(
         &mut self,
         (author, writer): (u32, Writer),
@@ -248,13 +250,10 @@ impl Containers {
         (stamp, frame, push, chain): (u64, u64, u64, [u8; CHAIN]),
         edits: Vec<(Edited, Vec<Member>)>,
         principal: [u8; PRINCIPAL],
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<Dot>, StorageError> {
         self.frames.principal = Some(principal);
-        let dot = Dot {
-            place: Place::Member(author),
-            counter,
-        };
         let slot = self.slot_of((author, writer.tie()));
+        let dot = Dot::member(slot, counter);
         let decided = self
             .decided
             .get(&slot)
@@ -262,11 +261,11 @@ impl Containers {
             .flatten()
             .is_some_and(|through| frame <= through.saturating_add(1));
         if decided {
-            return Ok(false);
+            return Ok(None);
         }
         if let Some(held) = self.foreign.get(&dot) {
-            if (held.stamp, held.writer) >= (stamp, Some(writer)) {
-                return Ok(false);
+            if held.stamp >= stamp {
+                return Ok(None);
             }
             self.depart(dot, false);
             self.fresh()?;
@@ -291,6 +290,7 @@ impl Containers {
         self.sequence += 1;
         let mut record = Draft::new(counter, Mutation::default(), u32::MAX, self.sequence, read);
         record.author = Some(author);
+        record.slot = slot;
         record.stamp = stamp;
         record.frame = frame;
         record.push = push;
@@ -301,17 +301,9 @@ impl Containers {
             self.unkeep();
             self.foreign.insert(dot, record);
             self.unsaved_records.push(dot);
-            return Ok(true);
+            return Ok(Some(dot));
         }
-        self.enter(dot, record)
-    }
-
-    /// The slot session writer `member` is held under, taken where the field holds none.
-    fn slot_of(&mut self, member: Member) -> u32 {
-        let before = self.members.find(member);
-        let slot = self.members.slot(member);
-        self.unsaved_owners |= before.is_none();
-        slot
+        Ok(self.enter(dot, record)?.then_some(dot))
     }
 
     /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record
@@ -332,9 +324,9 @@ impl Containers {
             None => self.sum_rest(counter, seen)?,
         };
         self.folds.asked += u64::from(self.folds.reads > reads);
-        Ok(rest.and_then(|dot| match dot.place {
-            Place::Member(author) => Some((author, u64::try_from(dot.counter).ok()?)),
-            Place::Own => None,
+        Ok(rest.and_then(|dot| {
+            let author = self.foreign.get(&dot)?.author?;
+            Some((author, u64::try_from(dot.counter).ok()?))
         }))
     }
 

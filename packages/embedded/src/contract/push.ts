@@ -1,4 +1,5 @@
 import type { Framed } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Peered } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Named } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Effects, Stamp } from "../../../../docs/spec/sync/peers.yaml";
 
@@ -47,6 +48,9 @@ import type { Effects, Stamp } from "../../../../docs/spec/sync/peers.yaml";
  * ({@link Stamp}), and `needs` names, by author and counter, the record that inserted each row the
  * run read that a session placed. A held write names its row by the place of the image that
  * writes it, which every row a held write touches has, so the frame names each row once.
+ * `writer` names the writer its held writes push under, and `succeeds`, on that writer's first
+ * record (`push` 0), the writer it succeeded at its store's open, signed with the frame
+ * ({@link Peered}).
  */
 export const PUSH_DECLARATION = {
   root: "Push",
@@ -115,6 +119,7 @@ export const PUSH_DECLARATION = {
         fields: "FieldRow[]",
         held: "HeldWrite[]",
         writer: "bytes?",
+        succeeds: "bytes?",
         images: "Image[]",
         unset: "Unset[]",
       },

@@ -7,19 +7,5 @@
     "counter": "bytes",
     "growth": 2.4,
     "owner": "wkeptdiff"
-  },
-  {
-    "side": "device",
-    "class": "read | d1's view after a sync | key k#xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    "seed": 147,
-    "owner": "wpeerfresh3",
-    "cause": "held field keys a placed record by Dot{Member(place), counter}: a fresh writer's frame at a lost frame's counter replaces it (item 3)"
-  },
-  {
-    "side": "device",
-    "class": "read | d2's view after a frame placed | lost tokens: _",
-    "seed": 169,
-    "owner": "wpeerfresh3",
-    "cause": "held field keys a placed record by Dot{Member(place), counter}: a fresh writer's frame at a lost frame's counter replaces it (item 3)"
   }
 ]

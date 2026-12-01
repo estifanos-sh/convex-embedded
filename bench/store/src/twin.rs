@@ -841,16 +841,14 @@ impl Device {
             field
                 .placed()
                 .into_iter()
-                .map(
-                    |(author, counter, writer, frame, push)| storage::PlacedHeld {
-                        field: NAME.to_owned(),
-                        author,
-                        counter,
-                        writer,
-                        record: push,
-                        frame,
-                    },
-                )
+                .map(|(author, dot, writer, frame, push)| storage::PlacedHeld {
+                    field: NAME.to_owned(),
+                    author,
+                    dot,
+                    writer,
+                    record: push,
+                    frame,
+                })
                 .collect(),
         );
         self.statused.clear();
@@ -1298,10 +1296,15 @@ impl<'a> System<'a> {
         let at = device.at;
         let shown = device.read();
         let own = device.session.unwrap_or(ALONE);
-        let rank = |stamp: u64, place: u32, counter: i64| {
-            (if stamp == 0 { u64::MAX } else { stamp }, place, counter)
+        let rank = |stamp: u64, place: u32, tie: u64, counter: i64| {
+            (
+                if stamp == 0 { u64::MAX } else { stamp },
+                place,
+                tie,
+                counter,
+            )
         };
-        let mut ranked: Vec<((u64, u32, i64), String)> = device
+        let mut ranked: Vec<((u64, u32, u64, i64), String)> = device
             .records
             .iter()
             .filter(|kept| {
@@ -1313,7 +1316,7 @@ impl<'a> System<'a> {
             })
             .map(|kept| {
                 (
-                    rank(kept.stamp, own, kept.counter),
+                    rank(kept.stamp, own, 0, kept.counter),
                     kept.intent.words.clone(),
                 )
             })
@@ -1343,7 +1346,7 @@ impl<'a> System<'a> {
             {
                 continue;
             }
-            ranked.push((rank(stamp, place, counter), words));
+            ranked.push((rank(stamp, place, writer.tie(), counter), words));
         }
         ranked.sort_by_key(|(rank, _)| *rank);
         let pending: Vec<String> = ranked.into_iter().map(|(_, words)| words).collect();
@@ -1906,7 +1909,7 @@ impl<'a> System<'a> {
         let own = device.writer;
         device.field()?.frame_as(PRINCIPAL, Some(own), 0);
         let frame = u64::try_from(counter).unwrap_or_default() + 1;
-        let placed = device
+        let dot = device
             .field()?
             .place(
                 (place, writer),
@@ -1916,6 +1919,7 @@ impl<'a> System<'a> {
                 PRINCIPAL,
             )
             .map_err(|error| format!("its placement: {error}"))?;
+        let placed = dot.is_some();
         self.frames[0] += 1;
         let line = format!(
             "d{} placed d{}#{counter} at stamp {stamp}{}: {}",
@@ -1961,7 +1965,7 @@ impl<'a> System<'a> {
             device.held.placed(vec![storage::PlacedHeld {
                 field: NAME.to_owned(),
                 author: place,
-                counter,
+                dot: dot.ok_or("a placed record with no dot")?,
                 writer,
                 record: frame - 1,
                 frame,

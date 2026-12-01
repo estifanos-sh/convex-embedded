@@ -175,9 +175,8 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    this.#listed = (reds satisfies readonly (Listed | Classed)[]).flatMap((row) =>
-      row.class === undefined && row.side === side ? [row] : [],
-    );
+    const rows: readonly (Listed | Classed)[] = reds;
+    this.#listed = rows.flatMap((row) => ("class" in row || row.side !== side ? [] : [row]));
   }
 
   /** The row `red` stands within, or `undefined` where it fails: unlisted, or worse than listed. */

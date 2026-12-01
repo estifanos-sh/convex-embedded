@@ -27,9 +27,9 @@ const MINTED: u64 = NAMED << 1;
 pub(super) const WRITER_BITS: u32 = u32::BITS + 2;
 
 const _: () = assert!((MINTED | NAMED | (NAMED - 1)) >> WRITER_BITS == 0);
-const LAST_RANK: Rank = (u64::MAX, u32::MAX, i64::MAX);
+const LAST_RANK: Rank = (u64::MAX, u32::MAX, u64::MAX, i64::MAX);
 const LAST_DOT: Dot = Dot {
-    place: Place::Member(u32::MAX),
+    place: Place::Member(u32::MAX - 1),
     counter: i64::MAX,
 };
 
@@ -190,28 +190,30 @@ impl Reading {
 
 /// One record that wrote an item's entry: its container above the item's writer in one word, as
 /// a read's key packs them, then the item's counter, the record's rank and the record, ordered as
-/// the four in turn, in 48 bytes where the tuple of them takes 64.
+/// the four in turn, in 56 bytes where the tuple of them takes 72.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Wrote {
     key: u64,
     item: i64,
     stamp: u64,
     author: u32,
+    tie: u64,
     rank: i64,
     place: u32,
     counter: i64,
 }
 
-const _: () = assert!(size_of::<Wrote>() == 48);
+const _: () = assert!(size_of::<Wrote>() == 56);
 const _: () = assert!(value::Limits::DOCUMENT_BYTES < 1 << (u64::BITS - WRITER_BITS));
 
 impl Wrote {
-    fn new(at: usize, (who, item): ItemKey, (stamp, author, rank): Rank, dot: Dot) -> Self {
+    fn new(at: usize, (who, item): ItemKey, (stamp, author, tie, rank): Rank, dot: Dot) -> Self {
         Self {
             key: (u64::try_from(at).unwrap_or(u64::MAX) << WRITER_BITS) | who,
             item,
             stamp,
             author,
+            tie,
             rank,
             place: placed(dot.place),
             counter: dot.counter,
@@ -227,7 +229,7 @@ impl Wrote {
     }
 
     const fn rank(&self) -> Rank {
-        (self.stamp, self.author, self.rank)
+        (self.stamp, self.author, self.tie, self.rank)
     }
 
     const fn dot(&self) -> Dot {
@@ -415,8 +417,8 @@ impl Fine {
         {
             return None;
         }
-        let (first, _, _) = self.first(named, Touch::Put)?;
-        let ((last, _, _), _) = self.last(named, Touch::Put)?;
+        let (first, ..) = self.first(named, Touch::Put)?;
+        let ((last, ..), _) = self.last(named, Touch::Put)?;
         Some((first, last))
     }
 
@@ -431,8 +433,8 @@ impl Fine {
             let key = (number, touched(Touch::Put));
             self.touches
                 .range(
-                    (key, (stamp, 0, i64::MIN), FIRST_DOT)
-                        ..=(key, (stamp, u32::MAX, i64::MAX), LAST_DOT),
+                    (key, (stamp, 0, 0, i64::MIN), FIRST_DOT)
+                        ..=(key, (stamp, u32::MAX, u64::MAX, i64::MAX), LAST_DOT),
                 )
                 .map(|(_, _, dot)| *dot)
         })

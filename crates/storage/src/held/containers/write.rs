@@ -163,7 +163,11 @@ impl Containers {
             && let Some(through) = answered
         {
             let ready = self.ready();
-            if let Some(retired) = self.owners.retire(own, through) {
+            let members = &self.members;
+            if let Some(retired) = self
+                .owners
+                .retire(own, through, &|index| members.holds(index))
+            {
                 if own.is_none() {
                     self.rename(ready, held, retired.held);
                 }

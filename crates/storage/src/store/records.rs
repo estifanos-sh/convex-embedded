@@ -1247,6 +1247,7 @@ fn frame() -> crate::push::Frame {
             rows: vec![1, 0],
         }],
         writer: Some(vec![7; 17]),
+        succeeds: Some(vec![6; 17]),
         images: vec![
             crate::push::Image::Value {
                 table: TABLE.to_owned(),

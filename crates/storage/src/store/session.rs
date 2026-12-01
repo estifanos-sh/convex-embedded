@@ -44,14 +44,14 @@ pub struct Placed {
     pub held: Vec<PlacedHeld>,
 }
 
-/// A held record another member's frame placed: its field's reference, its author, its counter
-/// in the field, the writer and record its author pushes it in, as the frame named them, and the
-/// frame's counter.
+/// A held record another member's frame placed: its field's reference, its author, its dot in
+/// the field (its writer's slot and its counter), the writer and record its author pushes it in,
+/// as the frame named them, and the frame's counter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedHeld {
     pub field: String,
     pub author: u32,
-    pub counter: i64,
+    pub dot: crate::held::Dot,
     pub writer: sequence::Writer,
     pub record: u64,
     pub frame: u64,
@@ -1115,10 +1115,10 @@ impl Txn<'_> {
                 placed.rendered.extend(rendered);
                 placed
                     .held
-                    .extend(records.into_iter().map(|(field, counter)| PlacedHeld {
+                    .extend(records.into_iter().map(|(field, dot)| PlacedHeld {
                         field,
                         author: frame.author,
-                        counter,
+                        dot,
                         writer,
                         record: frame.push,
                         frame: frame.counter,

@@ -33,9 +33,7 @@ pub(super) const fn index(slot: u32) -> u32 {
 /// The slot an index holds, when it is one.
 const fn slot(who: Who) -> Option<u32> {
     match who {
-        Who::Index(index)
-            if index >= MEMBER && index <= super::owners::RETIRED - super::owners::RETIRING =>
-        {
+        Who::Index(index) if index >= MEMBER && index <= super::owners::RETIRED => {
             Some(index - MEMBER)
         }
         Who::Index(_) | Who::Named(_) => None,
@@ -45,35 +43,40 @@ const fn slot(who: Who) -> Option<u32> {
 /// A session writer: its author's place and its tie.
 pub type Member = (u32, Tie);
 
-/// The highest slot: the member indexes end below every retired writer's held one.
-const TOP: u32 = super::owners::RETIRED - super::owners::RETIRING - MEMBER;
+/// The highest slot: its index is the highest a retired writer of this device's own takes
+/// ([`super::owners::RETIRED`]), the two sharing one space.
+pub(super) const TOP: u32 = super::owners::RETIRED - MEMBER;
 
 /// The session writers a field holds items of, each under its slot; its store keeps them with
 /// the field's head, for the view's documents name each by its slot's index. A place's first
-/// writer takes the place's own slot, as every member's does, and each later writer of it a slot
-/// from the top of the member indexes down, which no place reaches.
+/// writer takes the place's own slot, as every member's does, and each later writer of it the
+/// highest slot no writer holds, from the top of the member indexes down, which no place reaches;
+/// a slot whose index a retired writer of this device's own holds is held.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Members(Vec<(u32, Member)>);
 
 impl Members {
-    /// The slot `member` is held under, taken where the field holds none.
-    pub(super) fn slot(&mut self, member: Member) -> u32 {
+    /// The slot `member` is held under, taken where the field holds none; `retired` answers
+    /// whether a retired writer of this device's own is held under an index.
+    pub(super) fn slot(&mut self, member: Member, retired: &dyn Fn(u32) -> bool) -> u32 {
         if let Some(at) = self.find(member) {
             return at;
         }
-        let taken = |slot: u32| self.0.iter().any(|(held, _)| *held == slot);
-        let slot = if taken(member.0) {
-            let extra = self
-                .0
-                .iter()
-                .filter(|(held, (place, _))| held != place)
-                .count();
-            TOP.saturating_sub(u32::try_from(extra).unwrap_or(u32::MAX))
-        } else {
+        let free =
+            |slot: u32| !self.0.iter().any(|(held, _)| *held == slot) && !retired(index(slot));
+        let slot = if member.0 <= TOP && free(member.0) {
             member.0
+        } else {
+            (0..=TOP).rev().find(|slot| free(*slot)).unwrap_or(TOP)
         };
         self.0.push((slot, member));
         slot
+    }
+
+    /// Whether a session writer is held under `index`.
+    #[must_use]
+    pub(super) fn holds(&self, index: u32) -> bool {
+        slot(Who::Index(index)).is_some_and(|at| self.of(at).is_some())
     }
 
     /// The slot `member` is held under, none where the field holds none.

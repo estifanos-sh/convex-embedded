@@ -120,16 +120,18 @@ pub enum Phase {
     Sent,
 }
 
-/// Whose record a held field holds: this device's own, or a session member's by its place
-/// (docs/spec/sync/peers.yaml, Placed). Counters are each author's own, so a record is named by
-/// its place and counter together.
+/// Whose record a held field holds: this device's own, or a session member's writer's by the slot
+/// the field holds that writer under (docs/spec/sync/peers.yaml, Placed, Indexed). Counters are
+/// each writer's own, and a fresh writer at its author's open counts again from where the cut left
+/// its store, so a record is named by its author, its writer and its counter together: the slot
+/// is the first two (`lean/Embedded/Cut.lean`, `Peers.Frame.key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Place {
     Own,
     Member(u32),
 }
 
-/// A record's identity: its author's place and its counter there.
+/// A record's identity: its writer's slot and its counter there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Dot {
     pub place: Place,
@@ -146,9 +148,9 @@ impl Dot {
     }
 
     #[must_use]
-    pub const fn member(place: u32, counter: i64) -> Self {
+    pub const fn member(slot: u32, counter: i64) -> Self {
         Self {
-            place: Place::Member(place),
+            place: Place::Member(slot),
             counter,
         }
     }

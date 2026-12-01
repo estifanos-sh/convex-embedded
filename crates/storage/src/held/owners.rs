@@ -6,6 +6,7 @@
 //! current writer's.
 
 use sequence::Writer;
+use sequence::chunk::key::Tie;
 use value::{Reader, Refusal, Writer as Bytes};
 
 /// A writer a fresh one succeeded: its records run through `through`; `index` is the one the
@@ -34,15 +35,19 @@ pub struct Owners {
     pub writer: Option<Writer>,
     /// The writers it succeeded whose records the field still holds, oldest first.
     pub retired: Vec<Retired>,
+    /// Each writer it succeeded that left `retired` once the field held none of its records,
+    /// where the dictionary had named it, by its tie and that index: another member's frame can
+    /// still name its items by this member's place and its tie (docs/spec/sync/peers.yaml,
+    /// Indexed), which only that index holds here.
+    pub spent: Vec<(Tie, u32)>,
 }
 
-/// The held index of the first retired writer, each later one a step below: past every session
-/// member's (`session::index`) and below the current writer's unindexed `u32::MAX`.
+/// The highest held index a retired writer takes, below the current writer's unindexed
+/// `u32::MAX`. Retired writers take held indexes from it down and a session member's later
+/// writers take them from the top of the member indexes (`session::index`) down, one space with no
+/// bound between the two: each takes the highest index neither holds, so no two writers are ever
+/// held under one index (docs/spec/sync/peers.yaml, Indexed), however many retire.
 pub(super) const RETIRED: u32 = u32::MAX - 1;
-
-/// How many held indexes below [`RETIRED`] a retired writer may take, which no session member's
-/// reaches.
-pub(super) const RETIRING: u32 = 1 << 16;
 
 impl Owners {
     /// The retired writer whose record `counter` is, none for the current writer's.
@@ -69,15 +74,18 @@ impl Owners {
     }
 
     /// The current writer retires with its records through `through`, under the dictionary's
-    /// `index` where it gave one: the held index it takes, past every retired writer's.
-    pub fn retire(&mut self, index: Option<u32>, through: i64) -> Option<Retired> {
+    /// `index` where it gave one: the held index it takes, the highest no retired writer holds and
+    /// no session member's writer is held under (`members`).
+    pub fn retire(
+        &mut self,
+        index: Option<u32>,
+        through: i64,
+        members: &dyn Fn(u32) -> bool,
+    ) -> Option<Retired> {
         let writer = self.writer?;
-        let held = self
-            .retired
-            .iter()
-            .map(|retired| retired.held)
-            .min()
-            .map_or(RETIRED, |least| least.saturating_sub(1));
+        let held = (0..=RETIRED)
+            .rev()
+            .find(|held| !self.holds(*held) && !members(*held))?;
         let retired = Retired {
             writer,
             index,
@@ -88,6 +96,44 @@ impl Owners {
         Some(retired)
     }
 
+    /// The index this device's own writer of tie `tie` is held under, a retired or a spent one's;
+    /// none for any other.
+    #[must_use]
+    pub fn index_of(&self, tie: Tie) -> Option<u32> {
+        self.retired
+            .iter()
+            .find(|retired| retired.writer.tie() == tie)
+            .map(Retired::holds)
+            .or_else(|| {
+                self.spent
+                    .iter()
+                    .find(|(spent, _)| *spent == tie)
+                    .map(|(_, index)| *index)
+            })
+    }
+
+    /// The retired writers `kept` keeps stay, and each other one leaves; a named one stays spent.
+    pub fn spend(&mut self, kept: &dyn Fn(usize, &Retired) -> bool) -> bool {
+        let before = self.retired.len();
+        let mut at = 0;
+        let spent = &mut self.spent;
+        self.retired.retain(|retired| {
+            let keeps = kept(at, retired);
+            at += 1;
+            if !keeps && let Some(index) = retired.index {
+                spent.push((retired.writer.tie(), index));
+            }
+            keeps
+        });
+        self.retired.len() != before
+    }
+
+    /// Whether a retired writer is held under `held`.
+    #[must_use]
+    pub fn holds(&self, held: u32) -> bool {
+        self.retired.iter().any(|retired| retired.held == held)
+    }
+
     /// Whether any retired writer's items the view holds under an index the dictionary did not
     /// give: a record of the current writer naming one cannot go until a status or a chunk answer
     /// names it.
@@ -96,7 +142,7 @@ impl Owners {
         self.retired.iter().any(|retired| retired.index.is_none())
     }
 
-    /// `opt(raw 16) uv(retired) (raw 16 opt(u32) u32 zig)*`
+    /// `opt(raw 16) uv(retired) (raw 16 opt(u32) u32 zig)* uv(spent) (u64 u32)*`
     pub fn encode(&self, out: &mut Bytes) {
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.count(self.retired.len());
@@ -105,6 +151,11 @@ impl Owners {
             out.option(retired.index.as_ref(), &mut |out, index| out.u32(*index));
             out.u32(retired.held);
             out.i64(retired.through);
+        }
+        out.count(self.spent.len());
+        for (tie, index) in &self.spent {
+            out.u64(*tie);
+            out.u32(*index);
         }
     }
 
@@ -120,6 +171,15 @@ impl Owners {
                 through: reader.i64()?,
             });
         }
-        Ok(Self { writer, retired })
+        let n = reader.count()?;
+        let mut spent = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            spent.push((reader.u64()?, reader.u32()?));
+        }
+        Ok(Self {
+            writer,
+            retired,
+            spent,
+        })
     }
 }

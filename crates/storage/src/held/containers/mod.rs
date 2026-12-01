@@ -365,6 +365,9 @@ pub struct Draft {
     pub pair: Pair,
     /// The session member whose frame placed it, none for this device's own.
     pub author: Option<u32>,
+    /// The slot the field holds a placed record's writer under, which its dot names it by
+    /// (docs/spec/sync/peers.yaml, Indexed); 0 for this device's own.
+    pub slot: u32,
     /// The stamp its frame went or came with, 0 before it went (docs/spec/sync/peers.yaml, Stamp).
     pub stamp: u64,
     /// A placed record's frame counter, its place among its author's frames, and the push its
@@ -383,9 +386,13 @@ pub struct Draft {
     pub removed: bool,
 }
 
-/// A pending record's place in the fold: by stamp, then author, then counter, an unsent own
-/// record past every stamp (docs/spec/sync/peers.yaml, Placed).
-pub(super) type Rank = (u64, u32, i64);
+/// A pending record's place in the fold: by stamp, then author, then its writer's tie, then
+/// counter, an unsent own record past every stamp (docs/spec/sync/peers.yaml, Placed). A cut
+/// takes its author's clock back, so a frame it took back and its fresh writer's first can carry
+/// one stamp at one counter, which the tie tells apart on every member alike
+/// (`lean/Embedded/Cut.lean`, `stamps_tie`, `ranks_distinct`). An own record ranks at tie 0:
+/// its counters are its store's, none two alike.
+pub(super) type Rank = (u64, u32, u64, i64);
 
 /// A name a jump moves in the view: the entry it takes (none when it is a sum) and the difference
 /// its sum moves by.
@@ -1139,31 +1146,32 @@ impl Containers {
     /// field holds none (docs/spec/sync/peers.yaml, Indexed).
     pub(super) fn own_slot(&mut self) -> Option<u32> {
         let me = self.session?;
-        let before = self.members.find((me, self.tie));
-        let slot = self.members.slot((me, self.tie));
+        Some(self.slot_of((me, self.tie)))
+    }
+
+    /// The slot session writer `member` is held under, taken where the field holds none, past
+    /// every held index a retired writer of this device's own holds.
+    pub(super) fn slot_of(&mut self, member: (u32, Tie)) -> u32 {
+        let before = self.members.find(member);
+        let owners = &self.owners;
+        let slot = self.members.slot(member, &|index| owners.holds(index));
         self.unsaved_owners |= before.is_none();
-        Some(slot)
+        slot
     }
 
     /// The index this member holds session writer `member` under: this device's own writers'
-    /// where `member` is one of them, else its slot's dictionary index or its slot's own.
+    /// where `member` is one of them, current, retired or spent, else its slot's dictionary
+    /// index or its slot's own.
     pub(super) fn member_index(&mut self, member: (u32, Tie)) -> u32 {
         if self.session == Some(member.0) {
             if member.1 == self.tie {
                 return self.own_index();
             }
-            if let Some(retired) = self
-                .owners
-                .retired
-                .iter()
-                .find(|retired| retired.writer.tie() == member.1)
-            {
-                return retired.holds();
+            if let Some(index) = self.owners.index_of(member.1) {
+                return index;
             }
         }
-        let before = self.members.find(member);
-        let slot = self.members.slot(member);
-        self.unsaved_owners |= before.is_none();
+        let slot = self.slot_of(member);
         self.indexes
             .get(&slot)
             .copied()
@@ -1225,9 +1233,21 @@ impl Containers {
 
     pub(super) fn rank(&self, record: &Draft) -> Rank {
         match record.author {
-            Some(author) => (record.stamp, author, record.counter),
-            None if record.stamp == 0 => (u64::MAX, self.session.unwrap_or(ALONE), record.counter),
-            None => (record.stamp, self.session.unwrap_or(ALONE), record.counter),
+            Some(author) => (
+                record.stamp,
+                author,
+                record.writer.map_or_default(|writer| writer.tie()),
+                record.counter,
+            ),
+            None if record.stamp == 0 => {
+                (u64::MAX, self.session.unwrap_or(ALONE), 0, record.counter)
+            }
+            None => (
+                record.stamp,
+                self.session.unwrap_or(ALONE),
+                0,
+                record.counter,
+            ),
         }
     }
 
@@ -1583,6 +1603,7 @@ impl Draft {
                 seed: None,
             },
             author: None,
+            slot: 0,
             stamp: 0,
             frame: 0,
             push: 0,
@@ -1592,12 +1613,12 @@ impl Draft {
         }
     }
 
-    /// Its dot: its author's place and its counter there.
+    /// Its dot: its writer's slot and its counter there.
     #[must_use]
     pub const fn dot(&self) -> Dot {
         Dot {
             place: match self.author {
-                Some(author) => Place::Member(author),
+                Some(_) => Place::Member(self.slot),
                 None => Place::Own,
             },
             counter: self.counter,
@@ -1615,7 +1636,7 @@ impl Draft {
     }
 
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) bool(removed) opt(u32 author)
-    /// [opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// [u32(slot) opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
@@ -1626,6 +1647,7 @@ impl Draft {
         out.bool(self.removed);
         out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
         if self.author.is_some() {
+            out.u32(self.slot);
             out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
             out.bool(self.hidden);
             out.u64(self.push);
@@ -1668,6 +1690,7 @@ impl Draft {
         let author = reader.option(&mut |reader| reader.u32())?;
         let placed = match author {
             Some(_) => Some((
+                reader.u32()?,
                 reader.option(&mut |reader| reader.array().map(Writer))?,
                 reader.bool()?,
                 reader.u64()?,
@@ -1688,7 +1711,8 @@ impl Draft {
         record.stamp = stamp;
         record.frame = frame;
         record.chain = chain;
-        if let Some((writer, hidden, push)) = placed {
+        if let Some((slot, writer, hidden, push)) = placed {
+            record.slot = slot;
             record.writer = writer;
             record.hidden = hidden;
             record.push = push;

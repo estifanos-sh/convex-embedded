@@ -949,16 +949,17 @@ impl PushLane {
                         .fields
                         .iter()
                         .flat_map(|(name, field)| {
-                            field.placed().into_iter().map(
-                                |(author, counter, writer, frame, push)| storage::PlacedHeld {
+                            field
+                                .placed()
+                                .into_iter()
+                                .map(|(author, dot, writer, frame, push)| storage::PlacedHeld {
                                     field: name.clone(),
                                     author,
-                                    counter,
+                                    dot,
                                     writer,
                                     record: push,
                                     frame,
-                                },
-                            )
+                                })
                         })
                         .collect::<Vec<_>>())
                 })?

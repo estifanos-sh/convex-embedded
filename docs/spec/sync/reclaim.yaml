@@ -283,10 +283,12 @@ Peered:
     and counter no two frames meet at one key, each index holds one writer and every member ends
     on the log with nothing placed and no writer held unindexed (`writer_unequivocal`,
     `peers_end`). A cut takes the author's Lamport clock back, so a lost frame and the fresh
-    writer's first can carry one stamp: a rank breaks a stamp tie by the writer before the
-    counter, and under one writer stamps follow counters (`stamps_tie`, `ranks_distinct`). A
+    writer's first can carry one stamp: a rank breaks a stamp tie by the author, then the writer's
+    tie, before the counter, alike on every member, and under one writer stamps follow counters
+    (`stamps_tie`, `ranks_distinct`). The frame of a fresh writer's first record, its push 0,
+    names the writer it succeeded at its store's open, signed with the frame (`stated`). A
     restored copy's record at a counter of the author's writer a member holds a placed record at
-    stands there only above the held one, by stamp, then writer; the held one then leaves pending
+    stands there only above the held one, by stamp; the held one then leaves pending
     as a released record does (sync/peers.Released), and one arriving below it places nothing.
     Placement stays a join, so every member holds one record at the counter whatever order and
     however often the frames reach it (`lean/Embedded/PeerRemint.lean`, `place_comm`,

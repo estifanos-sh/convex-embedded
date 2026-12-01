@@ -338,6 +338,8 @@ impl Default for Lines {
 
 #[derive(Clone, Copy, Debug)]
 struct Pending {
+    /// Another member's placed record's author, by its place; 0 for an own record.
+    author: u32,
     writer: Writer,
     /// The writer its frame named, which a move re-keys `writer` from but never this: what this
     /// member holds the placed record's items under (docs/spec/sync/peers.yaml, Indexed).
@@ -358,6 +360,7 @@ impl Pending {
     /// An own record pushed under `writer`, its push answered at `ts`.
     const fn own(writer: Writer, ts: u64, folded: Option<u64>) -> Self {
         Self {
+            author: 0,
             writer,
             framed: writer,
             ts: Some(ts),
@@ -499,10 +502,8 @@ impl Holding {
             .pending
             .iter()
             .filter(|(_, pending)| pending.writer == writer)
-            .filter_map(|(dot, pending)| match dot.place {
-                Place::Member(place) => Some(((place, pending.framed), pending.moved)),
-                Place::Own => None,
-            })
+            .filter(|(dot, _)| matches!(dot.place, Place::Member(_)))
+            .map(|(_, pending)| ((pending.author, pending.framed), pending.moved))
             .collect();
         let ready = match admission.next {
             Some(next) => admission
@@ -972,17 +973,15 @@ impl Held {
             mark(&mut self.dirty, &placed.field);
             let moved = placed.frame.saturating_sub(placed.record.saturating_add(1));
             if let Some(holding) = self.fields.get_mut(&placed.field) {
-                holding
-                    .pending
-                    .entry(Dot::member(placed.author, placed.counter))
-                    .or_insert(Pending {
-                        writer: placed.writer,
-                        framed: placed.writer,
-                        ts: None,
-                        folded: None,
-                        record: placed.record,
-                        moved,
-                    });
+                holding.pending.entry(placed.dot).or_insert(Pending {
+                    author: placed.author,
+                    writer: placed.writer,
+                    framed: placed.writer,
+                    ts: None,
+                    folded: None,
+                    record: placed.record,
+                    moved,
+                });
             }
         }
     }

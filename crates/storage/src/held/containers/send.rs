@@ -29,9 +29,7 @@ impl Containers {
             }
             return;
         }
-        let before = self.members.find((place, tie));
-        let slot = self.members.slot((place, tie));
-        self.unsaved_owners |= before.is_none();
+        let slot = self.slot_of((place, tie));
         self.slotted(slot, index);
     }
 
@@ -233,7 +231,10 @@ impl Containers {
                     .is_some_and(|last| self.owners.of(*last).is_none());
                 if ours {
                     let held = self.own_index();
-                    if let Some(retired) = self.owners.retire(self.own, self.counter)
+                    let members = &self.members;
+                    if let Some(retired) = self
+                        .owners
+                        .retire(self.own, self.counter, &|index| members.holds(index))
                         && self.own.is_none()
                         && self.rename_head(held, retired.held).is_err()
                     {
@@ -311,25 +312,25 @@ impl Containers {
 
     /// The retired writers none of whose records the field holds leave it: a status of the
     /// writer named its index in the transition that settled its last record, or none of its
-    /// records reached the dictionary.
+    /// records reached the dictionary. A named one stays spent, so a member's frame naming its
+    /// items by this member's place and its tie reads them under that index
+    /// ([`Containers::member_index`]).
     pub(super) fn retire_spent(&mut self) {
+        let mut floors = Vec::with_capacity(self.owners.retired.len());
         let mut floor = i64::MIN;
-        let mut kept = Vec::with_capacity(self.owners.retired.len());
         for retired in &self.owners.retired {
-            let holds = self
-                .records
-                .range(floor.saturating_add(1)..=retired.through)
-                .next()
-                .is_some();
+            floors.push(floor);
             floor = retired.through;
-            if holds {
-                kept.push(*retired);
-            }
         }
-        if kept.len() != self.owners.retired.len() {
-            self.owners.retired = kept;
-            self.unsaved_owners = true;
-        }
+        let records = &self.records;
+        let left = self.owners.spend(&|at, retired| {
+            let from = floors.get(at).copied().unwrap_or(i64::MIN);
+            records
+                .range(from.saturating_add(1)..=retired.through)
+                .next()
+                .is_some()
+        });
+        self.unsaved_owners |= left;
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: each item id an unsent own record minted under the

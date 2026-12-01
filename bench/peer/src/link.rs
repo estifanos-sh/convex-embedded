@@ -263,6 +263,7 @@ fn framed(
         fields: Vec::new(),
         held: Vec::new(),
         writer: None,
+        succeeds: None,
         images: Vec::new(),
         unset: Vec::new(),
     };

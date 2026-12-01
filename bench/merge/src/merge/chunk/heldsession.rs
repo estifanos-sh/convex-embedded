@@ -480,7 +480,7 @@ fn deliver(
                         )
                         .map_err(held)
                 });
-                if !placed? {
+                if placed?.is_none() {
                     counts.unplaced += 1;
                 }
                 if let Some(answered) = member.answered.get_mut(author)
@@ -1219,11 +1219,11 @@ fn release(name: &str, case: Case) -> Out<Json> {
             PRINCIPAL,
         )
         .map_err(held)?;
-    if placed {
+    if let Some(dot) = placed {
         device.placed(vec![PlacedHeld {
             field: NAME.to_owned(),
             author: 0,
-            counter,
+            dot,
             writer: framed,
             record,
             frame: record + 1,
@@ -1284,6 +1284,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
             .map_err(|e| e.to_string())
     };
     let framed_pushes = framed == pusher;
+    let placed = placed.is_some();
     if case.folded_first() {
         if placed {
             answer(
@@ -1504,11 +1505,11 @@ fn pushed(indexed: bool) -> Out<Json> {
             PRINCIPAL,
         )
         .map_err(held)?;
-    if placed {
+    if let Some(dot) = placed {
         device.placed(vec![PlacedHeld {
             field: NAME.to_owned(),
             author: 0,
-            counter,
+            dot,
             writer: writer(0),
             record: 5,
             frame: 6,

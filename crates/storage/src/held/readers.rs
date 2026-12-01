@@ -88,43 +88,49 @@ const fn entry(key: &Key) -> bool {
     (key.0 >> KIND) & ((1 << (AT - KIND)) - 1) == ENTRY
 }
 
-/// A record's place in one `u32`, in the order of [`Place`]: this device's own first.
+/// A record's place in one `u32`, in the order of [`Place`]: this device's own first, then each
+/// member writer's slot one past its number, which never reaches `u32::MAX`
+/// ([`super::session::TOP`]), so every place has one word and every word one place.
 pub(super) const fn placed(place: Place) -> u32 {
     match place {
         Place::Own => 0,
-        Place::Member(member) => member.saturating_add(1),
+        Place::Member(slot) => slot.saturating_add(1),
     }
 }
 
 pub(super) const fn place(placed: u32) -> Place {
     match placed.checked_sub(1) {
         None => Place::Own,
-        Some(member) => Place::Member(member),
+        Some(slot) => Place::Member(slot),
     }
 }
 
+const _: () = assert!(super::session::TOP < u32::MAX - 1);
+
 /// One reader of a document: the read's [`Key`], the reader's rank and its record, ordered as
-/// the three in turn, in 48 bytes where the tuple of them takes 64.
+/// the three in turn, in 56 bytes where the tuple of them takes 72.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Filed {
     key: u64,
     item: i64,
     stamp: u64,
     author: u32,
+    tie: u64,
     rank: i64,
     place: u32,
     counter: i64,
 }
 
-const _: () = assert!(size_of::<Filed>() == 48 && size_of::<Placing>() == 40);
+const _: () = assert!(size_of::<Filed>() == 56 && size_of::<Placing>() == 40);
 
 impl Filed {
-    const fn new((key, item): Key, (stamp, author, rank): Rank, dot: Dot) -> Self {
+    const fn new((key, item): Key, (stamp, author, tie, rank): Rank, dot: Dot) -> Self {
         Self {
             key,
             item,
             stamp,
             author,
+            tie,
             rank,
             place: placed(dot.place),
             counter: dot.counter,
@@ -136,7 +142,7 @@ impl Filed {
     }
 
     const fn rank(&self) -> Rank {
-        (self.stamp, self.author, self.rank)
+        (self.stamp, self.author, self.tie, self.rank)
     }
 
     const fn dot(&self) -> Dot {
@@ -177,7 +183,7 @@ impl Placing {
     }
 }
 
-pub(super) const FIRST_RANK: Rank = (0, 0, i64::MIN);
+pub(super) const FIRST_RANK: Rank = (0, 0, 0, i64::MIN);
 pub(super) const FIRST_DOT: Dot = Dot::own(i64::MIN);
 
 /// One record's reads: the rank it holds, the sequence another member's frame placed it at, the
@@ -205,9 +211,7 @@ impl Held {
 /// fine index's reads.
 pub(super) type Unnoted = (Rank, Vec<(usize, Reading)>);
 
-/// `placed` keys only item entries: the one read [`Readers::placed_below`] answers for. A member
-/// place is held one past its number ([`placed`]), so a place past `u32::MAX - 1` reads as the
-/// one below it: a session names its members by their places in its status, far below that.
+/// `placed` keys only item entries: the one read [`Readers::placed_below`] answers for.
 #[derive(Default)]
 pub(super) struct Readers {
     docs: BTreeSet<Filed>,
