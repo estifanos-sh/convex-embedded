@@ -152,6 +152,8 @@ const pullReturnsValidator = () =>
        * record may mint from, both absent where the deployment admitted none of its pushes. */
       ready: v.optional(v.number()),
       clock: v.optional(v.number()),
+      /** The deployment sealed the writer, admitting nothing more of it. */
+      sealed: v.optional(v.literal(true)),
     }),
   );
 

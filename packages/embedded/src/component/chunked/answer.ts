@@ -16,7 +16,7 @@ import type { Value } from "convex/values";
 
 import type { Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
-import type { Ahead } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 import type { Kind } from "../../sequence/schema";
 import { Field, type Stored } from "./field";
@@ -223,6 +223,25 @@ export class Answers {
     const admission = await this.reads.admission(writer);
     if (admission === null || admission.readyThrough < 0) return undefined;
     return { ready: admission.readyThrough, clock: admission.clock };
+  }
+
+  /** The writer's admission as its markers read answers it: the push through which it is decided
+   * and the least clock its next record may mint from ({@link Ahead}), none before its first, and
+   * whether the deployment sealed it, admitting nothing more of it ({@link Sealed}). */
+  async standing(writer: string): Promise<{ ready?: number; clock?: number; sealed?: true }> {
+    const admission = await this.reads.admission(writer);
+    if (admission === null) return {};
+    return {
+      ...(admission.readyThrough < 0
+        ? {}
+        : { ready: admission.readyThrough, clock: admission.clock }),
+      ...(admission.sealed === true ? { sealed: true } : {}),
+    };
+  }
+
+  /** {@link Sealed}: whether the deployment sealed the writer. */
+  async sealed(writer: string): Promise<boolean> {
+    return (await this.reads.admission(writer))?.sealed === true;
   }
 
   /** The index the field's dictionary gives the writer, none before its first fold there. */

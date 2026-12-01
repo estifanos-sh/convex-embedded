@@ -442,6 +442,9 @@ struct Listed {
     owner: String,
 }
 
+/// The listed reds: growth rows, and the twin's failure classes (rows naming a `class`).
+pub(super) const REDS: &str = include_str!("../../../../packages/embedded/bench/oracle/reds.json");
+
 /// `growth.ts`, `Baseline`: the known reds; a listed red no worse than listed is reported, and an
 /// unlisted red, a listed one grown worse and a listed row no longer red fail the sweep.
 struct Baseline {
@@ -456,7 +459,10 @@ impl Baseline {
         let listed: Vec<Listed> = rows
             .as_array()?
             .iter()
-            .filter(|row| row.get("side").and_then(Json::as_str) == Some("device"))
+            .filter(|row| {
+                row.get("side").and_then(Json::as_str) == Some("device")
+                    && row.get("class").is_none()
+            })
             .map(|row| {
                 Some(Listed {
                     kind: text(row, "kind")?,
@@ -566,9 +572,7 @@ fn report(
 /// The sweep over `kind` and `axis` (every one where none is named): every red printed, one line
 /// an axis; whether none was.
 pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -> bool {
-    let Some(mut baseline) = Baseline::decode(include_str!(
-        "../../../../packages/embedded/bench/oracle/reds.json"
-    )) else {
+    let Some(mut baseline) = Baseline::decode(REDS) else {
         println!("growth: RED device: bench/oracle/reds.json does not decode");
         return false;
     };

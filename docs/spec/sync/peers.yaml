@@ -403,6 +403,13 @@ Released:
     then placed or released by it. A record moved to a fresh writer after its frame went
     (sync/reclaim.Rotate) is never decided under the writer its frame names: the deployment's
     answer naming the writer that succeeded it re-keys it to the fresh writer and record (Moved).
+    The markers read names a writer the deployment sealed (sync/reclaim.Sealed): every placed
+    record of it past its decided push never runs, so it leaves pending and the view, in the
+    transition that lands that read, and a later frame of it is not
+    placed (`lean/Embedded/Cut.lean`, `Peers.read`, `sealed_ends`). A status read answered while
+    the field's chunks wait on an own record's answer (sync/reclaim.Wait) is taken up with those
+    chunks, in the transition that lands them, never before: a record it decides is in no view
+    while the chunks that carry its fold are held back.
   from:
     [
       Placed,

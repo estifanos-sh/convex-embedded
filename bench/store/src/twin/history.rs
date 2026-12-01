@@ -17,12 +17,12 @@
 //! fifth stream peers half the started histories, every device a member of one session, and
 //! draws `frame` steps between them: a device's frames go out stamped and reach another member
 //! out of order or again (docs/spec/sync/peers.yaml, Stamp, Placed, Released). A sixth stream
-//! draws, in a history not peered, a power cut after a device's push or call on the wire, which
-//! takes the device back to what its last fence synced, the deployment having admitted what it
-//! sent since, then a write of that device, which takes the counter of a record the cut took
-//! back, and its push (docs/spec/sync/reclaim.yaml, Taken). A peered history draws none yet: the
-//! twin does not model when a member lets go of a placed record such a cut took back from its
-//! author, which no push ever decides (docs/spec/sync/reclaim.yaml, Peered).
+//! draws a power cut after a device's push or call on the wire, which takes the device back to
+//! what its last fence synced, the deployment having admitted what it sent since, then a write of
+//! that device under the fresh writer its store takes, and its push (docs/spec/sync/reclaim.yaml,
+//! Fresh); in a peered history a member may hold a placed record the cut took back from its
+//! author, which leaves pending once a status shows its writer sealed
+//! (docs/spec/sync/reclaim.yaml, Peered, Sealed).
 
 use serde_json::{Value as Json, json};
 
@@ -485,9 +485,7 @@ impl History {
         if peered {
             steps = Self::framed(&mut fifth, steps, devices);
         }
-        if !peered {
-            steps = Self::cut(seed, steps);
-        }
+        steps = Self::cut(seed, steps);
         Self {
             seed,
             kind,

@@ -1255,6 +1255,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
                         writer: value::Hex::encode(&framed.0),
                         status: None,
                         admission: Admission {
+                            sealed: false,
                             ready: Some(pushed_record),
                             index: Some(pusher_index),
                             next: None,
@@ -1291,6 +1292,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
                 &hosted,
                 None,
                 Admission {
+                    sealed: false,
                     ready: Some(pushed_record),
                     index: Some(pusher_index),
                     next: None,
@@ -1314,6 +1316,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
             &hosted,
             None,
             Admission {
+                sealed: false,
                 ready: retired_ready,
                 index: None,
                 next: None,
@@ -1330,6 +1333,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
                 through: None,
             }),
             Admission {
+                sealed: false,
                 ready: retired_ready,
                 index: None,
                 next: (case == Case::RotatedAfterFrame).then(|| {
@@ -1353,6 +1357,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
         let index = (framed_pushes && !matches!(case, Case::Refused | Case::NamedByChunks))
             .then_some(pusher_index);
         let admission = Admission {
+            sealed: false,
             ready: decided.or(Some(4)),
             index,
             next: case
@@ -1519,6 +1524,7 @@ fn pushed(indexed: bool) -> Out<Json> {
                 through: None,
             }),
             Admission {
+                sealed: false,
                 ready: Some(4),
                 index: indexed.then_some(0),
                 next: None,
@@ -1564,6 +1570,7 @@ fn pushed(indexed: bool) -> Out<Json> {
             writer: value::Hex::encode(&member.0),
             status: None,
             admission: Admission {
+                sealed: false,
                 ready: Some(5),
                 index: Some(0),
                 next: None,

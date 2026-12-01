@@ -135,6 +135,7 @@ const shippedValidator = () =>
           ready: v.optional(v.number()),
           index: v.optional(v.number()),
           next: v.optional(nextValidator()),
+          sealed: v.optional(v.literal(true)),
         }),
       ),
     ),
@@ -481,7 +482,12 @@ export const hold = mutation({
       const members = [];
       for (const member of ship.members ?? []) {
         const next = await succeeded(ctx.db, reads, member.writer, asked.field);
-        members.push(next === undefined ? member : { ...member, next });
+        const sealed = await reads.sealed(member.writer);
+        members.push({
+          ...member,
+          ...(next === undefined ? {} : { next }),
+          ...(sealed ? { sealed: true as const } : {}),
+        });
       }
       answers.push({
         folded,
@@ -689,6 +695,7 @@ export const markers = query({
       ),
       ready: v.optional(v.number()),
       clock: v.optional(v.number()),
+      sealed: v.optional(v.literal(true)),
     });
   },
   handler: async (ctx, args) => {
@@ -698,7 +705,6 @@ export const markers = query({
       field: marker.field,
       flipped: marker.flipped,
     }));
-    const admitted = await answers.admitted(args.writer);
-    return { markers, ...admitted };
+    return { markers, ...(await answers.standing(args.writer)) };
   },
 });

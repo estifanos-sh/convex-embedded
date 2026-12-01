@@ -292,7 +292,9 @@ Peered:
     however often the frames reach it (`lean/Embedded/PeerRemint.lean`, `place_comm`,
     `place_idem`, `orders`). A member runs no record: the author learns its record was taken from
     the deployment's answer (Taken), and a placed record leaves pending once its writer's status
-    decides its counter, the landing's head showing what ran there (`released`).
+    decides its counter, the landing's head showing what ran there (`released`), or shows the
+    writer sealed with no row past its decided push, which nothing runs (Sealed;
+    `lean/Embedded/Cut.lean`, `Peers.read`).
   from:
     [
       Fresh,

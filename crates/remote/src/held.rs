@@ -183,12 +183,15 @@ impl Code {
 /// What a status read for a member's placed record answers beside the status: the record its
 /// writer's pushes are decided through, none before its first (docs/spec/sync/peers.yaml,
 /// Released), the writer's index in the field's dictionary (docs/spec/sync/peers.yaml,
-/// Indexed), and the writer that succeeded it (docs/spec/sync/peers.yaml, Moved).
+/// Indexed), the writer that succeeded it (docs/spec/sync/peers.yaml, Moved), and whether the
+/// deployment sealed the writer, admitting nothing more of it (docs/spec/sync/reclaim.yaml,
+/// Sealed).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Admission {
     pub ready: Option<u64>,
     pub index: Option<u32>,
     pub next: Option<Next>,
+    pub sealed: bool,
 }
 
 /// docs/spec/sync/peers.yaml, Moved: the writer whose push 0 took over the asked writer's push
@@ -447,6 +450,10 @@ struct Holding {
     /// docs/spec/sync/reclaim.yaml, Wait: the last chunk answer, read at its `ts`, held back
     /// while it may hold a copy's rows at a record of the field still unanswered.
     deferred: Option<(Chunks, u64)>,
+    /// docs/spec/sync/peers.yaml, Released: the status reads of the field a transition answered
+    /// while its chunks wait, each placed record they decide leaving pending in the transition
+    /// that lands those chunks, never before.
+    statused: Vec<(Writer, Option<Status>, Admission)>,
     /// docs/spec/fields/log.yaml, Flipped: each own record a marker refused before its push's
     /// answer landed, by counter, with the code and the marker, which its answer refuses.
     flips: BTreeMap<i64, (Code, u64)>,
@@ -483,8 +490,11 @@ impl Holding {
     /// and is decided through its push (docs/spec/sync/peers.yaml, Released), apart from any
     /// other writer of the same member, counted as its frames count it: a
     /// record a rotation moved by `moved` is its frame's push less `moved`, and a writer a
-    /// successor took over from `from` decides none of its pushes from there (Moved).
-    fn placed(&self, held: &mut Field, writer: Writer, admission: Admission) -> Out<()> {
+    /// successor took over from `from` decides none of its pushes from there (Moved). A sealed
+    /// writer admits nothing past its decided push, so each placed record of it past that push
+    /// never runs: it leaves pending in this transition, and no later frame of it is placed
+    /// (`lean/Embedded/Cut.lean`, `Peers.read`).
+    fn placed(&mut self, held: &mut Field, writer: Writer, admission: Admission) -> Out<()> {
         let places: BTreeMap<(u32, Writer), u64> = self
             .pending
             .iter()
@@ -501,11 +511,37 @@ impl Holding {
                 .map(|(ready, last)| ready.min(last)),
             None => admission.ready,
         };
+        let through = if admission.sealed {
+            Some(u64::MAX)
+        } else {
+            ready
+        };
         for ((place, framed), moved) in places {
             if let Some(index) = admission.index {
                 held.index(place, framed, index);
             }
-            held.decide(place, framed, ready.map(|ready| ready + moved))?;
+            held.decide(
+                place,
+                framed,
+                through.map(|through| through.saturating_add(moved)),
+            )?;
+        }
+        if admission.sealed {
+            let unrun: Vec<Dot> = self
+                .pending
+                .iter()
+                .filter(|(dot, pending)| {
+                    dot.owned().is_none()
+                        && pending.writer == writer
+                        && pending.folded.is_none()
+                        && ready.is_none_or(|ready| pending.record > ready)
+                })
+                .map(|(dot, _)| *dot)
+                .collect();
+            for dot in unrun {
+                self.pending.remove(&dot);
+                held.forget(dot)?;
+            }
         }
         Ok(())
     }
@@ -740,6 +776,7 @@ impl Held {
                 ask: false,
                 row: None,
                 deferred: None,
+                statused: Vec::new(),
                 flips: BTreeMap::new(),
             },
         );
@@ -1460,6 +1497,7 @@ impl Held {
             return Ok(Vec::new());
         }
         holding.deferred.take_if(|(_, read)| *read <= ts);
+        statused(holding, field(fields, name)?, (at, ts))?;
         let unkeyed = landing(holding, field(fields, name)?, chunks, current, (ts, at))?;
         Ok(self.unkeyed(name, unkeyed))
     }
@@ -1540,6 +1578,7 @@ impl Held {
                 continue;
             }
             if let Some(holding) = self.fields.get_mut(&name) {
+                statused(holding, field(fields, &name)?, (at, ts))?;
                 let unkeyed = landing(
                     holding,
                     field(fields, &name)?,
@@ -1655,9 +1694,14 @@ impl Held {
         for (writer, name, status, admission) in &transition.status {
             mark(&mut self.dirty, name);
             self.admit(fields, name, *writer, *admission);
+            let chunked = transition.chunks.iter().any(|(chunked, _)| chunked == name);
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
+            if chunked || holding.deferred.is_some() {
+                holding.statused.push((*writer, *status, *admission));
+                continue;
+            }
             placed_status(
                 holding,
                 field(fields, name)?,
@@ -2234,6 +2278,20 @@ fn landing(
     Ok(unkeyed)
 }
 
+/// docs/spec/sync/peers.yaml, Released: the status reads held while the field's chunks waited,
+/// taken up as those chunks land.
+fn statused(holding: &mut Holding, held: &mut Field, (at, ts): (u64, u64)) -> Out<()> {
+    for (writer, status, admission) in std::mem::take(&mut holding.statused) {
+        placed_status(
+            holding,
+            held,
+            (writer, status.as_ref(), admission),
+            (at, ts),
+        )?;
+    }
+    Ok(())
+}
+
 /// A status of `writer` answered `admission`: its placed records enter the view under its index,
 /// and those it shows folded are marked folded at `at`.
 fn placed_status(
@@ -2254,6 +2312,7 @@ fn placed_status(
                     ready: next.ready,
                     index: next.index,
                     next: None,
+                    sealed: false,
                 },
             ),
             (at, ts),

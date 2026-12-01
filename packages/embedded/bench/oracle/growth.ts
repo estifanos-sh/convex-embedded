@@ -158,6 +158,15 @@ interface Listed {
   readonly owner: string;
 }
 
+/** A twin failure class listed in `reds.json` (`bench-store twin` reads it): not a growth row. */
+interface Classed {
+  readonly side: string;
+  readonly class: string;
+  readonly seed: number;
+  readonly owner: string;
+  readonly cause: string;
+}
+
 /** The known reds, a baseline of debt as the shape rules' are: a red it lists at no worse growth
  * than listed is reported, not failed; an unlisted red, a listed one grown worse, and a listed row
  * no longer red fail the sweep. Only the integrator adds a row; a fix deletes its row. */
@@ -166,7 +175,9 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    this.#listed = (reds satisfies readonly Listed[]).filter((row) => row.side === side);
+    this.#listed = (reds satisfies readonly (Listed | Classed)[]).flatMap((row) =>
+      row.class === undefined && row.side === side ? [row] : [],
+    );
   }
 
   /** The row `red` stands within, or `undefined` where it fails: unlisted, or worse than listed. */

@@ -202,6 +202,8 @@ pub(crate) struct Watch {
     /// they move.
     admitted: BTreeMap<[u8; sequence::WRITER], Option<Admitted>>,
     listed: BTreeMap<[u8; sequence::WRITER], Vec<u8>>,
+    /// The writers whose markers read names them sealed (docs/spec/sync/reclaim.yaml, Sealed).
+    sealed: BTreeSet<[u8; sequence::WRITER]>,
     /// How many transitions the held state took up, which the gates count.
     pub(crate) transitions: u64,
 }
@@ -271,8 +273,13 @@ impl Watch {
                 continue;
             };
             let value = value.bytes();
-            let (list, admission) = listed(value)?;
-            if self.admitted.insert(*writer, admission) != Some(admission) {
+            let (list, admission, sealed) = listed(value)?;
+            let resealed = if sealed {
+                self.sealed.insert(*writer)
+            } else {
+                self.sealed.remove(writer)
+            };
+            if self.admitted.insert(*writer, admission) != Some(admission) || resealed {
                 if Writer(*writer) == held.writer {
                     moved = true;
                     ahead = admission;
@@ -395,6 +402,7 @@ impl Watch {
                     let (status, mut answer) = status(value)?;
                     if record.is_some() {
                         answer.ready = admission.map(|admitted| admitted.ready);
+                        answer.sealed = self.sealed.contains(writer);
                     }
                     transition
                         .status
@@ -617,6 +625,7 @@ impl Watch {
         if let Want::Markers(writer) = want {
             self.admitted.remove(writer);
             self.listed.remove(writer);
+            self.sealed.remove(writer);
         }
         if let Some(open) = self.open.remove(want) {
             self.queries.remove(&open.subscriber.query());
@@ -834,7 +843,7 @@ fn members(wire: &Spans<'_>) -> RemoteResult<Vec<Named>> {
             let member = Spans::exact(
                 member,
                 "member",
-                &["writer", "status", "ready", "index", "next"],
+                &["writer", "status", "ready", "index", "next", "sealed"],
             )?;
             let writer = member.string("writer")?;
             let (status, admission) = member_status(&member)?;
@@ -888,7 +897,12 @@ fn member_status(wire: &Spans<'_>) -> RemoteResult<(Option<Status>, Admission)> 
     };
     Ok((
         wire.present("status").map(counted).transpose()?.flatten(),
-        Admission { ready, index, next },
+        Admission {
+            ready,
+            index,
+            next,
+            sealed: wire.optional_boolean("sealed")? == Some(true),
+        },
     ))
 }
 
@@ -924,9 +938,14 @@ fn counted(status: &[u8]) -> RemoteResult<Option<Status>> {
     }))
 }
 
-/// A markers answer's markers, as bytes to tell a moved list by, and its writer's admission.
-fn listed(value: &[u8]) -> RemoteResult<(&[u8], Option<Admitted>)> {
-    let wire = Spans::exact(value, "markers answer", &["markers", "ready", "clock"])?;
+/// A markers answer's markers, as bytes to tell a moved list by, its writer's admission, and
+/// whether the deployment sealed it (docs/spec/sync/reclaim.yaml, Sealed).
+fn listed(value: &[u8]) -> RemoteResult<(&[u8], Option<Admitted>, bool)> {
+    let wire = Spans::exact(
+        value,
+        "markers answer",
+        &["markers", "ready", "clock", "sealed"],
+    )?;
     let admitted = wire
         .optional_count("ready")?
         .map(|ready| {
@@ -936,7 +955,11 @@ fn listed(value: &[u8]) -> RemoteResult<(&[u8], Option<Admitted>)> {
             })
         })
         .transpose()?;
-    Ok((wire.required("markers")?, admitted))
+    Ok((
+        wire.required("markers")?,
+        admitted,
+        wire.optional_boolean("sealed")? == Some(true),
+    ))
 }
 
 fn markers(
@@ -945,7 +968,11 @@ fn markers(
     wired: &BTreeMap<String, String>,
     (marks, named): (&mut BTreeMap<String, u64>, &mut BTreeMap<u64, String>),
 ) -> RemoteResult<Vec<Marker>> {
-    let wire = Spans::exact(value, "markers answer", &["markers", "ready", "clock"])?;
+    let wire = Spans::exact(
+        value,
+        "markers answer",
+        &["markers", "ready", "clock", "sealed"],
+    )?;
     let mut out = Vec::new();
     for marker in wire.array("markers")? {
         let marker = Spans::exact(marker, "marker", &["id", "field", "flipped"])?;
