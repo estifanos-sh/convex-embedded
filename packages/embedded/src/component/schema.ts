@@ -421,7 +421,6 @@ export default defineSchema({
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_own", ["field", "writer", "ts", "seq"])
     .index("by_hosted", ["hosted", "field", "ts", "seq"])
-    .index("by_row", ["rowId", "field", "ts", "seq"])
     .index("by_writer_row", ["writer", "rowId", "field", "ts", "seq"]),
   chunkMarkers: defineTable({
     writer: v.string(),

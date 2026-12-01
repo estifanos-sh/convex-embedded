@@ -22,6 +22,7 @@ use storage::held::Mutation;
 use value::Value;
 
 use super::deployment::{Deployment, Ran, held};
+use super::values::{By, Tokens, observe};
 use super::{Device, Kind, NAME, Out};
 
 /// The most records one call carries (docs/spec/mutations/nested.yaml).
@@ -31,6 +32,10 @@ const CALL: usize = 64;
 const BULK: usize = 4096;
 
 const MARKS: u32 = 0xf_0000;
+
+/// The index the deployment's judge gives a writer the field has not indexed, as a bare field's
+/// is (`packages/embedded/src/component/chunked/field.ts`, `PENDING`).
+const PENDING: u32 = 1 << 30;
 
 fn chars(value: &Value) -> Vec<char> {
     match value {
@@ -258,6 +263,78 @@ pub(super) fn bare() -> Out<String> {
     Ok(format!(
         "the row {}, the view the row, no record run at head",
         text(&row)
+    ))
+}
+
+/// docs/spec/fields/log.yaml, Unlanded, for the containers (`Containers::reborn`): a list, a
+/// tree, a map or an object the device's push holds bare while records it wrote after that push
+/// went on the wire stand unsent, keyed on its head, each drawn over the view the one before left
+/// (`(pick, at)` as `values.ts` draws them), so a later record names an item an earlier one
+/// inserted. The bare answer re-keys them onto the seed of the row's value: their push applies,
+/// none runs at head or is refused, the row is what the device last wrote, and the view is the
+/// row.
+pub(super) fn reborn(kind: Kind, named: bool, writes: &[(f64, f64)]) -> Out<String> {
+    let dir = scratch(&format!("reborn-{}-{named}", kind.name()));
+    std::fs::remove_dir_all(&dir).ok();
+    let schema = kind.schema();
+    let mut tokens = Tokens::default();
+    let row = tokens.seed(kind, 3, named);
+    let mut deployment = Deployment::new(schema.clone(), NAME, row.clone());
+    let mut device = Device::new(&schema, &row, 1, &dir)?;
+    deployment.name(1, device.writer.tie());
+    none(&landed(&mut device, &deployment)?)?;
+    let (first, rest) = writes.split_first().ok_or("no write")?;
+    let view = device.read()?;
+    written(
+        &mut device,
+        &tokens.write(kind, &view, *first, By::Device).0,
+    )?;
+    let call = mint(&mut device, &deployment, true)?.ok_or("no call")?;
+    for draw in rest {
+        let view = device.read()?;
+        written(&mut device, &tokens.write(kind, &view, *draw, By::Device).0)?;
+    }
+    let meant = observe(kind, &device.read()?);
+    let index = device.index;
+    let verdicts = deployment.push(
+        (PENDING, device.writer.tie()),
+        (call.records.as_slice(), call.pairs.as_slice()),
+        (&BTreeSet::new(), &|_| Ran::As),
+        &mut |_, expected| expected.clone(),
+    )?;
+    deployment.bare()?;
+    let chunks = deployment.chunks(device.writer, index, since(&device))?;
+    let settled = device
+        .held
+        .answer(
+            &mut device.fields,
+            Answer::Ran {
+                ts: u64::from(deployment.version),
+                verdicts,
+                chunks: vec![(NAME.to_owned(), chunks)],
+            },
+        )
+        .map_err(|error| broke(index, "answer", &error))?;
+    device.at = deployment.version;
+    device.persist()?;
+    none(&refusals(&settled))?;
+    let queued = device.queue.len();
+    drained(&mut device, &mut deployment)?;
+    none(&landed(&mut device, &deployment)?)?;
+    let row = deployment.render()?;
+    let view = device.read()?;
+    drop(device);
+    std::fs::remove_dir_all(&dir).ok();
+    let held = observe(kind, &row);
+    if held != meant || view != row || deployment.moved > 0 {
+        return Err(format!(
+            "the row reads {held}, the device wrote {meant}; the view {} the row; {} record(s) run at head",
+            if view == row { "is" } else { "is not" },
+            deployment.moved
+        ));
+    }
+    Ok(format!(
+        "{queued} record(s) keyed again and applied, the row what the device wrote, the view the row"
     ))
 }
 

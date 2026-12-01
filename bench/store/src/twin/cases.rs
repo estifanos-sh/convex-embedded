@@ -6,6 +6,7 @@ use serde_json::Value as Json;
 use storage::held::Containers;
 use value::{Object, Value};
 
+use super::Kind as Drawn;
 use super::history::History;
 use super::model::Model;
 
@@ -121,6 +122,16 @@ fn member() -> bool {
             &["d4294967295.3"][..],
             true,
         ),
+        (
+            "a seed naming an _id at 2^31 - 1, its adoption at 2^31: Raw",
+            &["d0.4", "d2147483647.0"][..],
+            true,
+        ),
+        (
+            "a seed naming an _id past 2^53 - 1: Raw",
+            &["d0.4", "d3.9007199254740993"][..],
+            true,
+        ),
     ] {
         match Containers::seed(list.clone(), &named(ids), "f") {
             Ok(seeded) if seeded.raw.is_some() == raw => println!("cases: {name}: pass"),
@@ -134,6 +145,55 @@ fn member() -> bool {
             Err(error) => {
                 passed = false;
                 println!("cases: {name}: {error}");
+            }
+        }
+    }
+    passed
+}
+
+/// `twin reborn`: `Containers::reborn` for each container kind, seeded with and without `_id`s: the
+/// first record flies, its push holding the field bare under the index the deployment's judge gives
+/// a writer the field has not indexed, the rest (a later one writing onto an item an earlier one
+/// inserted) wait keyed on the head while the bare push's answer lands. A drawn history holds no
+/// bare push, so these are hand built (`twin/drain.rs`, `reborn`).
+const REBORN: [(Drawn, &[(f64, f64)]); 4] = [
+    (
+        Drawn::List,
+        &[(0.1, 1.0), (0.1, 0.99), (0.9, 0.7), (0.6, 0.0), (0.1, 0.5)],
+    ),
+    (
+        Drawn::Tree,
+        &[(0.5, 0.99), (0.5, 0.99), (0.9, 0.99), (0.1, 0.0)],
+    ),
+    (Drawn::Map, &[(0.1, 0.99), (0.9, 0.99), (0.1, 0.0)]),
+    (
+        Drawn::Object,
+        &[
+            (1.1 / 6.0, 0.99),
+            (2.5 / 6.0, 0.99),
+            (1.9 / 6.0, 0.99),
+            (0.1 / 6.0, 0.5),
+            (4.1 / 6.0, 0.0),
+            (3.1 / 6.0, 0.99),
+        ],
+    ),
+];
+
+pub(super) fn reborn() -> bool {
+    let mut passed = true;
+    for (kind, writes) in REBORN {
+        for named in [false, true] {
+            let name = format!(
+                "a {} re-keyed onto a bare answer, seed {}",
+                kind.name(),
+                if named { "named" } else { "unnamed" }
+            );
+            match super::drain::reborn(kind, named, writes) {
+                Ok(line) => println!("cases: {name}: {line}: pass"),
+                Err(error) => {
+                    passed = false;
+                    println!("cases: {name}: {error}");
+                }
             }
         }
     }

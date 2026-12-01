@@ -472,9 +472,10 @@ Born:
     diff's `born`; `packages/embedded/src/sequence`, `Fold.reserve`), so a list or tree a plain
     write filled with the `_id`s a read gave starts with those ids on the deployment as on a device
     that seeded it. The dictionary gives no index at or past 2^31, where a device holds its
-    session's members (`crates/storage/src/held/session.rs`), so an `_id` naming one reserves
-    nothing. An `_id` naming no index below the adoption's (a name's place, the last index, one at
-    or past 2^31) or named twice is refused as the value's form, and the field is held Raw
+    session's members (`crates/storage/src/held/session.rs`), so an `_id` naming one, or 2^31 - 1,
+    whose adoption would take 2^31, reserves nothing. An `_id` naming no index below the adoption's
+    (a name's place, the last index, one at or past 2^31 - 1), a counter past 2^53 - 1, or named
+    twice is refused as the value's form, and the field is held Raw
     (fields/log.yaml, Raw). A field born in a call starts so at its first later write, from the
     row its records left (fields/log.yaml, Born).
   from:

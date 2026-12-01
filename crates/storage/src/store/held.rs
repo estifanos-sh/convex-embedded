@@ -590,8 +590,6 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: whether each of the held fields `names` renders into
-    /// a row the store still holds.
     /// docs/spec/fields/sequencer.yaml, Lag: notes the held fields of each row `deletes` removes,
     /// for the driver to count again; none while the fields are not read in, for a driver counts
     /// every field at its first count.
@@ -626,6 +624,8 @@ impl Txn<'_> {
             .collect()
     }
 
+    /// docs/spec/fields/sequencer.yaml, Lag: whether each of the held fields `names` renders into
+    /// a row the store still holds.
     pub(crate) fn held_standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         let places: Vec<Option<HeldPlace>> = {
             let holds = self.holds()?;

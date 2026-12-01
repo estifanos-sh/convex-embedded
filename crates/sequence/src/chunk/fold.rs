@@ -1293,8 +1293,9 @@ fn shown(item: &Item, parent: Option<ItemId>) -> Result<Value, Error> {
 pub const DICTIONARY: u32 = 1 << 31;
 
 /// docs/spec/fields/merge.yaml, Born: the index a first state of `kind` adopts `value` under,
-/// past every one below [`DICTIONARY`] an item of its lists and trees names by `_id`, so no id the
-/// adoption or a later writer mints meets one it keeps ([`list::keeps`]); 0 where it names none.
+/// past every one an item of its lists and trees names by `_id` below the last index under
+/// [`DICTIONARY`], so no id the adoption or a later writer mints meets one it keeps
+/// ([`list::keeps`]) and the adoption itself stays under [`DICTIONARY`]; 0 where it names none.
 /// `packages/embedded/src/sequence/chunk/fold.ts` (`Fold.reserve`) is the same.
 #[must_use]
 pub fn reserve(kind: &Kind, value: &Value) -> u32 {
@@ -1315,7 +1316,7 @@ pub fn reserve(kind: &Kind, value: &Value) -> u32 {
             if let Some(Value::String(named)) = item.get("_id")
                 && let Some(id) = ItemId::decode(named)
                 && let super::key::Who::Index(who) = id.author.who()
-                && who < DICTIONARY
+                && who + 1 < DICTIONARY
             {
                 index = index.max(who + 1);
             }

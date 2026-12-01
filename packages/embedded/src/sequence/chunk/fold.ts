@@ -1683,9 +1683,10 @@ export class Fold {
     return out;
   }
 
-  /** {@link Born}: the index a first state of `kind` adopts `value` under, past every one below
-   * `DICTIONARY` an item of its lists and trees names by `_id`, so no id the adoption or
-   * a later writer mints meets one it keeps ({@link List.keeps}); 0 where it names none.
+  /** {@link Born}: the index a first state of `kind` adopts `value` under, past every one an item
+   * of its lists and trees names by `_id` below the last index under `DICTIONARY`, so no id the
+   * adoption or a later writer mints meets one it keeps ({@link List.keeps}) and the adoption
+   * itself stays under `DICTIONARY`; 0 where it names none.
    * `crates/sequence/src/chunk/fold.rs` (`reserve`) is the same. */
   static reserve(this: void, kind: Kind, value: Value): number {
     let index = 0;
@@ -1696,7 +1697,7 @@ export class Fold {
       for (const item of items) {
         const named = Values.get(item, "_id");
         const who = typeof named === "string" ? ItemId.decode(named)?.author.who : undefined;
-        if (typeof who === "number" && who < DICTIONARY) index = Math.max(index, who + 1);
+        if (typeof who === "number" && who + 1 < DICTIONARY) index = Math.max(index, who + 1);
       }
     }
     return index;

@@ -1,5 +1,6 @@
 //! `bench-store twin [count] [from] [all]`, `twin seed <n> [size]`, `twin replay '<json>'`, `twin
-//! cases` (the replays a seed once failed on, by name, `twin/cases.rs`): the
+//! cases` (the replays a seed once failed on, by name, `twin/cases.rs`), `twin reborn` (a bare push's
+//! re-key of each container kind, `twin/cases.rs`): the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
 //! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin archived`: a refused
 //! held record's archive, `twin/archived.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
@@ -1468,6 +1469,13 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("archived") {
         return if archived::archived() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("reborn") {
+        return if cases::reborn() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE

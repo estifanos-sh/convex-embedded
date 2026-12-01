@@ -46,6 +46,9 @@ pub struct ItemId {
 
 const _: () = assert!(size_of::<ItemId>() == 16);
 
+/// 2^53 - 1, the greatest counter a JavaScript number holds exactly.
+const SAFE: u64 = (1 << 53) - 1;
+
 impl ItemId {
     /// The id as a read gives it, an item's `_id`: `d` for a device's mint or `p` for the
     /// deployment's, the writer's index, and the counter (docs/spec/fields/kinds.yaml, Opaque).
@@ -61,7 +64,9 @@ impl ItemId {
         }
     }
 
-    /// The id [`Self::text`] spells as `text`, none for any other spelling.
+    /// The id [`Self::text`] spells as `text`, none for any other spelling: a counter within the
+    /// safe integers, as `packages/embedded/src/sequence/chunk/items.ts` (`ItemId.decode`) reads
+    /// it, so both ports keep or refuse one `_id` alike (docs/spec/fields/merge.yaml, Born).
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         let (minter, rest) = match text.split_at_checked(1)? {
@@ -80,6 +85,9 @@ impl ItemId {
             }
             None => i64::try_from(decimal(counter)?).ok()?,
         };
+        if counter.unsigned_abs() > SAFE {
+            return None;
+        }
         Some(Self {
             author: Author::new(who, minter),
             counter,
