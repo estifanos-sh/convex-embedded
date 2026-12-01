@@ -18,6 +18,8 @@ interface Gate {
   readonly atM: Count;
   readonly bound: string;
   readonly pass: boolean;
+  /** The listed row a red stands within (`bench/core/reds.json`): its owner and listed growth. */
+  readonly listed: string | undefined;
 }
 
 /** One harness's run: its name, its standard output and its exit code. */
@@ -68,6 +70,7 @@ export class Scale {
     const [n, m] = ["n", "m"].map(field);
     const [at, atM] = ["at", "atM"].map((name) => Scale.count(field(name)));
     const pass = field("pass");
+    const listed = field("listed");
     if (
       typeof item !== "string" ||
       typeof gate !== "string" ||
@@ -77,10 +80,11 @@ export class Scale {
       typeof m !== "number" ||
       at === undefined ||
       atM === undefined ||
-      typeof pass !== "boolean"
+      typeof pass !== "boolean" ||
+      (listed !== undefined && typeof listed !== "string")
     )
       return undefined;
-    return { harness, item, gate, unit, n, m, at, atM, bound, pass };
+    return { harness, item, gate, unit, n, m, at, atM, bound, pass, listed };
   }
 
   static count(value: unknown): Count | undefined {
@@ -116,7 +120,7 @@ export class Scale {
         Table.number(gate.m),
         count(gate.atM),
         gate.bound,
-        gate.pass ? "pass" : "RED",
+        !gate.pass ? "RED" : gate.listed === undefined ? "pass" : `listed (${gate.listed})`,
         gate.harness,
       ]),
       "Scale gates (each count at N and at M, M = 10N unless the gate's own law names another size)",

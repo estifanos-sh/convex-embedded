@@ -45,14 +45,34 @@ pub fn gate<T: Display>(
     item: impl Display,
     name: &str,
     unit: &str,
+    sizes: (u64, u64),
+    counts: (T, T),
+    bound: &str,
+    pass: bool,
+) -> String {
+    listed(item, name, unit, sizes, counts, bound, pass, None)
+}
+
+/// A [`gate`] line whose red the integrator listed: `listed` names the row's owner and the growth
+/// it stood at, and `pass` says whether the count stands within that row.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a gate line's fields, each named in the JSON it prints"
+)]
+pub fn listed<T: Display>(
+    item: impl Display,
+    name: &str,
+    unit: &str,
     (n, m): (u64, u64),
     (at, at_m): (T, T),
     bound: &str,
     pass: bool,
+    listed: Option<&str>,
 ) -> String {
     let text = |text: &str| serde_json::Value::String(text.to_owned());
+    let listed = listed.map_or_else(String::new, |row| format!(",\"listed\":{}", text(row)));
     format!(
-        "gate {{\"item\":{},\"gate\":{},\"unit\":{},\"n\":{n},\"m\":{m},\"at\":{at},\"atM\":{at_m},\"bound\":{},\"pass\":{pass}}}",
+        "gate {{\"item\":{},\"gate\":{},\"unit\":{},\"n\":{n},\"m\":{m},\"at\":{at},\"atM\":{at_m},\"bound\":{},\"pass\":{pass}{listed}}}",
         text(&item.to_string()),
         text(name),
         text(unit),

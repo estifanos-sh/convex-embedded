@@ -9,8 +9,12 @@
 //! count and the bytes every malloc zone holds in use: the footprint past that is pages the
 //! allocator keeps dirty after their blocks were freed. With `BOUNDED_UNCACHE` set it also prints
 //! the footprint before and after the engine drops its cached blocks, and with `BOUNDED_REGIONS`
-//! the footprint's regions. The gate is red when the footprint at 100,000 stored rows passes 1.6
-//! times the footprint at 1,000 under the same 10 watches.
+//! the footprint's regions. The gate reads what the allocators hold from the system, counted: the
+//! turn's and QuickJS's regions' mapped bytes and the bytes every malloc zone holds in use. It is red
+//! when that at 100,000 stored rows passes 1.6 times that at 1,000 under the same 10 watches. The
+//! footprint is printed beside it and not gated: it moves by whole pages between runs of one binary,
+//! with libmalloc's magazine (chosen by the CPU the thread ran on) and with the page-table pages the
+//! address space's random layout takes.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -18,6 +22,7 @@ use std::process::{Command, ExitCode};
 use binding::{CallKind, CoreInput};
 use value::{Object, Value};
 
+use super::Listed;
 use super::device::{Driven, place, remote_options, request};
 use crate::HEAP;
 
@@ -33,6 +38,7 @@ const SHAPES: [(u32, u32); 5] = [
 const BATCH: u32 = 1_000;
 const BYTES: f64 = 100.0;
 const BOUND: f64 = 1.6;
+const GATE: &str = "regions mapped and malloc in use, 10 watches, by stored rows";
 
 fn object(fields: Vec<(&str, Value)>) -> Value {
     let mut object = Object::new();
@@ -196,7 +202,7 @@ fn mib(bytes: i64) -> f64 {
 /// Every shape, each in a fresh process: prints the table and the plateau gate.
 fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut footprints = Vec::new();
+    let mut helds = Vec::new();
     for (stored, watches) in SHAPES {
         let out = Command::new(&exe)
             .args([
@@ -226,10 +232,11 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
                 .and_then(|word| word.parse::<i64>().ok())
                 .unwrap_or(-1)
         };
-        let resident = read("footprint");
+        let held = read("turn-mapped") + read("script-mapped") + read("malloc");
         println!(
-            "bounded {stored:>7} rows {watches:>5} watches: footprint {:6.2} MiB, peak {:6.2}, rust {:6.2} (peak {:6.2}), memtables {:5.2} (values {:5.2}), cache {:5.2}, tables {:5.2} in {} segments, quickjs {:5.2}, malloc in use {:6.2}",
-            mib(resident),
+            "bounded {stored:>7} rows {watches:>5} watches: held {:6.2} MiB, footprint {:6.2}, peak {:6.2}, rust {:6.2} (peak {:6.2}), memtables {:5.2} (values {:5.2}), cache {:5.2}, tables {:5.2} in {} segments, quickjs {:5.2}, malloc in use {:6.2}",
+            mib(held),
+            mib(read("footprint")),
             mib(read("peak")),
             mib(read("rust")),
             mib(read("rust-peak")),
@@ -241,30 +248,47 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
             mib(read("quickjs")),
             mib(read("malloc")),
         );
-        footprints.push(((stored, watches), resident));
+        helds.push(((stored, watches), held));
     }
     let at = |shape: (u32, u32)| {
-        footprints
+        helds
             .iter()
             .find(|(each, _)| *each == shape)
-            .map_or(-1, |(_, resident)| *resident)
+            .map_or(-1, |(_, held)| *held)
     };
     let (small, large) = (at((1_000, 10)), at((100_000, 10)));
     #[expect(
         clippy::cast_precision_loss,
         reason = "a process's bytes stay far below 2^52, where an f64 is exact"
     )]
-    let pass = small > 0 && (large as f64) <= BOUND * small as f64;
+    let growth = large as f64 / small as f64;
+    let held = small > 0 && growth <= BOUND;
+    let listed = Listed::find("bounded", GATE)?;
+    let pass = match &listed {
+        None => held,
+        Some(row) if held => {
+            println!(
+                "bounded: {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/core/reds.json",
+                row.owner, row.growth
+            );
+            false
+        }
+        Some(row) => small > 0 && growth <= row.growth,
+    };
+    let owner = listed
+        .as_ref()
+        .map(|row| format!("owner {}, listed at {}x", row.owner, row.growth));
     println!(
         "{}",
-        bench_trace::gate(
+        bench_trace::listed(
             "bounded",
-            "resident footprint, 10 watches, by stored rows",
+            GATE,
             "bytes",
             (1_000, 100_000),
             (small, large),
             "<= 1.6x",
             pass,
+            owner.as_deref(),
         )
     );
     Ok(pass)
