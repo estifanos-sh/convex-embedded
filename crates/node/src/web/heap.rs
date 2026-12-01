@@ -3,11 +3,12 @@
 //! packed.
 
 use heap::Heap;
+use value::region::Regions;
 
 use crate::web::memory;
 
 #[global_allocator]
-static HEAP: Heap = Heap::new();
+static HEAP: Heap<Regions> = Heap::over(Regions::new());
 
 /// Every thread's counters as a reply: allocated bytes, blocks, live bytes and peak bytes,
 /// each eight bytes little-endian, live signed.

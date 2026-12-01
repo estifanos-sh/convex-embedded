@@ -1670,6 +1670,9 @@ const ios = (env: Env = process.env): void => {
         "--target",
         triple,
         ...use.flags,
+        "--",
+        "--cfg",
+        "regions",
       ],
       {
         ...env,
@@ -1795,6 +1798,8 @@ const android = (env: Env = process.env): void => {
         env.CONVEX_EMBEDDED_DIAGNOSTICS === "1" ? "abi-jni,diagnostics" : "abi-jni",
         ...use.flags,
         "--",
+        "--cfg",
+        "regions",
         "-C",
         "link-arg=-lc++abi",
       ],

@@ -13,6 +13,7 @@ impl Core {
     /// `exchange` for inputs the host already holds decoded. Each stage of the turn is its own
     /// function, compiled apart (docs/engineering/size.yaml, Compiles).
     pub fn run(&mut self, now: Time, decoded: Vec<CoreInput<'_>>) -> Vec<u8> {
+        let _turn = value::region::Turn::begin();
         self.slot.sealed = false;
         self.store.clock().write(now);
         let mut frames = Vec::new();

@@ -762,6 +762,17 @@ impl Handlers {
         self.sleeping.wake()
     }
 
+    /// Returns the spans the engine's region holds nothing in.
+    pub(crate) fn release(&self) {
+        self.engine.release();
+    }
+
+    /// What the engine's region maps and lends, for the bench's memory floor.
+    #[cfg(feature = "counters")]
+    pub(crate) fn held(&self) -> value::region::Held {
+        self.engine.held()
+    }
+
     /// What the engine's runtime holds, for the bench's memory floor.
     #[cfg(feature = "counters")]
     pub(crate) fn memory(&self) -> runtime::Memory {

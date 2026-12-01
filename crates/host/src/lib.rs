@@ -22,6 +22,13 @@
 
 #[cfg(feature = "abi-c")]
 pub mod abi;
+
+/// The iOS and Android libraries' allocator (docs/spec/storage/arenas.md, Regions), set by
+/// `tools/build.ts` on the library alone (`--cfg regions`), since a bench linking this crate
+/// installs its counting allocator over the same regions.
+#[cfg(regions)]
+#[global_allocator]
+static REGIONS: value::region::Regions = value::region::Regions::new();
 mod answer;
 mod clock;
 #[cfg(feature = "endpoint")]

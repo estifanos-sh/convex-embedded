@@ -24,6 +24,7 @@ mod minted;
 mod object;
 mod parts;
 mod reader;
+pub mod region;
 mod row;
 mod shape;
 mod shared;

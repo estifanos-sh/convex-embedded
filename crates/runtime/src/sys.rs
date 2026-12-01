@@ -142,7 +142,6 @@ pub(crate) struct JSPropertyEnum {
     pub(crate) atom: JSAtom,
 }
 
-#[cfg(feature = "heap")]
 #[repr(C)]
 pub(crate) struct JSMallocFunctions {
     pub(crate) calloc: Option<unsafe extern "C" fn(*mut c_void, usize, usize) -> *mut c_void>,
@@ -249,9 +248,8 @@ pub struct Memory {
 unsafe extern "C" {
     #[cfg(feature = "counters")]
     pub(crate) fn JS_ComputeMemoryUsage(rt: *mut JSRuntime, s: *mut Memory);
-    #[cfg(any(not(feature = "heap"), feature = "compile"))]
+    #[cfg(feature = "compile")]
     pub(crate) fn JS_NewRuntime() -> *mut JSRuntime;
-    #[cfg(feature = "heap")]
     pub(crate) fn JS_NewRuntime2(
         mf: *const JSMallocFunctions,
         opaque: *mut c_void,

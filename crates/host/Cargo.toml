@@ -37,6 +37,7 @@ pack = { workspace = true }
 seal = { workspace = true, optional = true }
 storage = { workspace = true }
 thiserror = { workspace = true, optional = true }
+value = { workspace = true }
 zeroize = { workspace = true }
 
 [build-dependencies]

@@ -1,8 +1,11 @@
 #[cfg(not(feature = "abi-c"))]
-fn main() {}
+fn main() {
+    println!("cargo::rustc-check-cfg=cfg(regions)");
+}
 
 #[cfg(feature = "abi-c")]
 fn main() -> std::io::Result<()> {
+    println!("cargo::rustc-check-cfg=cfg(regions)");
     header::write()
 }
 

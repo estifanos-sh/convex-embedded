@@ -145,12 +145,22 @@ fn shape(pack: &str, dir: &Path, stored: u32, watches: u32) -> Result<(), String
         .core
         .script_memory()
         .map_or(0, |memory| memory.malloc_size);
+    let turn = value::region::Turn::held();
+    let script = driven.core.script_held().unwrap_or_default();
     let files = storage::FILES.read();
     let [_, _, segment, _, outbox] = files.map(|tally| (tally.bytes, tally.fetched));
     let logged = files[0].bytes;
     println!(
-        "bounded {stored} {watches} written {} fetched {} logged {logged} outboxed {} footprint {resident} peak {peak} install-peak {before} write-peak {written} rust {} rust-peak {} memtables {memtables} values {values} cache {cache} tables {tables} segments {segments} quickjs {quickjs} malloc {malloc}",
-        segment.0, segment.1, outbox.0, rust.live, rust.peak,
+        "bounded {stored} {watches} written {} fetched {} logged {logged} outboxed {} footprint {resident} peak {peak} install-peak {before} write-peak {written} rust {} rust-peak {} memtables {memtables} values {values} cache {cache} tables {tables} segments {segments} quickjs {quickjs} malloc {malloc} turn-mapped {} turn-lent {} script-mapped {} script-lent {}",
+        segment.0,
+        segment.1,
+        outbox.0,
+        rust.live,
+        rust.peak,
+        turn.mapped,
+        turn.lent,
+        script.mapped,
+        script.lent,
     );
     if std::env::var_os("BOUNDED_UNCACHE").is_some() {
         let (before, _) = footprint()?;

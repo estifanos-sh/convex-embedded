@@ -9,7 +9,7 @@ use storage::{EmbeddedStore, StorageError};
 use value::Time;
 
 use super::{
-    ClientState, Core, IDLE, Phase, Step, Stored, client, done, failed, indeterminate, pages, stage,
+    ClientState, Core, IDLE, Phase, Step, Stored, client, done, failed, indeterminate, stage,
 };
 
 impl Core {
@@ -257,7 +257,9 @@ impl Core {
             Phase::Open | Phase::Stopping if self.setup.is_some() => self.migrate(now),
             Phase::Open | Phase::Stopping => {
                 let step = self.maintain()?;
-                self.pages.maintained(step == Step::Busy);
+                if self.pages.maintained(step == Step::Busy) {
+                    self.release_pages();
+                }
                 Ok(step)
             }
             Phase::Closing => {
@@ -274,7 +276,7 @@ impl Core {
                 }
                 self.phase = Phase::Closed;
                 self.urls.sweep();
-                pages::release();
+                self.release_pages();
                 if self.reopening && self.asked.closes.is_empty() {
                     self.reopen(now);
                     return Ok(Step::Busy);

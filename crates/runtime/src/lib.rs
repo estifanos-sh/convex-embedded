@@ -14,11 +14,10 @@ mod compile;
 mod contract;
 mod engine;
 mod error;
-#[cfg(feature = "heap")]
-mod heap;
 mod modules;
 mod native;
 mod port;
+mod region;
 mod sys;
 mod walk;
 

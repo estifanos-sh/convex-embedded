@@ -10,8 +10,10 @@ use crate::budget;
 use crate::modules;
 use crate::native::{self, Natives, Text};
 use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
-use crate::sys::{self, JSContext, JSModuleDef, JSRuntime, JSValue};
+use crate::region;
+use crate::sys::{self, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
+use value::region::Region;
 
 /// The global object an application's pack defines for the engine to enter it through: its `run`
 /// is called with a function's name and its arguments and answers the handler's result or its
@@ -39,6 +41,9 @@ pub struct Engine {
     context: NonNull<JSContext>,
     state: NonNull<State>,
     pack: NonNull<Box<dyn ::pack::Pack>>,
+    /// Every block the runtime allocates, returned whole when the engine drops, after the runtime
+    /// (docs/spec/storage/arenas.md, Regions).
+    region: Box<Region>,
 }
 
 // SAFETY: QuickJS keeps no thread-local state; the runtime records the stack it runs on, which
@@ -375,7 +380,9 @@ impl Engine {
         let chunks: Box<dyn ::pack::Pack> = Box::new(pack.fork());
         let mut pack: Box<dyn ::pack::Pack> = Box::new(pack);
         let entry = modules::entry(&mut *pack)?;
-        let runtime = NonNull::new(runtime()).ok_or_else(|| ScriptError::engine("no runtime"))?;
+        let region = Box::new(Region::new());
+        let runtime =
+            NonNull::new(runtime(&region)).ok_or_else(|| ScriptError::engine("no runtime"))?;
         let atoms = modules::atoms(&mut *pack);
         // SAFETY: the runtime was just made and has interned no atom of its own; the table's bytes
         // are copied into the atoms it interns.
@@ -452,6 +459,7 @@ impl Engine {
             context,
             state,
             pack,
+            region,
         };
         engine.install();
         engine.load(&entry)?;
@@ -748,6 +756,17 @@ impl Engine {
         }
         self.settle_pending(run.0);
         drained
+    }
+
+    /// Returns to the system the region's spans nothing is lent from.
+    pub fn release(&self) {
+        self.region.release();
+    }
+
+    /// What the runtime's region maps and lends.
+    #[must_use]
+    pub fn held(&self) -> value::region::Held {
+        self.region.held()
     }
 
     /// What the engine's runtime holds, as QuickJS counts it.
@@ -1364,17 +1383,19 @@ impl Drop for Bound {
     }
 }
 
-fn runtime() -> *mut JSRuntime {
-    cfg_select! {
-        feature = "heap" => {
-            // SAFETY: the functions are the counted allocator's, live for the program.
-            unsafe { sys::JS_NewRuntime2(&raw const crate::heap::FUNCTIONS, ptr::null_mut()) }
-        }
-        _ => {
-            // SAFETY: no precondition.
-            unsafe { sys::JS_NewRuntime() }
-        }
-    }
+static HOOKS: JSMallocFunctions = JSMallocFunctions {
+    calloc: Some(region::calloc),
+    malloc: Some(region::malloc),
+    free: Some(region::free),
+    realloc: Some(region::realloc),
+    usable: Some(region::usable),
+};
+
+/// A runtime allocating from `region` alone (docs/spec/storage/arenas.md, Regions).
+fn runtime(region: &Region) -> *mut JSRuntime {
+    // SAFETY: the hooks live for the program; the region outlives the runtime, which the engine
+    // frees before it.
+    unsafe { sys::JS_NewRuntime2(&raw const HOOKS, ptr::from_ref(region).cast_mut().cast()) }
 }
 
 /// A context with every intrinsic `JS_NewContext` adds but `performance`, the native `WeakRef` and

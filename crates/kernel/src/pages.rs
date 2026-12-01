@@ -10,13 +10,21 @@ pub(crate) struct Pages {
 }
 
 impl Pages {
-    /// Releases at the end of a maintenance pass: a unit that owed another, then one that owes
-    /// none.
-    pub(crate) fn maintained(&mut self, owes: bool) {
-        if self.maintaining && !owes {
-            release();
-        }
+    /// Whether a maintenance pass ended: a unit that owed another, then one that owes none.
+    pub(crate) fn maintained(&mut self, owes: bool) -> bool {
+        let ended = self.maintaining && !owes;
         self.maintaining = owes;
+        ended
+    }
+}
+
+impl crate::Core {
+    /// Hands back the engine's empty spans, then the host allocator's free pages.
+    pub(crate) fn release_pages(&self) {
+        if let Some(handlers) = &self.handlers {
+            handlers.release();
+        }
+        release();
     }
 }
 

@@ -18,8 +18,10 @@ pub mod nested;
 /// but the slot race's, which opens copies under keys of their own.
 pub const KEY: [u8; 32] = [5; 32];
 
+/// The counting allocator over the one a host installs (docs/spec/storage/arenas.md, Regions).
 #[global_allocator]
-pub static HEAP: heap::Heap = heap::Heap::new();
+pub static HEAP: heap::Heap<value::region::Regions> =
+    heap::Heap::over(value::region::Regions::new());
 
 pub use heap::phases;
 

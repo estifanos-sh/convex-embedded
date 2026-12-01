@@ -1454,6 +1454,7 @@ dependencies = [
  "seal",
  "storage",
  "thiserror 2.0.21",
+ "value",
  "zeroize",
 ]
 
@@ -2648,6 +2649,7 @@ dependencies = [
  "napi-derive",
  "pack",
  "storage",
+ "value",
  "zeroize",
 ]
 
@@ -4685,6 +4687,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 name = "value"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "serde_json",
  "sha2",
  "zeroize",

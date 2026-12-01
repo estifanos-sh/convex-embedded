@@ -43,7 +43,8 @@ thread_local! {
 /// another thread than the one that allocated it lowers only the freeing thread's count. A
 /// `realloc` is counted as its new block allocated before its old one is freed, which is the
 /// high-water a moving reallocation reaches.
-pub struct Heap {
+pub struct Heap<A = System> {
+    inner: A,
     allocated: AtomicU64,
     blocks: AtomicU64,
     live: AtomicU64,
@@ -53,7 +54,16 @@ pub struct Heap {
 impl Heap {
     #[must_use]
     pub const fn new() -> Self {
+        Self::over(System)
+    }
+}
+
+impl<A> Heap<A> {
+    /// Counts what `inner` lends.
+    #[must_use]
+    pub const fn over(inner: A) -> Self {
         Self {
+            inner,
             allocated: AtomicU64::new(0),
             blocks: AtomicU64::new(0),
             live: AtomicU64::new(0),
@@ -186,31 +196,31 @@ fn signed_max(left: u64, right: u64) -> u64 {
     left.cast_signed().max(right.cast_signed()).cast_unsigned()
 }
 
-// SAFETY: every call forwards to `System` with the caller's arguments unchanged; the counters
+// SAFETY: every call forwards to `inner` with the caller's arguments unchanged; the counters
 // never allocate, since the thread tally is a const-initialized `Cell` of a `Copy` value.
-unsafe impl GlobalAlloc for Heap {
+unsafe impl<A: GlobalAlloc> GlobalAlloc for Heap<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.grow(layout.size() as u64, 0);
         // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract for `layout`.
-        unsafe { System.alloc(layout) }
+        unsafe { self.inner.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         self.grow(layout.size() as u64, 0);
         // SAFETY: as for `alloc`.
-        unsafe { System.alloc_zeroed(layout) }
+        unsafe { self.inner.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         self.shrink(layout.size() as u64);
-        // SAFETY: `ptr` was returned by this allocator, which is `System`, for `layout`.
-        unsafe { System.dealloc(ptr, layout) }
+        // SAFETY: `ptr` was returned by this allocator, which is `inner`, for `layout`.
+        unsafe { self.inner.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         self.grow(new_size as u64, layout.size() as u64);
         // SAFETY: as for `dealloc`, and the caller upholds `realloc`'s contract for `new_size`.
-        unsafe { System.realloc(ptr, layout, new_size) }
+        unsafe { self.inner.realloc(ptr, layout, new_size) }
     }
 }
 

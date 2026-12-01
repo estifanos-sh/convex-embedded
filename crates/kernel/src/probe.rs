@@ -27,6 +27,13 @@ impl Core {
         self.handlers.as_ref().map(Handlers::memory)
     }
 
+    /// What the engine's region maps and lends, for the bench's floor.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn script_held(&self) -> Option<value::region::Held> {
+        self.handlers.as_ref().map(Handlers::held)
+    }
+
     /// Drops every block the store's engine caches, for the bench's probe.
     #[cfg(feature = "counters")]
     pub fn store_uncache(&self) {

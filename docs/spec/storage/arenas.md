@@ -29,12 +29,24 @@ So cleaning never copies more than it frees, and the arenas hold at most about t
 
 A release, a discard or a deduped publish calls for a look, never time.
 
+## Regions
+
+The core's memory lives in regions: spans it maps itself (`mmap` natively, the module's own
+allocator in the browser), each lending blocks of one size class, a block past the largest class a
+span of its own, mapped for it and unmapped as it is freed. QuickJS allocates from its engine's
+region alone, so dropping the engine returns the region whole. Each of the core's turns
+allocates from the turn's region, which hands every span nothing is lent from back to the system
+as the turn ends; a block that outlives its turn keeps its span until it is freed, so no turn's
+end frees a live block. Everything else the host's allocator lends. The iOS and Android libraries,
+the Node addon and the browser module install the regions as their global allocator.
+
 ## Returned
 
-Every byte the native core allocates has an owner whose end frees it, and the allocator's free
-pages go back to the system on the core's events alone, never on a timer or a threshold: the end
-of a maintenance pass (a unit that owed another followed by one that owes none), the store's
-close, the core's drop (after every other part of it), and a suspension, which first drops the
-engine's cached blocks. The release is the host allocator's own: `malloc_trim` on glibc,
-`mallopt(M_PURGE)` on bionic, `malloc_zone_pressure_relief` on Darwin. The browser module has
-none, since its linear memory cannot shrink.
+Every byte the native core allocates has an owner whose end frees it, and free pages go back to
+the system on the core's events alone, never on a timer or a threshold: the end of each turn (the
+turn's region), the end of a maintenance pass (a unit that owed another followed by one that owes
+none), the store's close, the core's drop (after every other part of it), and a suspension, which
+first drops the engine's cached blocks. On those last four the engine's region returns its empty
+spans and the host allocator its free pages: `malloc_trim` on glibc, `mallopt(M_PURGE)` on bionic,
+`malloc_zone_pressure_relief` on Darwin. The browser module's linear memory cannot shrink: a span
+it frees is the module allocator's to lend again.

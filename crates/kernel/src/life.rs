@@ -24,7 +24,7 @@ impl Core {
         self.fence()?;
         self.store.suspend()?;
         self.store.maintenance().uncache();
-        crate::pages::release();
+        self.release_pages();
         Ok(())
     }
 
