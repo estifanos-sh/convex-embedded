@@ -23,11 +23,11 @@ import type { Op } from "../../sequence/chunk/op";
 import { CHAIN, PRINCIPAL, Rank } from "../../sequence/chunk/rank";
 import type { Kind } from "../../sequence/schema";
 import { Hex } from "../../lib/digest";
-import type { Doc, Id } from "../server";
+import type { Doc } from "../server";
 import { Field, type Judged, type Stored, type Written } from "./field";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
-import { type Store, stored } from "./store";
+import { type Fields, type Patch, type Store, stored } from "./store";
 import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
 import type {
   Adopted,
@@ -197,7 +197,11 @@ export class Folding {
     if (control !== null) {
       for (const doc of await this.store.bodies(asked.field))
         await this.store.delete("chunkBodies", doc._id);
-      if (control.parts !== undefined) await new Bodies(this.store, asked.field).delete(0);
+      if (control.parts !== undefined) {
+        const bodies = new Bodies(this.store, asked.field);
+        bodies.delete(0);
+        await bodies.flush();
+      }
       for (const doc of await this.store.maps(asked.field))
         await this.store.delete("chunkMaps", doc._id);
       for (const doc of await this.store.names(asked.field))
@@ -220,17 +224,20 @@ export class Folding {
     return { kind: "collected", flipped: this.#flips, more: rows.length >= ROWS };
   }
 
-  /** Starts an unstarted field from its row's value (build4.md §8), its documents written through
-   * `bodies`: the control as it wrote it, read back from nothing. */
-  async #start(asked: Asked, value: Value, bodies: Bodies): Promise<Stored> {
+  /** Starts an unstarted field from its row's value (build4.md §8): its control unwritten, which
+   * the fold inserts once as it leaves it, its documents set through `bodies`, and the field over
+   * them as it holds them, reading none back. */
+  async #start(
+    asked: Asked,
+    value: Value,
+    bodies: Bodies,
+  ): Promise<{ control: Fields<"chunkHeads">; field: Field }> {
     const first = Field.first(asked, asked.kind, value);
-    const state = await bodies.state(first.state.encode(), undefined);
-    const control = { ...first.control, ...state };
-    const id: Id<"chunkHeads"> = await this.store.insert("chunkHeads", control);
-    for (const body of first.bodies) await bodies.write(body.inc, body.chunk);
+    const control = { ...first.control, ...bodies.state(first.state.encode(), undefined) };
+    for (const body of first.bodies) bodies.write(body.inc, body.chunk);
     for (const { inc, map } of first.maps)
       await this.store.insert("chunkMaps", { field: asked.field, inc, map: stored(map) });
-    return { ...control, _id: id };
+    return { control, field: Field.seeded(this.store, first, asked.kind, value) };
   }
 
   /** `read`: the field's control as this transaction read it, read here when not given; one read
@@ -243,21 +250,25 @@ export class Folding {
    * its view was on; a field this run starts takes them once. The fold deletes the window's log
    * with the control's next version ({@link Adopted}). */
   async run(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
-    let control = read === undefined ? await this.store.head(asked.field) : read;
-    const bodies = new Bodies(this.store, asked.field, control === null);
-    let born = false;
+    const stored = read === undefined ? await this.store.head(asked.field) : read;
+    const born = stored === null;
+    const bodies = new Bodies(this.store, asked.field, born);
     const own = asked.own ?? [];
-    if (control === null) {
+    let opened: { control: Fields<"chunkHeads">; field: Field | undefined };
+    if (stored === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
       if (own.length === 0 && (await this.store.oldest(asked.field, UNFOLDED)) === null)
         return { kind: "idle" };
-      control = await this.#start(asked, asked.value, bodies);
-      born = true;
+      opened = await this.#start(asked, asked.value, bodies);
       this.#born = true;
-    }
-    const field = await Field.open(this.store, asked.field, asked.kind, control, born);
+    } else
+      opened = {
+        control: stored,
+        field: await Field.open(this.store, asked.field, asked.kind, stored),
+      };
+    const { control, field } = opened;
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
-    if (asked.value === undefined) return await this.#orphans(asked, control);
+    if (asked.value === undefined) return await this.#orphans(asked, stored);
     const given = { n: control.writers };
     const counter = control.version.counter + 1;
     await field.adopted(asked.value);
@@ -364,7 +375,13 @@ export class Folding {
       this.#held = true;
     }
     const outside = !sameVersion(asked.entry, control.row);
-    if (!changed && !outside) return { kind: "idle" };
+    if (!changed && !outside) {
+      if (stored === null) {
+        await this.store.insert("chunkHeads", control);
+        await bodies.flush();
+      }
+      return { kind: "idle" };
+    }
     const doubled =
       narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
     const value = await field.value(asked.value);
@@ -377,7 +394,7 @@ export class Folding {
     const shown = outside || digest(value) !== digest(asked.value);
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies);
-    const state = await bodies.state(placed.encode(), control.parts);
+    const state = bodies.state(placed.encode(), control.parts);
     const patch = {
       version,
       ...(shown ? { row: version } : {}),
@@ -393,9 +410,14 @@ export class Folding {
       wedge: undefined,
       ...(asked.job === undefined ? {} : { job: asked.job, bound: this.store.commit }),
     };
-    await this.store.patch("chunkHeads", control._id, patch);
+    const id =
+      stored === null
+        ? await this.store.insert("chunkHeads", { ...control, ...patch })
+        : stored._id;
+    if (stored !== null) await this.store.patch("chunkHeads", id, patch);
+    await bodies.flush();
     for (const doc of field.logs) await this.store.delete("chunkAdoptions", doc._id);
-    this.#control = { ...control, ...patch };
+    this.#control = { ...control, ...patch, _id: id };
     return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
   }
 
@@ -536,11 +558,18 @@ export class Folding {
    * deployment's wedge pair, answered `null`. */
   async narrow(asked: Asked, code: { code: string; digest: string }): Promise<number | null> {
     const field = asked.field;
-    let control: Stored | null = await this.store.head(field);
+    const stored = await this.store.head(field);
+    const bodies = new Bodies(this.store, field, stored === null);
+    let control: Fields<"chunkHeads"> | null = stored;
     if (control === null) {
       if (asked.value === undefined) return null;
-      control = await this.#start(asked, asked.value, new Bodies(this.store, field, true));
+      control = (await this.#start(asked, asked.value, bodies)).control;
     }
+    const narrowing = async (patch: Patch<"chunkHeads">): Promise<void> => {
+      if (stored === null) await this.store.insert("chunkHeads", { ...control, ...patch });
+      else await this.store.patch("chunkHeads", stored._id, patch);
+      await bodies.flush();
+    };
     let tried = control.narrowed;
     if (tried === undefined) {
       tried = 0;
@@ -552,13 +581,11 @@ export class Folding {
       if (tried === 0) tried = undefined;
     }
     if (tried === undefined || tried === 0) {
-      await this.store.patch("chunkHeads", control._id, {
-        wedge: { code: code.code, digest: code.digest },
-      });
+      await narrowing({ wedge: { code: code.code, digest: code.digest } });
       return null;
     }
     const narrowed = control.narrowed === 1 ? 0 : Math.max(1, Math.floor(tried / 2));
-    await this.store.patch("chunkHeads", control._id, { narrowed });
+    await narrowing({ narrowed });
     return narrowed;
   }
 
@@ -579,15 +606,14 @@ export class Folding {
       for (const chunk of folded.chunks) {
         const headed = address.length === 0 && chunk.inc === head;
         if (headed && inline) continue;
-        await bodies.write(chunk.inc, container.bytes(chunk.inc));
+        bodies.write(chunk.inc, container.bytes(chunk.inc));
         wrote ||= headed;
       }
-      for (const ids of folded.ids) await bodies.write(ids.number, container.bytes(ids.number));
-      for (const slots of folded.slots)
-        await bodies.write(slots.number, container.bytes(slots.number));
+      for (const ids of folded.ids) bodies.write(ids.number, container.bytes(ids.number));
+      for (const slots of folded.slots) bodies.write(slots.number, container.bytes(slots.number));
       for (const values of applied.written)
-        await bodies.write(values.number, container.bytes(values.number));
-      for (const number of applied.dropped) await bodies.delete(number);
+        bodies.write(values.number, container.bytes(values.number));
+      for (const number of applied.dropped) bodies.delete(number);
       for (const map of folded.maps) {
         const out = new Bytes();
         map.write(out);
@@ -596,14 +622,14 @@ export class Folding {
           inc: map.inc,
           map: stored(out.finish()),
         });
-        await bodies.delete(map.inc);
+        bodies.delete(map.inc);
       }
     }
     if (head === undefined) return;
-    if (inline && field.inlined !== head) await bodies.delete(head);
+    if (inline && field.inlined !== head) bodies.delete(head);
     else if (!inline && !wrote && field.inlined === head) {
       const root = field.parts[0]?.container;
-      if (root !== undefined) await bodies.write(head, root.bytes(head));
+      if (root !== undefined) bodies.write(head, root.bytes(head));
     }
     field.inlined = inline ? head : undefined;
   }

@@ -9,10 +9,11 @@
  */
 import { performance } from "node:perf_hooks";
 
-import { type Carried, Carry, type Count } from "./carry";
+import { type Carried, Carry, type Count, type Shape } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { type Failure, System } from "./system";
 import { LIMITS } from "../../src/lib/limits";
+import type { Kind } from "../../src/sequence/schema";
 
 /** A failure's class: its check, where it was read, and what differed, without the tokens. */
 const shape = (failure: Failure): string => {
@@ -135,7 +136,66 @@ const drawn = (seed: number): History => {
  * call reads every field of a row it writes; and a record reads a field an earlier record named on
  * another row as `S`. One record naming 1 to 1,000 fields of one row, unstarted and started, prints
  * what its check, view, admit, log and hold read, and whether the ranges the meters reserve fit
- * Convex's, reported, not gated, as are the hand-offs {@link Carry.directions} weighs. */
+ * Convex's, reported, not gated, as are the hand-offs {@link Carry.directions} weighs. One record
+ * naming one held field of each of 1 to 15,000 rows writes no chunk document twice, and no more
+ * documents than the meters predict; one naming a held field of each of {@link SHAPES} writes no
+ * fewer than 1/1.6 of them. */
+const LIST: Kind = { kind: "list", item: { kind: "map", fields: [] } };
+const TREE: Kind = { kind: "tree", item: { kind: "map", fields: [] } };
+const TEXT: Kind = { kind: "text" };
+
+/** Held kinds declaring one to six containers, each with a value of items without ids. */
+const SHAPES: readonly (readonly [string, Shape])[] = [
+  ["a list", { kind: LIST, items: [{ k: "t1" }, { k: "t2" }] }],
+  [
+    "a map of two lists",
+    {
+      kind: {
+        kind: "map",
+        fields: [
+          ["a", LIST],
+          ["b", LIST],
+        ],
+      },
+      items: { a: [{ k: "x" }], b: [{ k: "y" }] },
+    },
+  ],
+  [
+    "a map of four lists and two trees",
+    {
+      kind: {
+        kind: "map",
+        fields: [
+          ["a", LIST],
+          ["b", TREE],
+          ["c", LIST],
+          ["d", LIST],
+          ["e", TREE],
+          ["f", LIST],
+        ],
+      },
+      items: { a: [{ k: "a" }], b: [{ k: "b" }], c: [{ k: "c" }], d: [{ k: "d" }], e: [], f: [] },
+    },
+  ],
+  [
+    "a map of three texts",
+    {
+      kind: {
+        kind: "map",
+        fields: [
+          ["t", TEXT],
+          ["u", TEXT],
+          ["w", TEXT],
+        ],
+      },
+      items: { t: "hello", u: "a", w: "" },
+    },
+  ],
+];
+
+const born = (stand: string): boolean =>
+  stand === "born" || stand === "gone" || stand === "replaced";
+
 const carry = async (): Promise<boolean> => {
   const sizes = [1, 10];
   const counted: Carried[] = [];
@@ -212,17 +272,42 @@ const carry = async (): Promise<boolean> => {
       : stand === "born" || stand === "replaced"
         ? [1, 10, 100, 1000, 10_000, 15_000]
         : [1, 10, 100, 1000, 10_000]) {
-      const { check, view, admit, log, hold, reserved, unfolded, written, scheduled, moved } =
-        await new Carry(1, 1, rows).wide(stand);
+      const {
+        check,
+        view,
+        admit,
+        log,
+        hold,
+        reserved,
+        unfolded,
+        written,
+        rewritten,
+        predicted,
+        scheduled,
+        moved,
+      } = await new Carry(1, 1, rows).wide(stand);
       const all = Object.values(written).reduce((sum, n) => sum + n, 0);
       held &&=
         (unfolded === 0 || stand === "member") &&
         moved === 0 &&
+        rewritten === 0 &&
+        (born(stand) || all <= predicted) &&
         ((stand !== "born" && stand !== "replaced") || all <= LIMITS.documentsWritten);
       const ranges = check.ranges + admit.ranges + log.ranges + hold.ranges;
       const gets = check.gets + admit.gets + log.gets + hold.gets;
       process.stdout.write(
-        `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated); wrote ${documents(written, rows)}, ${scheduled} job(s) scheduled${stand === "kept" ? `, ${moved} field(s) started re-minting an _id` : stand === "replaced" ? `, ${moved} field(s) answered otherwise than the row's digest` : stand === "member" ? `, ${moved} field(s) started not Raw, ${admit.ranges + log.ranges + hold.ranges === 0 ? "its record refused" : "its record admitted"}` : ""}\n`,
+        `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated); wrote ${documents(written, rows)}, ${rewritten} chunk document(s) written again${born(stand) ? "" : `, predicted ${predicted} (${all === 0 ? "-" : (predicted / all).toFixed(2)}x)`}, ${scheduled} job(s) scheduled${stand === "kept" ? `, ${moved} field(s) started re-minting an _id` : stand === "replaced" ? `, ${moved} field(s) answered otherwise than the row's digest` : stand === "member" ? `, ${moved} field(s) started not Raw, ${admit.ranges + log.ranges + hold.ranges === 0 ? "its record refused" : "its record admitted"}` : ""}\n`,
+      );
+    }
+  for (const [name, shape] of SHAPES)
+    for (const rows of [1, 1000]) {
+      const { written, rewritten, predicted } = await new Carry(1, 1, rows, shape).wide(
+        "unstarted",
+      );
+      const all = Object.values(written).reduce((sum, n) => sum + n, 0);
+      held &&= rewritten === 0 && all <= predicted && predicted <= 1.6 * all;
+      process.stdout.write(
+        `carry: shapes, 1 record naming 1 unstarted held field, ${name}, of each of ${rows} row(s): wrote ${documents(written, rows)}, ${rewritten} chunk document(s) written again, predicted ${predicted} (${(predicted / all).toFixed(2)}x, at most 1.60x)\n`,
       );
     }
   for (const started of [false, true]) {

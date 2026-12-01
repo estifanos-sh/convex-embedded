@@ -398,6 +398,7 @@ export class Folds {
       stood?: number;
       level?: number;
       adoption?: Adoption;
+      unstarted?: true;
       answer?: Asked;
     }[],
   ): Promise<{ landed: Landed[]; held: ReadonlySet<string> }> {
@@ -416,21 +417,24 @@ export class Folds {
     const entries = new Map<string, unknown>();
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
-        fields: holding.map(({ place, kind, own, stood, level, adoption, answer, row }) => {
-          const entry = entryOf(row, place.name);
-          return {
-            ...place,
-            kind,
-            value: valueOf(row, place.name, kind),
-            rest: Folds.#rest(row, place.name),
-            ...(entry === undefined ? {} : { entry }),
-            own: [own],
-            ...(stood === undefined ? {} : { stood }),
-            ...(level === undefined ? {} : { level }),
-            ...(adoption === undefined ? {} : { adoption }),
-            ...(answer === undefined ? {} : { answer }),
-          };
-        }),
+        fields: holding.map(
+          ({ place, kind, own, stood, level, adoption, unstarted, answer, row }) => {
+            const entry = entryOf(row, place.name);
+            return {
+              ...place,
+              kind,
+              value: valueOf(row, place.name, kind),
+              rest: Folds.#rest(row, place.name),
+              ...(entry === undefined ? {} : { entry }),
+              own: [own],
+              ...(stood === undefined ? {} : { stood }),
+              ...(level === undefined ? {} : { level }),
+              ...(adoption === undefined ? {} : { adoption }),
+              ...(unstarted === undefined ? {} : { unstarted }),
+              ...(answer === undefined ? {} : { answer }),
+            };
+          },
+        ),
       })
       .catch((error: unknown) => {
         if (Folds.unread(error)) throw error;

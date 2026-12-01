@@ -587,7 +587,9 @@ Started:
     A field starts in one transaction: its control document, root, rendered tail, live mark and
     first log row,
     serialized on the control document's unbounded unique read, so concurrent first writes meet there
-    and no read answers a silent `null`.
+    and no read answers a silent `null`. Its fold starts it in memory and writes each document once,
+    the control inserted as the fold leaves it, for Convex counts a patch of a document its
+    transaction inserted as a second write.
   from: [Control]
 
 Born:
@@ -675,7 +677,10 @@ Holding:
     Versioned), and its read set gains only the controls of the fields it folds,
     the adoption logs of the row's fields and the writer's dictionary entries of them, each read
     once a row as the check reads them (Behind), the field's rows at or below its snapshot and, for
-    an order-dependent record, the log's range past it: a deferred push reads none of them, so
+    an order-dependent record, the log's range past it (a field its check read unstarted on the
+    push's own snapshot, Behind, the fold starts without reading its control again: that read of
+    the row's controls is in the read set and meets a concurrent start): a deferred push reads none
+    of them, so
     a push that leaves the row alone meets it only by logging a row of an order-dependent field's
     log while it runs, which commit order needs. The fold reads each control alone, never in its
     row's range (only the transaction's check of a field Behind reads the row's): a fold of a

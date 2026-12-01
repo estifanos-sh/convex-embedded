@@ -88,7 +88,7 @@ export class Head {
     const counter = admission?.deployed ?? 0;
     const stored = await Field.open(reads, asked.field, kind);
     const place = { field: asked.field, table: "", rowId: "", name: "" };
-    const field = stored ?? Field.seeded(reads, place, kind, value);
+    const field = stored ?? Field.seeded(reads, Field.first(place, kind, value), kind, value);
     const named = await reads.name(asked.field, asked.writer);
     const own = named?.index ?? PENDING;
     let adopted = value;

@@ -17,6 +17,7 @@
 import type { Value } from "convex/values";
 
 import { Meter } from "../../src/component/meter";
+import { LIMITS_DECLARATION } from "../../src/contract/limits";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { digest } from "../../src/component/chunked/version";
@@ -27,6 +28,7 @@ import type { HeldCall, HeldField, Pushed } from "../../src/server/batch";
 import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
 import { Stands } from "../../src/server/stands";
+import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Deployment } from "./deployment";
 import { type Doc, type Read, Versions, type Write } from "./store";
@@ -39,6 +41,15 @@ const ITEMS: Value = [
 ];
 const CALL: HeldCall = { writer: WRITER, forget: [], members: [], whole: false };
 const NONE = { fields: 0, rows: 0 };
+/** A held field's kind and the items without ids its rows hold, which `render(S)` stamps. */
+export interface Shape {
+  readonly kind: Kind;
+  readonly items: Value;
+}
+
+/** A list of maps declaring no nested container: one container. */
+const LIST: Shape = { kind: { kind: "list", item: { kind: "map", fields: [] } }, items: ITEMS };
+
 /** {@link ITEMS} as a plain write fills a row with the `_id`s a read gave, under the indices of
  * three writers (docs/spec/fields/merge.yaml, Born). */
 const NAMED: Value = [
@@ -151,12 +162,20 @@ export interface Wide {
   readonly log: Spent;
   /** The fold of every field in the call's write: its rows' reads and `chunks/hold`. */
   readonly hold: Spent;
-  /** The documents the call wrote, by table, each counted once as Convex counts them. */
+  /** The documents the call wrote, by table, each write counted once as Convex counts them. */
   readonly written: Readonly<Record<string, number>>;
+  /** The writes of a chunk document the call had written already, each of which Convex counts
+   * again: none where every document a fold writes is written once (docs/spec/fields/log.yaml,
+   * Started). */
+  readonly rewritten: number;
   /** The jobs the call scheduled. */
   readonly scheduled: number;
   /** The index ranges `Meter.chunks` reserves for the record's held fields. */
   readonly reserved: number;
+  /** The documents the meters predict the call writes for the record's held fields, as declared
+   * (`contract/limits.ts`): the once term and each field's, its containers' among them
+   * (`Meter.bodies`); none of rows the record inserts, whose writes are its handler's. */
+  readonly predicted: number;
   /** The fields left unfolded after the call, logged for the settle or holding no control: none
    * where its hold folded every field; of `born` and `gone` rows, every one logged or keeping a
    * control, none where the hold kept them bare or dropped them (docs/spec/fields/log.yaml, Born);
@@ -173,10 +192,12 @@ export class Carry {
   /** Rows a record inserts that its run has not inserted yet. */
   readonly #unborn = new Set<string>();
 
+  /** `shape`: the held fields' kind and the items without ids each row holds. */
   constructor(
     private readonly records: number,
     private readonly fields: number,
     private readonly rows = 1,
+    private readonly shape: Shape = LIST,
   ) {}
 
   static #at(
@@ -205,7 +226,7 @@ export class Carry {
         field: Lineage.ref(TABLE, rowId, name),
         counter: at + 1,
         rows: [],
-        pair: { seed: digest(ITEMS) },
+        pair: { seed: digest(this.shape.items) },
       };
     });
   }
@@ -216,7 +237,7 @@ export class Carry {
     return {
       _id: id,
       _creationTime: 0,
-      ...Object.fromEntries(this.#names.map((name) => [name, ITEMS])),
+      ...Object.fromEntries(this.#names.map((name) => [name, this.shape.items])),
     };
   }
 
@@ -257,10 +278,7 @@ export class Carry {
 
   #open(): { store: Versions; deployment: Deployment } {
     const store = new Versions((table, _, id) => this.#outside(table, id));
-    const deployment = new Deployment(store, TABLE, this.#names, {
-      kind: "list",
-      item: { kind: "map", fields: [] },
-    });
+    const deployment = new Deployment(store, TABLE, this.#names, this.shape.kind);
     return { store, deployment };
   }
 
@@ -381,7 +399,7 @@ export class Carry {
     const rowIds = Array.from({ length: this.rows }, (_, at) => Carry.#row(at));
     const born = stand === "born" || stand === "gone" || stand === "replaced";
     const plain = stand === "kept" ? NAMED : stand === "member" ? MEMBER : undefined;
-    const seed = digest(plain ?? (born || stand === "reborn" ? [] : ITEMS));
+    const seed = digest(plain ?? (born || stand === "reborn" ? [] : this.shape.items));
     const held = (counter: number): HeldField[] =>
       rowIds.flatMap((rowId) =>
         this.#names.map((name) => ({
@@ -406,7 +424,16 @@ export class Carry {
     ): Promise<
       Omit<
         Wide,
-        "fields" | "rows" | "stand" | "reserved" | "unfolded" | "written" | "scheduled" | "moved"
+        | "fields"
+        | "rows"
+        | "stand"
+        | "reserved"
+        | "unfolded"
+        | "written"
+        | "rewritten"
+        | "predicted"
+        | "scheduled"
+        | "moved"
       >
     > =>
       await store.write(async (ctx) => {
@@ -454,19 +481,20 @@ export class Carry {
           await ctx.db.insert(TABLE, {
             _id: rowId,
             ...(stand === "replaced"
-              ? Object.fromEntries(this.#names.map((name) => [name, ITEMS]))
+              ? Object.fromEntries(this.#names.map((name) => [name, this.shape.items]))
               : {}),
           });
         if (stand === "gone") for (const rowId of this.#unborn) await ctx.db.delete(TABLE, rowId);
         else this.#unborn.clear();
         await heads.judge(pushed, (place) =>
-          stand === "replaced" ? { ...Carry.#at(place), written: ITEMS } : undefined,
+          stand === "replaced" ? { ...Carry.#at(place), written: this.shape.items } : undefined,
         );
         const admitted = spent();
         const landed = await heads.log(() => stand !== "deferred");
         if (stand === "replaced")
           read = landed.filter(
-            ({ chunks }) => chunks.kind !== "unstarted" || chunks.row.digest !== digest(ITEMS),
+            ({ chunks }) =>
+              chunks.kind !== "unstarted" || chunks.row.digest !== digest(this.shape.items),
           ).length;
         const logged = less(spent(), admitted);
         const log = deployment.spent.get("chunks:log") ?? none;
@@ -507,7 +535,14 @@ export class Carry {
     const jobs = deployment.jobs;
     const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1);
     const written: Record<string, number> = {};
-    for (const { table } of store.footprint.writes) written[table] = (written[table] ?? 0) + 1;
+    const chunks = new Set<string>();
+    let rewritten = 0;
+    for (const { table, id } of store.footprint.writes) {
+      written[table] = (written[table] ?? 0) + 1;
+      if (!table.startsWith("chunk")) continue;
+      if (chunks.has(`${table}\u0000${id}`)) rewritten += 1;
+      chunks.add(`${table}\u0000${id}`);
+    }
     const raw = store.docs("chunkHeads").filter((doc) => doc.raw === true).length;
     return {
       fields: this.fields,
@@ -515,13 +550,26 @@ export class Carry {
       stand,
       ...phases,
       written,
+      rewritten,
       scheduled: deployment.jobs - jobs,
       reserved:
         Meter.chunks(
-          born ? NONE : { fields: this.fields * this.rows, rows: this.rows },
+          born
+            ? { ...NONE, bodies: 0 }
+            : {
+                fields: this.fields * this.rows,
+                rows: this.rows,
+                bodies: this.fields * this.rows * Meter.bodies(this.shape.kind),
+              },
           born ? { fields: this.fields * this.rows, rows: this.rows } : NONE,
           true,
         ).databaseQueries ?? 0,
+      predicted: born
+        ? 0
+        : LIMITS_DECLARATION.heldDocumentsWritten +
+          this.fields *
+            this.rows *
+            (LIMITS_DECLARATION.heldFieldDocumentsWritten + Meter.bodies(this.shape.kind)),
       unfolded: born
         ? store.count("chunkRows") + store.count("chunkHeads")
         : stand === "deferred"
@@ -549,7 +597,7 @@ export class Carry {
         field: Lineage.ref(TABLE, rowId, name),
         counter,
         rows: [],
-        pair: { seed: digest(ITEMS) },
+        pair: { seed: digest(this.shape.items) },
       }));
     const push = async (
       writer: string,
@@ -650,7 +698,7 @@ export class Carry {
           );
           if (alone) stands = new Stands(handed);
           else stands.add(handed);
-          if (at === 1) seen = stands.get(TABLE, Carry.#row(0), rows).get("f0") ?? ITEMS;
+          if (at === 1) seen = stands.get(TABLE, Carry.#row(0), rows).get("f0") ?? this.shape.items;
           const pushed = Carry.#pushed(entry);
           if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
             throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
@@ -720,7 +768,7 @@ export class Carry {
         rows,
         async () => undefined,
       );
-      return stood.find((entry) => entry.name === name)?.read ?? ITEMS;
+      return stood.find((entry) => entry.name === name)?.read ?? this.shape.items;
     });
   }
 

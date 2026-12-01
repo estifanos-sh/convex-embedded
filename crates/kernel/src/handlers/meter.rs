@@ -325,7 +325,8 @@ pub(crate) struct Mark {
 /// first, which carried the call's own reads and writes and its one wake of the rows it logs, its
 /// row's first, which carried the ranges its fields share, and whether the record's run inserted its row:
 /// such a field is bare, the push spending only its check's read of the row the insert wrote, a
-/// document and no range, for the insert's own id range holds it (docs/spec/fields/log.yaml, Born).
+/// document and no range, for the insert's own id range holds it (docs/spec/fields/log.yaml, Born);
+/// and the documents past its control a hold's start of it writes, each once (`RunMerged`).
 struct Hold {
     table: String,
     id: String,
@@ -333,6 +334,7 @@ struct Hold {
     once: bool,
     woke: bool,
     born: bool,
+    bodies: usize,
 }
 
 impl Hold {
@@ -361,7 +363,8 @@ impl Hold {
             ),
             (
                 Metric::DocumentsWritten,
-                once * Limits::HELD_DOCUMENTS_WRITTEN + read * Limits::HELD_FIELD_DOCUMENTS_WRITTEN,
+                once * Limits::HELD_DOCUMENTS_WRITTEN
+                    + read * (Limits::HELD_FIELD_DOCUMENTS_WRITTEN + self.bodies),
             ),
             (
                 Metric::BytesWritten,
@@ -848,6 +851,7 @@ impl Meter {
             field,
             containers,
             held,
+            bodies,
         } in merged
         {
             let Some(replay) = &mut self.replay else {
@@ -869,6 +873,7 @@ impl Meter {
                     once: replay.holds.is_empty(),
                     woke: seen.held == 1,
                     born: replay.born.contains(&(table.to_owned(), id.to_owned())),
+                    bodies: *bodies,
                 };
                 let cost = hold.cost();
                 replay.holds.push(hold);
@@ -1239,6 +1244,7 @@ impl Meter {
             field: Arc::from("body"),
             containers: 0,
             held,
+            bodies: usize::from(held),
         }];
         for at in 0..rows {
             replay.merged("notes", &format!("notes:{at}"), size, &merged, false)?;

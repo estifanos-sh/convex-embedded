@@ -412,7 +412,14 @@ export class System {
   async #open(ctx: Ctx, value: Value): Promise<Field> {
     const reads = queried(ctx);
     const stored = await Field.open(reads, FIELD, this.#shape);
-    const field = stored ?? Field.seeded(reads, { field: FIELD, ...PLACE }, this.#shape, value);
+    const field =
+      stored ??
+      Field.seeded(
+        reads,
+        Field.first({ field: FIELD, ...PLACE }, this.#shape, value),
+        this.#shape,
+        value,
+      );
     if ((await field.adopted(value)).length > 0 && stored === undefined)
       await field.finish(field.control.version.counter + 1);
     return field;

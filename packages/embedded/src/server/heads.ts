@@ -912,7 +912,8 @@ export class Heads {
 
   /** The call's rows, one a field it logged, and the markers its fence made durable. A field whose
    * row the call's transaction writes (`holds`) folds in it first ({@link Holding}), its rows
-   * applied there and never logged, and answers the chunks of each it showed; the log writes the
+   * applied there and never logged, and answers the chunks of each it showed, one its check read
+   * unstarted, on the call's own snapshot, started without its control read again; the log writes the
    * rest, each naming the call's one wake of their rows ({@link Woken}), and counts the held fields' records as logged
    * ({@link Behind}). A call that trusted its view and refused a held record logs with no row, so
    * its view is checked again. A row whose view adopted an outside write names the control version
@@ -992,6 +993,7 @@ export class Heads {
             ...(stood === undefined ? {} : { stood }),
             ...(level === undefined ? {} : { level }),
             ...(adoption === undefined ? {} : { adoption }),
+            ...(holding.started ? {} : { unstarted: true as const }),
             answer,
           },
         ];

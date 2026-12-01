@@ -388,7 +388,9 @@ export const attempt = internalMutation({
  * only where the fold did not apply them, and the adoption its view derived past the window's
  * log, logged first ({@link Adopted}); and, for a field it showed and the pusher's capability
  * reaches, its chunks at the call's version for it, which the push answers so the device lands
- * its own write without a chunks read. */
+ * its own write without a chunks read. A field `unstarted` is one the push's check read holding
+ * no control on the push's own snapshot, in its read set, which the fold starts without reading
+ * the control again. */
 export const hold = mutation({
   get args() {
     return {
@@ -398,6 +400,7 @@ export const hold = mutation({
           stood: v.optional(v.number()),
           level: v.optional(v.number()),
           adoption: v.optional(adoptionValidator()),
+          unstarted: v.optional(v.literal(true)),
           answer: v.optional(
             v.object({
               version: v.optional(versionValidator()),
@@ -428,7 +431,7 @@ export const hold = mutation({
     const ready = new Map<string, number | undefined>();
     const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
     const adoptions = new Adoptions(store);
-    for (const { answer, stood, level, adoption, ...asked } of fields) {
+    for (const { answer, stood, level, adoption, unstarted, ...asked } of fields) {
       if (
         adoption !== undefined &&
         (stood === undefined ||
@@ -442,7 +445,7 @@ export const hold = mutation({
         throw new ConvexError({ embeddedUnread: true });
       const kind = ensureKind(asked.kind);
       const folding = new Folding(store);
-      const folded = await folding.run({ ...asked, kind });
+      const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
       const held = folding.held;
       const reached =
         answer !== undefined &&

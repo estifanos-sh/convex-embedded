@@ -190,8 +190,15 @@ export const LIMITS_DECLARATION = {
    * past 13 and 9 a call and row; one naming one held field of each of 1,000 rows read 10 a row
    * unstarted and 11 started, of them 3 and 2 point reads, past 9 a call, and 1 a row born (the
    * cloud's module loads and the admit not counted); the row term keeps one more for the chunk a
-   * row's ops reach, not counted. The documents and bytes are counted from the reads
-   * `component/chunked/reads.ts` names, not measured.
+   * row's ops reach, not counted. The documents and bytes read are counted from the reads
+   * `component/chunked/reads.ts` names, not measured. `heldFieldDocumentsWritten` is what
+   * one held field's hold writes past the documents of its containers, which both meters add from
+   * its kind (`Meter.bodies`: one a container, one more a list or tree): its control, the
+   * dictionary entries of the row value's adoption and of its writer, and the patch of the value
+   * into its row, each once (`bench/oracle` `carry rows`, 2026-11-30, every write counted as Convex
+   * counts it). An unstarted list whose row holds items without ids wrote 5 a field at 1 to 10,000
+   * rows (4 and 1 body, predicted 6), a map of two lists 9 (predicted 9), of six lists and trees 17
+   * (predicted 17), of three texts 7 (predicted 8); a started field 1 with no ops, a reborn list 3.
    */
   startIndexRanges: 17,
   stampIndexRanges: 31,
@@ -229,7 +236,7 @@ export const LIMITS_DECLARATION = {
   heldFieldIndexRanges: 4,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
-  heldFieldDocumentsWritten: 7,
+  heldFieldDocumentsWritten: 4,
   heldFieldBytesWritten: 2048,
   /**
    * The sequenced protocol's bound on one record: the edits it carries across its fields.

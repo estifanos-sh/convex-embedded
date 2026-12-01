@@ -410,10 +410,10 @@ export class Field {
     };
   }
 
-  /** An unstarted field as its first state stands, which a device keys against until a fold
-   * starts it. */
-  static seeded(this: void, store: Reads, place: Place, kind: Kind, value: Value): Field {
-    const { control, state, bodies } = Field.first(place, kind, value);
+  /** An unstarted field as its first state `first` stands, which a device keys against until a
+   * fold starts it, and that fold starts it from, holding its documents unread. */
+  static seeded(this: void, store: Reads, first: First, kind: Kind, value: Value): Field {
+    const { control, state, bodies } = first;
     const field = new Field(control, state, kind, store);
     field.#digested = { value, digest: control.seed };
     for (const body of bodies) field.#holder(body.inc).hold(body.inc, body.holding, body.chunk);

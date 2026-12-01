@@ -166,7 +166,8 @@ Replay:
     inserted, so an insert spends an index range only as its `mints` page's share. A record writing fields held as chunks (fields/merge.yaml, Holds) is
     checked on a stale read of its rows and their `S` before its handler, and its call logs and
     holds them after its last record: what that reads and writes once a call, and for each held
-    field and row, the push holds back before the record runs, through the call's end, so a record
+    field and row, a field's writes by the containers its kind declares (each one's documents its
+    start writes, every document once), the push holds back before the record runs, through the call's end, so a record
     the call cannot log and hold ends the call at its boundary, or, as its first, settles refused,
     never failing the call untyped. The device's prediction (Predicted) holds the same terms: the
     admit, the record's call's load, the replay's settle and the refusal's, each insert's lineage,

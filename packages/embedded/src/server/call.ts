@@ -1115,14 +1115,19 @@ export class Call {
     );
     const read = { fields: new Set<string>(), rows: new Set<string>() };
     const born = { fields: new Set<string>(), rows: new Set<string>() };
-    for (const { field, table, rowId } of pushed.held ?? []) {
+    let bodies = 0;
+    for (const { field, table, rowId, name } of pushed.held ?? []) {
       const row = `${table}\u0000${rowId}`;
       const counted = inserted.has(row) ? born : read;
-      if (!this.#logged.fields.has(field)) counted.fields.add(field);
+      if (!this.#logged.fields.has(field) && !counted.fields.has(field)) {
+        counted.fields.add(field);
+        const kind = this.installation.kinds.get(table)?.get(name);
+        if (counted === read && kind !== undefined) bodies += Meter.bodies(kind);
+      }
       if (!this.#logged.rows.has(row)) counted.rows.add(row);
     }
     return Meter.chunks(
-      { fields: read.fields.size, rows: read.rows.size },
+      { fields: read.fields.size, rows: read.rows.size, bodies },
       { fields: born.fields.size, rows: born.rows.size },
       this.#logged.fields.size === 0,
     );

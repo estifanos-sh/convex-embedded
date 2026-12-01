@@ -16,6 +16,8 @@ import type {
 
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
+import { Fold } from "../sequence/chunk/fold";
+import { type Kind, Schema } from "../sequence/schema";
 import type {
   Born,
   Collected,
@@ -47,6 +49,12 @@ export type Read = Infer<ReturnType<typeof readValidator>>;
 export interface Counted {
   readonly fields: number;
   readonly rows: number;
+}
+
+/** {@link Counted} held fields, and the documents past their controls their holds' starts write
+ * ({@link Meter.bodies}). */
+export interface Bodied extends Counted {
+  readonly bodies: number;
 }
 
 /** {@link System}, {@link Room} */
@@ -191,6 +199,14 @@ export class Meter {
     };
   }
 
+  /** {@link Replay}: the documents past its control a hold's start of a field of `kind` writes,
+   * each once (docs/spec/fields/log.yaml, Started): one a container, its root and each text, rich
+   * text, list and tree its maps declare, and one more a list or tree, its values. The device's
+   * meter counts the same (`crates/storage/src/types/run.rs`, `RunMerged`). */
+  static bodies(this: void, kind: Kind): number {
+    return Fold.addresses(kind).length + Schema.containers(kind);
+  }
+
   /**
    * {@link Replay}: what the push spends for a record writing `read.fields` fields held as chunks,
    * of `read.rows` rows, past its handler: the call's stale row read and check before it, the
@@ -200,7 +216,7 @@ export class Meter {
    * writes once beside its fields where `once`, the one wake of every row it logs among them. The device's meter predicts the same terms for
    * each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
    */
-  static chunks(this: void, read: Counted, born: Counted, once: boolean): Partial<Usage> {
+  static chunks(this: void, read: Bodied, born: Counted, once: boolean): Partial<Usage> {
     const fields = read.fields + born.fields;
     if (fields === 0) return {};
     const first = once ? 1 : 0;
@@ -213,7 +229,9 @@ export class Meter {
         first * LIMITS.heldDocumentsRead + read.fields * LIMITS.heldFieldDocumentsRead + born.rows,
       bytesRead: first * LIMITS.heldBytesRead + read.fields * LIMITS.heldFieldBytesRead,
       documentsWritten:
-        first * LIMITS.heldDocumentsWritten + read.fields * LIMITS.heldFieldDocumentsWritten,
+        first * LIMITS.heldDocumentsWritten +
+        read.fields * LIMITS.heldFieldDocumentsWritten +
+        read.bodies,
       bytesWritten: first * LIMITS.heldBytesWritten + read.fields * LIMITS.heldFieldBytesWritten,
       functionsScheduled: first,
       scheduledFunctionArgsBytes: read.fields * LIMITS.stepArgumentBytes,

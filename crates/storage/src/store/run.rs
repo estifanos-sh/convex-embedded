@@ -1647,10 +1647,16 @@ fn placed(runtime: &TableRuntime, fields: &[Arc<str>]) -> Vec<RunMerged> {
                 .iter()
                 .position(|held| *held.field == **field)
                 .and_then(|at| runtime.kinds.get(at));
+            let containers = kind.map_or_default(sequence::Kind::containers);
+            let held = kind.is_some_and(super::held::holds);
             RunMerged {
                 field: Arc::clone(field),
-                containers: kind.map_or_default(sequence::Kind::containers),
-                held: kind.is_some_and(super::held::holds),
+                containers,
+                held,
+                bodies: match kind {
+                    Some(kind) if held => sequence::chunk::fold::addresses(kind).len() + containers,
+                    _ => 0,
+                },
             }
         })
         .collect()
