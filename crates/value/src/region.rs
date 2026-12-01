@@ -34,8 +34,11 @@ const LARGE: u32 = u32::MAX;
 /// The one list of its region a span is on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum List {
-    /// Its class's spans with a free slot and a block lent.
+    /// Its class's spans with a free slot and a block lent, made its class's before the region's
+    /// last release.
     Room,
+    /// Its class's spans with a free slot and a block lent, made its class's since then.
+    Fresh,
     /// Spans nothing is lent from, of any class.
     Empty,
     /// Class spans with no free slot.
@@ -58,6 +61,8 @@ struct Span {
     live: u32,
     /// The offset of the first slot never lent; a large block's offset.
     bump: u32,
+    /// The region's releases before the span was made its class's.
+    epoch: u32,
     list: List,
 }
 
@@ -191,17 +196,22 @@ impl Lock {
 struct Inner {
     /// Each class's [`List::Room`], linked through `next` and `prev`, as every list is.
     room: [*mut Span; CLASSES.len()],
+    /// Each class's [`List::Fresh`].
+    fresh: [*mut Span; CLASSES.len()],
     empty: *mut Span,
     full: *mut Span,
     large: *mut Span,
     mapped: usize,
     lent: usize,
+    /// The region's releases.
+    epoch: u32,
 }
 
 impl Inner {
     fn head(&mut self, list: List, class: u32) -> &mut *mut Span {
         match list {
             List::Room => &mut self.room[class as usize],
+            List::Fresh => &mut self.fresh[class as usize],
             List::Empty => &mut self.empty,
             List::Full => &mut self.full,
             List::Large => &mut self.large,
@@ -242,8 +252,22 @@ impl Inner {
         }
     }
 
-    /// A block of `class` from a span with room, or from an empty span made the class's; null
-    /// when the region has neither.
+    /// The list a span of its class with room goes on: [`List::Fresh`] while the release that
+    /// would return it has not come.
+    ///
+    /// # Safety
+    /// The region's lock is held and `span` is one of its class spans.
+    unsafe fn room_of(&self, span: *mut Span) -> List {
+        // SAFETY: the caller holds the lock over the span.
+        if unsafe { (*span).epoch } == self.epoch {
+            List::Fresh
+        } else {
+            List::Room
+        }
+    }
+
+    /// A block of `class` from a span with room, one made the class's before the last release
+    /// first, or from an empty span made the class's; null when the region has neither.
     ///
     /// # Safety
     /// The region's lock is held.
@@ -253,6 +277,9 @@ impl Inner {
     )]
     unsafe fn take(&mut self, class: usize) -> *mut u8 {
         let mut span = self.room[class];
+        if span.is_null() {
+            span = self.fresh[class];
+        }
         if span.is_null() {
             span = self.empty;
             if span.is_null() {
@@ -265,7 +292,8 @@ impl Inner {
                 (*span).class = class as u32;
                 (*span).free = ptr::null_mut();
                 (*span).bump = HEAD as u32;
-                self.link(span, List::Room);
+                (*span).epoch = self.epoch;
+                self.link(span, List::Fresh);
             }
         }
         // SAFETY: the lock is held and `span` has room.
@@ -273,7 +301,7 @@ impl Inner {
     }
 
     /// # Safety
-    /// The region's lock is held and `span` is on its class's [`List::Room`].
+    /// The region's lock is held and `span` is on its class's [`List::Room`] or [`List::Fresh`].
     #[expect(
         clippy::cast_possible_truncation,
         reason = "every offset into a span stays below SPAN, far under 2^32"
@@ -311,8 +339,8 @@ pub struct Region {
     inner: UnsafeCell<Inner>,
 }
 
-// SAFETY: `inner`, and in every span's header `next`, `prev`, `free`, `live`, `list` and a class
-// span's `bump`, are read and written only while `lock` is held, or while the span is on no list (fresh, or
+// SAFETY: `inner`, and in every span's header `next`, `prev`, `free`, `live`, `list`, `epoch` and
+// a class span's `bump`, are read and written only while `lock` is held, or while the span is on no list (fresh, or
 // taken by `release`). The fields read without it
 // (`region`, `class`, `length` and a large span's `bump`) are written before a block of the span
 // is lent and not again until none is, and are read only through a lent block.
@@ -334,11 +362,13 @@ impl Region {
             lock: Lock::new(),
             inner: UnsafeCell::new(Inner {
                 room: [ptr::null_mut(); CLASSES.len()],
+                fresh: [ptr::null_mut(); CLASSES.len()],
                 empty: ptr::null_mut(),
                 full: ptr::null_mut(),
                 large: ptr::null_mut(),
                 mapped: 0,
                 lent: 0,
+                epoch: 0,
             }),
         }
     }
@@ -386,14 +416,16 @@ impl Region {
                 class: class as u32,
                 live: 0,
                 bump: HEAD as u32,
-                list: List::Room,
+                epoch: 0,
+                list: List::Fresh,
             });
         }
         self.locked(&mut |inner| {
             inner.mapped += SPAN;
             // SAFETY: the lock is held and `span` is on no list until linked here.
             unsafe {
-                inner.link(span, List::Room);
+                (*span).epoch = inner.epoch;
+                inner.link(span, List::Fresh);
                 inner.lend(span)
             }
         })
@@ -421,6 +453,7 @@ impl Region {
                 class: LARGE,
                 live: 1,
                 bump: offset as u32,
+                epoch: 0,
                 list: List::Large,
             });
         }
@@ -507,16 +540,32 @@ impl Region {
                     inner.link(span, List::Empty);
                 } else if (*span).list == List::Full {
                     inner.unlink(span);
-                    inner.link(span, List::Room);
+                    let list = inner.room_of(span);
+                    inner.link(span, list);
                 }
             }
         });
     }
 
     /// Returns to the system every span nothing is lent from: the empty list, taken whole under
-    /// the lock and unmapped after it.
+    /// the lock and unmapped after it. A span of a class that kept a block lent past it is no
+    /// longer fresh: it is lent from before any span made its class's after it, so the blocks a
+    /// later stretch keeps fill the spans earlier ones kept rather than pin spans of their own
+    /// (docs/spec/storage/arenas.md, Regions).
     pub fn release(&self) {
         let mut span = self.locked(&mut |inner| {
+            inner.epoch = inner.epoch.wrapping_add(1);
+            for class in 0..CLASSES.len() {
+                let mut kept = std::mem::replace(&mut inner.fresh[class], ptr::null_mut());
+                while !kept.is_null() {
+                    // SAFETY: the lock is held over the class's fresh spans, each relinked once.
+                    unsafe {
+                        let next = (*kept).next;
+                        inner.link(kept, List::Room);
+                        kept = next;
+                    }
+                }
+            }
             let empty = std::mem::replace(&mut inner.empty, ptr::null_mut());
             let mut span = empty;
             while !span.is_null() {
@@ -556,12 +605,11 @@ impl Default for Region {
 impl Drop for Region {
     fn drop(&mut self) {
         let inner = self.inner.get_mut();
-        for head in
-            inner
-                .room
-                .iter_mut()
-                .chain([&mut inner.empty, &mut inner.full, &mut inner.large])
-        {
+        for head in inner.room.iter_mut().chain(inner.fresh.iter_mut()).chain([
+            &mut inner.empty,
+            &mut inner.full,
+            &mut inner.large,
+        ]) {
             let mut span = std::mem::replace(head, ptr::null_mut());
             while !span.is_null() {
                 // SAFETY: `&mut self` excludes every other user of the region's spans.

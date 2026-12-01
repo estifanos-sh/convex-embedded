@@ -42,7 +42,11 @@ block. QuickJS allocates from its engine's region alone, and the engine drops it
 runtime, which unmaps every span the region maps, lent or not. Each of the core's turns allocates
 from the turn's region, which hands every span nothing is lent from back to the system as the turn
 ends; a block that outlives its turn keeps its span until it is freed, so no turn's end frees a
-live block. A region's lock is held for list updates alone, never over a system call, and a
+live block. A class lends first from its spans that kept a block past its region's last release,
+and from a span made the class's since only once those are full, so the blocks a later turn keeps
+fill the spans earlier turns kept rather than pin spans of their own (older blocks first, as
+address-ordered first fit keeps fragmentation low: Johnstone and Wilson, "The Memory Fragmentation
+Problem: Solved?", ISMM 1998). A region's lock is held for list updates alone, never over a system call, and a
 waiter sleeps on the platform's lock (the unfair lock on Darwin, a futex on Linux and Android).
 Everything else the host's allocator lends. The iOS and Android libraries, the Node addon and the
 browser module install the regions as their global allocator.
