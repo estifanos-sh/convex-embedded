@@ -1776,9 +1776,9 @@ impl<'a> System<'a> {
         }
         if device.registered.is_none()
             && flight
-                .fates
+                .verdicts
                 .iter()
-                .any(|(_, fate, _)| !matches!(fate, Fate::Unsent))
+                .any(|verdict| !matches!(verdict, Verdict::NotRun))
         {
             device.registered = Some(flight.version);
         }

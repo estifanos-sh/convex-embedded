@@ -370,6 +370,11 @@ const FRAME: f64 = 0.6;
 /// higher stamp (docs/spec/sync/peers.yaml, Placed).
 const REGISTERED: f64 = 0.8;
 const CROSSED: f64 = 0.5;
+/// A registered device writes again and frames it to another this often; that one writes over it
+/// and pushes before the author does, so its push waits on the placed record
+/// (docs/spec/sync/peers.yaml, Waited).
+const WAITED: f64 = 0.5;
+
 /// A `frame` delivers one its member placed already below this pick.
 pub(super) const DUPLICATE: f64 = 0.25;
 
@@ -494,6 +499,7 @@ impl History {
             }
         }
         framed.extend((0..devices).map(|d| Step::Sync { d }));
+        let registered_all = registered.clone();
         if devices >= 3 && fifth.next() < CROSSED {
             let member = fifth.below(devices);
             let authors: Vec<usize> = registered.into_iter().filter(|d| *d != member).collect();
@@ -520,6 +526,32 @@ impl History {
                 }
                 framed.push(Step::Sync { d: member });
             }
+        }
+        if devices >= 2 && fifth.next() < WAITED && !registered_all.is_empty() {
+            let author = registered_all[fifth.below(registered_all.len())];
+            let member = (author + 1 + fifth.below(devices - 1)) % devices;
+            let (pick, at) = (fifth.next(), fifth.next());
+            framed.push(Step::Write {
+                d: author,
+                pick,
+                at,
+                run: 0.0,
+            });
+            framed.push(Step::Frame {
+                from: author,
+                to: member,
+                pick: 1.0 - DUPLICATE,
+            });
+            framed.push(Step::Write {
+                d: member,
+                pick,
+                at,
+                run: 0.0,
+            });
+            framed.push(Step::Push {
+                d: member,
+                stale: 0,
+            });
         }
         for step in steps {
             // A member's place is its own for the session's life: one that left joins again at
