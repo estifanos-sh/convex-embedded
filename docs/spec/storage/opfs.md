@@ -6,8 +6,12 @@ A browser store's durability and hold on its files.
 
 A page that freezes or hides terminates its worker without a close and loses no acknowledged write: a
 commit returns only once its frame is written through the sync access handle, which sets the file's
-bytes outside the worker (File System Standard `write()`; Chromium `base::File::Write`, WebKit
-`FileHandle::write`, Firefox's file stream), `flush()` only adding power-cut survival.
+bytes outside the worker (File System Standard `write()`, which sets the file's binary data;
+Chromium `base::File::Write`, WebKit `FileHandle::write`, Firefox's file stream), `flush()` only
+adding power-cut survival: it transfers the cached modifications to the storage device, and
+`close()` does not (File System Standard, `flush()` and `close()`'s note to flush first,
+https://fs.spec.whatwg.org/#dom-filesystemsyncaccesshandle-flush), so a fence flushes before a
+departing worker closes its handles (storage/durability.md, Commit).
 
 ## Terminated
 

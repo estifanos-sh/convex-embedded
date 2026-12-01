@@ -34,7 +34,7 @@ pub use contract::{
     WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
 };
 #[cfg(feature = "counters")]
-pub use driver::{Cuts, Filled, cuts, fenced, filled, withdrawn};
+pub use driver::{Committed, Cuts, Filled, Synced, committed, cuts, fenced, filled, withdrawn};
 pub use error::{StorageError, panic_message};
 pub use fields::{Asked, Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};
 pub use keyspace::book::{Addresses, Member};

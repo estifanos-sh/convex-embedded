@@ -56,6 +56,7 @@ impl lsm::File for Handle {
         Ok(())
     }
 
+    /// `FileSystemSyncAccessHandle.flush()` (docs/spec/storage/durability.md, Commit).
     fn sync(&self) -> Result<(), lsm::Error> {
         // SAFETY: the import takes no pointer; the handle came from `opfs_get_file`.
         if unsafe { opfs_sync(self.0) } < 0 {

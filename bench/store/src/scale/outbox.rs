@@ -12,6 +12,9 @@
 //! - `fence`: one fence after a commit that wrote a row and a call, and one after an arena's
 //!   order: one sync (on Apple, one flush of the device's cache) whatever files it orders
 //!   (docs/spec/storage/durability.md, Fence).
+//! - `durable` (F52): `n` and `10n` commits on a store in files: none syncs, the fence after them
+//!   syncs once, and FULL commits sync once each; alone, the two interleaved, timed a commit
+//!   (docs/spec/storage/durability.md, Commit).
 //! - `full disk`: writes on a full disk until `n` and `10n` appends answered failure, each at the
 //!   compaction it made due or at its own write: a reopen reads none of their calls live
 //!   (`Withdrawn`).
@@ -126,6 +129,100 @@ fn fenced() -> Result<bool, String> {
         );
         pass &= held;
     }
+    Ok(pass)
+}
+
+/// F52: `n` and `10n` commits on a store in files, each a row and a call with a host's step
+/// after it, then one fence (docs/spec/storage/durability.md, Commit): the commits sync none,
+/// whatever the host's sync is (`flush()` on OPFS, `F_FULLFSYNC` on Apple, `fdatasync`
+/// elsewhere), the fence syncs once; every commit FULL syncs once each. Then `rounds` of the two
+/// interleaved at `n` commits, their wall a commit printed beside them.
+fn durable(n: usize, rounds: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness").join("durable");
+    let run = |commits: usize, full: bool| -> Result<(storage::Committed, u128), String> {
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let path = dir.join("store").to_string_lossy().into_owned();
+        let began = std::time::Instant::now();
+        let counted =
+            storage::committed(&path, commits, full).map_err(|error| error.to_string())?;
+        Ok((counted, began.elapsed().as_nanos()))
+    };
+    let (normal, normal_large) = (run(n, false)?.0, run(10 * n, false)?.0);
+    let (full, full_large) = (run(n, true)?.0, run(10 * n, true)?.0);
+    let mut pass = super::none(
+        "F52",
+        &format!(
+            "commits, then a host step each: syncs ({} and {} orders; steps {} and {} syncs, {} and {} orders)",
+            normal.commits.orders,
+            normal_large.commits.orders,
+            normal.steps.syncs,
+            normal_large.steps.syncs,
+            normal.steps.orders,
+            normal_large.steps.orders
+        ),
+        "syncs",
+        n as u64,
+        normal.commits.syncs,
+        normal_large.commits.syncs,
+    );
+    pass &= super::one(
+        "F52",
+        &format!(
+            "fence after the commits: syncs ({} and {} orders)",
+            normal.fence.orders, normal_large.fence.orders
+        ),
+        "syncs",
+        n as u64,
+        normal.fence.syncs,
+        normal_large.fence.syncs,
+    );
+    pass &= whole(
+        "F52",
+        &format!(
+            "commits FULL: syncs ({} and {} orders)",
+            full.commits.orders, full_large.commits.orders
+        ),
+        "syncs",
+        n as u64,
+        (full.commits.syncs, full_large.commits.syncs),
+    );
+    if rounds == 0 {
+        return Ok(pass);
+    }
+    let (mut normal_nanos, mut full_nanos) = (Vec::new(), Vec::new());
+    for _ in 0..rounds {
+        normal_nanos.push(run(n, false)?.1);
+        full_nanos.push(run(n, true)?.1);
+    }
+    let median = |nanos: &mut Vec<u128>| {
+        nanos.sort_unstable();
+        nanos.get(nanos.len() / 2).copied().unwrap_or_default() / n as u128
+    };
+    let (spread_normal, spread_full) = (
+        format!(
+            "{:?}",
+            normal_nanos
+                .iter()
+                .map(|at| at / n as u128)
+                .collect::<Vec<_>>()
+        ),
+        format!(
+            "{:?}",
+            full_nanos
+                .iter()
+                .map(|at| at / n as u128)
+                .collect::<Vec<_>>()
+        ),
+    );
+    let (normal_median, full_median) = (median(&mut normal_nanos), median(&mut full_nanos));
+    let tenths = full_median * 10 / normal_median.max(1);
+    println!(
+        "durable: {rounds} rounds of {n} commits interleaved, ns a commit with its step and the closing fence: NORMAL median {normal_median} {spread_normal}, FULL median {full_median} {spread_full}, ratio {}.{}",
+        tenths / 10,
+        tenths % 10
+    );
+    std::fs::remove_dir_all(&dir).ok();
     Ok(pass)
 }
 
@@ -1528,6 +1625,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("grown") => Some(grown(1_000)),
         Some("unread") => Some(unread_page(10)),
         Some("packed") => Some(packed(64)),
+        Some("durable") => Some(durable(100, 5)),
         Some("corrupt") => Some(super::corrupt::run(
             &std::env::temp_dir().join("device-harness"),
         )),
@@ -1591,6 +1689,7 @@ pub fn run(args: &[String]) -> ExitCode {
         unemptied(8),
         grown(1_000),
         fenced(),
+        durable(100, 0),
         resumes(1_000),
         sealed(100),
     ];

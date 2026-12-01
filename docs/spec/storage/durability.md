@@ -11,6 +11,17 @@ the log, which is the outbox's current file (storage/outbox.md, Batch) (`F_FULLF
 flushing the device cache), and only orders every other file it covers (a cleaned arena), so it
 flushes the device's cache once.
 
+## Commit
+
+A commit returns once its frame is written to the log's file, which keeps it past any end of the
+process (storage/opfs.md, Written), and syncs nothing: a power cut keeps it once a fence returned
+(Fence). Each host's sync is its own: `flush()` of the sync access handle on OPFS, `F_FULLFSYNC` on
+Apple, `fdatasync` on Android and Linux. One fence syncs once however many commits it covers, at
+the edges (Edges), a `flush` or `close`, and a sequencer batch of answers (sync/push.yaml,
+Durable); a migration's cutover commits FULL, each synced before it returns. A sent record a power
+cut took back is answered from its receipt or `reclaimed` (sync/reclaim.yaml, Settled), never run
+twice.
+
 ## Edges
 
 Each host fences once on every lifecycle edge after which its process may be frozen or ended with no

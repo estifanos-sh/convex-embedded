@@ -1154,6 +1154,74 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
         }))
 }
 
+/// The syncs and orders of one phase of [`committed`], every file class together.
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Default)]
+pub struct Synced {
+    pub syncs: u64,
+    pub orders: u64,
+}
+
+/// What [`committed`] counted: its commits', its host steps' and its closing fence's.
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Default)]
+pub struct Committed {
+    pub commits: Synced,
+    pub steps: Synced,
+    pub fence: Synced,
+}
+
+/// `commits` commits on the store at `path`, each a row and a call with the host's maintenance
+/// step after it as a host takes it, then one fence (docs/spec/storage/durability.md, Commit):
+/// what each phase synced and ordered. With `full`, every commit is durable before it returns,
+/// as a migration's cutover commits.
+#[cfg(feature = "counters")]
+pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, StorageError> {
+    let driver = Driver::open(path, &lsm::bench_key())?;
+    driver.synchronous(full);
+    let since = |before: &[lsm::counted::Tally; 5], into: &mut Synced| {
+        for (before, after) in before.iter().zip(crate::FILES.read()) {
+            let done = after.since(*before);
+            into.syncs += done.syncs;
+            into.orders += done.orders;
+        }
+    };
+    let mut counted = Committed::default();
+    let row = vec![7; 256];
+    for at in 0..commits {
+        if at == 0 {
+            driver.begin_setup()?;
+        } else {
+            driver.begin()?;
+        }
+        if let Some(txn) = driver.open.lock().txn.as_mut() {
+            txn.write(format!("row{at:08}").into_bytes(), row.clone());
+        }
+        driver.outbox_stage(Frame::call(
+            format!("call{at:08}"),
+            "probe".to_owned(),
+            "probe:write",
+            &value::Value::Object(value::Object::new()),
+            &[],
+            &[],
+            None,
+        ))?;
+        let before = crate::FILES.read();
+        driver.commit()?;
+        since(&before, &mut counted.commits);
+        let before = crate::FILES.read();
+        let due = driver.due();
+        if due > 0 {
+            driver.step(due)?;
+        }
+        since(&before, &mut counted.steps);
+    }
+    let before = crate::FILES.read();
+    driver.fence(false)?;
+    since(&before, &mut counted.fence);
+    Ok(counted)
+}
+
 /// Armed, every write fails, or with `growing` one past the file's size, landing all but a byte.
 #[cfg(feature = "counters")]
 struct Failing {
