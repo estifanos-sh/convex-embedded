@@ -22,7 +22,6 @@ export type Chunked =
   | "chunkRows"
   | "chunkMarkers"
   | "chunkHosted"
-  | "chunkApplied"
   | "chunkAdoptions"
   | "admissions";
 
@@ -63,12 +62,8 @@ export interface Reads {
   own(field: string, writer: string): Promise<Doc<"chunkRows">[]>;
   /** The writer's first unfolded row of the field, its status entry. */
   status(field: string, writer: string): Promise<Doc<"chunkRows"> | null>;
-  /** The writer's newest unfolded row of the field. */
+  /** The writer's newest unfolded row of the field, which holds the `S` its call's log kept. */
   newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null>;
-  /** The writer's `S` past the field's control as its last call's log kept it. */
-  applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null>;
-  /** Every writer's kept `S` of the field. */
-  states(field: string): Promise<Doc<"chunkApplied">[]>;
   row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null>;
   markers(writer: string): Promise<Doc<"chunkMarkers">[]>;
   marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null>;

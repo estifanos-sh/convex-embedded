@@ -77,8 +77,9 @@ pub enum Chunks {
         /// The asking writer's status on the chunks' own snapshot: none where every row of its
         /// is folded into them.
         status: Option<Status>,
-        /// The asking writer's admission; none where the deployment admitted none of its pushes,
-        /// and on a push's own answer, whose push it is.
+        /// The asking writer's admission as its markers read names it at the answer's transition;
+        /// none where the deployment admitted none of its pushes, and on a push's own answer, whose
+        /// push it is.
         admitted: Option<Box<Admitted>>,
         containers: Vec<Shape>,
         docs: Vec<(u32, Vec<u8>)>,
@@ -99,7 +100,7 @@ pub struct Named {
     pub admission: Admission,
 }
 
-/// A writer's admission as a chunk answer names it: the push through which it is decided, by
+/// A writer's admission as its markers read names it: the push through which it is decided, by
 /// which a device holding no answer through it tells a copy's rows may stand in the chunks
 /// (docs/spec/sync/reclaim.yaml, Wait), and the least clock its next record may mint from
 /// (docs/spec/sync/reclaim.yaml, Ahead).

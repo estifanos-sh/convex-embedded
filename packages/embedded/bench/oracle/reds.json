@@ -5,8 +5,8 @@
     "axis": "writers",
     "op": "push",
     "counter": "bytes",
-    "growth": 2.2,
-    "owner": "wquaddeploy"
+    "growth": 2.4,
+    "owner": "wkeptdiff"
   },
   {
     "side": "device",

@@ -230,10 +230,11 @@ export class Meter {
 
   /** {@link Replay}: what a started field's check and hold read past an unstarted one's
    * ({@link Begun}): of its row, the adoptions and dictionary names its start wrote; of the field,
-   * its control alone (`component/chunked/reads.ts`, `by_row`, `by_field`), and of a map's, its
+   * its control alone and the chunk its ops reach, which an unstarted field's start writes rather
+   * than reads (`component/chunked/reads.ts`, `by_row`, `by_field`), and of a map's, its
    * entries' slots twice more. A device, which cannot know the deployment has not collected a
    * start since, holds them for every field (`crates/kernel/src/handlers/meter.rs`, `RESUMED_*`). */
-  static readonly RESUMED: Resumed = { rows: 2, fields: 1, keyed: 2 };
+  static readonly RESUMED: Resumed = { rows: 2, fields: 2, keyed: 2 };
 
   /**
    * {@link Replay}: what the push spends for a record writing `read.fields` fields held as chunks,

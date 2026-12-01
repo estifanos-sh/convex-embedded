@@ -5,8 +5,8 @@
  * the writer's first; the writer's forgotten markers deleted by id, each one the call's stale check
  * saw, so the transaction reads no marker range and meets no fold inserting another; and the
  * deployment's counter for the writer and the newest counter it logged written into its admission
- * row, which the push holds already; and the writer's `S` once each row applied, which its next
- * call's check reads in place of its rows ({@link Applied}). Nothing shared is read or written,
+ * row, which the push holds already; and the writer's `S` once each row applied, kept on the row,
+ * which its next call's check reads in place of its rows ({@link Applied}). Nothing shared is read or written,
  * but the window's adoption log by a row whose view adopted past it ({@link Adopted}).
  */
 import { ConvexError } from "convex/values";
@@ -104,9 +104,18 @@ export class Log {
       };
       const crossed = DocumentSize.refusal(DocumentSize.measure(logged, LIMITS.longestId));
       if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
-      const id = await this.store.insert("chunkRows", logged);
-      ids.push(id);
-      if (row.kept !== undefined) await this.#keep(row, logging.writer, id, row.kept);
+      // A row its kept state would take past a document's bytes goes without it: the next check
+      // then reads the writer's rows, as it does for a row logged with none.
+      const kept = row.kept === undefined ? undefined : { ...logged, kept: row.kept };
+      ids.push(
+        await this.store.insert(
+          "chunkRows",
+          kept !== undefined &&
+            DocumentSize.refusal(DocumentSize.measure(kept, LIMITS.longestId)) === undefined
+            ? kept
+            : logged,
+        ),
+      );
     }
     for (const id of logging.forget) {
       const marker = await this.store.marker(id);
@@ -134,18 +143,5 @@ export class Log {
     )
       await this.store.patch("admissions", admission._id, held);
     return ids;
-  }
-
-  /** {@link Applied}: the writer's kept `S` of `field`, through its row `row`. */
-  async #keep(
-    { field, rowId }: { readonly field: string; readonly rowId: string },
-    writer: string,
-    row: Id<"chunkRows">,
-    kept: Kept,
-  ): Promise<void> {
-    const held = await this.store.applied(field, writer);
-    if (held === null)
-      await this.store.insert("chunkApplied", { field, rowId, writer, row, ...kept });
-    else await this.store.patch("chunkApplied", held._id, { row, ...kept });
   }
 }

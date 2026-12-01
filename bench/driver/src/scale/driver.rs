@@ -2151,7 +2151,11 @@ impl Deployment {
                                 self.parked.push((query, request.clone()));
                             }
                         }
-                        Some("chunks" | "status" | "markers") => {
+                        Some("markers") => {
+                            self.held.insert(query, request.clone());
+                            updates.push((query, r#"{"markers":[]}"#.to_owned()));
+                        }
+                        Some("chunks" | "status") => {
                             self.held.insert(query, request.clone());
                         }
                         _ => {}

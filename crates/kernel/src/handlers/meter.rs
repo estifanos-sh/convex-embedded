@@ -344,12 +344,12 @@ struct Hold {
 const LOGGED: usize = 1;
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay: what a started field's check and hold read
-/// past an unstarted one's (docs/spec/fields/log.yaml, Started), of its row, of the field, and of
-/// a map's entries (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a
+/// past an unstarted one's (docs/spec/fields/log.yaml, Started), of its row, of the field (its
+/// control and the chunk its ops reach), and of a map's entries (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a
 /// start since any answer the device holds (docs/spec/fields/log.yaml, Collected), so the device
 /// holds back both stands' most: these ranges, and the start's documents.
 const RESUMED_ROW: usize = 2;
-const RESUMED_FIELD: usize = 1;
+const RESUMED_FIELD: usize = 2;
 const RESUMED_KEYED: usize = 2;
 
 impl Hold {

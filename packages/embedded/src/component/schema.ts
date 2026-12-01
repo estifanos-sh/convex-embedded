@@ -420,6 +420,9 @@ export default defineSchema({
     /** How many of the window's logged adoptions that view stood on, where more than one
      * (docs/spec/fields/log.yaml, Adopted). */
     level: v.optional(v.number()),
+    /** Its writer's `S` past the field's control once this row's records applied, as the call's
+     * log kept it beside its newest row (docs/spec/fields/log.yaml, Applied). */
+    kept: v.optional(keptValidator()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_own", ["field", "writer", "ts", "seq"])
@@ -446,17 +449,6 @@ export default defineSchema({
   })
     .index("by_index", ["field", "index"])
     .index("by_row", ["rowId", "field", "index"]),
-  /** A writer's `S` past its field's control, as its last call's log kept it, and the newest own
-   * row it covers (docs/spec/fields/log.yaml, Applied). */
-  chunkApplied: defineTable({
-    field: v.string(),
-    rowId: v.string(),
-    writer: v.string(),
-    row: v.id("chunkRows"),
-    ...keptValidator().fields,
-  })
-    .index("by_writer", ["field", "writer"])
-    .index("by_row", ["writer", "rowId", "field"]),
 
   /**
    * A device's directory row ({@link Members}): its key (64 lowercase hex), the partition key of

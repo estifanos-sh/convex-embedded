@@ -140,7 +140,6 @@ const pullReturnsValidator = () =>
     startedValidator(),
     v.object({
       status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
-      ready: v.optional(v.number()),
       index: v.optional(v.number()),
     }),
     v.object({
@@ -151,6 +150,10 @@ const pullReturnsValidator = () =>
           flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
         }),
       ),
+      /** The push through which the writer's admission is decided and the least clock its next
+       * record may mint from, both absent where the deployment admitted none of its pushes. */
+      ready: v.optional(v.number()),
+      clock: v.optional(v.number()),
     }),
   );
 
@@ -260,12 +263,15 @@ export class Pull {
         ...(args.record === undefined ? {} : { record: args.record }),
       });
     }
-    if (args.kind === "markers")
+    if (args.kind === "markers") {
+      const { markers, ...admitted } = await ctx.runQuery(component.chunks.markers, {
+        writer: args.writer,
+      });
       return {
-        markers: (await ctx.runQuery(component.chunks.markers, { writer: args.writer })).map(
-          ({ _id, field, flipped }) => ({ id: _id, field, flipped }),
-        ),
+        markers: markers.map(({ _id, field, flipped }) => ({ id: _id, field, flipped })),
+        ...admitted,
       };
+    }
     return { named: await ctx.runQuery(component.fields.named, { rows: args.rows }) };
   }
 
@@ -313,8 +319,6 @@ export class Pull {
       maps: answer.maps,
       ...(answer.own === undefined ? {} : { own: answer.own }),
       status: answer.status,
-      ...(answer.ready === undefined ? {} : { ready: answer.ready }),
-      ...(answer.clock === undefined ? {} : { clock: answer.clock }),
       ...(answer.raw === undefined ? {} : { raw: answer.raw }),
     };
   }

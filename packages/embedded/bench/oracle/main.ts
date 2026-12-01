@@ -423,23 +423,24 @@ const carry = async (): Promise<boolean> => {
   return held;
 };
 
-/** {@link Reruns} at 1 and 10 open held fields: reported, not gated. */
-const reruns = async (): Promise<void> => {
+/** {@link Reruns} at 1 and 10 open held fields: a push naming one field runs again its chunks
+ * answer alone and its writer's one markers read. */
+const reruns = async (): Promise<boolean> => {
+  let held = true;
   for (const fields of [1, 10]) {
-    const { open, again, unadmitted, read } = await new Carry(1, fields).reruns();
+    const { open, again, writer, read } = await new Carry(1, fields).reruns();
+    held &&= again <= 1 && writer <= 1;
     process.stdout.write(
-      `reruns: ${open} chunks answer(s) open for one writer, one push of it naming one field runs again ${again} (${unadmitted} without the admission read); ${read.toFixed(1)} reads an answer\n`,
+      `reruns: ${open} chunks answer(s) open for one writer, one push of it naming one field runs again ${again} of them (bound 1) and ${writer} markers read (bound 1); ${read.toFixed(1)} reads an answer\n`,
     );
   }
+  return held;
 };
 
 const main = async (args: readonly string[]): Promise<number> => {
   const began = performance.now();
   if (args[0] === "carry") return (await carry()) ? 0 : 1;
-  if (args[0] === "reruns") {
-    await reruns();
-    return 0;
-  }
+  if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
   if (args[0] === "growth") {
     const kinds = KINDS.filter((kind) => args[1] === undefined || args[1] === kind);
     const axes = AXES.map(([axis]) => axis).filter(
@@ -512,10 +513,11 @@ const main = async (args: readonly string[]): Promise<number> => {
     `oracle: ${runs} histories, ${commits} commits, ${failures.size} failure class(es); wall ${seconds(wall)}, CPU ${seconds((used.user + used.system) / 1000)}; ${(runs / (wall / 1000)).toFixed(1)} histories/s; first failure ${firstAt === undefined ? "none" : seconds(firstAt)}\n`,
   );
   const carried = await carry();
+  const rerun = await reruns();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
-  return failures.size === 0 && carried && grown ? 0 : 1;
+  return failures.size === 0 && carried && rerun && grown ? 0 : 1;
 };
 
 process.exitCode = await main(process.argv.slice(2));

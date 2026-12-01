@@ -171,13 +171,14 @@ export const LIMITS_DECLARATION = {
    * `chunks/hold`, the `_settle` module's load and the chunks component's (`callIndexRanges`), and
    * what they read and write of the writer's once (its markers and admission row, the state's
    * stamp, the receipt its verdicts are kept on, the capability secret the hold opens);
-   * `heldRowIndexRanges`, each row of those fields: the stale read of the row and the check's
-   * ranges of its controls, twice unstarted, its applied rows and the writer's kept rows, which
-   * every field of the row shares (`component/chunked/reads.ts`, `by_row`, `by_writer_row`), and
-   * the chunk a row's ops reach; a field's hold reads its log past its control's cursor
-   * (`Meter.LOGGED`), and a started field's check and hold its row's adoptions and dictionary
-   * names and its control alone (`Meter.RESUMED`); `heldField*`, each held field the record
-   * writes: its containers' documents the fold reads, its logged and applied rows, its fold's
+   * `heldRowIndexRanges`, each row of those fields: the row, read by the stale check, the
+   * check's transaction and the hold, the check's ranges of its controls, twice unstarted, and the
+   * writer's unfolded rows, the newest holding the state its last call kept, which every field of
+   * the row shares (`component/chunked/reads.ts`, `by_row`, `by_writer_row`); a field's hold
+   * reads its log past its control's cursor (`Meter.LOGGED`), and a started field's check and
+   * hold its row's adoptions and dictionary names, its control alone and the chunk its ops reach
+   * (`Meter.RESUMED`); `heldField*`, each held field the record
+   * writes: its containers' documents the fold reads, its logged rows, its fold's
    * documents, the patch of its value into its row, and the wake that settles it
    * (`stepArgumentBytes`); the call's one wake of every row it logs is the once term's. A held
    * field of a row a record inserts is bare and spends none of the row or field terms, only the
@@ -185,14 +186,16 @@ export const LIMITS_DECLARATION = {
    * row its transaction inserted: the insert's id range holds it (Convex's database crate,
    * `register_new_id` and `record_indexed_directly`, at cc67c95) (docs/spec/fields/log.yaml, Born). A record writing one held field spent 93 index ranges past
    * its handler's own on a cloud deployment (2026-11-30, `ceilings:ends`: 58 in the call's rows and
-   * check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`), which an unstarted
-   * field's once, row and `Meter.LOGGED` terms sum to, a started field's holding back 3 more. In process (`bench/oracle` `carry`, 2026-11-30, a point read counted as a range)
+   * check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`) while the check still
+   * read a range of applied rows, which keeping the state on the writer's row removed: 92 by that
+   * count, not measured again on a cloud deployment, which an unstarted field's once, row and
+   * `Meter.LOGGED` terms sum to, a started field's holding back 4 more. In process (`bench/oracle` `carry`, 2026-11-30, a point read counted as a range)
    * one record naming 1,000 held fields of one row read 1.0 ranges a field unstarted and 2.0
-   * started past 15 a call and row; one naming one held field of each of 1,000 rows read 8 a row
-   * unstarted, reborn as unstarted, 6 deferred and 11 started, of them 3, 3, 2 and 2 point reads,
+   * started past 15 a call and row; one naming one held field of each of 1,000 rows read 7 a row
+   * unstarted, reborn as unstarted, 5 deferred and 10 started, of them 3, 3, 2 and 2 point reads,
    * past 9 to 11 a call, and 1 a row born (the cloud's module loads and the admit not counted),
-   * held back 9, 9, 9 and 12 (1.13x, 1.13x, 1.51x, 1.10x); the row term keeps one more for the
-   * chunk a row's ops reach, not counted. The documents and bytes read are counted from the reads
+   * held back 7, 7, 7 and 11 (1.01x, 1.01x, 1.41x, 1.11x); a started field's term keeps one more
+   * for the chunk its ops reach, not counted. The documents and bytes read are counted from the reads
    * `component/chunked/reads.ts` names, not measured. `heldFieldDocumentsWritten` is what
    * one held field's hold writes past the documents of its containers, which both meters add from
    * the value it holds (`Meter.bodies`, `sequence::chunk::fold::documents`: a container's first
@@ -233,12 +236,12 @@ export const LIMITS_DECLARATION = {
   stepArgumentBytes: 256,
   uploadBytesRead: 512,
   insertDocumentsWritten: 1,
-  heldIndexRanges: 84,
+  heldIndexRanges: 85,
   heldDocumentsRead: 5,
   heldBytesRead: 1280,
   heldDocumentsWritten: 2,
   heldBytesWritten: 512,
-  heldRowIndexRanges: 8,
+  heldRowIndexRanges: 6,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
   heldFieldDocumentsWritten: 4,

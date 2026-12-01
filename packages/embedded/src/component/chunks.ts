@@ -33,7 +33,7 @@ import { Stamp } from "./stamp";
 import type { Adopted, Behind, Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
-import type { Wait } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -614,9 +614,9 @@ export const tabled = query({
     new Tabled(new ConvexReads(ctx)).fields(args.table, args.after, args.limit),
 });
 
-/** The chunk subscription (build5.md §2.4), refused by capability first, with the push through
- * which the asking writer's admission is decided, by which a device holding no answer through it
- * waits on a copy's rows ({@link Wait}). */
+/** The chunk subscription (build5.md §2.4), refused by capability first. It reads no admission: the
+ * push through which the asking writer's admission is decided is its `markers` read's, one a
+ * writer, so a push re-runs the chunk answers of the fields it moved alone ({@link Wait}). */
 export const chunks = query({
   get args() {
     return {
@@ -634,17 +634,12 @@ export const chunks = query({
   get returns() {
     return v.union(
       v.object({ kind: v.literal("unstarted") }),
-      shippedValidator().extend({
-        adopted: v.boolean(),
-        ready: v.optional(v.number()),
-        clock: v.optional(v.number()),
-      }),
+      shippedValidator().extend({ adopted: v.boolean() }),
     );
   },
   handler: async (ctx, args) => {
     (await Capabilities.open(ctx.db)).check(args.identity, args.field, args.upTo, args.cap);
-    const answers = new Answers(new ConvexReads(ctx));
-    const answer = await answers.chunks(
+    const answer = await new Answers(new ConvexReads(ctx)).chunks(
       args.field,
       ensureKind(args.kind),
       args.value,
@@ -653,19 +648,14 @@ export const chunks = query({
       args.writer,
     );
     if (answer.kind === "unstarted") return answer;
-    const admitted = args.writer === undefined ? undefined : await answers.admitted(args.writer);
-    return {
-      ...shipped(answer),
-      adopted: answer.adopted,
-      ...(admitted === undefined ? {} : admitted),
-    };
+    return { ...shipped(answer), adopted: answer.adopted };
   },
 });
 
 /** The writer's status of the field; asked for a member's placed record, the writer's index in
- * the field's dictionary ({@link Indexed}), the push its admission is decided through
- * ({@link Released}) and the writer that succeeded it, where one took over its pushes
- * ({@link Moved}). */
+ * the field's dictionary ({@link Indexed}) and the writer that succeeded it, where one took over
+ * its pushes ({@link Moved}). The push the writer's admission is decided through ({@link Released})
+ * is its `markers` read's. */
 export const status = query({
   get args() {
     return { writer: v.string(), field: v.string(), record: v.optional(v.number()) };
@@ -673,7 +663,6 @@ export const status = query({
   get returns() {
     return v.object({
       status: v.union(v.null(), statusValidator()),
-      ready: v.optional(v.number()),
       index: v.optional(v.number()),
       next: v.optional(nextValidator()),
     });
@@ -683,34 +672,43 @@ export const status = query({
     const status = (await answers.status(args.writer, args.field)) ?? null;
     if (args.record === undefined) return { status };
     const index = await answers.index(args.field, args.writer);
-    const ready = await answers.ready(args.writer);
     const next = await succeeded(ctx.db, answers, args.writer, args.field);
     return {
       status,
-      ...(ready === undefined ? {} : { ready }),
       ...(index === undefined ? {} : { index }),
       ...(next === undefined ? {} : { next }),
     };
   },
 });
 
+/** A writer's markers, and the push through which its admission is decided and the least clock
+ * its next record may mint from ({@link Ahead}), none before its first: the one read a device holds
+ * per writer that every push of the writer re-runs ({@link Wait}, {@link Released}). */
 export const markers = query({
   get args() {
     return { writer: v.string() };
   },
   get returns() {
-    return v.array(
-      v.object({
-        _id: v.id("chunkMarkers"),
-        field: v.string(),
-        flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
-      }),
-    );
+    return v.object({
+      markers: v.array(
+        v.object({
+          _id: v.id("chunkMarkers"),
+          field: v.string(),
+          flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
+        }),
+      ),
+      ready: v.optional(v.number()),
+      clock: v.optional(v.number()),
+    });
   },
-  handler: async (ctx, args) =>
-    (await new Answers(new ConvexReads(ctx)).markers(args.writer)).map((marker) => ({
+  handler: async (ctx, args) => {
+    const answers = new Answers(new ConvexReads(ctx));
+    const markers = (await answers.markers(args.writer)).map((marker) => ({
       _id: marker._id,
       field: marker.field,
       flipped: marker.flipped,
-    })),
+    }));
+    const admitted = await answers.admitted(args.writer);
+    return { markers, ...admitted };
+  },
 });

@@ -17,7 +17,6 @@ const empty = (): Held => ({
   markers: [],
   admissions: [],
   counters: [],
-  applied: [],
   adoptions: [],
 });
 
@@ -147,17 +146,6 @@ export class Recorded implements Reads {
     const doc = await this.reads.newest(field, writer);
     this.#range(this.held.rows, [doc], asked("newest", field, writer));
     return doc;
-  }
-
-  async applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null> {
-    const doc = await this.reads.applied(field, writer);
-    return this.#one(this.held.applied, doc, asked("applied", field, writer));
-  }
-
-  async states(field: string): Promise<Doc<"chunkApplied">[]> {
-    const docs = await this.reads.states(field);
-    this.#range(this.held.applied, docs, asked("states", field));
-    return docs;
   }
 
   async markers(writer: string): Promise<Doc<"chunkMarkers">[]> {

@@ -5,7 +5,7 @@
  */
 import { ConvexError } from "convex/values";
 
-import type { Doc } from "../server";
+import type { Kept } from "./applied";
 import type { Field } from "./field";
 import { Records } from "./records";
 import type { Reads } from "./store";
@@ -16,28 +16,25 @@ export class Own {
   constructor(private readonly reads: Reads) {}
 
   /** The kept state `S` takes in place of the writer's rows on a control at `version` seeded
-   * `seed`, or none. */
+   * `seed`, or none: the one its newest row holds, which covers every row of the writer. */
   async kept(
     field: string,
     writer: string,
     control: { readonly version: Version; readonly seed: string },
-  ): Promise<Doc<"chunkApplied"> | undefined> {
-    const kept = await this.reads.applied(field, writer);
-    if (kept === null || kept.seed !== control.seed || !sameVersion(kept.version, control.version))
-      return undefined;
-    return (await this.reads.newest(field, writer))?._id === kept.row ? kept : undefined;
+  ): Promise<Kept | undefined> {
+    const kept = (await this.reads.newest(field, writer))?.kept;
+    return kept === undefined ||
+      kept.seed !== control.seed ||
+      !sameVersion(kept.version, control.version)
+      ? undefined
+      : kept;
   }
 
   /** The writer's rows applied to `field`'s `S` under its index `own`, or, given the state `kept`
    * the check trusted, `S` standing as that left it: rolled back whole when `S` adopted an outside
    * write or stands on another seed than the one it was kept on, which a check reading every row
    * then reads. */
-  async apply(
-    field: Field,
-    writer: string,
-    own: number,
-    kept: Doc<"chunkApplied"> | undefined,
-  ): Promise<void> {
+  async apply(field: Field, writer: string, own: number, kept: Kept | undefined): Promise<void> {
     if (kept !== undefined) {
       if (field.adopting || kept.seed !== field.control.seed)
         throw new ConvexError({ embeddedUnread: true });

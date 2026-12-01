@@ -28,7 +28,6 @@ export const snapValidator = () =>
     markers: v.array(v.any()),
     admissions: v.array(v.any()),
     counters: v.optional(v.array(v.any())),
-    applied: v.optional(v.array(v.any())),
     adoptions: v.optional(v.array(v.any())),
     /** Each read no kept document answers by its key alone ({@link asked}). */
     asked: v.array(v.string()),
@@ -48,7 +47,6 @@ export interface Held {
   markers: Doc<"chunkMarkers">[];
   admissions: Doc<"admissions">[];
   counters: Doc<"chunkHosted">[];
-  applied: Doc<"chunkApplied">[];
   adoptions: Doc<"chunkAdoptions">[];
 }
 
@@ -90,7 +88,6 @@ export class Snapshot implements Reads {
     this.#held = {
       ...snap,
       counters: snap.counters ?? [],
-      applied: snap.applied ?? [],
       adoptions: snap.adoptions ?? [],
     };
     this.#hold(this.#held.bodies);
@@ -120,7 +117,7 @@ export class Snapshot implements Reads {
       rows: [],
       markers: [],
       admissions: [],
-      asked: [asked("head", field), asked("applied", field, writer), asked("own", field, writer)],
+      asked: [asked("head", field), asked("newest", field, writer), asked("own", field, writer)],
     };
   }
 
@@ -287,18 +284,6 @@ export class Snapshot implements Reads {
       if (order === way) end = doc;
     }
     return end;
-  }
-
-  applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null> {
-    const found = this.#held.applied.find((doc) => doc.field === field && doc.writer === writer);
-    return this.#one(found, asked("applied", field, writer));
-  }
-
-  states(field: string): Promise<Doc<"chunkApplied">[]> {
-    return this.#range(
-      this.#held.applied.filter((doc) => doc.field === field),
-      asked("states", field),
-    );
   }
 
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {

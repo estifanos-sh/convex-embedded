@@ -151,14 +151,15 @@ export interface Siblings {
 }
 
 /** The `chunks` subscriptions (`component/chunks.ts`) a device of one writer holds open, one per
- * held field of a row, and how many of them one later push of that writer, naming one field,
- * runs again (its writes land in their read sets, as Convex's OCC check finds them): with the
- * writer's admission read beside each answer, as the query reads it, and without it. */
+ * held field of a row, beside the writer's one `markers` read, which carries its admission, and how
+ * many of each one later push of that writer, naming one field, runs again (its writes land in
+ * their read sets, as Convex's OCC check finds them). */
 export interface Reruns {
   readonly open: number;
   readonly again: number;
-  readonly unadmitted: number;
-  /** The index ranges and point reads one answer with its admission takes, on average. */
+  /** The writer's markers reads run again: one a push. */
+  readonly writer: number;
+  /** The index ranges and point reads one chunks answer takes, on average. */
   readonly read: number;
 }
 
@@ -839,40 +840,47 @@ export class Carry {
     const { store, deployment, push } = await this.#pusher();
     await push(WRITER, this.#names, 1);
     const rowId = Carry.#row(0);
-    const opened = async (name: string, admitted: boolean): Promise<readonly Read[]> => {
+    const opened = async (
+      read: (answers: Answers) => Promise<unknown>,
+    ): Promise<readonly Read[]> => {
       const at = store.now;
       await store.write(async (ctx) => {
-        const answers: Answers = Reflect.construct(Answers, [
-          Reflect.construct(ConvexReads, [deployment.ctx(ctx, store.now)]),
-        ]);
-        await answers.chunks(
-          Lineage.ref(TABLE, rowId, name),
-          this.shape.kind,
-          this.shape.items,
-          undefined,
-          undefined,
-          WRITER,
+        await read(
+          Reflect.construct(Answers, [
+            Reflect.construct(ConvexReads, [deployment.ctx(ctx, store.now)]),
+          ]),
         );
-        if (admitted) await answers.admitted(WRITER);
       });
       const reads = store.footprint.reads;
       store.drop(at);
       return reads;
     };
-    const admitted: (readonly Read[])[] = [];
-    const bare: (readonly Read[])[] = [];
-    for (const name of this.#names) {
-      admitted.push(await opened(name, true));
-      bare.push(await opened(name, false));
-    }
+    const answers: (readonly Read[])[] = [];
+    for (const name of this.#names)
+      answers.push(
+        await opened((answers) =>
+          answers.chunks(
+            Lineage.ref(TABLE, rowId, name),
+            this.shape.kind,
+            this.shape.items,
+            undefined,
+            undefined,
+            WRITER,
+          ),
+        ),
+      );
+    const markers = await opened(async (answers) => {
+      await answers.markers(WRITER);
+      await answers.admitted(WRITER);
+    });
     const second = await push(WRITER, ["f0"], 2);
     const again = (each: readonly (readonly Read[])[]): number =>
       each.filter((reads) => store.overlap(reads, second.writes).length > 0).length;
     return {
       open: this.#names.length,
-      again: again(admitted),
-      unadmitted: again(bare),
-      read: admitted.reduce((sum, reads) => sum + reads.length, 0) / Math.max(1, admitted.length),
+      again: again(answers),
+      writer: again([markers]),
+      read: answers.reduce((sum, reads) => sum + reads.length, 0) / Math.max(1, answers.length),
     };
   }
 

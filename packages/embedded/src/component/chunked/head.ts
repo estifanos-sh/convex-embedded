@@ -103,10 +103,10 @@ export class Head {
         if (stored === undefined) await field.finish(field.control.version.counter + 1);
         adopted = await field.render();
       }
-      const held = reads.kept ? await reads.applied(asked.field, asked.writer) : null;
-      if (reads.kept && held === null)
+      const held = reads.kept ? (await reads.newest(asked.field, asked.writer))?.kept : undefined;
+      if (reads.kept && held === undefined)
         throw new EmbeddedInvariantError("chunked: a kept state its check read unheld");
-      await new Own(reads).apply(field, asked.writer, own, held ?? undefined);
+      await new Own(reads).apply(field, asked.writer, own, held);
     }
     return new Head(field, stored !== undefined, own, asked.writer, counter, reads, adopted);
   }

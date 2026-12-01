@@ -119,13 +119,16 @@ Ahead:
     field holds records of that writer, whose answers decide them (Wait). Otherwise the row files as
     any writer's, the replica's counter and clock move past it so a write made meanwhile authors no
     second row at that counter, and the replica is reclaimed through it, so it rotates once nothing
-    at or below is unanswered, with no push refused. A held field's chunk answer names the push its
-    writer's admission is decided through, and the least clock that writer's next record may mint
-    from, both absent where the deployment admitted none of its pushes: past the newest push the
-    device holds an answer for, while the field holds no record unanswered, it lands as any
-    writer's, taking no index for the replica (sync/peers.yaml, Indexed), and past every counter
-    the store authored it moves and reclaims the replica so, its clock past that least clock, so
-    no record of the replica mints an id the copy minted.
+    at or below is unanswered, with no push refused. A writer's markers read names the push its
+    admission is decided through, and the least clock that writer's next record may mint from,
+    both absent where the deployment admitted none of its pushes; it is the one read a push of the
+    writer runs again, and a held field's chunk answer of that writer is judged by it as it stands
+    at the transition that carries the answer, no chunk answer reading the admission itself (Convex
+    answers every query of a transition at one version). Admitted past the newest push the device
+    holds an answer for, a chunk answer lands as any writer's while its field holds no record
+    unanswered, taking no index for the replica (sync/peers.yaml, Indexed), and past every counter
+    the store authored the store moves and reclaims the replica so, its clock past that least
+    clock, so no record of the replica mints an id the copy minted.
   from: [Rotate, Wait, principles.NoLoss]
 
 Moved:

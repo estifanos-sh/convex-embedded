@@ -17,7 +17,6 @@ export class ConvexReads implements Reads {
   readonly #heads: Ranges<Doc<"chunkHeads">> = new Map();
   readonly #adoptions: Ranges<Doc<"chunkAdoptions">> = new Map();
   readonly #names: Ranges<Doc<"chunkNames">> = new Map();
-  readonly #applied: Ranges<Doc<"chunkApplied">> = new Map();
   readonly #own: Ranges<Doc<"chunkRows">> = new Map();
   /** Each document a row range read, by its id: its table and field. */
   readonly #fields = new Map<string, string>();
@@ -77,11 +76,7 @@ export class ConvexReads implements Reads {
   }
 
   /** The tables whose row ranges read one writer's documents. */
-  static readonly #keyed: ReadonlySet<Chunked> = new Set([
-    "chunkNames",
-    "chunkApplied",
-    "chunkRows",
-  ]);
+  static readonly #keyed: ReadonlySet<Chunked> = new Set(["chunkNames", "chunkRows"]);
 
   async head(field: string): Promise<Doc<"chunkHeads"> | null> {
     const rowed = await this.#rowed(this.#heads, "chunkHeads", field, "", (rowId) =>
@@ -219,27 +214,6 @@ export class ConvexReads implements Reads {
       .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
       .order("desc")
       .first();
-  }
-
-  async applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null> {
-    const rowed = await this.#rowed(this.#applied, "chunkApplied", field, writer, (rowId) =>
-      this.ctx.db
-        .query("chunkApplied")
-        .withIndex("by_row", (q) => q.eq("writer", writer).eq("rowId", rowId))
-        .collect(),
-    );
-    if (rowed !== undefined) return rowed[0] ?? null;
-    return await this.ctx.db
-      .query("chunkApplied")
-      .withIndex("by_writer", (q) => q.eq("field", field).eq("writer", writer))
-      .unique();
-  }
-
-  states(field: string): Promise<Doc<"chunkApplied">[]> {
-    return this.ctx.db
-      .query("chunkApplied")
-      .withIndex("by_writer", (q) => q.eq("field", field))
-      .collect();
   }
 
   row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {

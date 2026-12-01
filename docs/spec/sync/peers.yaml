@@ -391,8 +391,9 @@ Released:
     takes it out, and a refused one leaves at the status's transition. The frame names the writer
     and the push its author's record goes in, as its author's store holds them at the commit that
     frames it, so a writer rotated before that commit is the one asked, and its frame counts past
-    that push by the frames its author's earlier writers took (Stamp). The status names the push
-    its writer is decided through, and a member keeps the latest it read of each author: a frame
+    that push by the frames its author's earlier writers took (Stamp). The writer's markers read,
+    beside the status at its transition, names the push the writer is decided through, and a
+    member keeps the latest it read of each author: a frame
     of a push at or below it is decided, its record already in the chunks or refused, and is not
     placed; one past it is placed, for no chunks the member holds can carry it; and one whose
     author's status the member has not read is held out of the view until that status answers it,

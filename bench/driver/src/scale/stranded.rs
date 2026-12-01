@@ -24,18 +24,24 @@ const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
 /// minted.
 const CLOCK: u64 = 1 << 20;
 
-/// A started chunk answer naming the device's own router and no chunk, the copy's rows folded:
-/// `copied` pushes admitted, none named where the copy pushed none.
+/// A started chunk answer naming the device's own router and no chunk, the copy's rows folded.
 fn started(router: &Router, seed: u128, copied: u64) -> String {
     let mut bytes = Bytes::new();
     router.write(&mut bytes);
-    let admitted = copied.checked_sub(1).map_or_else(String::new, |ready| {
-        format!(r#","own":1,"ready":{ready},"clock":{CLOCK}"#)
-    });
+    let own = if copied > 0 { r#","own":1"# } else { "" };
     format!(
-        r#"{{"kind":"started","control":{{"counter":1,"nonce":"{:016x}"}},"seed":"{seed:032x}","row":{{"digest":"{seed:032x}"}},"router":{{"$bytes":"{}"}},"nested":[],"chunks":[],"maps":[],"status":null{admitted}}}"#,
+        r#"{{"kind":"started","control":{{"counter":1,"nonce":"{:016x}"}},"seed":"{seed:032x}","row":{{"digest":"{seed:032x}"}},"router":{{"$bytes":"{}"}},"nested":[],"chunks":[],"maps":[],"status":null{own}}}"#,
         1,
         base64(&bytes.finish())
+    )
+}
+
+/// The writer's markers answer beside it: `copied` pushes admitted, none named where the copy
+/// pushed none.
+fn admitted(copied: u64) -> String {
+    copied.checked_sub(1).map_or_else(
+        || r#"{"markers":[]}"#.to_owned(),
+        |ready| format!(r#"{{"markers":[],"ready":{ready},"clock":{CLOCK}}}"#),
     )
 }
 
@@ -92,12 +98,16 @@ fn copied(dir: &Path, copied: u64) -> Result<Strand, String> {
         .ok_or("the record's field asks no chunks")?;
     let sent = deployment.requests.len();
     let (router, seed) = (router(&deployment, &field)?, seed(&deployment, &field)?);
+    let marked = deployment
+        .held
+        .iter()
+        .filter(|(_, read)| read["kind"] == "markers")
+        .map(|(query, _)| (*query, admitted(copied)));
+    let answers = std::iter::once((asked, started(&router, seed, copied)))
+        .chain(marked)
+        .collect::<Vec<_>>();
     at += 1;
-    deployment.transition_to(
-        deployment.version.0,
-        &[(asked, started(&router, seed, copied))],
-        at,
-    );
+    deployment.transition_to(deployment.version.0, &answers, at);
     deployment.drain()?;
     let went = deployment.requests.len() - sent;
     let (_, clock) = deployment

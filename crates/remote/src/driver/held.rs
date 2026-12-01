@@ -196,6 +196,12 @@ pub(crate) struct Watch {
     /// Each marker the deployment named, by the number the held state knows it by.
     marks: BTreeMap<String, u64>,
     named: BTreeMap<u64, String>,
+    /// Each open markers read's writer's admission as it last answered, none before its first
+    /// push admitted, which every chunk and status answer of that writer at a transition is
+    /// paired with (docs/spec/sync/reclaim.yaml, Wait); and its markers' bytes, taken up only as
+    /// they move.
+    admitted: BTreeMap<[u8; sequence::WRITER], Option<Admitted>>,
+    listed: BTreeMap<[u8; sequence::WRITER], Vec<u8>>,
     /// How many transitions the held state took up, which the gates count.
     pub(crate) transitions: u64,
 }
@@ -225,7 +231,7 @@ impl Watch {
             let Some((name, _)) = self.wired.iter().find(|(_, wired)| **wired == field) else {
                 continue;
             };
-            out.push((name.clone(), chunks(&value.encode(), held.writer)?));
+            out.push((name.clone(), chunks(&value.encode(), held.writer, None)?));
         }
         Ok(out)
     }
@@ -242,6 +248,79 @@ impl Watch {
         let taken = self.take(session, held, paged)?;
         self.hold(session, held, paged)?;
         Ok(taken)
+    }
+
+    /// The markers answers of `answered`: each writer's admission cached, a status answer with a
+    /// record of a writer whose admission moved answered again, and the markers that changed
+    /// put into `transition`. Whether anything moved, and the own writer's admission if it moved.
+    fn admit(
+        &mut self,
+        session: &mut Session,
+        held: &Held,
+        answered: &mut BTreeMap<Want, SubscriberId>,
+        transition: &mut Transition,
+    ) -> RemoteResult<(bool, Option<Admitted>)> {
+        let mut moved = false;
+        let mut ahead = None;
+        let mut members = Vec::new();
+        for (want, subscriber) in answered.iter() {
+            let Want::Markers(writer) = want else {
+                continue;
+            };
+            let Some(FunctionResult::Value(value)) = session.base.lift(*subscriber) else {
+                continue;
+            };
+            let value = value.bytes();
+            let (list, admission) = listed(value)?;
+            if self.admitted.insert(*writer, admission) != Some(admission) {
+                if Writer(*writer) == held.writer {
+                    moved = true;
+                    ahead = admission;
+                }
+                members.extend(
+                    self.open
+                        .iter()
+                        .filter(|(other, _)| {
+                            matches!(other, Want::Status(member, _, Some(_)) if member == writer)
+                        })
+                        .map(|(other, open)| (other.clone(), open.subscriber)),
+                );
+            }
+            if self.listed.get(writer).map(Vec::as_slice) != Some(list) {
+                self.listed.insert(*writer, list.to_vec());
+                moved = true;
+                let ids = (&mut self.marks, &mut self.named);
+                transition
+                    .markers
+                    .extend(markers(value, Writer(*writer), &self.wired, ids)?);
+            }
+        }
+        for (want, subscriber) in members {
+            answered.entry(want).or_insert(subscriber);
+        }
+        Ok((moved, ahead))
+    }
+
+    /// The placing fields whose chunks answer this transition left unmoved, still current.
+    fn current(
+        &self,
+        session: &mut Session,
+        held: &Held,
+        answered: &BTreeMap<Want, SubscriberId>,
+    ) -> Vec<String> {
+        self.open
+            .iter()
+            .filter_map(|(want, open)| match want {
+                Want::Chunks(name, ..)
+                    if held.placing(name)
+                        && !answered.contains_key(want)
+                        && session.base.lift(open.subscriber).is_some() =>
+                {
+                    Some(name.clone())
+                }
+                Want::Chunks(..) | Want::Status(..) | Want::Markers(_) => None,
+            })
+            .collect()
     }
 
     fn take(
@@ -263,7 +342,7 @@ impl Watch {
         let results = session.base.latest_results();
         let latest = results.latest();
         let unread = std::mem::take(&mut self.unread);
-        let answered: BTreeMap<Want, SubscriberId> = results
+        let mut answered: BTreeMap<Want, SubscriberId> = results
             .since(self.seen)
             .chain(unread)
             .filter_map(|query| {
@@ -272,8 +351,24 @@ impl Watch {
             })
             .collect();
         self.seen = latest;
-        let mut moved = !transition.pages.is_empty();
+        let (markers_moved, ahead) = self.admit(session, held, &mut answered, &mut transition)?;
+        let mut moved = !transition.pages.is_empty() || markers_moved;
         for (want, subscriber) in &answered {
+            let writer = match want {
+                Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => Some(writer),
+                Want::Status(_, _, None) | Want::Markers(_) => None,
+            };
+            let admission = match writer {
+                Some(writer) => match self.admitted.get(writer) {
+                    Some(admission) => *admission,
+                    None if self.open.contains_key(&Want::Markers(*writer)) => {
+                        self.unread.insert(subscriber.query());
+                        continue;
+                    }
+                    None => None,
+                },
+                None => None,
+            };
             let value = match (session.base.lift(*subscriber), want) {
                 (Some(FunctionResult::Value(value)), _) => value,
                 (Some(_), Want::Chunks(name, ..)) => {
@@ -288,41 +383,27 @@ impl Watch {
                 self.refused.remove(name);
             }
             let value = value.bytes();
-            moved = true;
             match want {
                 Want::Chunks(name, _, writer) => {
+                    moved = true;
                     transition
                         .chunks
-                        .push((name.clone(), chunks(value, Writer(*writer))?));
+                        .push((name.clone(), chunks(value, Writer(*writer), admission)?));
                 }
-                Want::Status(writer, name, _) => {
-                    let (status, admission) = status(value)?;
+                Want::Status(writer, name, record) => {
+                    moved = true;
+                    let (status, mut answer) = status(value)?;
+                    if record.is_some() {
+                        answer.ready = admission.map(|admitted| admitted.ready);
+                    }
                     transition
                         .status
-                        .push((Writer(*writer), name.clone(), status, admission));
+                        .push((Writer(*writer), name.clone(), status, answer));
                 }
-                Want::Markers(writer) => {
-                    let ids = (&mut self.marks, &mut self.named);
-                    for marker in markers(value, Writer(*writer), &self.wired, ids)? {
-                        transition.markers.push(marker);
-                    }
-                }
+                Want::Markers(_) => {}
             }
         }
-        transition.current = self
-            .open
-            .iter()
-            .filter_map(|(want, open)| match want {
-                Want::Chunks(name, ..)
-                    if held.placing(name)
-                        && !answered.contains_key(want)
-                        && session.base.lift(open.subscriber).is_some() =>
-                {
-                    Some(name.clone())
-                }
-                _ => None,
-            })
-            .collect();
+        transition.current = self.current(session, held, &answered);
         moved |= !transition.current.is_empty() && !transition.status.is_empty();
         if !moved {
             self.told(session, ts)?;
@@ -331,7 +412,7 @@ impl Watch {
         self.transitions += 1;
         let touched = Held::touched(&transition);
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
-        let ahead = Self::ahead(held.heard, &transition);
+        let ahead = Self::ahead(held.heard, &transition, ahead.map(|own| (held.writer, own)));
         let taken = session.store.write(|store| {
             if let Some((ready, clock)) = ahead {
                 store.fields().ahead(ready, clock)?;
@@ -348,11 +429,16 @@ impl Watch {
         Ok(taken)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Ahead: the greatest push a chunk answer of the store's writer
-    /// names it admitted past the newest one the device holds an answer for, which the store
-    /// moves past when it authored none there, and the greatest clock past the ids those pushes
-    /// minted.
-    fn ahead(heard: Option<(Writer, u64)>, transition: &Transition) -> Option<(u64, u64)> {
+    /// docs/spec/sync/reclaim.yaml, Ahead: the greatest push the store's writer's markers read
+    /// names it admitted past the newest one the device holds an answer for, as it moved this
+    /// transition (`moved`) or a chunk answer of that writer landing in it carries it, which the
+    /// store moves past when it authored none there, and the greatest clock past the ids those
+    /// pushes minted.
+    fn ahead(
+        heard: Option<(Writer, u64)>,
+        transition: &Transition,
+        moved: Option<(Writer, Admitted)>,
+    ) -> Option<(u64, u64)> {
         let (current, heard) = heard?;
         transition
             .chunks
@@ -362,11 +448,12 @@ impl Watch {
                     writer,
                     admitted: Some(admitted),
                     ..
-                } if *writer == current && admitted.ready >= heard => {
-                    Some((admitted.ready, admitted.clock))
-                }
+                } => Some((*writer, **admitted)),
                 _ => None,
             })
+            .chain(moved)
+            .filter(|(writer, admitted)| *writer == current && admitted.ready >= heard)
+            .map(|(_, admitted)| (admitted.ready, admitted.clock))
             .reduce(|(ready, clock), (other, minted)| (ready.max(other), clock.max(minted)))
     }
 
@@ -527,6 +614,10 @@ impl Watch {
     }
 
     fn close(&mut self, session: &mut Session, want: &Want) {
+        if let Want::Markers(writer) = want {
+            self.admitted.remove(writer);
+            self.listed.remove(writer);
+        }
         if let Some(open) = self.open.remove(want) {
             self.queries.remove(&open.subscriber.query());
             session.base.unsubscribe(open.subscriber);
@@ -623,7 +714,7 @@ fn page(value: &[u8]) -> RemoteResult<Page> {
     Ok(Page { row, digest })
 }
 
-fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
+fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteResult<Chunks> {
     let wire = Spans::exact(
         value,
         "chunks answer",
@@ -640,8 +731,6 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             "members",
             "own",
             "status",
-            "ready",
-            "clock",
             "raw",
         ],
     )?;
@@ -674,15 +763,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             }
             let members = members(&wire)?;
             let status = counted(wire.required("status")?)?;
-            let admitted = wire
-                .optional_count("ready")?
-                .map(|ready| {
-                    Ok::<_, RemoteError>(Box::new(Admitted {
-                        ready,
-                        clock: wire.count("clock")?,
-                    }))
-                })
-                .transpose()?;
+            let admitted = admitted.map(Box::new);
             let raw = wire
                 .present("raw")
                 .map(|raw| {
@@ -777,11 +858,7 @@ fn shelves(value: &[u8]) -> RemoteResult<Vec<u8>> {
 /// A status answer: the writer's status of the field, and what it names of a member's placed
 /// record beside it.
 fn status(value: &[u8]) -> RemoteResult<(Option<Status>, Admission)> {
-    let wire = Spans::exact(
-        value,
-        "status answer",
-        &["status", "ready", "index", "next"],
-    )?;
+    let wire = Spans::exact(value, "status answer", &["status", "index", "next"])?;
     member_status(&wire)
 }
 
@@ -847,13 +924,28 @@ fn counted(status: &[u8]) -> RemoteResult<Option<Status>> {
     }))
 }
 
+/// A markers answer's markers, as bytes to tell a moved list by, and its writer's admission.
+fn listed(value: &[u8]) -> RemoteResult<(&[u8], Option<Admitted>)> {
+    let wire = Spans::exact(value, "markers answer", &["markers", "ready", "clock"])?;
+    let admitted = wire
+        .optional_count("ready")?
+        .map(|ready| {
+            Ok::<_, RemoteError>(Admitted {
+                ready,
+                clock: wire.count("clock")?,
+            })
+        })
+        .transpose()?;
+    Ok((wire.required("markers")?, admitted))
+}
+
 fn markers(
     value: &[u8],
     writer: Writer,
     wired: &BTreeMap<String, String>,
     (marks, named): (&mut BTreeMap<String, u64>, &mut BTreeMap<u64, String>),
 ) -> RemoteResult<Vec<Marker>> {
-    let wire = Spans::exact(value, "markers answer", &["markers"])?;
+    let wire = Spans::exact(value, "markers answer", &["markers", "ready", "clock"])?;
     let mut out = Vec::new();
     for marker in wire.array("markers")? {
         let marker = Spans::exact(marker, "marker", &["id", "field", "flipped"])?;
