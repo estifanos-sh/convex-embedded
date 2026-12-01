@@ -715,7 +715,10 @@ impl<'a> View<'a> {
     ) -> Result<bool, Error> {
         // The block's tag held when it was read, so its varints are read lax, by one cursor over
         // the run rather than one an entry.
-        let run = self.entries().get(at..stop).unwrap_or_default();
+        let run = self
+            .entries()
+            .get(at..stop)
+            .ok_or_else(|| malformed("a restart run outside the entries"))?;
         let mut cursor = value::Lax::new(run);
         // The bytes the key before shares with `key`, and that key's length: a key sharing more
         // with the key before than that key shares with `key` orders as that key did, below.
