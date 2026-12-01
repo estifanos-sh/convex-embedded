@@ -37,10 +37,13 @@
 //!   table no collaborative value names, against plain Convex's row each (`inserted.rs`).
 //! - `floor <pack> [dir]`: what a native host's process is charged for one store, stage by stage
 //!   (`floor.rs`); reported, never gated.
+//! - `bounded <pack> [dir]`: whether that process's resident footprint plateaus as the store
+//!   grows from 1,000 to 100,000 rows under the same watches (`bounded.rs`).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
 
 mod auth;
+mod bounded;
 mod carried;
 mod carry;
 mod cleared;
@@ -100,6 +103,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("fresh") => fresh::run(&args[1..]),
         Some("typing") => typing::run(&args[1..]),
         Some("floor") => floor::run(&args[1..]),
+        Some("bounded") => bounded::run(&args[1..]),
         Some("taken") => taken::run(&args[1..]),
         Some("slid") => slid::run(&args[1..]),
         Some("members") => members::run(&args[1..]),
@@ -117,7 +121,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | taken | slid | members | owned | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

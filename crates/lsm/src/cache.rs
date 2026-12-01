@@ -125,6 +125,15 @@ impl Cache {
         )
     }
 
+    /// The bytes of the blocks it holds.
+    #[cfg(feature = "counters")]
+    pub(crate) fn bytes(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .bytes
+    }
+
     /// Whether any block of `segment` is cached.
     pub(crate) fn holds(&self, segment: u64) -> bool {
         let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);

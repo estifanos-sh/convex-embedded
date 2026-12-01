@@ -1297,6 +1297,12 @@ impl Segment {
         })
     }
 
+    /// The bytes its table holds in memory.
+    #[cfg(feature = "counters")]
+    pub(crate) fn table_bytes(&self) -> usize {
+        self.table.bytes()
+    }
+
     /// What the tier rule weighs it at: its work and the bytes its deletions hide, so a run of
     /// deletions merges with the segments holding what they deleted.
     pub(crate) fn weight(&self) -> u64 {

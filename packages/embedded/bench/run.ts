@@ -1334,6 +1334,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["host scale", core, ["scale", "host"]],
     ["core replay fields", core, ["scale", "fielded"]],
     ["core scale", core, ["scale", "device", pack, join(stores, "core")]],
+    ["core bounded", core, ["scale", "bounded", pack, join(stores, "bounded")]],
     ["core auth switch", core, ["scale", "auth", pack, join(stores, "auth")]],
     ["core failover", core, ["scale", "failover", join(stores, "failover")]],
     ["core carry", core, ["scale", "carry", pack, join(stores, "carry")]],

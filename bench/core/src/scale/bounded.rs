@@ -1,0 +1,288 @@
+//! `bounded <pack> [dir]`: whether a native host's resident memory is bounded by what the
+//! application watches rather than by what its store holds. Each shape runs in a fresh process of
+//! this binary (`bounded <pack> <dir> <stored> <watches>`), since an allocator keeps the pages a
+//! peak reached: the core opened over a fresh store and the pack installed, `stored` rows of 100
+//! bytes written 1,000 to a mutation, `watches` cards written one to a mutation, then a watch held
+//! over each card, and the store's maintenance run until it idles. It prints the process's
+//! `phys_footprint` and peak, the counting allocator's live Rust bytes, what the engine holds
+//! (memtables as filled and the values they hold, cached blocks, segment tables), QuickJS's own
+//! count and the bytes every malloc zone holds in use: the footprint past that is pages the
+//! allocator keeps dirty after their blocks were freed. With `BOUNDED_UNCACHE` set it also prints
+//! the footprint before and after the engine drops its cached blocks, and with `BOUNDED_REGIONS`
+//! the footprint's regions. The gate is red when the footprint at 100,000 stored rows passes 1.6
+//! times the footprint at 1,000 under the same 10 watches.
+
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use binding::{CallKind, CoreInput};
+use value::{Object, Value};
+
+use super::device::{Driven, place, remote_options, request};
+use crate::HEAP;
+
+/// The shapes measured, as stored rows and watches: the stored sweep under 10 watches, then the
+/// watch sweep over 1,000 stored rows.
+const SHAPES: [(u32, u32); 5] = [
+    (1_000, 10),
+    (10_000, 10),
+    (100_000, 10),
+    (1_000, 100),
+    (1_000, 1_000),
+];
+const BATCH: u32 = 1_000;
+const BYTES: f64 = 100.0;
+const BOUND: f64 = 1.6;
+
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    let mut object = Object::new();
+    for (name, value) in fields {
+        object.insert(name, value);
+    }
+    Value::Object(object)
+}
+
+/// The process's `phys_footprint` and its peak, as `/usr/bin/footprint` reads them.
+fn footprint() -> Result<(i64, i64), String> {
+    let pid = std::process::id().to_string();
+    let out = Command::new("/usr/bin/footprint")
+        .args(["--noCategories", "-f", "bytes", &pid])
+        .output()
+        .map_err(|error| error.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|line| line.trim().strip_prefix(name))
+            .and_then(|rest| rest.trim().trim_end_matches(" B").parse::<i64>().ok())
+            .unwrap_or(-1)
+    };
+    Ok((field("phys_footprint:"), field("phys_footprint_peak:")))
+}
+
+/// The bytes every malloc zone holds in use, which counts QuickJS's allocations beside Rust's.
+#[cfg(target_vendor = "apple")]
+fn malloced() -> usize {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Statistics {
+        blocks_in_use: u32,
+        size_in_use: usize,
+        max_size_in_use: usize,
+        size_allocated: usize,
+    }
+    unsafe extern "C" {
+        fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut Statistics);
+    }
+    let mut stats = Statistics::default();
+    // SAFETY: a null zone sums every zone into `stats`, which outlives the call.
+    unsafe { malloc_zone_statistics(std::ptr::null_mut(), &raw mut stats) };
+    stats.size_in_use
+}
+
+#[cfg(not(target_vendor = "apple"))]
+const fn malloced() -> usize {
+    0
+}
+
+/// One shape, in this process: prints its `bounded` line.
+fn shape(pack: &str, dir: &Path, stored: u32, watches: u32) -> Result<(), String> {
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let placed = place(pack, &dir.join("pack"))?;
+    let options = remote_options(&placed.root)?;
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let mut driven = Driven::after(&db, false, 7, 1)?;
+    if let Some(failure) = driven.install(placed.root, None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    let call = driven.next_call();
+    driven.drive(vec![
+        CoreInput::Jobs { local: true },
+        CoreInput::Start { call, options },
+    ])?;
+    let (_, before) = footprint()?;
+    for _ in 0..stored.div_ceil(BATCH) {
+        driven.call(
+            CallKind::Mutation,
+            "ceilings:fill",
+            &object(vec![
+                ("run", Value::String("bounded".into())),
+                ("rows", Value::Float64(f64::from(BATCH))),
+                ("bytes", Value::Float64(BYTES)),
+                ("last", Value::Float64(BYTES)),
+                ("dry", Value::Boolean(false)),
+            ]),
+        )?;
+    }
+    for n in 0..watches {
+        driven.call(
+            CallKind::Mutation,
+            "cards:seed",
+            &object(vec![("n", Value::Float64(f64::from(n)))]),
+        )?;
+    }
+    let (_, written) = footprint()?;
+    let first = driven.next_call() + 1_000;
+    driven.drive(
+        (0..watches)
+            .map(|at| CoreInput::Watch {
+                watch: first + at,
+                provider: 0,
+                request: request(
+                    CallKind::Query,
+                    "cards:one",
+                    &object(vec![("n", Value::Float64(f64::from(at)))]),
+                ),
+                hosted: false,
+            })
+            .collect(),
+    )?;
+    let (resident, peak) = footprint()?;
+    let malloc = malloced();
+    let rust = HEAP.process();
+    let [memtables, cache, tables, segments, values] = driven.core.store_memory();
+    let quickjs = driven
+        .core
+        .script_memory()
+        .map_or(0, |memory| memory.malloc_size);
+    let files = storage::FILES.read();
+    let [_, _, segment, _, outbox] = files.map(|tally| (tally.bytes, tally.fetched));
+    let logged = files[0].bytes;
+    println!(
+        "bounded {stored} {watches} written {} fetched {} logged {logged} outboxed {} footprint {resident} peak {peak} install-peak {before} write-peak {written} rust {} rust-peak {} memtables {memtables} values {values} cache {cache} tables {tables} segments {segments} quickjs {quickjs} malloc {malloc}",
+        segment.0, segment.1, outbox.0, rust.live, rust.peak,
+    );
+    if std::env::var_os("BOUNDED_UNCACHE").is_some() {
+        let (before, _) = footprint()?;
+        let live = HEAP.process().live;
+        driven.core.store_uncache();
+        let (after, _) = footprint()?;
+        eprintln!(
+            "uncached: footprint {before} -> {after}, rust live {live} -> {}",
+            HEAP.process().live
+        );
+    }
+    if std::env::var_os("BOUNDED_REGIONS").is_some() {
+        let pid = std::process::id().to_string();
+        let out = Command::new("/usr/bin/footprint")
+            .args(["-f", "bytes", &pid])
+            .output()
+            .map_err(|error| error.to_string())?;
+        eprintln!("{}", String::from_utf8_lossy(&out.stdout));
+    }
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Close { call }])?;
+    Ok(())
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a process's bytes stay far below 2^52, where an f64 is exact"
+)]
+fn mib(bytes: i64) -> f64 {
+    bytes as f64 / 1_048_576.0
+}
+
+/// Every shape, each in a fresh process: prints the table and the plateau gate.
+fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut footprints = Vec::new();
+    for (stored, watches) in SHAPES {
+        let out = Command::new(&exe)
+            .args([
+                "scale",
+                "bounded",
+                pack,
+                &dir.join(format!("{stored}-{watches}")).to_string_lossy(),
+                &stored.to_string(),
+                &watches.to_string(),
+            ])
+            .output()
+            .map_err(|error| error.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some(line) = text.lines().find(|line| line.starts_with("bounded ")) else {
+            return Err(format!(
+                "{stored} rows, {watches} watches: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        };
+        println!("{line}");
+        let words: Vec<&str> = line.split(' ').collect();
+        let read = |name: &str| {
+            words
+                .iter()
+                .position(|word| *word == name)
+                .and_then(|at| words.get(at + 1))
+                .and_then(|word| word.parse::<i64>().ok())
+                .unwrap_or(-1)
+        };
+        let resident = read("footprint");
+        println!(
+            "bounded {stored:>7} rows {watches:>5} watches: footprint {:6.2} MiB, peak {:6.2}, rust {:6.2} (peak {:6.2}), memtables {:5.2} (values {:5.2}), cache {:5.2}, tables {:5.2} in {} segments, quickjs {:5.2}, malloc in use {:6.2}",
+            mib(resident),
+            mib(read("peak")),
+            mib(read("rust")),
+            mib(read("rust-peak")),
+            mib(read("memtables")),
+            mib(read("values")),
+            mib(read("cache")),
+            mib(read("tables")),
+            read("segments"),
+            mib(read("quickjs")),
+            mib(read("malloc")),
+        );
+        footprints.push(((stored, watches), resident));
+    }
+    let at = |shape: (u32, u32)| {
+        footprints
+            .iter()
+            .find(|(each, _)| *each == shape)
+            .map_or(-1, |(_, resident)| *resident)
+    };
+    let (small, large) = (at((1_000, 10)), at((100_000, 10)));
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a process's bytes stay far below 2^52, where an f64 is exact"
+    )]
+    let pass = small > 0 && (large as f64) <= BOUND * small as f64;
+    println!(
+        "{}",
+        bench_trace::gate(
+            "bounded",
+            "resident footprint, 10 watches, by stored rows",
+            "bytes",
+            (1_000, 100_000),
+            (small, large),
+            "<= 1.6x",
+            pass,
+        )
+    );
+    Ok(pass)
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench-core scale bounded <pack> [dir] [stored watches]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("bounded"),
+        std::path::PathBuf::from,
+    );
+    let one = match (args.get(2), args.get(3)) {
+        (Some(stored), Some(watches)) => stored.parse().ok().zip(watches.parse().ok()),
+        _ => None,
+    };
+    let outcome = match one {
+        Some((stored, watches)) => shape(pack, &dir, stored, watches).map(|()| true),
+        None => shapes(pack, &dir),
+    };
+    match outcome {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("bounded: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

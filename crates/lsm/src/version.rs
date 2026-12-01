@@ -235,7 +235,7 @@ pub(crate) struct Version {
 }
 
 impl Version {
-    fn mems(&self) -> impl Iterator<Item = &Mem> {
+    pub(crate) fn mems(&self) -> impl Iterator<Item = &Mem> {
         std::iter::once(&self.live).chain(self.frozen.as_ref())
     }
 

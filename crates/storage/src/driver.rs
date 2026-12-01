@@ -476,6 +476,16 @@ impl Driver {
         Ok([keys, versions, live + frozen])
     }
 
+    #[cfg(feature = "counters")]
+    pub(crate) fn uncache(&self) {
+        self.engine.uncache();
+    }
+
+    #[cfg(feature = "counters")]
+    pub(crate) fn memory(&self) -> Result<[u64; 5], lsm::Error> {
+        self.engine.resident()
+    }
+
     /// What reads cost the engine so far.
     pub(crate) fn counters(&self) -> lsm::Counters {
         self.engine.counters()

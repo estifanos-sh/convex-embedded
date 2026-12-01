@@ -642,6 +642,18 @@ impl Memtable {
     /// filled so far, for the bench's resident count.
     #[cfg(feature = "counters")]
     pub(crate) fn tally(&self) -> [u64; 2] {
+        let values = self.values();
+        let cursor = self.writer();
+        let shelves = cursor.slots.div_ceil(1 << SHELF) << SHELF;
+        let filled = cursor.words - (cursor.room - cursor.used);
+        [(cursor.words, shelves), (filled, cursor.slots)].map(|(words, slots)| {
+            (words * size_of::<AtomicU32>() + slots * size_of::<Slot>()) as u64 + values
+        })
+    }
+
+    /// The bytes of every value it holds, for the bench's resident count.
+    #[cfg(feature = "counters")]
+    pub(crate) fn values(&self) -> u64 {
         let mut values = 0;
         let mut node = self.next(HEAD, 0);
         while node != NIL {
@@ -652,12 +664,7 @@ impl Memtable {
             }
             node = self.next(node, 0);
         }
-        let cursor = self.writer();
-        let shelves = cursor.slots.div_ceil(1 << SHELF) << SHELF;
-        let filled = cursor.words - (cursor.room - cursor.used);
-        [(cursor.words, shelves), (filled, cursor.slots)].map(|(words, slots)| {
-            (words * size_of::<AtomicU32>() + slots * size_of::<Slot>()) as u64 + values
-        })
+        values
     }
 
     /// The keys it holds and their versions, for the bench's count of records a write makes.

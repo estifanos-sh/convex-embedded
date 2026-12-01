@@ -116,6 +116,19 @@ impl Maintenance<'_> {
         self.store.driver.tally().map_err(crate::keyspace::engine)
     }
 
+    /// Drops every block the engine caches, for the bench's probe.
+    #[cfg(feature = "counters")]
+    pub fn uncache(&self) {
+        self.store.driver.uncache();
+    }
+
+    /// What the engine holds in memory: its memtables as filled, its cached blocks, its
+    /// segments' tables, its segments, and the values its memtables hold.
+    #[cfg(feature = "counters")]
+    pub fn memory(&self) -> Result<[u64; 5], StorageError> {
+        self.store.driver.memory().map_err(crate::keyspace::engine)
+    }
+
     /// The keys and versions the engine's memtables hold, and the bytes its logs hold: the
     /// records the writes not yet folded made, and the bytes they wrote.
     #[cfg(feature = "counters")]

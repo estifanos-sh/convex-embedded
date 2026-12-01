@@ -651,6 +651,34 @@ impl Engine {
         Ok([live[0] + frozen[0], live[1] + frozen[1]])
     }
 
+    /// Drops every cached block, for the bench's probe of what letting the cache go returns.
+    #[cfg(feature = "counters")]
+    pub fn uncache(&self) {
+        self.cache.clear();
+    }
+
+    /// What the engine holds in memory, for the bench's floor: its memtables as filled, the
+    /// blocks its cache holds, its segments' tables (block indexes, filters and range
+    /// deletions), its segments, and the bytes of the values its memtables hold.
+    #[cfg(feature = "counters")]
+    pub fn resident(&self) -> Result<[u64; 5], Error> {
+        let memtables = self.tally()?[1];
+        let version = self.pin()?;
+        let values = version.mems().map(|mem| mem.memtable.values()).sum::<u64>();
+        let tables = version
+            .segments
+            .iter()
+            .map(|segment| segment.table_bytes() as u64)
+            .sum();
+        Ok([
+            memtables,
+            self.cache.bytes() as u64,
+            tables,
+            version.segments.len() as u64,
+            values,
+        ])
+    }
+
     #[cfg(feature = "counters")]
     pub fn logs(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;

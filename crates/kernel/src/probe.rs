@@ -27,6 +27,20 @@ impl Core {
         self.handlers.as_ref().map(Handlers::memory)
     }
 
+    /// Drops every block the store's engine caches, for the bench's probe.
+    #[cfg(feature = "counters")]
+    pub fn store_uncache(&self) {
+        self.store.maintenance().uncache();
+    }
+
+    /// What the store's engine holds in memory: memtables, cached blocks, segment tables, its
+    /// segments, and the values its memtables hold, for the bench's floor.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn store_memory(&self) -> [u64; 5] {
+        self.store.maintenance().memory().unwrap_or_default()
+    }
+
     /// The lookups and scans the store was asked so far, which the scale gates count.
     #[cfg(feature = "counters")]
     #[must_use]
