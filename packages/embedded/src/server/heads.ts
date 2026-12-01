@@ -35,7 +35,8 @@ import { Values } from "../sequence/values";
 import type { Kind } from "../sequence/schema";
 import { hostedError, inadmissible } from "../lib/error";
 import { LIMITS } from "../lib/limits";
-import type { Refused } from "../component/sequenced/answers";
+import type { Bare, HeldVerdicts, Refused } from "../component/sequenced/answers";
+import { compare } from "../lib/compare";
 import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "./batch";
 import type { Landed } from "./batch";
 import { type Checked, Folds, type Place, type Wake } from "./folds";
@@ -56,6 +57,7 @@ import type {
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
+import type { Resent } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -1046,10 +1048,37 @@ export class Heads {
       ...(deployed === undefined ? {} : { deployed }),
       ...(through === undefined ? {} : { held: through }),
       ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
-      verdicts: Paged.encode(
-        this.#verdicts.map(({ counter, held }) => ({ counter, held: Judged.encode(held) })),
-      ),
+      verdicts: Paged.encode(this.#kept(bare.map(({ holding }) => holding))),
     });
     return landed;
+  }
+
+  /** What each record's receipt keeps of the call: its held verdicts, and each field the call
+   * held bare as the push answers it, on every record that logged it, so a resend of any of them is
+   * answered it again ({@link Resent}). */
+  #kept(bare: readonly Held[]): { counter: number; held?: HeldVerdicts; bare?: Bare[][] }[] {
+    const kept = new Map<number, { counter: number; held?: HeldVerdicts }>();
+    const answered = new Map<number, Bare[]>();
+    for (const { counter, held } of this.#verdicts)
+      kept.set(counter, { counter, held: Judged.encode(held) });
+    for (const holding of bare) {
+      const field: Bare = {
+        field: holding.place.field,
+        digest: holding.row,
+        own: holding.head.own,
+      };
+      for (const { counter } of holding.logged) {
+        if (!kept.has(counter)) kept.set(counter, { counter });
+        const fields = answered.get(counter);
+        if (fields === undefined) answered.set(counter, [field]);
+        else fields.push(field);
+      }
+    }
+    return [...kept.values()]
+      .map((entry) => {
+        const fields = answered.get(entry.counter);
+        return fields === undefined ? entry : { ...entry, bare: Paged.encode(fields) };
+      })
+      .sort((a, b) => compare(a.counter, b.counter));
   }
 }

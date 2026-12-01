@@ -663,6 +663,9 @@ pub(crate) struct Batch<'a> {
     /// docs/spec/sync/peers.yaml, Moved: the retired writer's counter the replica's push 0 is,
     /// stated by a batch carrying push 0 of a writer its rotation moved records to.
     pub from: Option<u64>,
+    /// docs/spec/sync/reclaim.yaml, Sealed: the writers the replica retired none of whose records
+    /// it holds queued, which the deployment admits nothing more of.
+    pub retired: &'a [[u8; 16]],
     pub held: Option<&'a HeldCall>,
     /// docs/spec/mutations/admission.yaml, Asked: the counters it asks the answers of, if any;
     /// an empty list measures what a call that asks will carry.
@@ -672,7 +675,7 @@ pub(crate) struct Batch<'a> {
 
 impl<'a> Batch<'a> {
     fn request(self) -> Json<'a> {
-        let mut request = Vec::with_capacity(14);
+        let mut request = Vec::with_capacity(15);
         if let Some(acked) = self.acked {
             request.push(("acked", Json::Owned(count(acked))));
         }
@@ -705,6 +708,17 @@ impl<'a> Batch<'a> {
         ]);
         if self.root != self.replica {
             request.push(("replicaRoot", Json::Text(self.root.as_str())));
+        }
+        if !self.retired.is_empty() {
+            request.push((
+                "retired",
+                Json::List(
+                    self.retired
+                        .iter()
+                        .map(|retired| Json::Owned(Value::String(value::Hex::encode(retired))))
+                        .collect(),
+                ),
+            ));
         }
         Json::Object(vec![("request", Json::Object(request))])
     }

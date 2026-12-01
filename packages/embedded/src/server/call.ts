@@ -26,6 +26,7 @@ import {
   type HeldAdmission,
   type HeldAnswer,
   type HeldCall,
+  type Landed,
   encodeAnswer,
   Envelopes,
   mutationTransportValidator,
@@ -63,7 +64,7 @@ import type {
   Snapshot,
   Tail,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Refused as Reclaimed, Resent, Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Held as HeldLaw, Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
@@ -102,7 +103,8 @@ interface Bound {
 
 /**
  * One push call's run of a batch: {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line},
- * {@link Reclaimed}, {@link Delta}, {@link Born}, {@link Started}, {@link System}, {@link Room}.
+ * {@link Reclaimed}, {@link Delta}, {@link Born}, {@link Started}, {@link System}, {@link Room},
+ * {@link Sealed}, {@link Resent}.
  * It ends when every record is answered or the call's room is spent.
  */
 export class Call {
@@ -138,6 +140,8 @@ export class Call {
   /** {@link Replay}: of each held field the call's records wrote, the documents past its control
    * its hold was predicted to write ({@link Meter.bodies}), the most any record left it holding. */
   readonly #bodied = new Map<string, number>();
+  /** {@link Resent}: each field a resent record's call held bare, as its receipt answers it. */
+  readonly #bare = new Map<string, Landed>();
   #identity: string | undefined;
   #heads: Heads | undefined;
   /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -200,6 +204,12 @@ export class Call {
         ],
         room: await Call.#room(this.#meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
       };
+    if ((request.retired ?? []).length > 0)
+      await this.#guarded.runMutation(this.installation.component.fields.seal, {
+        ...(this.#identity === undefined ? {} : { identity: this.#identity }),
+        root: request.replicaRoot,
+        retired: request.retired ?? [],
+      });
     if (
       request.held !== undefined &&
       request.held.writer !== Hex.encode(new Uint8Array(this.#writer))
@@ -756,11 +766,13 @@ export class Call {
 
   async #finish(): Promise<BatchAnswer> {
     const { request } = this;
-    const landed =
-      (await this.#heads?.log(
+    const landed = [
+      ...this.#bare.values(),
+      ...((await this.#heads?.log(
         ({ table, rowId }) => this.#written.has(`${table}\u0000${rowId}`),
         this.#identity,
-      )) ?? [];
+      )) ?? []),
+    ];
     if (this.#born.size > 0) {
       if (this.#ran !== undefined)
         this.#most = Meter.most(this.#most, this.#ran, await this.#meter.used());
@@ -818,6 +830,15 @@ export class Call {
     this.#result.bytes += bytes;
     this.#result.largest = Math.max(this.#result.largest, bytes);
     this.#answers.push(held);
+    for (const { field, digest, own } of Paged.decode(held.bare ?? [])) {
+      if (this.#bare.has(field)) continue;
+      const landed: Landed = {
+        field,
+        chunks: { kind: "unstarted", row: { digest }, ...(own === undefined ? {} : { own }) },
+      };
+      this.#bare.set(field, landed);
+      this.#result.bytes += DocumentSize.value(landed);
+    }
   }
 
   /** The record as its settle or its receipt's answer claims it, its arguments bound by the call

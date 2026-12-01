@@ -273,12 +273,10 @@ impl Fields<'_> {
         self.store.read(|txn| Ok(txn.fields_replica()?.writer))
     }
 
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
-    )]
-    pub fn own(&self) -> Result<Option<String>, StorageError> {
-        self.store.read(|txn| txn.fields_own())
+    /// docs/spec/fields/log.yaml, Reread: the replica a field's watch entry names, the one whose
+    /// writer the field is owed rows of.
+    pub fn own(&self, place: &FieldPlace) -> Result<Option<String>, StorageError> {
+        self.store.read(|txn| txn.fields_own(place))
     }
 
     /// docs/spec/sync/reclaim.yaml, Refused

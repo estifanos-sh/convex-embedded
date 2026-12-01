@@ -45,6 +45,7 @@ import type {
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Indexed, Moved, Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stands } from "./stands";
@@ -295,7 +296,8 @@ function decodeReads(q: string): { table: string; rowId: string }[] {
  * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
  * answer it holds, and its records; a device pushing another replica of its own principal's
  * records marks its batch `carried` ({@link CarriedLaw}); one carrying push 0 of a writer its
- * rotation moved records to states the retired writer's push it took over ({@link Moved}).
+ * rotation moved records to states the retired writer's push it took over ({@link Moved}); the
+ * current writer's names the writers it retired whose records it no longer holds ({@link Sealed}).
  */
 const batchValidator = () =>
   v.object({
@@ -311,6 +313,9 @@ const batchValidator = () =>
     /** {@link Moved}: the retired writer's counter this replica's push 0 took over, stated by the
      * batch carrying push 0 of a writer its rotation moved records to. */
     from: v.optional(v.number()),
+    /** {@link Sealed}: the writers its store retired none of whose records it holds queued, named
+     * by the current writer's calls until one is answered. */
+    retired: v.optional(v.array(v.string())),
     held: v.optional(heldCallValidator()),
     records: v.array(pushedValidator()),
     carried: v.optional(v.literal(true)),
@@ -378,7 +383,7 @@ export type SentAnswer = Infer<ReturnType<typeof sentAnswerValidator>>;
 
 /** {@link Answered}: `answer` as the device reads it, the answer of the record of `counter`. */
 export function encodeAnswer(answer: RecordAnswer, counter: number | undefined): SentAnswer {
-  const { readyThrough, rows, effects, fields, held, ...rest } = answer;
+  const { readyThrough, rows, effects, fields, held, bare: _, ...rest } = answer;
   const sent: SentAnswer = rest;
   if (readyThrough !== counter) sent.readyThrough = readyThrough;
   if (rows.length > 0) sent.rows = Paged.encode(rows);

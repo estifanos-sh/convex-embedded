@@ -52,6 +52,9 @@ struct Call {
     /// Whether it carries a retired writer's records (docs/spec/sync/reclaim.yaml, Fresh), whose
     /// answers move none of the current writer's acknowledgements.
     retired: bool,
+    /// The retired writers it names sealed, which leave the replica once it is answered
+    /// (docs/spec/sync/reclaim.yaml, Sealed).
+    sealing: Vec<[u8; 16]>,
 }
 
 impl Call {
@@ -60,7 +63,7 @@ impl Call {
         ready: Vec<Ready>,
         sent_at: u64,
         held: Option<&HeldCall>,
-        retired: bool,
+        (retired, sealing): (bool, Vec<[u8; 16]>),
     ) -> Self {
         let went = ready.iter().map(|ready| ready.went).collect();
         let sent = ready
@@ -81,6 +84,7 @@ impl Call {
             whole: held.is_some_and(|held| held.whole),
             landed: Vec::new(),
             retired,
+            sealing,
         }
     }
 
@@ -1205,6 +1209,14 @@ impl PushLane {
         } else {
             told(tick, self.held_heard(session)?);
         }
+        if let Some(call) = &call
+            && !call.sealing.is_empty()
+        {
+            let sealing = &call.sealing;
+            session
+                .store
+                .write(|store| Ok(store.replica().sealed(sealing)?))?;
+        }
         let (carried, sent, room) =
             call.map_or((0, 0, 0), |call| (call.carried, call.sent.len(), call.room));
         if carried > 0 {
@@ -1481,7 +1493,7 @@ impl PushLane {
         let current_replica = session.replica()?;
         let root = session.root()?;
         let writer = Writer::replica(current_replica.as_str());
-        let (replica, retired) = self.batch(session, current_replica)?;
+        let (replica, retired, sealing) = self.batch(session, current_replica)?;
         let acknowledged = if retired { None } else { self.acked };
         // docs/spec/mutations/admission.yaml, Partitioned
         let partition = match acknowledged {
@@ -1508,6 +1520,7 @@ impl PushLane {
             acked: acknowledged,
             low: Some(sequence::SAFE),
             from: Some(sequence::SAFE),
+            retired: &sealing,
             held: Some(&bound),
             asked: Some(Vec::new()),
             records: Vec::new(),
@@ -1551,11 +1564,11 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: acknowledged,
             low,
-            from: if retired {
-                None
-            } else {
-                succeeded(session, &ready)?
-            },
+            from: (!retired)
+                .then(|| succeeded(session, &ready))
+                .transpose()?
+                .flatten(),
+            retired: &sealing,
             held: member.as_ref(),
             asked: asked.then(|| Ready::entries(&ready, true)),
             records: Ready::entries(&ready, false),
@@ -1567,15 +1580,20 @@ impl PushLane {
             ready,
             session.clock.monotonic_ms(),
             member.as_ref(),
-            retired,
+            (retired, sealing),
         ));
         Ok(tick)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners: a call carries one writer's records, the queue's
-    /// first, a retired writer's before the current one's; a new writer starts its own window.
-    fn batch(&mut self, session: &Session, current: ReplicaId) -> RemoteResult<(ReplicaId, bool)> {
-        let front = Self::front(session)?;
+    /// docs/spec/sync/reclaim.yaml, Owners, Sealed: a call carries one writer's records, the
+    /// queue's first, a retired writer's before the current one's, a new writer starting its own
+    /// window; the current writer's names every retired writer none of whose records is queued.
+    fn batch(
+        &mut self,
+        session: &Session,
+        current: ReplicaId,
+    ) -> RemoteResult<(ReplicaId, bool, Vec<[u8; 16]>)> {
+        let (front, drained) = Self::front(session)?;
         let retired = front.is_some();
         let replica = front.unwrap_or(current);
         if self.batch.as_ref() != Some(&replica) {
@@ -1583,32 +1601,33 @@ impl PushLane {
             self.window = None;
             self.batch = Some(replica.clone());
         }
-        Ok((replica, retired))
+        let sealing = if retired { Vec::new() } else { drained };
+        Ok((replica, retired, sealing))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners: the retired writer whose records head the queue, none
-    /// where the current writer's do.
-    fn front(session: &Session) -> RemoteResult<Option<ReplicaId>> {
+    /// docs/spec/sync/reclaim.yaml, Owners, Sealed: the retired writer whose records head the
+    /// queue, none where the current writer's do, and the retired writers none of whose records
+    /// the queue holds.
+    fn front(session: &Session) -> RemoteResult<(Option<ReplicaId>, Vec<[u8; 16]>)> {
         let (id, drained) = session.store.read(|store| {
             let retired = store.replica().retired()?;
             if retired.is_empty() {
-                return Ok((None, false));
+                return Ok((None, Vec::new()));
             }
             let front = store.remote().envelope().after(None)?;
             let front = front.map_or(i64::MAX, |front| front.push.commit_seq);
-            let drained = retired.iter().any(|(_, through)| front > *through);
             let id = retired
-                .into_iter()
+                .iter()
                 .find(|(_, through)| front <= *through)
-                .map(|(id, _)| id);
+                .map(|(id, _)| *id);
+            let drained = retired
+                .into_iter()
+                .filter(|(_, through)| front > *through)
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>();
             Ok((id, drained))
         })?;
-        if drained {
-            session
-                .store
-                .write(|store| Ok(store.replica().drained()?))?;
-        }
-        Ok(id.and_then(ReplicaId::decode))
+        Ok((id.and_then(ReplicaId::decode), drained))
     }
 
     /// The batch the store holds: each queued mutation, oldest first, bound to the hosted ids the

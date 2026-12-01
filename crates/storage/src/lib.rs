@@ -61,6 +61,13 @@ pub use outbox::{
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// After-images a collaborative field kept, and of them those kept while a retired writer's own
+/// row of it was pending, which the bench reads (docs/spec/mutations/revisions.yaml, Shown).
+#[cfg(feature = "counters")]
+pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 /// Comparisons a session frame's lookups of its inserts and unsets took, which the bench reads.
 #[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

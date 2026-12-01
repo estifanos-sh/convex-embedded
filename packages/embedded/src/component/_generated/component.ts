@@ -337,8 +337,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           trusted?: { logged: null | number; stamp: string };
           verdicts?: Array<
             Array<{
+              bare?: Array<
+                Array<{ digest: string; field: string; own?: number }>
+              >;
               counter: number;
-              held: {
+              held?: {
                 code?: string;
                 corrections?: Array<
                   Array<{ at: number; correction: ArrayBuffer }>
@@ -525,9 +528,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             low?: number;
             readyThrough: number;
             root?: string;
+            sealed?: true;
             writer: string;
           };
           answers: Array<{
+            bare?: Array<
+              Array<{ digest: string; field: string; own?: number }>
+            >;
             clock?: number;
             effects?: {
               inserts?: string;
@@ -834,6 +841,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             low?: number;
             readyThrough: number;
             root?: string;
+            sealed?: true;
             writer: string;
           };
           marked?: boolean;
@@ -1018,8 +1026,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               low?: number;
               readyThrough: number;
               root?: string;
+              sealed?: true;
               writer: string;
             };
+            bare?: Array<
+              Array<{ digest: string; field: string; own?: number }>
+            >;
             born: Array<Array<string>>;
             clock?: number;
             effects?: {
@@ -1170,6 +1182,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             low?: number;
             readyThrough: number;
             root?: string;
+            sealed?: true;
             writer: string;
           };
           chain?: ArrayBuffer;
@@ -1221,9 +1234,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             low?: number;
             readyThrough: number;
             root?: string;
+            sealed?: true;
             writer: string;
           };
           admitted: boolean;
+          bare?: Array<Array<{ digest: string; field: string; own?: number }>>;
           clock?: number;
           effects?: {
             inserts?: string;
@@ -1285,6 +1300,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             low?: number;
             readyThrough: number;
             root?: string;
+            sealed?: true;
             writer: string;
           };
           records: Array<{
@@ -1318,6 +1334,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
         },
         Array<{
+          bare?: Array<Array<{ digest: string; field: string; own?: number }>>;
           clock?: number;
           effects?: {
             inserts?: string;
@@ -1357,6 +1374,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           readyThrough: number;
           stamp?: number;
         }>,
+        Name
+      >;
+      seal: FunctionReference<
+        "mutation",
+        "internal",
+        { identity?: string; retired: Array<string>; root: string },
+        null,
         Name
       >;
       seed: FunctionReference<

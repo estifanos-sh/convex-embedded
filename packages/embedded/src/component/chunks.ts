@@ -24,7 +24,7 @@ import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { pairValidator, versionValidator } from "./chunked/version";
-import { judgedValidator } from "./sequenced/answers";
+import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
@@ -274,10 +274,16 @@ export const log = mutation({
       deployed: v.optional(v.number()),
       held: v.optional(v.number()),
       trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
-      /** Each record's held verdicts where one is not applied, kept on its receipt so a resend is
-       * answered them. */
+      /** Each record's held verdicts where one is not applied, and the fields its call held bare,
+       * kept on its receipt so a resend is answered them. */
       verdicts: v.optional(
-        pagedValidator(v.object({ counter: v.number(), held: judgedValidator() })),
+        pagedValidator(
+          v.object({
+            counter: v.number(),
+            held: v.optional(judgedValidator()),
+            bare: v.optional(pagedValidator(bareValidator())),
+          }),
+        ),
       ),
     };
   },

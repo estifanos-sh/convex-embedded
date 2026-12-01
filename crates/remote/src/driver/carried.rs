@@ -180,6 +180,7 @@ impl Carries {
             acked: None,
             low: None,
             from: None,
+            retired: &[],
             held: None,
             asked: None,
             records,

@@ -308,7 +308,14 @@ impl Txn<'_> {
         counter: u64,
         deferred: &Deferred,
     ) -> Result<(), StorageError> {
-        let replica = Hex::encode(&self.replica_id()?);
+        // docs/spec/sync/reclaim.yaml, Fresh: a retired writer's record is owed under its own
+        // replica, which the owed watch asks the deployment by.
+        let Some(replica) = self.replica_named(writer)? else {
+            return Err(StorageError::Invariant(
+                "an answered record's writer is none of the store's".to_owned(),
+            ));
+        };
+        let replica = Hex::encode(&replica);
         let changed = self.driver.keys(&mut |keys| {
             keys.field_deferred_write(at, writer, counter, deferred)?;
             keys.field_owed_write(at, writer, &replica, counter)
@@ -2217,12 +2224,31 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Reread
-    pub(crate) fn fields_own(&self) -> Result<Option<String>, StorageError> {
-        Ok(match self.fields_replica()?.writer {
-            Some(_) => Some(Hex::encode(&self.replica_id()?)),
-            None => None,
-        })
+    /// docs/spec/fields/log.yaml, Reread: the replica of the writer the field is owed rows of,
+    /// the current one first, else a retired one's (docs/spec/sync/reclaim.yaml, Fresh).
+    pub(crate) fn fields_own(&self, place: &FieldPlace) -> Result<Option<String>, StorageError> {
+        let Some(current) = self.fields_replica()?.writer else {
+            return Ok(None);
+        };
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let owed = self.driver.keys(&mut |keys| {
+            let mut owed = None;
+            for (by, counter) in keys.field_own_firsts(at)? {
+                if keys.field_deferred_read(at, &by, counter)?.is_none() {
+                    continue;
+                }
+                if by == current {
+                    return Ok(Some(by));
+                }
+                owed = owed.or(Some(by));
+            }
+            Ok(owed)
+        })?;
+        let Some(owed) = owed else {
+            return Ok(None);
+        };
+        Ok(self.replica_named(&owed)?.map(|id| Hex::encode(&id)))
     }
 
     pub(crate) fn fields_ended(&self) -> Result<Vec<String>, StorageError> {
@@ -2331,6 +2357,7 @@ impl Txn<'_> {
             ));
         };
         let writer = self.fields_replica()?.writer;
+        let writers = self.replica_writers()?;
         let kind = self.fields_kind(&place.0, &place.2)?;
         let before = meta.known.clone();
         let mut moved = false;
@@ -2373,7 +2400,11 @@ impl Txn<'_> {
                 let deferred = self
                     .driver
                     .keys(&mut |keys| keys.field_deferred_read(at, &row.writer, row.counter))?;
-                if Some(row.writer) == writer && deferred.is_none() {
+                // docs/spec/sync/reclaim.yaml, Wait, Fresh: a retired writer's queued record is
+                // the store's own as the current writer's is, waited for until its answer lands.
+                if (Some(row.writer) == writer || writers.contains(&row.writer))
+                    && deferred.is_none()
+                {
                     let counter = row.counter;
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
@@ -2854,9 +2885,10 @@ impl Txn<'_> {
         self.fields_rendering();
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let own = self.fields_replica()?.writer;
+        let replica = self.fields_replica()?;
+        let own = replica.writer;
         let from = if own == Some(row.writer) {
-            row.counter
+            replica.base + row.counter
         } else {
             0
         };
@@ -2874,7 +2906,7 @@ impl Txn<'_> {
         let cached = self.store().fields.lock().shadows.remove(&key);
         let mut shadow = match cached {
             Some(shadow) if from > 0 && shadow.from <= from && from <= shadow.limit => shadow,
-            _ => self.fields_shadow(at, kind, own, row, &seen)?,
+            _ => self.fields_shadow(at, kind, (own, replica.base), row, &seen)?,
         };
         let value = shadow.fold.value(Some(&seen));
         if from > 0 {
@@ -2887,11 +2919,15 @@ impl Txn<'_> {
         &self,
         at: Place<'_>,
         kind: &Kind,
-        own: Writer,
+        (own, base): (Writer, u64),
         row: &Row,
         seen: &Frontier,
     ) -> Result<Shadow, StorageError> {
-        let from = if row.writer == own { row.counter } else { 0 };
+        let from = if row.writer == own {
+            base + row.counter
+        } else {
+            0
+        };
         let kept = self
             .driver
             .keys(&mut |keys| keys.field_was_after(at, from, usize::MAX))?;
@@ -2900,11 +2936,11 @@ impl Txn<'_> {
             seen.clone()
         } else {
             let served = self.driver.keys(&mut |keys| {
-                keys.field_own_after(at, &own, from.saturating_sub(1), usize::MAX)
+                keys.field_own_after(at, &own, row.counter.saturating_sub(1), usize::MAX)
             })?;
             let last = served
                 .into_iter()
-                .take_while(|(counter, _)| *counter <= limit)
+                .take_while(|(counter, _)| base + *counter <= limit)
                 .last();
             let held = match last {
                 Some((counter, ordinal)) => {
@@ -2995,12 +3031,27 @@ impl Txn<'_> {
         if !named {
             return Ok(());
         }
-        self.driver
-            .keys(&mut |keys| keys.field_was_write(at, replica.next, (&writer, counter), was))
+        #[cfg(feature = "counters")]
+        crate::WAS_KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "counters")]
+        for retired in self.replica_writers()?.iter().filter(|each| **each != own) {
+            if !self
+                .driver
+                .keys(&mut |keys| keys.field_own_after(at, retired, 0, 1))?
+                .is_empty()
+            {
+                crate::WAS_KEPT[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                break;
+            }
+        }
+        self.driver.keys(&mut |keys| {
+            keys.field_was_write(at, replica.base + replica.next, (&writer, counter), was)
+        })
     }
 
     fn fields_unreplaced(&self, place: &FieldPlace) -> Result<(), StorageError> {
-        let Some(own) = self.fields_replica()?.writer else {
+        let replica = self.fields_replica()?;
+        let Some(own) = replica.writer else {
             return Ok(());
         };
         let identity = self.fields_identity();
@@ -3020,7 +3071,7 @@ impl Txn<'_> {
         if other {
             return Ok(());
         }
-        let low = low.first().map(|(counter, _)| *counter);
+        let low = low.first().map(|(counter, _)| replica.base + *counter);
         if low.is_some_and(|low| first.through >= low) {
             return Ok(());
         }
@@ -3180,12 +3231,18 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    fn fields_records(&self) -> Result<FxHashMap<u64, Deferred>, StorageError> {
+    fn fields_records(&self) -> Result<FxHashMap<(Writer, u64), Deferred>, StorageError> {
+        let identity = self.fields_identity();
+        let replica = self.replica_record()?;
         let mut records = FxHashMap::default();
-        for id in self.fields_queued()? {
+        for (seq, id) in self
+            .driver
+            .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?
+        {
             if let Some(push) = self.queued_push(&id)? {
+                let writer = Writer::replica(&Hex::encode(&replica.writer_of(seq)));
                 records.insert(
-                    push.counter + 1,
+                    (writer, push.counter + 1),
                     Deferred {
                         mutation_id: push.mutation_id,
                         time: push.mutation_time,
@@ -3478,7 +3535,7 @@ impl Txn<'_> {
             let above = self
                 .driver
                 .keys(&mut |keys| keys.field_own_after(at, writer, dot, usize::MAX))?;
-            self.fields_keep(place, kind, &above)?;
+            self.fields_keep(place, kind, writer, &above)?;
         }
         self.fields_unstood(at, meta, (writer, dot))
     }
@@ -3509,6 +3566,7 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         kind: &Kind,
+        writer: &Writer,
         above: &[(u64, u64)],
     ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
@@ -3521,7 +3579,7 @@ impl Txn<'_> {
             else {
                 return Err(corrupt("a held row's entry names no held row"));
             };
-            let Some(record) = records.get(counter) else {
+            let Some(record) = records.get(&(*writer, *counter)) else {
                 continue;
             };
             let value = self.fields_image(place, kind, &row)?;
@@ -3828,6 +3886,7 @@ impl Txn<'_> {
     /// docs/spec/sync/reclaim.yaml, Rotate
     fn fields_kept_across(&self, from: Writer) -> Result<(), StorageError> {
         let identity = self.fields_identity();
+        let base = self.fields_replica()?.base;
         let places = self
             .driver
             .keys(&mut |keys| keys.field_deferred_places(&identity))?;
@@ -3842,7 +3901,7 @@ impl Txn<'_> {
             let kind = self.fields_kind(&place.0, &place.2)?;
             let held = self.driver.keys(&mut |keys| keys.field_held_all(at))?;
             for (writer, counter, ordinal) in held {
-                let at_least = if writer == from { counter } else { 0 };
+                let at_least = if writer == from { base + counter } else { 0 };
                 let (logged, reaches) = self.driver.keys(&mut |keys| {
                     Ok((
                         keys.field_row_read(at, ordinal)?,

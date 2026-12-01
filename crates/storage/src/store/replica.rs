@@ -137,24 +137,41 @@ impl Txn<'_> {
         self.ensure_replica_for_identity(&self.identity_key.read(), false)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh: each retired writer none of whose records the queue
-    /// holds leaves the replica; the queue holds each retired writer's records before the
-    /// current one's, so they are those through the queue's front.
-    pub(super) fn replica_drained(&self) -> Result<(), StorageError> {
+    /// docs/spec/sync/reclaim.yaml, Fresh: the replica `writer` derives from, the current one or a
+    /// retired one the replica still names; none for any other writer.
+    pub(super) fn replica_named(&self, writer: &Writer) -> Result<Option<[u8; 16]>, StorageError> {
+        let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
+            return Ok(None);
+        };
+        Ok(std::iter::once(replica.id)
+            .chain(replica.retired.iter().map(|retired| retired.id))
+            .find(|id| Writer::replica(&Hex::encode(id)) == *writer))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh: the store's own writers, the current one and each
+    /// retired one the replica still names.
+    pub(super) fn replica_writers(&self) -> Result<Vec<Writer>, StorageError> {
+        let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
+            return Ok(Vec::new());
+        };
+        Ok(std::iter::once(replica.id)
+            .chain(replica.retired.iter().map(|retired| retired.id))
+            .map(|id| Writer::replica(&Hex::encode(&id)))
+            .collect())
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Sealed: each retired writer `sealed` names leaves the
+    /// replica, a call naming it answered; a cut that takes this commit back keeps it, and the
+    /// next call names it again, which changes nothing.
+    pub(super) fn replica_sealed(&self, sealed: &[[u8; 16]]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         let Some(mut replica) = self.read_replica_for_identity(&identity)? else {
             return Ok(());
         };
-        if replica.retired.is_empty() {
-            return Ok(());
-        }
-        let front = self
-            .driver
-            .keys(&mut |keys| keys.remote_queued(&identity, None, 1))?
-            .first()
-            .map_or(i64::MAX, |(commit_seq, _)| *commit_seq);
         let before = replica.retired.len();
-        replica.retired.retain(|retired| front <= retired.through);
+        replica
+            .retired
+            .retain(|retired| !sealed.contains(&retired.id));
         if replica.retired.len() == before {
             return Ok(());
         }

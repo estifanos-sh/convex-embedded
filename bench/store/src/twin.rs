@@ -2803,6 +2803,11 @@ pub fn run(args: &[String]) -> ExitCode {
         model.checks,
         first.unwrap_or_else(|| "none".to_owned())
     );
+    println!(
+        "twin: {} after-images kept, {} beside a retired writer's pending row (revisions.yaml, Shown)",
+        storage::WAS_KEPT[0].load(std::sync::atomic::Ordering::Relaxed),
+        storage::WAS_KEPT[1].load(std::sync::atomic::Ordering::Relaxed)
+    );
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
     println!(

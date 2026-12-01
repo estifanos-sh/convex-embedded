@@ -13,6 +13,7 @@ import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Carried as CarriedLaw } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
+import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 export const settledValidator = () =>
   v.union(
@@ -98,6 +99,12 @@ export const judgedValidator = () =>
   });
 export type HeldVerdicts = Infer<ReturnType<typeof judgedValidator>>;
 
+/** {@link Resent}: a field the record's call held bare, as its push answered it unstarted: the
+ * row's digest and the index the judge gave the pusher. */
+export const bareValidator = () =>
+  v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
+export type Bare = Infer<ReturnType<typeof bareValidator>>;
+
 export const receiptValidator = () =>
   v.object({
     counter: v.number(),
@@ -109,6 +116,8 @@ export const receiptValidator = () =>
     fields: v.optional(v.array(committedValidator())),
     /** {@link Resend} */
     held: v.optional(judgedValidator()),
+    /** {@link Resent} */
+    bare: v.optional(pagedValidator(bareValidator())),
   });
 export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 
@@ -131,6 +140,8 @@ export const answerValidator = () =>
     error: v.optional(errorValidator()),
     fields: v.optional(v.array(fieldAnswerValidator())),
     held: v.optional(judgedValidator()),
+    /** {@link Resent}: the push call gathers these into its answer's chunks. */
+    bare: v.optional(pagedValidator(bareValidator())),
   });
 export type Answered = Infer<ReturnType<typeof answerValidator>>;
 
@@ -153,6 +164,7 @@ export const admissionRowValidator = () =>
     clock: v.number(),
     acked: v.optional(v.number()),
     low: v.optional(v.number()),
+    sealed: v.optional(v.literal(true)),
   });
 export type Admission = Infer<ReturnType<typeof admissionValidator>>;
 

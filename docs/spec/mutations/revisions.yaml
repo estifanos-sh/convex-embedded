@@ -30,8 +30,9 @@ Shown:
     A collaborative after-image is what the write's own view rendered: its row at the frontier it
     was authored on, each row that frontier names as the device held it when the write ran. Before
     an answer, a refusal or a row filed below its writer's later rows changes a row a held record's
-    view names, the device keeps that row's version once for the records it authored so far, until
-    no held record it serves remains; a record's archive renders its view with the first version
+    view names, the device keeps that row's version once for the records it authored so far,
+    counted on across the writers it takes (sync/reclaim.yaml, Fresh), until no held record it
+    serves remains; a record's archive renders its view with the first version
     kept for it of each row it names, and every other row as the device holds it. A rotation first
     keeps the value each record such a version reaches renders, moved with its row
     (sync/reclaim.yaml, Rotate). Building a record's archive replays the field's log once, so its

@@ -39,10 +39,12 @@ impl Replica<'_> {
     }
 
     /// docs/spec/storage/durability.md, Marker, Edges: a lifecycle edge's fence, which clears the
-    /// marker in the commit it syncs.
+    /// marker in the commit it syncs while commits still land.
     pub fn edge(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
-            txn.atomic(|| txn.replica_disarm())?;
+            if txn.driver.committing() {
+                txn.atomic(|| txn.replica_disarm())?;
+            }
             txn.driver.wal_fence_write()
         })
     }
@@ -55,8 +57,9 @@ impl Replica<'_> {
             .read(|txn| Ok(txn.replica_record()?.writer_of(commit_seq)))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh: the writers the replica retired, oldest first, each
-    /// with the commit sequence of its last queued record.
+    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed: the writers the replica retired and no answer
+    /// it holds named sealed, oldest first, each with the commit sequence of its last queued
+    /// record.
     pub fn retired(&self) -> Result<Vec<([u8; 16], i64)>, StorageError> {
         self.store.read(|txn| {
             Ok(txn
@@ -68,9 +71,10 @@ impl Replica<'_> {
         })
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh: the retired writers none of whose records the queue
-    /// holds leave the replica.
-    pub fn drained(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.atomic(|| txn.replica_drained()))
+    /// docs/spec/sync/reclaim.yaml, Sealed: the retired writers a call the deployment answered
+    /// named leave the replica.
+    pub fn sealed(&self, sealed: &[[u8; 16]]) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.replica_sealed(sealed)))
     }
 }

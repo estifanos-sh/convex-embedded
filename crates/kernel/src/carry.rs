@@ -220,7 +220,7 @@ impl Core {
             let answer = match self.phase {
                 Phase::Closing => Ok(()),
                 Phase::Closed => Err(self.refused()),
-                Phase::Open | Phase::Stopping => self.fence(),
+                Phase::Open | Phase::Stopping => self.edge(),
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
@@ -229,18 +229,9 @@ impl Core {
         }
     }
 
-    /// Makes every write the store took durable: its receipts drained and its log's tail synced
-    /// (docs/spec/storage/durability.md, Edges).
-    pub(super) fn fence(&self) -> Result<(), StorageError> {
-        self.stored(&mut |store| {
-            store.mutation().receipt().flush()?;
-            store.wal().fence_write()
-        })
-    }
-
-    /// A lifecycle edge's fence: [`Self::fence`]'s, its commit clearing the store's marker
-    /// (docs/spec/storage/durability.md, Marker).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Makes every write the store took durable, its receipts drained and its log's tail synced,
+    /// in a commit that clears the store's marker: every host's lifecycle edge reaches the core as a
+    /// flush, or as iOS's suspension (docs/spec/storage/durability.md, Edges, Marker).
     pub(super) fn edge(&self) -> Result<(), StorageError> {
         self.stored(&mut |store| {
             store.mutation().receipt().flush()?;

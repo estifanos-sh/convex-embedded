@@ -395,6 +395,10 @@ const OVER: usize = 4;
 pub(super) const DUPLICATE: f64 = 0.25;
 /// A power cut after a device's push or call on the wire this often.
 const CUT: f64 = 0.2;
+/// A cut after a push follows the device's records on the wire, one answered replaced, this often.
+const WRONGED: f64 = 0.5;
+/// A write's `run` its handler takes as writing more than its ops (`Handler::More`).
+const REPLACED: f64 = 0.8;
 
 impl History {
     /// `history.ts`, `Histories.draw`, word for word, then the twin's own steps.
@@ -482,7 +486,7 @@ impl History {
             steps = Self::framed(&mut fifth, steps, devices);
         }
         if !peered {
-            steps = Self::cut(&mut Random::new(seed ^ 0x6375_7400), steps);
+            steps = Self::cut(seed, steps);
         }
         Self {
             seed,
@@ -661,18 +665,37 @@ impl History {
     }
 
     /// `steps` with a power cut after a device's push or call on the wire this often, and a write
-    /// of that device at once, before any landing.
-    fn cut(sixth: &mut Random, steps: Vec<Step>) -> Vec<Step> {
+    /// of that device at once, before any landing. A cut after a push draws, this often, two more
+    /// writes of the device on the wire before it, the first answered replaced, so the writer the
+    /// cut retires keeps an after-image for its later record while the fresh writer writes
+    /// (docs/spec/mutations/revisions.yaml, Shown).
+    fn cut(seed: u32, steps: Vec<Step>) -> Vec<Step> {
+        let (sixth, seventh) = (
+            &mut Random::new(seed ^ 0x6375_7400),
+            &mut Random::new(seed ^ 0x7761_7300),
+        );
         let mut cut = Vec::with_capacity(steps.len() + steps.len() / 4);
         for step in steps {
             let after = match step {
                 Step::Push { d, .. } | Step::Fly { d } => Some(d),
                 _ => None,
             };
+            let pushed = matches!(step, Step::Push { .. });
             cut.push(step);
             if let Some(d) = after
                 && sixth.next() < CUT
             {
+                if pushed && seventh.next() < WRONGED {
+                    for run in [REPLACED, 0.0] {
+                        cut.push(Step::Write {
+                            d,
+                            pick: seventh.next(),
+                            at: seventh.next(),
+                            run,
+                        });
+                    }
+                    cut.push(Step::Fly { d });
+                }
                 cut.push(Step::Cut { d });
                 cut.push(Step::Write {
                     d,

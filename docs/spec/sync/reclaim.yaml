@@ -198,7 +198,8 @@ Fresh:
     store's (`lean/Embedded/Cut.lean`, `fresh_untaken`, `fresh_once`, `fresh_drains`). No record
     changes writer and none is answered `taken` for a cut. A fresh writer nothing was sent under
     needs no fence: a cut that takes it back took back only records never sent, and the open
-    takes another. A retired writer leaves the replica once the queue holds none of its records.
+    takes another. A retired writer leaves the replica once a call naming it sealed is answered
+    (Sealed).
   from:
     [
       Owners,
@@ -207,6 +208,21 @@ Fresh:
       mutations/admission.Counter,
       principles.NoLoss,
     ]
+
+Sealed:
+  rule: >-
+    The current writer's calls name each writer its store retired once none of that writer's
+    records is queued, until a call naming it is answered; a store with none to send makes no call
+    for it, and a member's placed record of the writer waits for the next. The deployment admits
+    nothing more of a named writer filed under the call's root and identity, filing one it never
+    admitted as admitted through no counter, so a later push of it, one on the wire at the cut, is
+    answered `reclaimed` past its last admitted counter and from its receipts at or below it
+    (mutations/admission.yaml, Resend, Bound). The store keeps a retired writer until the answer
+    that named it lands, and names it again after a cut that took that answer back, which changes
+    nothing (`lean/Embedded/Cut.lean`, `sealed_final`). A call naming k writers costs the
+    deployment k admission reads and a write for each not yet sealed; a call naming none costs
+    nothing more.
+  from: [Fresh, mutations/admission.Bound, mutations/admission.Resend, principles.NoLoss]
 
 Owners:
   rule: >-
@@ -232,7 +248,10 @@ Resent:
   rule: >-
     A record whose answer a power cut took back goes again as it stands and is answered from its
     receipt as its first push was answered (mutations/admission.yaml, Resend), naming each field
-    its call held bare with the index the judge gave its pusher (fields/log.yaml, Born). The
+    its call held bare with the index the judge gave its pusher (fields/log.yaml, Born): the call's
+    log, once its hold decided which fields stay bare, keeps each with the row's digest and that
+    index on the receipt of every record of the call that logged it, and a call answering any of
+    them from its receipt answers the field unstarted so again, once, before the chunks it lands. The
     field's adoption keeps the items the record inserted under that index, so the device names
     them there from the index its view held them under, its writer's whether current or retired
     (Owners), and folds the record into the head as the first answer did; chunks the answer

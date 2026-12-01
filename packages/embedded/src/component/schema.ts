@@ -41,10 +41,11 @@ import type {
   Succeeded,
 } from "../../../../docs/spec/sync/keys.yaml";
 import type { Members, Moved, Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Signed}, {@link Retired}, {@link Front} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -214,6 +215,8 @@ export default defineSchema({
     /** The greatest low its pushes stated: every frame of the writer still to come is stamped past
      * it ({@link Front}). */
     low: v.optional(v.number()),
+    /** A later writer of its root named it retired: nothing more of it is admitted ({@link Sealed}). */
+    sealed: v.optional(v.literal(true)),
   }).index("by_writer", ["writer"]),
   /**
    * A writer's receipts its device has not acknowledged, one document a component call that

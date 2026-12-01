@@ -47,7 +47,7 @@ import { Judged } from "../../src/component/sequenced/judged";
 import { Taken } from "../../src/component/sequenced/taken";
 import { Receipts } from "../../src/component/sequenced/receipts";
 import { Rows } from "../../src/component/sequenced/dropped";
-import type { Receipt } from "../../src/component/sequenced/answers";
+import type { Bare, Receipt } from "../../src/component/sequenced/answers";
 import { LIMITS } from "../../src/lib/limits";
 import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
@@ -231,16 +231,22 @@ export interface Wide {
   /** What the call held past Convex's 8,192 items an array or a document past its 1 MiB, which
    * fails it untyped there. */
   readonly past: ReadonlyMap<string, number>;
-  /** Of `replaced` rows, the record's receipt once the call's log kept its verdicts on it, its
-   * inserts' ids at the longest a hosted id takes: its documents, the bytes of the largest, the
-   * most items an array of it holds, and the bytes of the one document it took spelled as before
-   * this rotation, each insert's ordinal, table and id and each verdict an object. */
+  /** Of `born`, `gone` and `replaced` rows, the record's receipt once the call's log kept its
+   * verdicts and bare fields on it, its inserts' ids at the longest a hosted id takes: its
+   * documents, the bytes of the largest, the most items an array of it holds, and the bytes of
+   * the one document it took spelled as before this rotation, each insert's ordinal, table and id
+   * and each verdict an object. */
   readonly receipt?: {
     readonly documents: number;
     readonly bytes: number;
     readonly most: number;
     readonly before: number;
     readonly verdicts: number;
+    /** The bare fields it keeps, and whether they are each field the call answered unstarted, as
+     * it answered it, which a resend of the record is answered again (docs/spec/sync/reclaim.yaml,
+     * Resent). */
+    readonly bare: number;
+    readonly repeated: boolean;
   };
 }
 
@@ -530,6 +536,7 @@ export class Carry {
     });
     let read = 0;
     let refused = false;
+    let answered: Bare[] = [];
     const call = async (
       counter: number,
     ): Promise<
@@ -590,6 +597,7 @@ export class Carry {
           };
         }
         read = prepared.held.filter((field) => field.read !== undefined).length;
+        const inserting = this.#unborn.size > 0;
         for (const rowId of this.#unborn)
           await ctx.db.insert(TABLE, {
             _id: rowId,
@@ -602,8 +610,39 @@ export class Carry {
         await heads.judge(pushed, (place) =>
           stand === "replaced" ? { ...Carry.#at(place), written: this.shape.items } : undefined,
         );
+        // As a push's settle does, the record's receipt is filed before the call's log keeps its
+        // verdicts and bare fields on it.
+        if (inserting) {
+          const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, WRITER]);
+          await receipts.file({
+            counter,
+            claim: "c".repeat(64),
+            seed: new ArrayBuffer(32),
+            outcome: "merge",
+            effects: {
+              inserts: Taken.encode(
+                rowIds.map((id, ordinal) => ({ ordinal, id: Carry.#hosted(id) })),
+              ),
+              schedules: [],
+              uploads: [],
+              revisions: [],
+            },
+          });
+          await receipts.close();
+        }
         const admitted = spent();
         const landed = await heads.log(() => stand !== "deferred");
+        answered = landed.flatMap(({ field, chunks }) =>
+          chunks.kind === "unstarted"
+            ? [
+                {
+                  field,
+                  digest: chunks.row.digest,
+                  ...(chunks.own === undefined ? {} : { own: chunks.own }),
+                },
+              ]
+            : [],
+        );
         if (stand === "replaced")
           read = landed.filter(
             ({ chunks }) =>
@@ -627,22 +666,6 @@ export class Carry {
         first: true,
       });
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
-      // A replaced verdict is kept on its record's receipt, which the push's admission files.
-      if (stand !== "replaced") return;
-      const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, WRITER]);
-      await receipts.file({
-        counter: 1,
-        claim: "c".repeat(64),
-        seed: new ArrayBuffer(32),
-        outcome: "merge",
-        effects: {
-          inserts: Taken.encode(rowIds.map((id, ordinal) => ({ ordinal, id: Carry.#hosted(id) }))),
-          schedules: [],
-          uploads: [],
-          revisions: [],
-        },
-      });
-      await receipts.close();
     });
     if (stand === "started") await call(1);
     if (stand === "reborn") {
@@ -670,7 +693,7 @@ export class Carry {
       chunks.add(`${table}\u0000${id}`);
     }
     const raw = store.docs("chunkHeads").filter((doc) => doc.raw === true).length;
-    const receipt = stand === "replaced" ? Carry.#receipt(store.docs("receipts")) : undefined;
+    const receipt = born ? Carry.#receipt(store.docs("receipts"), answered) : undefined;
     const fields = this.fields * this.rows;
     const reserved = Meter.chunks(
       born
@@ -1119,7 +1142,11 @@ export class Carry {
   }
 
   /** {@link Wide.receipt} of `docs`, the receipts the call left. */
-  static #receipt(this: void, docs: readonly Doc[]): NonNullable<Wide["receipt"]> {
+  static #receipt(
+    this: void,
+    docs: readonly Doc[],
+    answered: readonly Bare[],
+  ): NonNullable<Wide["receipt"]> {
     let bytes = 0;
     let most = 0;
     const parts: Receipt[] = [];
@@ -1130,7 +1157,21 @@ export class Carry {
       if (Array.isArray(entries)) parts.push(...entries);
     }
     const [first] = parts;
-    if (first === undefined) return { documents: docs.length, bytes, most, before: 0, verdicts: 0 };
+    if (first === undefined)
+      return {
+        documents: docs.length,
+        bytes,
+        most,
+        before: 0,
+        verdicts: 0,
+        bare: 0,
+        repeated: answered.length === 0,
+      };
+    const bare = parts.flatMap((part) => Paged.decode(part.bare ?? []));
+    const key = ({ field, digest, own }: Bare): string => `${field}\u0000${digest}\u0000${own}`;
+    const kept = new Set(bare.map(key));
+    const repeated =
+      bare.length === answered.length && answered.every((each) => kept.has(key(each)));
     const held = Judged.decode({
       each: parts.map((part) => part.held?.each ?? "").join(""),
       ...(first.held?.code === undefined ? {} : { code: first.held.code }),
@@ -1158,7 +1199,7 @@ export class Carry {
       LIMITS.longestId,
     );
     const verdicts = held.filter(({ verdict }) => verdict !== "applied").length;
-    return { documents: docs.length, bytes, most, before, verdicts };
+    return { documents: docs.length, bytes, most, before, verdicts, bare: bare.length, repeated };
   }
 
   static #none(this: void): never {

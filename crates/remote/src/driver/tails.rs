@@ -47,16 +47,21 @@ impl Tails {
                 .map(|field| field.place.clone())
                 .collect::<Vec<_>>();
             fields.reading(&places)?;
-            let own = if followed.iter().any(|field| field.owed) {
-                fields.own()?
-            } else {
-                None
-            };
+            let own = followed
+                .iter()
+                .map(|field| {
+                    if field.owed {
+                        fields.own(&field.place)
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             Ok((followed, own))
         })?;
         let mut follows = Vec::with_capacity(followed.len());
         let mut named = BTreeSet::new();
-        for field in followed {
+        for (field, own) in followed.into_iter().zip(own) {
             named.insert(field.reference.clone());
             let behind =
                 !self.read.contains(&field.reference) || self.behind.contains(&field.reference);
@@ -70,7 +75,7 @@ impl Tails {
             follows.push(Follows {
                 field: field.reference,
                 cursor: field.cursor,
-                own: own.clone().filter(|_| field.owed),
+                own,
                 behind,
                 up_to: field.bound,
             });

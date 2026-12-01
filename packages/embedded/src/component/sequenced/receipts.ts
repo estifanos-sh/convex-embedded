@@ -3,9 +3,10 @@ import { ConvexError } from "convex/values";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import type { Doc, MutationCtx } from "../server";
-import type { Committed, HeldVerdicts, Receipt } from "./answers";
+import type { Bare, Committed, HeldVerdicts, Receipt } from "./answers";
 import { Paged } from "../../server/paged";
 import type { Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** {@link Retired} */
@@ -13,6 +14,8 @@ const RETIRED = 2;
 
 /** What a receipt's `fields` adds before its first entry: its key and its array. */
 const FIELDS_BYTES = "fields".length + 1 + 2;
+/** What a receipt's `bare` adds before its first entry: its key, its pages and the first page. */
+const BARE_BYTES = "bare".length + 1 + 2 + 2;
 /** What a held `corrections` adds before its first entry: its key, its pages and the first page. */
 const CORRECTIONS_BYTES = "corrections".length + 1 + 2 + 2;
 /** What another page of corrections adds. */
@@ -133,21 +136,25 @@ export class Receipts {
   /**
    * {@link Resend}: a receipt past a document's bounds alone as the documents it fills in order,
    * each holding its counter, claim, seed and outcome and the next slice of its lists that fits:
-   * its inserts' and verdicts' text, its fields and its corrections; the first its error and the
-   * rest of its effects. A record's receipt so costs a document a document's bytes it holds.
+   * its inserts' and verdicts' text, its fields, its bare fields and its corrections; the first
+   * its error and the rest of its effects. A record's receipt so costs a document a document's
+   * bytes it holds.
    */
   static #parts(this: void, writer: string, receipt: Receipt): Receipt[] {
-    const { effects, error, fields = [], held, ...head } = receipt;
+    const { effects, error, fields = [], bare: paged = [], held, ...head } = receipt;
+    const bare = Paged.decode(paged);
     const corrections = Paged.decode(held?.corrections ?? []);
     const parts: Receipt[] = [];
     let inserts = effects?.inserts ?? "";
     let each = held?.each ?? "";
     let field = 0;
+    let answered = 0;
     let correction = 0;
     while (
       parts.length === 0 ||
       inserts.length + each.length > 0 ||
       field < fields.length ||
+      answered < bare.length ||
       correction < corrections.length
     ) {
       const first = parts.length === 0;
@@ -187,6 +194,21 @@ export class Receipts {
         kept.push(item);
       }
       if (kept.length > 0) part.fields = kept;
+      const unstarted: Bare[] = [];
+      for (; answered < bare.length; answered += 1) {
+        const item = bare[answered] ?? Receipts.#unfit();
+        const bytes =
+          DocumentSize.value(item) +
+          (unstarted.length === 0
+            ? BARE_BYTES
+            : unstarted.length % LIMITS.arrayItems === 0
+              ? PAGE_BYTES
+              : 0);
+        if (bytes > left) break;
+        left -= bytes;
+        unstarted.push(item);
+      }
+      if (unstarted.length > 0) part.bare = Paged.encode(unstarted);
       const corrected: { at: number; correction: ArrayBuffer }[] = [];
       for (; part.held !== undefined && correction < corrections.length; correction += 1) {
         const item = corrections[correction] ?? Receipts.#unfit();
@@ -214,8 +236,9 @@ export class Receipts {
     const [first] = parts;
     if (first === undefined) throw Receipts.#unfit();
     const fields = parts.flatMap((part) => part.fields ?? []);
+    const bare = parts.flatMap((part) => Paged.decode(part.bare ?? []));
     const corrections = parts.flatMap((part) => Paged.decode(part.held?.corrections ?? []));
-    const { fields: _, ...head } = first;
+    const { fields: _, bare: __, ...head } = first;
     return {
       ...head,
       ...(first.effects === undefined
@@ -227,6 +250,7 @@ export class Receipts {
             },
           }),
       ...(fields.length === 0 ? {} : { fields }),
+      ...(bare.length === 0 ? {} : { bare: Paged.encode(bare) }),
       ...(first.held === undefined
         ? {}
         : {
@@ -246,17 +270,24 @@ export class Receipts {
     });
   }
 
-  /** Keeps each record's held verdicts, those {@link Verdicts} answers, on its receipt, one patch
-   * a document, so a resend is answered them ({@link Resend}). */
-  async hold(verdicts: readonly { counter: number; held: HeldVerdicts }[]): Promise<void> {
+  /** Keeps each record's held verdicts, those {@link Verdicts} answers, and the fields its call
+   * held bare, on its receipt, one patch a document, so a resend is answered them ({@link Resend},
+   * {@link Resent}). */
+  async hold(
+    verdicts: readonly {
+      counter: number;
+      held?: HeldVerdicts;
+      bare?: readonly (readonly Bare[])[];
+    }[],
+  ): Promise<void> {
     let filed: Filed | null = null;
     let entries: Receipt[] = [];
-    for (const { counter, held } of verdicts) {
+    for (const { counter, held, bare } of verdicts) {
       const holding = await this.#holding(counter);
       if (holding === null)
         throw new ConvexError({
           code: "EMBEDDED_INVARIANT",
-          message: "a held record's verdict names no receipt",
+          message: "a held record's verdict or bare field names no receipt",
         });
       if (holding !== filed) {
         if (filed !== null) await this.#patch(filed, entries);
@@ -265,7 +296,12 @@ export class Receipts {
       }
       const at = counter - holding.from;
       const entry = entries[at];
-      if (entry !== undefined) entries[at] = { ...entry, held };
+      if (entry !== undefined)
+        entries[at] = {
+          ...entry,
+          ...(held === undefined ? {} : { held }),
+          ...(bare === undefined ? {} : { bare: bare.map((page) => [...page]) }),
+        };
     }
     if (filed !== null) await this.#patch(filed, entries);
   }

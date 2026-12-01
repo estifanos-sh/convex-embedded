@@ -1,5 +1,7 @@
 //! Minting, stamping and sending the own records.
 
+use std::rc::Rc;
+
 use rustc_hash::FxHashSet;
 
 use crate::error::StorageError;
@@ -245,8 +247,8 @@ impl Containers {
 
     /// docs/spec/sync/peers.yaml, Indexed: a writer of this device's holds `index` in the field's
     /// dictionary, as a chunk answer asked as it or a status of it names: a retired one's items
-    /// held under its held index take `index`, in every record naming them and in the head, the
-    /// view folded again over it.
+    /// held under its held index take `index`, in every record naming them, those its retained
+    /// landings folded among them, and in the head, the view folded again over it.
     pub fn named_as(&mut self, writer: Writer, index: u32) {
         if self.owners.writer == Some(writer) {
             if self.own.is_none() {
@@ -271,6 +273,17 @@ impl Containers {
             }
             if renamed {
                 self.unsaved_records.push(record.dot());
+            }
+        }
+        for (sequence, landing) in &mut self.retained {
+            let mut renamed = false;
+            for record in &mut landing.folded {
+                for edited in &mut Rc::make_mut(record).edits {
+                    renamed |= session::moved(&mut edited.ops, held, index);
+                }
+            }
+            if renamed {
+                self.unsaved_landings.insert(*sequence);
             }
         }
         if self.rename_head(held, index).is_err() {

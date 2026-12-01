@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 
+use rustc_hash::FxHashMap;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Doc as Read;
 use sequence::chunk::items::{Assigned, Hung, Ids, Index, ItemId, Kept, Placed, Then};
@@ -12,9 +13,10 @@ use sequence::chunk::text::{Seg, Text};
 
 use crate::error::StorageError;
 use crate::held::flush::Doc;
+use crate::held::session;
 use crate::held::view::lost;
 
-use super::Containers;
+use super::{Containers, Docs, Undo};
 
 /// Writer index `from` put as `to` in keys and ids.
 #[derive(Clone, Copy)]
@@ -24,10 +26,27 @@ struct Rename {
 }
 
 /// What a renamed index chunk no longer routes, for the chunk it routes to.
+#[derive(Clone)]
 enum Moved {
     Entry(Placed),
     Kept(Kept),
     Set(Assigned),
+}
+
+/// A container's head documents renamed: its chunks, its ids, and the ids taken to another.
+type Renamed = (Vec<(Inc, Chunk)>, Vec<(Inc, Ids)>, Vec<(Inc, Moved)>);
+
+/// A retained landing renamed: its sequence, and its replaced docs and undo by place.
+type Relanded = (u64, Vec<(usize, Docs)>, Vec<(usize, Undo)>);
+
+impl Moved {
+    fn put(self, ids: &mut Ids) {
+        match self {
+            Self::Entry(placed) => ids.set(placed),
+            Self::Kept(kept) => ids.keep(kept),
+            Self::Set(set) => ids.assign(set.id, &set.key, set.rank),
+        }
+    }
 }
 
 impl Rename {
@@ -210,6 +229,61 @@ impl Rename {
         }
         Ok((true, moved))
     }
+
+    /// `docs` renamed where it stands, whether it named the writer, and the work it walked: its
+    /// chunks keyed by `router` and its ids routed by `index` where it holds neither, an id
+    /// routed to an ids document it lacks put in `fill`'s copy of that document.
+    fn docs(
+        self,
+        docs: &mut Docs,
+        (router, index): (&Router, &Index),
+        fill: &dyn Fn(Inc) -> Ids,
+    ) -> Result<(bool, usize), StorageError> {
+        let Docs {
+            router: own_router,
+            index: own_index,
+            chunks,
+            ids,
+            ..
+        } = docs;
+        let router = if own_router.entries().is_empty() {
+            router
+        } else {
+            own_router
+        };
+        let index = if own_index.shelves().is_empty() {
+            index
+        } else {
+            own_index
+        };
+        let mut walked = 0;
+        let mut changed = false;
+        for chunk in chunks.values_mut() {
+            walked += 1 + chunk.text.segs.len() + chunk.ahead.segs.len();
+            walked += chunk
+                .items
+                .as_ref()
+                .map_or_default(|items| items.list.len());
+            changed |= self.chunk(chunk, router)?;
+        }
+        let mut taken = Vec::new();
+        for held in ids.values_mut() {
+            walked += 1 + held.entries.len() + held.kept.len() + held.sets.len();
+            let (named, moved) = self.ids(held, index)?;
+            changed |= named;
+            taken.extend(moved);
+        }
+        for (to, moved) in taken {
+            moved.put(ids.entry(to).or_insert_with(|| fill(to)));
+        }
+        Ok((changed, walked))
+    }
+
+    /// Whether `docs` names the writer, read without changing it.
+    fn touches_docs(self, docs: &Docs) -> bool {
+        docs.chunks.values().any(|chunk| self.touches(chunk))
+            || docs.ids.values().any(|ids| self.touches_ids(ids))
+    }
 }
 
 #[cold]
@@ -272,11 +346,7 @@ impl Containers {
                             .unwrap_or_else(|| Ids::new(to, Vec::new())),
                     ),
                 };
-                match moved {
-                    Moved::Entry(placed) => ids.set(placed),
-                    Moved::Kept(kept) => ids.keep(kept),
-                    Moved::Set(set) => ids.assign(set.id, &set.key, set.rank),
-                }
+                moved.put(ids);
                 rereads.push(((at, Read::Ids(number)), (at, Read::Ids(to))));
             }
         }
@@ -300,9 +370,12 @@ impl Containers {
     /// answer folds an own record into the head (docs/spec/fields/log.yaml, Born), so the head
     /// holds a writer's items under the index the view held them under then; a writer that
     /// retires or is named takes them there too, or the view's next fold would read them under
-    /// the index it left. Each document naming the writer is renamed as a copy, and the head takes
-    /// the copies only once every one renamed, so a refusal leaves the head as it stood. Nothing
-    /// indexes which documents name a writer, so every one is read, and counted.
+    /// the index it left. The retained landings a live client's base reads beneath the head are
+    /// renamed with it: each keyed container's replaced docs, and the ops taking a sequence
+    /// container back, made from the docs they would walk and renamed as ops. Each document naming
+    /// the writer is renamed as a copy, and the head and its landings take the copies only once
+    /// every one renamed, so a refusal leaves them as they stood. Nothing indexes which documents
+    /// name a writer, so every one is read, and counted.
     pub(super) fn rename_head(&mut self, from: u32, to: u32) -> Result<(), StorageError> {
         let rename = Rename {
             from: Who::Index(from),
@@ -342,7 +415,25 @@ impl Containers {
             }
             renamed.push((chunks, ids, taken));
         }
+        let (landings, work) = self.renamed_landings(rename, (from, to), &renamed)?;
+        walked += work;
         self.folds.renamed += walked as u64;
+        for (sequence, replaced, undo) in landings {
+            let Some(landing) = self.retained.get_mut(&sequence) else {
+                continue;
+            };
+            for (k, docs) in replaced {
+                if let Some(slot) = landing.replaced.get_mut(k) {
+                    slot.1 = docs;
+                }
+            }
+            for (k, each) in undo {
+                if let Some(slot) = landing.undo.get_mut(k) {
+                    *slot = each;
+                }
+            }
+            self.unsaved_landings.insert(sequence);
+        }
         for (at, (head, (chunks, ids, taken))) in self.head.iter_mut().zip(renamed).enumerate() {
             for (inc, chunk) in chunks {
                 head.chunks.insert(inc, chunk);
@@ -357,16 +448,94 @@ impl Containers {
                     .ids
                     .entry(to)
                     .or_insert_with(|| Ids::new(to, Vec::new()));
-                match moved {
-                    Moved::Entry(placed) => ids.set(placed),
-                    Moved::Kept(kept) => ids.keep(kept),
-                    Moved::Set(set) => ids.assign(set.id, &set.key, set.rank),
-                }
+                moved.put(ids);
                 self.unsaved_docs.insert((at, Doc::Ids, to));
             }
         }
         self.unkeep();
         self.stale = true;
         Ok(())
+    }
+
+    /// The retained landings' documents and ops naming writer index `from`, each put as `to` in a
+    /// copy, by landing and place, over `renamed`, the head's copies; and the work walked. An id
+    /// a replaced document routes to an ids document it lacks goes in that document as it stood
+    /// before the landing: the next landing's replaced one, else the renamed head's.
+    fn renamed_landings(
+        &self,
+        rename: Rename,
+        (from, to): (u32, u32),
+        renamed: &[Renamed],
+    ) -> Result<(Vec<Relanded>, usize), StorageError> {
+        let mut walked = 0;
+        let mut landings = Vec::new();
+        let mut later: Vec<FxHashMap<Inc, Ids>> = vec![FxHashMap::default(); self.head.len()];
+        for (sequence, landing) in self.retained.iter().rev() {
+            let mut replaced = Vec::new();
+            for (k, (at, docs)) in landing.replaced.iter().enumerate() {
+                let head = self.head.get(*at).ok_or_else(|| lost("container"))?;
+                let (_, ids, taken) = renamed.get(*at).ok_or_else(|| lost("container"))?;
+                let after = later.get(*at).ok_or_else(|| lost("container"))?;
+                let fill = |number: Inc| {
+                    after.get(&number).cloned().unwrap_or_else(|| {
+                        let mut filled = ids
+                            .iter()
+                            .find(|(each, _)| *each == number)
+                            .map(|(_, copy)| copy.clone())
+                            .or_else(|| head.ids.get(&number).cloned())
+                            .unwrap_or_else(|| Ids::new(number, Vec::new()));
+                        for (into, moved) in taken {
+                            if *into == number {
+                                moved.clone().put(&mut filled);
+                            }
+                        }
+                        filled
+                    })
+                };
+                if !rename.touches_docs(docs) {
+                    walked += docs.chunks.len() + docs.ids.len();
+                    continue;
+                }
+                let mut copy = docs.clone();
+                let (named, work) = rename.docs(&mut copy, (&head.router, &head.index), &fill)?;
+                walked += work;
+                if named {
+                    replaced.push((k, copy));
+                }
+            }
+            for (k, (at, docs)) in landing.replaced.iter().enumerate() {
+                let docs = replaced
+                    .iter()
+                    .find(|(each, _)| *each == k)
+                    .map_or(docs, |(_, copy)| copy);
+                if let Some(after) = later.get_mut(*at) {
+                    for (number, held) in &docs.ids {
+                        after.insert(*number, held.clone());
+                    }
+                }
+            }
+            let mut undo = Vec::new();
+            for (k, each) in landing.undo.iter().enumerate() {
+                let mut ops = each.ops(&self.kinds)?.to_vec();
+                walked += ops.len();
+                if session::moved(&mut ops, from, to) {
+                    undo.push((
+                        k,
+                        Undo {
+                            at: each.at,
+                            content: each.content,
+                            was: Docs::default(),
+                            now: Docs::default(),
+                            touched: Vec::new(),
+                            ops: std::cell::OnceCell::from(ops),
+                        },
+                    ));
+                }
+            }
+            if !(replaced.is_empty() && undo.is_empty()) {
+                landings.push((*sequence, replaced, undo));
+            }
+        }
+        Ok((landings, walked))
     }
 }

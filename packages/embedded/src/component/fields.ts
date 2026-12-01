@@ -100,6 +100,7 @@ import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yam
 import type { Admitted, Calls, Held, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Admission, Asked, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -746,6 +747,24 @@ export const admit = mutation({
     });
   },
   handler: async (ctx, args) => await Replicas.admit(ctx, args),
+});
+
+/** {@link Sealed} */
+export const seal = mutation({
+  get args() {
+    return {
+      identity: v.optional(v.string()),
+      root: v.string(),
+      retired: v.array(v.string()),
+    };
+  },
+  get returns() {
+    return v.null();
+  },
+  handler: async (ctx, args) => {
+    await Replicas.seal(ctx.db, args);
+    return null;
+  },
 });
 
 const claimedValidator = () => ({

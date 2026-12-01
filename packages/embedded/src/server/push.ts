@@ -160,7 +160,8 @@ export class Push {
     const request = decodeSentBatch(sent);
     if (
       ReplicaId.decode(request.replicaId) === undefined ||
-      ReplicaId.decode(request.replicaRoot) === undefined
+      ReplicaId.decode(request.replicaRoot) === undefined ||
+      (request.retired ?? []).some((retired) => ReplicaId.decode(retired) === undefined)
     )
       throw replicaRefused();
     if (request.carried === true) Push.#carried(request);
@@ -207,14 +208,14 @@ export class Push {
   }
 
   /**
-   * {@link CarriedLaw}: a carried batch names no answer of the replica and holds no record with
+   * {@link CarriedLaw}: a carried batch names no answer or retired writer of the replica and holds no record with
    * files, uploads or held fields, whose call and fence are its author's device's.
    */
   static #carried(this: void, request: Batch): void {
-    if (request.acked >= 0 || request.asked !== undefined)
+    if (request.acked >= 0 || request.asked !== undefined || request.retired !== undefined)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        "A carried batch names no `acked` and asks no answers.",
+        "A carried batch names no `acked` or retired writer and asks no answers.",
       );
     if (
       request.held !== undefined ||

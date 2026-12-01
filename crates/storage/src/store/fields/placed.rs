@@ -285,9 +285,10 @@ impl Txn<'_> {
         fields: &[crate::push::FieldRow],
     ) -> Result<Vec<(u32, u64)>, StorageError> {
         let identity = self.fields_identity();
-        let Some(own) = self.fields_replica()?.writer else {
+        if self.fields_replica()?.writer.is_none() {
             return Ok(Vec::new());
-        };
+        }
+        let own = self.replica_writers()?;
         let mut needs = Vec::new();
         for field in fields {
             let place = (
@@ -298,7 +299,7 @@ impl Txn<'_> {
             let at = at_place(&identity, &place);
             let row = Row::decode(&field.row).map_err(|_| corrupt("a record's field row"))?;
             for (writer, counter) in row.frontier.entries() {
-                if *writer == own {
+                if own.contains(writer) {
                     continue;
                 }
                 let need = self.driver.keys(&mut |keys| {
@@ -327,9 +328,11 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let own = self.fields_replica()?.writer;
+        // docs/spec/sync/reclaim.yaml, Fresh: a retired writer's rows are the store's own, as the
+        // current writer's are, and never go with a member's.
+        let own = self.replica_writers()?;
         let mut held = self.driver.keys(&mut |keys| keys.field_held_all(at))?;
-        held.retain(|(writer, _, _)| Some(*writer) != own);
+        held.retain(|(writer, _, _)| !own.contains(writer));
         held.sort_unstable_by_key(|(_, _, ordinal)| *ordinal);
         let mut low: FxHashMap<Writer, u64> = FxHashMap::default();
         let mut fallen: FxHashMap<Writer, u64> = FxHashMap::default();
@@ -493,10 +496,10 @@ impl Txn<'_> {
 
     /// docs/spec/fields/log.yaml, Lowered: before another writer's held rows of `place` leave the
     /// fold unanswered as written, each of `low` the least counter of a writer's that leaves, every
-    /// own row standing on one has its queued push's row lowered below every other writer's held
-    /// rows, with the argument its write took as the field's whole value as that view renders it.
-    /// Where `held`, the fold being rebuilt from the log, the held row is lowered too, so it stands
-    /// on no row that went.
+    /// own row, of the current writer or a retired one, standing on one has its queued push's row
+    /// lowered below every other writer's held rows, with the argument its write took as the
+    /// field's whole value as that view renders it. Where `held`, the fold being rebuilt from the
+    /// log, the held row is lowered too, so it stands on no row that went.
     pub(super) fn fields_lowered(
         &self,
         place: &FieldPlace,
@@ -504,27 +507,29 @@ impl Txn<'_> {
         low: &FxHashMap<Writer, u64>,
         held: bool,
     ) -> Result<(), StorageError> {
-        let Some(own) = self.fields_replica()?.writer else {
+        if self.fields_replica()?.writer.is_none() {
             return Ok(());
-        };
+        }
+        let writers = self.replica_writers()?;
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let mut standing = Vec::new();
-        for (_, ordinal) in self
-            .driver
-            .keys(&mut |keys| keys.field_own_after(at, &own, 0, usize::MAX))?
-        {
-            let Some(Logged::Held(row)) = self
+        for own in &writers {
+            for (_, ordinal) in self
                 .driver
-                .keys(&mut |keys| keys.field_row_read(at, ordinal))?
-            else {
-                return Err(corrupt("a held row's entry names no held row"));
-            };
-            if low
-                .iter()
-                .any(|(writer, counter)| *writer != own && row.frontier.get(writer) >= *counter)
+                .keys(&mut |keys| keys.field_own_after(at, own, 0, usize::MAX))?
             {
-                standing.push((ordinal, row));
+                let Some(Logged::Held(row)) = self
+                    .driver
+                    .keys(&mut |keys| keys.field_row_read(at, ordinal))?
+                else {
+                    return Err(corrupt("a held row's entry names no held row"));
+                };
+                if low.iter().any(|(writer, counter)| {
+                    !writers.contains(writer) && row.frontier.get(writer) >= *counter
+                }) {
+                    standing.push((ordinal, row));
+                }
             }
         }
         if standing.is_empty() {
@@ -535,7 +540,7 @@ impl Txn<'_> {
         for (ordinal, row) in standing {
             let mut lowered = Vec::with_capacity(row.frontier.entries().len());
             for (writer, counter) in row.frontier.entries() {
-                let first = if *writer == own {
+                let first = if writers.contains(writer) {
                     None
                 } else {
                     self.driver
@@ -556,7 +561,7 @@ impl Txn<'_> {
                 frontier: Frontier::new(lowered),
                 ..row.clone()
             };
-            if let Some(mut push) = match records.get(&row.counter) {
+            if let Some(mut push) = match records.get(&(row.writer, row.counter)) {
                 Some(record) => self
                     .queued_push_held(&record.mutation_id)?
                     .map(|push| (record.mutation_id.clone(), push)),
@@ -582,7 +587,7 @@ impl Txn<'_> {
                     sent.row = lowered.encode();
                     if sent.argument.is_some() {
                         let mut view = lowered.frontier.clone();
-                        view.raise(own, row.counter);
+                        view.raise(row.writer, row.counter);
                         let mut value = self
                             .fields_fold(place, kind, &mut |fold| Ok(fold.value(Some(&view))))?
                             .map_err(engine)?;

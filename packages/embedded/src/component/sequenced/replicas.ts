@@ -43,7 +43,7 @@ import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.y
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
 import type { Moved, Signed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
-import type { Taken } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Sealed, Taken } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export interface Claimed {
@@ -180,10 +180,15 @@ export class Replicas {
       bound: true,
       answers: asked.records.map(({ counter, seed }, at): Answered => {
         const receipt = found[at];
-        const admit = Replicas.#admit(counter, readyThrough, receipt, (held) =>
-          Bytes.hex(Bytes.of(held.seed)) === Bytes.hex(new TextEncoder().encode(seed))
-            ? "receipted"
-            : "taken",
+        const admit = Replicas.#admit(
+          counter,
+          readyThrough,
+          receipt,
+          (held) =>
+            Bytes.hex(Bytes.of(held.seed)) === Bytes.hex(new TextEncoder().encode(seed))
+              ? "receipted"
+              : "taken",
+          { sealed: row?.sealed === true },
         );
         return Replicas.#answered(Outcome.admit("asked", admit), readyThrough) ?? Replicas.#ran();
       }),
@@ -191,9 +196,38 @@ export class Replicas {
     };
   }
 
+  /**
+   * {@link Sealed}: a writer's call names the writers its store retired, none of whose records it
+   * holds queued; each one filed under the call's root and identity, or never admitted, admits
+   * nothing more. One read of each named writer's row, and one write where it was not sealed.
+   */
+  static async seal(
+    this: void,
+    db: MutationCtx["db"],
+    { identity, root, retired }: { identity?: string; root: string; retired: readonly string[] },
+  ): Promise<void> {
+    for (const replicaId of retired) {
+      const writer = Writer.replica(replicaId).hex;
+      const row = await Replicas.row(db, writer);
+      if (row === null) {
+        await db.insert("admissions", {
+          writer,
+          ...(identity === undefined ? {} : { identity }),
+          root,
+          readyThrough: -1,
+          clock: 0,
+          sealed: true,
+        });
+        continue;
+      }
+      if (row.sealed === true || row.root !== root || row.identity !== identity) continue;
+      await db.patch("admissions", row._id, { sealed: true });
+    }
+  }
+
   /** {@link Held}: the fields of `row` a settle reads and writes. */
   static #held(this: void, row: Doc<"admissions">): NonNullable<Admission> {
-    const { _id, writer, identity, root, readyThrough, chain, clock, acked, low } = row;
+    const { _id, writer, identity, root, readyThrough, chain, clock, acked, low, sealed } = row;
     return {
       _id,
       writer,
@@ -204,6 +238,7 @@ export class Replicas {
       ...(chain === undefined ? {} : { chain }),
       ...(acked === undefined ? {} : { acked }),
       ...(low === undefined ? {} : { low }),
+      ...(sealed === undefined ? {} : { sealed }),
     };
   }
 
@@ -212,19 +247,20 @@ export class Replicas {
     return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1 };
   }
 
-  /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Front}, {@link Taken}: what admits
-   * `counter` against `readyThrough`, `held` saying whether its receipt holds the record's claim,
-   * only its seed, or another record's seed; `behind` and `stale` say how a record at the next
-   * counter stands against its replica's clock and low. */
+  /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Front}, {@link Taken},
+   * {@link Sealed}: what admits `counter` against `readyThrough`, `held` saying whether its receipt
+   * holds the record's claim, only its seed, or another record's seed; `behind` and `stale` say how
+   * a record at the next counter stands against its replica's clock and low; a sealed writer's
+   * record past `readyThrough` is answered `reclaimed`, as a second copy's. */
   static #admit(
     this: void,
     counter: number,
     readyThrough: number,
     receipt: Receipt | null | undefined,
     held: (receipt: Receipt) => "receipted" | "other" | "taken",
-    behind = false,
-    stale = false,
+    { behind = false, stale = false, sealed = false } = {},
   ): Admit<Receipt> {
+    if (counter > readyThrough && sealed) return { kind: "stale" };
     if (counter > readyThrough + 1) return { kind: "past" };
     if (counter > readyThrough) return { kind: behind ? "behind" : stale ? "stale" : "next" };
     if (receipt === null || receipt === undefined) return { kind: "retired" };
@@ -339,8 +375,11 @@ export class Replicas {
           : Bytes.hex(Bytes.of(receipt.seed)) === Bytes.hex(Bytes.of(envelope.randomSeed))
             ? "other"
             : "taken",
-      clock < held,
-      stamp !== undefined && stamp <= (this.row?.low ?? 0),
+      {
+        behind: clock < held,
+        stale: stamp !== undefined && stamp <= (this.row?.low ?? 0),
+        sealed: this.row?.sealed === true,
+      },
     );
     return Replicas.#answered(Outcome.admit("pushed", admit), readyThrough, held);
   }
@@ -353,6 +392,7 @@ export class Replicas {
       ...(receipt.error === undefined ? {} : { error: receipt.error }),
       ...(receipt.fields === undefined ? {} : { fields: receipt.fields }),
       ...(receipt.held === undefined ? {} : { held: receipt.held }),
+      ...(receipt.bare === undefined ? {} : { bare: receipt.bare }),
     };
   }
 
