@@ -364,6 +364,12 @@ const PLACES: usize = 8;
 /// Started histories peered this often, and a `frame` before a drawn step of one this often.
 const PEERED: f64 = 0.5;
 const FRAME: f64 = 0.6;
+/// A peered history's device writes and pushes first this often, which registers its store, and
+/// two such devices other than a third cross this often: each writes one drawn write over the
+/// same view, the higher place framing first, so the third places the lower place's at the
+/// higher stamp (docs/spec/sync/peers.yaml, Placed).
+const REGISTERED: f64 = 0.8;
+const CROSSED: f64 = 0.5;
 /// A `frame` delivers one its member placed already below this pick.
 pub(super) const DUPLICATE: f64 = 0.25;
 
@@ -467,10 +473,64 @@ impl History {
         }
     }
 
-    /// `steps` with a `frame` between two devices drawn before a step this often.
+    /// `steps` with a `frame` between two devices drawn before a step this often, after a
+    /// prefix that registers the devices drawn to (a write, its push) and lands every device
+    /// past it, so their gates open (docs/spec/fields/conflicts.yaml, Front), and, among three
+    /// or more, one crossing: two registered devices write over the one view they landed, the
+    /// higher place framing first to a third, which then lands their statuses.
     fn framed(fifth: &mut Random, steps: Vec<Step>, devices: usize) -> Vec<Step> {
-        let mut framed = Vec::with_capacity(steps.len() + steps.len() / 2);
+        let mut framed = Vec::with_capacity(steps.len() + steps.len() / 2 + 4 * devices);
+        let mut registered = Vec::with_capacity(devices);
+        for d in 0..devices {
+            if fifth.next() < REGISTERED {
+                framed.push(Step::Write {
+                    d,
+                    pick: fifth.next(),
+                    at: fifth.next(),
+                    run: 0.0,
+                });
+                framed.push(Step::Push { d, stale: 0 });
+                registered.push(d);
+            }
+        }
+        framed.extend((0..devices).map(|d| Step::Sync { d }));
+        if devices >= 3 && fifth.next() < CROSSED {
+            let member = fifth.below(devices);
+            let authors: Vec<usize> = registered.into_iter().filter(|d| *d != member).collect();
+            if authors.len() >= 2 {
+                let first = fifth.below(authors.len());
+                let second = (first + 1 + fifth.below(authors.len() - 1)) % authors.len();
+                let (one, two) = (
+                    authors.get(first).copied().unwrap_or_default(),
+                    authors.get(second).copied().unwrap_or_default(),
+                );
+                let (pick, at) = (fifth.next(), fifth.next());
+                for author in [one.max(two), one.min(two)] {
+                    framed.push(Step::Write {
+                        d: author,
+                        pick,
+                        at,
+                        run: 0.0,
+                    });
+                    framed.push(Step::Frame {
+                        from: author,
+                        to: member,
+                        pick: 1.0 - DUPLICATE,
+                    });
+                }
+                framed.push(Step::Sync { d: member });
+            }
+        }
         for step in steps {
+            // A member's place is its own for the session's life: one that left joins again at
+            // it, never at another member's (docs/spec/sync/peers.yaml, Placed).
+            let step = match step {
+                Step::Session { d, place: Some(_) } => Step::Session {
+                    d,
+                    place: u32::try_from(d).ok(),
+                },
+                step => step,
+            };
             if fifth.next() < FRAME {
                 let from = fifth.below(devices);
                 let to = (from + 1 + fifth.below(devices - 1)) % devices;

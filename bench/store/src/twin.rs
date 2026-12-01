@@ -307,6 +307,12 @@ struct Device {
     /// status it read since its store opened.
     placed: Vec<Placed>,
     statused: BTreeSet<u32>,
+    /// docs/spec/fields/conflicts.yaml, Front: the version of the push answer that registered
+    /// the store, the first that settled a record, and whether a landing at or past it took up
+    /// the field's chunks since, which opens the gate a frame of a held field of any kind but a
+    /// text waits on; both kept in the store, so a reopen keeps them.
+    registered: Option<u32>,
+    gate: bool,
 }
 
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
@@ -389,6 +395,8 @@ impl Device {
             session: None,
             placed: Vec::new(),
             statused: BTreeSet::new(),
+            registered: None,
+            gate: false,
         };
         device.persist()?;
         Ok(device)
@@ -624,8 +632,9 @@ struct System<'a> {
     clock: u64,
     wire: Vec<Wired>,
     committed: BTreeMap<(usize, i64), u32>,
-    /// Frames delivered, placed, delivered again and placed nothing, and held out of a push.
-    frames: [u64; 4],
+    /// Frames delivered, placed, delivered again and placed nothing, pushes held on a placed
+    /// record, and sends a shut gate held.
+    frames: [u64; 5],
 }
 
 /// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
@@ -803,8 +812,9 @@ struct Ran {
     retracted: u64,
     moved: u64,
     renamed: u64,
-    /// Frames delivered, placed, delivered again, and pushes held on a placed record.
-    frames: [u64; 4],
+    /// Frames delivered, placed, delivered again, pushes held on a placed record, and sends a
+    /// shut gate held.
+    frames: [u64; 5],
     peered: bool,
 }
 
@@ -832,7 +842,7 @@ impl<'a> System<'a> {
             clock: 0,
             wire: Vec::new(),
             committed: BTreeMap::new(),
-            frames: [0; 4],
+            frames: [0; 5],
         }
     }
 
@@ -1153,6 +1163,9 @@ impl<'a> System<'a> {
             ..Transition::default()
         };
         device.heard(&read, version, &self.committed);
+        device.gate |= device
+            .registered
+            .is_some_and(|registered| version >= registered);
         let foreign = device.foreign(self.deployment.first())?;
         let was = device.rekeyed();
         let answer = transition
@@ -1362,9 +1375,11 @@ impl<'a> System<'a> {
     /// `frame`: device `from` sends its unsent records' frames in counter order, each stamped at
     /// its first send past every stamp the session gave, stopping at the first a frame cannot
     /// carry (one refused, one whose handler writes more or keeps what it read, one written
-    /// at another place); then one frame of it reaches device `to`, out of order or again
-    /// (docs/spec/sync/peers.yaml, Stamp, Placed). A frame placed again places nothing and moves
-    /// no view, and the store holding it opens to the view it shows.
+    /// at another place), and none while its gate is shut: a held field's records go keyed on
+    /// the log only once a landing past the store's registration took up its chunks
+    /// (docs/spec/fields/conflicts.yaml, Front); then one frame of it reaches device `to`, out of
+    /// order or again (docs/spec/sync/peers.yaml, Stamp, Placed). A frame placed again places
+    /// nothing and moves no view, and the store holding it opens to the view it shows.
     fn frame(&mut self, from: usize, to: usize, pick: f64) -> Result<(), Failure> {
         let (Some(author), Some(member)) = (
             self.devices.get(from).and_then(|device| device.session),
@@ -1424,7 +1439,16 @@ impl<'a> System<'a> {
 
     /// Device `from`'s unsent records not yet framed go out, in counter order, at `place`.
     fn send(&mut self, from: usize, place: u32) -> Out<usize> {
+        let gated = !matches!(self.kind, sequence::Kind::Text);
         let device = self.devices.get_mut(from).ok_or("no device")?;
+        if gated && !device.gate && !device.queue.is_empty() {
+            self.frames[4] += 1;
+            self.say(format!(
+                "d{} frames nothing: its gate waits on its registration and a landing past it",
+                from + 1
+            ));
+            return Ok(0);
+        }
         let writer = device.writer;
         device.field()?.frame_as(PRINCIPAL, Some(writer), 0);
         let mut went = 0;
@@ -1749,6 +1773,14 @@ impl<'a> System<'a> {
                 kept.fate = *fate;
                 kept.folded = *folded;
             }
+        }
+        if device.registered.is_none()
+            && flight
+                .fates
+                .iter()
+                .any(|(_, fate, _)| !matches!(fate, Fate::Unsent))
+        {
+            device.registered = Some(flight.version);
         }
         let foreign = device.foreign(flight.first)?;
         let was = device.rekeyed();
@@ -2282,7 +2314,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut aligned = Aligned::default();
     let mut phased = Phased::default();
     let mut first = None;
-    let mut frames = [0u64; 5];
+    let mut frames = [0u64; 6];
     for seed in from..from.saturating_add(count) {
         let history = History::draw(seed);
         let timed = Instant::now();
@@ -2352,8 +2384,8 @@ pub fn run(args: &[String]) -> ExitCode {
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
     println!(
-        "twin: {} peered histories, {} frames delivered, {} placed, {} delivered again, {} pushes held on a placed record",
-        frames[0], frames[1], frames[2], frames[3], frames[4]
+        "twin: {} peered histories, {} frames delivered, {} placed, {} delivered again, {} pushes held on a placed record, {} sends held by a shut gate",
+        frames[0], frames[1], frames[2], frames[3], frames[4], frames[5]
     );
     let grown = growth::sweep(&mut model, None, None);
     if classes.is_empty() && grown {
