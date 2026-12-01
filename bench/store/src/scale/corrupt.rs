@@ -23,12 +23,15 @@ fn equal(
 }
 
 pub fn run(dir: &Path) -> Result<bool, String> {
-    let n = 8;
     let mut pass = true;
-    for (flaw, name, answered, opens, emptied, refused) in [
-        (Flaw::Frame, "frame", None, 1, true, true),
-        (Flaw::Tail, "tail", None, 1, false, false),
+    // A flipped block is met only by a read the block cache does not serve: at 8 calls the
+    // segment is one data block, which the open decodes and keeps, so the block row starts at 80,
+    // whose segment spans blocks the open has not read.
+    for (n, flaw, name, answered, opens, emptied, refused) in [
+        (8, Flaw::Frame, "frame", None, 1, true, true),
+        (8, Flaw::Tail, "tail", None, 1, false, false),
         (
+            8,
             Flaw::Arena,
             "arena",
             Some("EMBEDDED_STORE_ENDED"),
@@ -37,6 +40,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             true,
         ),
         (
+            80,
             Flaw::Block,
             "block",
             Some("EMBEDDED_STORE_ENDED"),

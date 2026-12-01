@@ -15,6 +15,8 @@ use sequence::chunk::items::Index;
 use sequence::chunk::items::{Ids, ItemId};
 use sequence::chunk::key::Who;
 use sequence::chunk::keyed::Directory;
+#[cfg(feature = "counters")]
+use sequence::chunk::keyed::{Slot, Slots};
 use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use std::sync::Arc;
@@ -487,8 +489,9 @@ impl Containers {
     }
 
     /// The field's value as one fold of every pending record again over the head shows it, and how
-    /// many index entries of the field's trees the view holds apart from that fold (a node's
-    /// parent or its heights): what a gate holds the view to.
+    /// many index entries of the field's trees and names of its keyed containers the view holds
+    /// apart from that fold (a node's parent or its heights; a name's entry or floor): what a
+    /// gate holds the view to.
     #[cfg(feature = "counters")]
     pub fn refolded(&self) -> Result<(Value, usize), StorageError> {
         let mut over = vec![Docs::default(); self.head.len()];
@@ -496,6 +499,24 @@ impl Containers {
         let (shown, again) = (self.shown(&self.view), self.shown(&over));
         let mut apart = 0;
         for (at, content) in self.contents.iter().enumerate() {
+            if *content == Content::Keyed {
+                let slots = |docs: Option<&Vec<&Slots>>| -> FxHashMap<Arc<[u8]>, Slot> {
+                    docs.into_iter()
+                        .flatten()
+                        .flat_map(|slots| slots.entries.iter())
+                        .map(|slot| (Arc::clone(&slot.name), slot.clone()))
+                        .collect()
+                };
+                let (held, folded) = (slots(shown.slots.get(at)), slots(again.slots.get(at)));
+                apart += held
+                    .iter()
+                    .filter(|(name, slot)| folded.get(*name) != Some(*slot))
+                    .count();
+                apart += folded
+                    .keys()
+                    .filter(|name| !held.contains_key(*name))
+                    .count();
+            }
             if *content != Content::Tree {
                 continue;
             }

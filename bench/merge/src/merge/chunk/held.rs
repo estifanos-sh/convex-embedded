@@ -789,9 +789,34 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         [command, kind, records] if command == "sends" => {
             let records = records
                 .parse()
-                .map_err(|_| "chunk held sends <kind> <records>")?;
-            println!("{}", super::heldsession::sends(kind, records)?);
-            return Ok(());
+                .map_err(|_| "chunk held sends [<kind> [<records>]]")?;
+            let line = super::heldsession::sends(kind, records)?;
+            println!("{line}");
+            return if line["diverged"] == serde_json::json!(false)
+                && line["entriesApart"] == serde_json::json!(0)
+            {
+                Ok(())
+            } else {
+                Err(format!("chunk held sends {kind} {records}: the view is apart from a fold of every record again"))
+            };
+        }
+        [command, rest @ ..] if command == "sends" && rest.len() < 2 => {
+            let mut red = Vec::new();
+            super::heldsession::sent(rest.first().map(String::as_str), &mut red)?;
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held sends: {}", red.join("; ")))
+            };
+        }
+        [command] if command == "frozen" => {
+            let mut red = Vec::new();
+            super::heldsession::froze(&mut red)?;
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held frozen: {}", red.join("; ")))
+            };
         }
         [command, records, seed] if command == "frozen" => {
             let number = |n: &String| -> Out<usize> {
@@ -821,7 +846,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<seed>]]]] | sends <kind> <records> | frozen <records> <seed chars> | release | late | collide | hot | trace <file> [plain]]"
+                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<seed>]]]] | sends [<kind> [<records>]] | frozen [<records> <seed chars>] | release | late | collide | hot | trace <file> [plain]]"
                     .to_owned(),
             )
         }

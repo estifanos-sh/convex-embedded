@@ -52,8 +52,18 @@ impl Chars {
 
     /// Keeps the image of each record after `counter` that keeps none yet, before the view loses
     /// what they showed (`counter` leaving it, or a realign taking seed cells out): one walk down
-    /// those records, one render each, each written with its record's row.
+    /// the records from the last to the lowest that keeps none, one render each, each written
+    /// with its record's row. The records below that one keep theirs, so the walk stops there.
     pub(super) fn freeze(&mut self, counter: i64) {
+        let mut imaged = self.images.range(counter + 1..).map(|(each, _)| *each);
+        let Some(lowest) = self
+            .records
+            .range(counter + 1..)
+            .map(|(each, _)| *each)
+            .find(|each| imaged.next() != Some(*each))
+        else {
+            return;
+        };
         let mut later = Later {
             chars: BTreeSet::new(),
             hides: BTreeMap::new(),
@@ -61,7 +71,7 @@ impl Chars {
         };
         let mut above = u64::MAX;
         let mut kept = Vec::new();
-        for (each, record) in self.records.range(counter + 1..).rev() {
+        for (each, record) in self.records.range(lowest..).rev() {
             self.since(&mut later, record.sequence, above);
             above = record.sequence;
             if !self.images.contains_key(each) {

@@ -725,24 +725,25 @@ impl Field {
         )
     }
 
-    /// docs/spec/sync/peers.yaml, Chain: own record `counter`'s frame went out chained `chain`.
+    /// docs/spec/sync/peers.yaml, Chain: own records `counters`' frame went out chained `chain`
+    /// ([`Containers::chained`]).
     pub fn chained(
         &mut self,
-        counter: i64,
+        counters: &[i64],
         chain: [u8; sequence::chunk::rank::CHAIN],
     ) -> Result<(), StorageError> {
         match self {
             Self::Text(_) => Ok(()),
-            Self::Kinds(containers) => containers.chained(counter, chain),
+            Self::Kinds(containers) => containers.chained(counters, chain),
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Stamp: own record `counter`'s frame took `stamp` at its first
+    /// docs/spec/sync/peers.yaml, Stamp: own records `counters`' frame took `stamp` at its first
     /// send ([`Containers::restamp`]).
-    pub fn restamp(&mut self, counter: i64, stamp: u64) -> Result<(), StorageError> {
+    pub fn restamp(&mut self, counters: &[i64], stamp: u64) -> Result<(), StorageError> {
         match self {
             Self::Text(_) => Ok(()),
-            Self::Kinds(containers) => containers.restamp(counter, stamp),
+            Self::Kinds(containers) => containers.restamp(counters, stamp),
         }
     }
 

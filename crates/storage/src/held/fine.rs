@@ -396,6 +396,48 @@ impl Fine {
             .map(|(_, rank, dot)| (*rank, *dot))
     }
 
+    /// Every pending record whose fold touched `name` in container `at`, however it did.
+    pub(super) fn touchers(&self, at: usize, name: &[u8]) -> impl Iterator<Item = Dot> + '_ {
+        self.named(at, name).into_iter().flat_map(move |number| {
+            [Touch::Put, Touch::Sum, Touch::Read]
+                .into_iter()
+                .flat_map(move |touch| self.touching(number, touch).map(|(_, _, dot)| *dot))
+        })
+    }
+
+    /// The least and the greatest stamp of the records that touched `name` in container `at`,
+    /// where every one of them reset it and none stripped a prefix there.
+    pub(super) fn reset_stamps(&self, at: usize, name: &[u8]) -> Option<(u64, u64)> {
+        let named = self.named(at, name)?;
+        if !self.whole(at)
+            || self.first(named, Touch::Sum).is_some()
+            || self.first(named, Touch::Read).is_some()
+        {
+            return None;
+        }
+        let (first, _, _) = self.first(named, Touch::Put)?;
+        let ((last, _, _), _) = self.last(named, Touch::Put)?;
+        Some((first, last))
+    }
+
+    /// The records that reset `name` in container `at` at stamp `stamp`.
+    pub(super) fn reset_at(
+        &self,
+        at: usize,
+        name: &[u8],
+        stamp: u64,
+    ) -> impl Iterator<Item = Dot> + '_ {
+        self.named(at, name).into_iter().flat_map(move |number| {
+            let key = (number, touched(Touch::Put));
+            self.touches
+                .range(
+                    (key, (stamp, 0, i64::MIN), FIRST_DOT)
+                        ..=(key, (stamp, u32::MAX, i64::MAX), LAST_DOT),
+                )
+                .map(|(_, _, dot)| *dot)
+        })
+    }
+
     /// Whether a pending record read `name` in container `at`, or stripped a prefix there.
     pub(super) fn read(&self, at: usize, name: &[u8]) -> bool {
         self.named(at, name).is_some() || self.scans.get(&at).is_some_and(|scans| !scans.is_empty())

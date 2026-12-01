@@ -96,9 +96,63 @@ struct Staged {
     changed: bool,
 }
 
-/// The rows one commit of the session stages, by table and id.
+/// The rows one commit of the session stages, by table and id, and the frames it read.
 #[derive(Default)]
-struct Rows(FxHashMap<(String, String), Staged>);
+struct Rows(FxHashMap<(String, String), Staged>, Frames);
+
+/// The frames one commit read, by author and counter, each decoded once; none for one the store
+/// does not hold.
+#[derive(Default)]
+struct Frames(FxHashMap<(u32, u64), Option<Indexed>>);
+
+/// A frame as a commit takes rows from it: the places of its value images by the table and the
+/// row each writes, and the fields each image unsets by its place.
+struct Indexed {
+    frame: Frame,
+    rows: FxHashMap<String, FxHashMap<String, Vec<usize>>>,
+    unset: FxHashMap<usize, Vec<String>>,
+}
+
+impl Indexed {
+    fn new(frame: Frame) -> Self {
+        let mut rows: FxHashMap<String, FxHashMap<String, Vec<usize>>> = FxHashMap::default();
+        for (at, image) in frame.images.iter().enumerate() {
+            if let Image::Value { table, row_id, .. } = image {
+                rows.entry(table.clone())
+                    .or_default()
+                    .entry(row_id.clone())
+                    .or_default()
+                    .push(at);
+            }
+        }
+        let mut unset: FxHashMap<usize, Vec<String>> = FxHashMap::default();
+        for each in &frame.unset {
+            if let Ok(at) = usize::try_from(each.image) {
+                unset
+                    .entry(at)
+                    .or_default()
+                    .extend(each.fields.iter().cloned());
+            }
+        }
+        Self { frame, rows, unset }
+    }
+
+    /// Each value image of the row `table` and `id` name, in frame order, with the fields it
+    /// unsets.
+    fn images(&self, table: &str, id: &str) -> impl Iterator<Item = (&Value, &[String])> + '_ {
+        self.rows
+            .get(table)
+            .and_then(|rows| rows.get(id))
+            .into_iter()
+            .flatten()
+            .filter_map(|at| match self.frame.images.get(*at) {
+                Some(Image::Value { value, .. }) => {
+                    Some((value, self.unset.get(at).map_or(&[][..], Vec::as_slice)))
+                }
+                _ => None,
+            })
+    }
+}
 
 /// The fields each image of a frame unsets, by the place of the image.
 struct Unsets<'f>(FxHashMap<usize, Vec<&'f str>>);
@@ -887,12 +941,12 @@ impl Txn<'_> {
     /// The row `table` and `id` name as this commit stages it, read the first time it asks.
     fn session_staged<'r>(
         &self,
-        rows: &'r mut Rows,
+        rows: &'r mut FxHashMap<(String, String), Staged>,
         table: &str,
         id: &str,
     ) -> Result<&'r mut Staged, StorageError> {
         let key = (table.to_owned(), id.to_owned());
-        if !rows.0.contains_key(&key) {
+        if !rows.contains_key(&key) {
             let runtime = self.store().runtime(table)?;
             let held = self.documents(&runtime, |documents| documents.read(id))?;
             let staged = match held {
@@ -911,10 +965,9 @@ impl Txn<'_> {
                     changed: false,
                 },
             };
-            rows.0.insert(key.clone(), staged);
+            rows.insert(key.clone(), staged);
         }
-        rows.0
-            .get_mut(&key)
+        rows.get_mut(&key)
             .ok_or_else(|| StorageError::Invariant("a staged row went missing".to_owned()))
     }
 
@@ -1197,7 +1250,7 @@ impl Txn<'_> {
                 Did::Adopted => return Ok(()),
             }
         }
-        let staged = self.session_staged(rows, table, id)?;
+        let staged = self.session_staged(&mut rows.0, table, id)?;
         let mut base = staged.fields.clone();
         inserted |= !staged.present;
         for (field, cell) in &cells {
@@ -1267,7 +1320,7 @@ impl Txn<'_> {
             return Ok(());
         }
         let placed_row = row.as_ref().is_some_and(|cell| cell.did == Did::Inserted);
-        let staged = self.session_staged(rows, table, id)?;
+        let staged = self.session_staged(&mut rows.0, table, id)?;
         let inserting = !staged.present && insert.is_some();
         if let Some(created) = insert.filter(|_| inserting) {
             staged.present = true;
@@ -1335,7 +1388,13 @@ impl Txn<'_> {
             if name == ROW || cell.order <= order {
                 continue;
             }
-            self.session_take(cell.order, (table, id), &name, &mut staged.fields)?;
+            self.session_take(
+                &mut rows.1,
+                cell.order,
+                (table, id),
+                &name,
+                &mut staged.fields,
+            )?;
         }
         Ok(())
     }
@@ -1344,41 +1403,44 @@ impl Txn<'_> {
     /// or its removal for an unset.
     fn session_take(
         &self,
+        frames: &mut Frames,
         rank: Rank,
         (table, id): (&str, &str),
         field: &str,
         fields: &mut Object,
     ) -> Result<(), StorageError> {
-        let Some(frame) = self.session_frame(rank.author, rank.counter)? else {
+        let Some(indexed) = self.session_indexed(frames, rank)? else {
             return Ok(());
         };
-        let unsets = Unsets::new(&frame);
-        for (at, image) in frame.images.iter().enumerate() {
-            if let Image::Value {
-                table: written_table,
-                row_id,
-                value,
-                ..
-            } = image
-                && written_table == table
-                && row_id == id
-                && let Some((_, value)) = unsets
-                    .written(at, value)
-                    .into_iter()
-                    .find(|(name, _)| *name == field)
-            {
-                match value {
-                    Some(value) => {
-                        fields.insert(field, value.clone());
-                    }
-                    None => {
-                        fields.remove(field);
-                    }
-                }
+        for (value, unset) in indexed.images(table, id) {
+            #[cfg(feature = "counters")]
+            crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(value) = value.as_object().and_then(|object| object.get(field)) {
+                fields.insert(field, value.clone());
+                return Ok(());
+            }
+            if unset.iter().any(|name| name == field) {
+                fields.remove(field);
                 return Ok(());
             }
         }
         Ok(())
+    }
+
+    /// The frame `rank` names as `frames` holds it, read and indexed the first time a commit asks.
+    fn session_indexed<'f>(
+        &self,
+        frames: &'f mut Frames,
+        rank: Rank,
+    ) -> Result<Option<&'f Indexed>, StorageError> {
+        let indexed = match frames.0.entry((rank.author, rank.counter)) {
+            std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+            std::collections::hash_map::Entry::Vacant(empty) => empty.insert(
+                self.session_frame(rank.author, rank.counter)?
+                    .map(Indexed::new),
+            ),
+        };
+        Ok(indexed.as_ref())
     }
 
     /// Puts back what `cell` of `field` on the staged row took: a field its base, which on a row
@@ -1386,6 +1448,7 @@ impl Txn<'_> {
     /// delete's row back.
     fn session_restore(
         &self,
+        frames: &mut Frames,
         staged: &mut Staged,
         (table, id): (&str, &str),
         field: &str,
@@ -1424,7 +1487,7 @@ impl Txn<'_> {
                     .driver
                     .keys(&mut |keys| keys.session_cell(&identity, table, id, ROW))?;
                 if let Some(row) = row.filter(|row| row.did == Did::Inserted) {
-                    self.session_take(row.order, (table, id), field, &mut staged.fields)?;
+                    self.session_take(frames, row.order, (table, id), field, &mut staged.fields)?;
                 }
             }
         }
@@ -1471,7 +1534,7 @@ impl Txn<'_> {
                         && cell.did == Did::Inserted
                         && (cell.order.author, cell.order.counter) == (author, counter)
                 });
-                let staged = self.session_staged(&mut rows, table, row_id)?;
+                let staged = self.session_staged(&mut rows.0, table, row_id)?;
                 for (field, cell) in &cells {
                     if field == ROW
                         && cell.did == Did::Deleted
@@ -1489,7 +1552,7 @@ impl Txn<'_> {
                     if !own && !inserted {
                         continue;
                     }
-                    self.session_restore(staged, (table, row_id), field, cell)?;
+                    self.session_restore(&mut rows.1, staged, (table, row_id), field, cell)?;
                     self.driver.keys(&mut |keys| {
                         keys.session_cell_delete(&identity, table, row_id, field)?;
                         if field == ROW {
@@ -1524,7 +1587,7 @@ impl Txn<'_> {
             let cells = self
                 .driver
                 .keys(&mut |keys| keys.session_row_cells(&identity, table, row_id))?;
-            let staged = self.session_staged(&mut rows, table, row_id)?;
+            let staged = self.session_staged(&mut rows.0, table, row_id)?;
             for (field, cell) in cells {
                 let previous = (cell.did, cell.order.author);
                 let kept = if field == ROW {
@@ -1545,7 +1608,12 @@ impl Txn<'_> {
                             staged.created = cell.created;
                             staged.changed = true;
                             let mut fields = Object::new();
-                            self.session_take_row(cell.order, (table, row_id), &mut fields)?;
+                            self.session_take_row(
+                                &mut rows.1,
+                                cell.order,
+                                (table, row_id),
+                                &mut fields,
+                            )?;
                             staged.fields = fields;
                             Some(cell)
                         }
@@ -1562,7 +1630,13 @@ impl Txn<'_> {
                             .cloned()
                             .map_or(Base::Absent, Base::Held),
                     };
-                    self.session_take(cell.order, (table, row_id), &field, &mut staged.fields)?;
+                    self.session_take(
+                        &mut rows.1,
+                        cell.order,
+                        (table, row_id),
+                        &field,
+                        &mut staged.fields,
+                    )?;
                     staged.changed = true;
                     Some(Cell { base, ..cell })
                 } else {
@@ -1587,28 +1661,20 @@ impl Txn<'_> {
     /// Takes into `fields` every field the frame `rank` names wrote to the row.
     fn session_take_row(
         &self,
+        frames: &mut Frames,
         rank: Rank,
         (table, id): (&str, &str),
         fields: &mut Object,
     ) -> Result<(), StorageError> {
-        let Some(frame) = self.session_frame(rank.author, rank.counter)? else {
+        let Some(indexed) = self.session_indexed(frames, rank)? else {
             return Ok(());
         };
-        let unsets = Unsets::new(&frame);
-        for (at, image) in frame.images.iter().enumerate() {
-            if let Image::Value {
-                table: written_table,
-                row_id,
-                value,
-                ..
-            } = image
-                && written_table == table
-                && row_id == id
-            {
-                for (name, value) in unsets.written(at, value) {
-                    if let Some(value) = value {
-                        fields.insert(name, value.clone());
-                    }
+        for (value, _) in indexed.images(table, id) {
+            #[cfg(feature = "counters")]
+            crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(object) = value.as_object() {
+                for (name, value) in object.entries() {
+                    fields.insert(&**name, value.clone());
                 }
             }
         }
@@ -1646,7 +1712,7 @@ impl Txn<'_> {
                         .driver
                         .keys(&mut |keys| keys.session_unfiled_delete(&identity, table, minted))?,
                     Some(_) => {
-                        let staged = self.session_staged(&mut rows, table, minted)?;
+                        let staged = self.session_staged(&mut rows.0, table, minted)?;
                         staged.present = false;
                         staged.changed = true;
                         let adopted = Cell {
@@ -1836,8 +1902,8 @@ impl Txn<'_> {
                 if cell.order.author == head.me {
                     continue;
                 }
-                let staged = self.session_staged(&mut rows, table, id)?;
-                self.session_restore(staged, (table, id), field, cell)?;
+                let staged = self.session_staged(&mut rows.0, table, id)?;
+                self.session_restore(&mut rows.1, staged, (table, id), field, cell)?;
             }
             let mut frames = Vec::new();
             for (author, _) in self.session_vector()? {
@@ -1889,6 +1955,7 @@ impl Txn<'_> {
         }
         let runtime = self.store().runtime(table)?;
         let mut overlaid = false;
+        let mut frames = Frames::default();
         let shown = match self.documents(&runtime, |documents| documents.read(id))? {
             Some(doc) => Some(runtime.layout.data.decode(doc.data())?),
             None => None,
@@ -1929,16 +1996,13 @@ impl Txn<'_> {
             } else if cell.order.author == head.me {
                 None
             } else if row.is_some() {
-                let mut placed = Object::new();
-                match &shown {
-                    Some(shown) => {
-                        if let Some(value) = shown.get(field) {
-                            placed.insert(field.as_str(), value.clone());
-                        }
-                    }
-                    None => self.session_take(cell.order, (table, id), field, &mut placed)?,
-                }
-                let placed = placed.remove(field);
+                let placed = if let Some(shown) = &shown {
+                    shown.get(field).cloned()
+                } else {
+                    let mut placed = Object::new();
+                    self.session_take(&mut frames, cell.order, (table, id), field, &mut placed)?;
+                    placed.remove(field)
+                };
                 let answered = answered_field(field)?;
                 if placed == answered {
                     None

@@ -854,15 +854,13 @@ impl Txn<'_> {
         chain: crate::keyspace::session::Chain,
     ) -> Result<(), StorageError> {
         let mut holds = self.holds()?;
-        let mut names = Vec::with_capacity(held.len());
-        for (table, row, field, counter, _) in held {
-            let name = super::reference(table, row, field);
-            if let Some(field) = holds.fields.get_mut(&name) {
-                field.chained(*counter, chain)?;
-                names.push(name);
+        let names = by_field(held);
+        for (name, counters) in &names {
+            if let Some(field) = holds.fields.get_mut(name) {
+                field.chained(counters, chain)?;
             }
         }
-        self.held_flush(&mut holds, &names)
+        self.held_flush(&mut holds, names.keys())
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: each own record of `held` took `stamp`, its frame's at
@@ -873,15 +871,13 @@ impl Txn<'_> {
         stamp: u64,
     ) -> Result<(), StorageError> {
         let mut holds = self.holds()?;
-        let mut names = Vec::with_capacity(held.len());
-        for (table, row, field, counter, _) in held {
-            let name = super::reference(table, row, field);
-            if let Some(field) = holds.fields.get_mut(&name) {
-                field.restamp(*counter, stamp)?;
-                names.push(name);
+        let names = by_field(held);
+        for (name, counters) in &names {
+            if let Some(field) = holds.fields.get_mut(name) {
+                field.restamp(counters, stamp)?;
             }
         }
-        self.held_flush(&mut holds, &names)
+        self.held_flush(&mut holds, names.keys())
     }
 
     /// `work` over the held field `name` where it moves no view (a mint keys its records), in
@@ -998,4 +994,17 @@ fn principal(identity: &str) -> [u8; sequence::chunk::rank::PRINCIPAL] {
         .and_then(value::Hex::decode)
         .unwrap_or_default();
     sequence::chunk::rank::Rank::principal(&digest)
+}
+
+/// The own records of a frame's held rows `held` as `(table, row, field, counter, rows)`, by the
+/// held field each is a record of, in frame order.
+fn by_field(held: &[(String, String, String, i64, Vec<u8>)]) -> BTreeMap<String, Vec<i64>> {
+    let mut fields: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for (table, row, field, counter, _) in held {
+        fields
+            .entry(super::reference(table, row, field))
+            .or_default()
+            .push(*counter);
+    }
+    fields
 }

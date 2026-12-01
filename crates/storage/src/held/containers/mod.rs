@@ -56,6 +56,7 @@ mod named;
 mod peer;
 mod read;
 mod rekey;
+mod rerank;
 mod send;
 mod stored;
 mod write;
@@ -565,6 +566,10 @@ pub struct Folds {
     /// Records a question whether one stands folded again, for reading every part of a re-cut
     /// chunk, or a crossing placement, or a released one, or a first send's chain.
     pub tightened: u64,
+    /// Own records whose rank moved that folded nothing again, their sums standing at both ranks
+    /// alike, and the records a move folded again by the names it touched.
+    pub summed: u64,
+    pub reranked: u64,
     /// Entries a closure's records read that no pending record writes, left as the view holds
     /// them (flat-tree.md §4.3).
     pub unwritten: u64,

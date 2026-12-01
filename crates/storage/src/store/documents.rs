@@ -646,14 +646,10 @@ impl Txn<'_> {
         let (held, writes) = self.held_split(writes)?;
         let (stamp, gated) = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
             Some(_) => {
+                let rows = BatchRows::new(&batch);
                 let names = self.session_marked(
                     held.iter()
-                        .filter(|write| {
-                            !batch.fresh_ids.iter().any(|fresh| {
-                                fresh.table == write.row.table
-                                    && fresh.document_id == write.row.document_id
-                            })
-                        })
+                        .filter(|write| !rows.fresh(&write.row.table, &write.row.document_id))
                         .map(|write| {
                             (
                                 write.row.table.as_str(),

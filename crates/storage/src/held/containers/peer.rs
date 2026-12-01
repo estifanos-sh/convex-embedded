@@ -106,64 +106,69 @@ impl Containers {
         self.frames.stamp = stamp;
     }
 
-    /// docs/spec/sync/peers.yaml, Chain: own record `counter`'s frame went out chained `chain`,
-    /// which its rank takes from now on. The chain digests the frame, whose rows spell the edits
-    /// the record's write authored and folded, so the write folded it at a zero chain: a framed
-    /// record folds again from the head, in rank order with the records that read what it read,
-    /// and the floors it left rank at the chain. A text's fold and its marks' keep no floor and
-    /// read no rank, so a record that edits only those folds alike at any chain and stands.
-    pub fn chained(&mut self, counter: i64, chain: [u8; CHAIN]) -> Result<(), StorageError> {
-        let Some(record) = self.records.get_mut(&counter) else {
-            return Ok(());
-        };
-        if record.chain == chain {
-            return Ok(());
+    /// docs/spec/sync/peers.yaml, Chain: own records `counters`' frame went out chained `chain`,
+    /// which their ranks take from now on. The chain digests the frame, whose rows spell the
+    /// edits each record's write authored and folded, so the write folded it at a zero chain: a
+    /// framed record folds again at its chain ([`Self::reranked`]). A text's fold and its marks'
+    /// keep no floor and read no rank, so a record that edits only those folds alike at any chain
+    /// and stands.
+    pub fn chained(&mut self, counters: &[i64], chain: [u8; CHAIN]) -> Result<(), StorageError> {
+        let mut moved = Vec::with_capacity(counters.len());
+        for &counter in counters {
+            let Some(record) = self.records.get(&counter) else {
+                continue;
+            };
+            if record.chain == chain {
+                continue;
+            }
+            let (was, refolds) = (
+                self.framing(record),
+                self.framing(record).is_some() && self.floored(record),
+            );
+            if let Some(record) = self.records.get_mut(&counter) {
+                record.chain = chain;
+            }
+            let dot = Dot::own(counter);
+            self.unsaved_records.push(dot);
+            if refolds {
+                moved.push((dot, was));
+            }
         }
-        record.chain = chain;
-        let dot = record.dot();
-        self.unsaved_records.push(dot);
-        if self
-            .records
-            .get(&counter)
-            .is_some_and(|record| self.framing(record).is_some() && self.floored(record))
-        {
-            self.unkeep();
-            self.folds.items.tighten.insert(dot);
-            self.fresh()?;
-        }
-        Ok(())
+        self.reranked(&moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Stamp: own record `counter`'s frame waited on its gate, and its
-    /// first send gave it `stamp`, past the one its queuing commit gave. Its rank takes the stamp
-    /// from now on, and a framed record folds again from the head as a new chain does
+    /// docs/spec/sync/peers.yaml, Stamp: own records `counters`' frame waited on its gate, and
+    /// its first send gave it `stamp`, past the one its queuing commit gave each. Their ranks
+    /// take the stamp from now on, and a framed record folds again at it as a new chain has it
     /// ([`Self::chained`]).
-    pub fn restamp(&mut self, counter: i64, stamp: u64) -> Result<(), StorageError> {
-        let Some(record) = self.records.get(&counter) else {
-            return Ok(());
-        };
-        if record.stamp == stamp {
-            return Ok(());
+    pub fn restamp(&mut self, counters: &[i64], stamp: u64) -> Result<(), StorageError> {
+        let mut moved = Vec::with_capacity(counters.len());
+        for &counter in counters {
+            let Some(record) = self.records.get(&counter) else {
+                continue;
+            };
+            if record.stamp == stamp {
+                continue;
+            }
+            let (was, framed, dot) = (self.rank(record), self.framing(record), record.dot());
+            if let Some(record) = self.records.get_mut(&counter) {
+                record.stamp = stamp;
+            }
+            let Some(record) = self.records.get(&counter) else {
+                continue;
+            };
+            let rank = self.rank(record);
+            let refolds = self.framing(record).is_some() && self.floored(record);
+            if self.ranks.remove(&was).is_some() {
+                self.ranks.insert(rank, dot);
+            }
+            self.refile(dot, rank);
+            self.unsaved_records.push(dot);
+            if refolds {
+                moved.push((dot, framed));
+            }
         }
-        let (was, dot) = (self.rank(record), record.dot());
-        if let Some(record) = self.records.get_mut(&counter) {
-            record.stamp = stamp;
-        }
-        let Some(record) = self.records.get(&counter) else {
-            return Ok(());
-        };
-        let rank = self.rank(record);
-        let refolds = self.framing(record).is_some() && self.floored(record);
-        if self.ranks.remove(&was).is_some() {
-            self.ranks.insert(rank, dot);
-        }
-        self.refile(dot, rank);
-        self.unsaved_records.push(dot);
-        if refolds {
-            self.folds.items.tighten.insert(dot);
-            self.fresh()?;
-        }
-        Ok(())
+        self.reranked(&moved)
     }
 
     /// Whether `record` edits a container whose fold reads a framed op's rank against a floor: a

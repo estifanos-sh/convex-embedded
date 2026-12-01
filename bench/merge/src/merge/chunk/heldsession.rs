@@ -69,6 +69,9 @@ pub(super) fn chained(place: u32, counter: i64) -> [u8; sequence::chunk::rank::C
 /// release, a quadratic one grows tenfold.
 const GROWTH: f64 = 1.5;
 
+/// How much a first send's count may grow from 100 records pending to 1,000.
+const SENT: f64 = 2.0;
+
 const KINDS: [&str; 6] = ["set", "count", "map", "list", "tree", "text"];
 
 #[expect(
@@ -321,6 +324,26 @@ fn author(name: &str, field: &mut Field, random: &mut Random, unique: u32) -> Ou
         .map_err(held)
 }
 
+/// The placed records `containers` holds as a reopen must read them back, ordered by dot: the
+/// map is hashed, so its own order depends on what it held before.
+fn placed(containers: &Containers) -> Vec<(Dot, u64, bool, u64, &[Edited])> {
+    let mut placed: Vec<_> = containers
+        .foreign
+        .iter()
+        .map(|(dot, record)| {
+            (
+                *dot,
+                record.sequence,
+                record.hidden,
+                record.stamp,
+                record.edits.as_slice(),
+            )
+        })
+        .collect();
+    placed.sort_unstable_by_key(|(dot, ..)| *dot);
+    placed
+}
+
 /// `containers` flushed to a store, closed, and opened again from what it stored
 /// (docs/spec/sync/peers.yaml, Placed): its view, its placed records and the bytes they took.
 fn reopened(containers: &mut Containers, kind: Kind, name: &str) -> Out<(Containers, usize)> {
@@ -515,8 +538,8 @@ pub(super) struct Pushed {
 }
 
 /// What one landing did on each member: the records the landing itself folded again (the jump,
-/// and every record a newly indexed member's records name), then those an own release and a
-/// placed release folded again, by the records each released.
+/// and every record a newly indexed member's records name), then those an own release, a placed
+/// release and an own refusal folded again, by the records each released or refused.
 #[derive(Default)]
 pub(super) struct Released {
     pub(super) landed: u64,
@@ -525,6 +548,8 @@ pub(super) struct Released {
     pub(super) landing_refolds: u64,
     pub(super) own_refolds: u64,
     pub(super) placed_refolds: u64,
+    pub(super) refusals: u64,
+    pub(super) refusal_refolds: u64,
     pub(super) checks: u64,
     pub(super) diverged: u64,
     pub(super) entries_apart: u64,
@@ -621,21 +646,25 @@ pub(super) fn land(
             containers.forget(Dot::member(pushed.author, pushed.counter));
             released.placed += 1;
         }
-        for pushed in refused {
-            if pushed.author == me {
-                member.field.refuse(pushed.counter).map_err(held)?;
-            } else {
-                member
-                    .containers()?
-                    .forget(Dot::member(pushed.author, pushed.counter));
-                released.placed += 1;
-            }
+        for pushed in refused.iter().filter(|pushed| pushed.author != me) {
+            containers.forget(Dot::member(pushed.author, pushed.counter));
+            released.placed += 1;
         }
-        let containers = member.containers()?;
         containers.freshen().map_err(held)?;
         released.placed_refolds += containers.folds.records - before;
         if check {
             checked(containers, "placed release", me, &mut released)?;
+        }
+        let before = containers.folds.records;
+        for pushed in refused.iter().filter(|pushed| pushed.author == me) {
+            member.field.refuse(pushed.counter).map_err(held)?;
+            released.refusals += 1;
+        }
+        let containers = member.containers()?;
+        containers.freshen().map_err(held)?;
+        released.refusal_refolds += containers.folds.records - before;
+        if check && refused.iter().any(|pushed| pushed.author == me) {
+            checked(containers, "refusal", me, &mut released)?;
         }
     }
     released.landed = batch.len() as u64;
@@ -645,9 +674,9 @@ pub(super) fn land(
 fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
     let mut random = Random::new(start);
     let checked_every = match (name, records) {
-        ("list" | "tree", ..=1000) => 1,
-        ("list" | "tree", _) => 4,
-        _ => 0,
+        ("text", _) => 0,
+        (_, ..=1000) => 1,
+        _ => 4,
     };
     let kind = kind_of(name);
     let mut peers = Vec::with_capacity(members);
@@ -685,7 +714,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
                 .ok_or("a written record is not keyed")?;
             member
                 .field
-                .chained(counter, chained(place, counter))
+                .chained(&[counter], chained(place, counter))
                 .map_err(held)?;
             row_bytes += rows.len();
             ops += member
@@ -743,6 +772,13 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             }
         }
     }
+    let mut placing_checks = Released::default();
+    if checked_every > 0 {
+        for (me, member) in peers.iter_mut().enumerate() {
+            let me = u32::try_from(me).map_err(|_| "member")?;
+            checked(member.containers()?, "placed", me, &mut placing_checks)?;
+        }
+    }
     let undelivered: usize = peers.iter().map(|member| member.inbox.len()).sum();
     let mut hidden = 0;
     for member in &mut peers {
@@ -782,7 +818,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
     )?;
     let reopened_same = [
         opened.read().map_err(held)? == witness.read().map_err(held)?,
-        opened.foreign.keys().eq(witness.foreign.keys()),
+        placed(&opened) == placed(witness),
         opened.records.keys().eq(witness.records.keys()),
     ];
     let stored_placed = opened.foreign.len();
@@ -936,9 +972,9 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
     let placements = (records * (members - 1)) as u64;
     let per = |n: u64, d: u64| ((n as f64 / d.max(1) as f64) * 100.0).round() / 100.0;
     let landed_work = json!({
-        "checks": sum(&|each| each.checks),
-        "diverged": sum(&|each| each.diverged),
-        "entriesApart": sum(&|each| each.entries_apart),
+        "checks": sum(&|each| each.checks) + placing_checks.checks,
+        "diverged": sum(&|each| each.diverged) + placing_checks.diverged,
+        "entriesApart": sum(&|each| each.entries_apart) + placing_checks.entries_apart,
         "changed/landed": per(changed, landings_each),
         "resets/landed": per(resets, landings_each),
         "walked/landed": per(walked, landings_each),
@@ -989,6 +1025,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
         "placedReleased": sum(&|each| each.placed),
         "refolds/placedRelease": per(sum(&|each| each.placed_refolds), sum(&|each| each.placed)),
         "refused": tail.len(),
+        "refolds/refusal": per(sum(&|each| each.refusal_refolds), sum(&|each| each.refusals)),
         "work": landed_work,
     }))
 }
@@ -1078,7 +1115,9 @@ fn release(name: &str, case: Case) -> Out<Json> {
         .framed(counter, 0)
         .map_err(held)?
         .ok_or("a framed record")?;
-    author.chained(counter, chained(0, counter)).map_err(held)?;
+    author
+        .chained(&[counter], chained(0, counter))
+        .map_err(held)?;
     let shown_by_author = author.read().map_err(held)?;
     let (retired, fresh) = (writer(0), writer(2));
     let (framed, record) = if case == Case::RotatedBeforeFrame {
@@ -1616,27 +1655,95 @@ pub(super) fn sends(name: &str, records: usize) -> Out<Json> {
     let late = u64::try_from(records).map_err(|_| "records")?;
     for (at, &counter) in counters.iter().enumerate() {
         let before = folds(&mut field)?;
-        let (usage, done) = HEAP.measure(|| field.chained(counter, chained(0, counter)));
+        let (usage, done) = HEAP.measure(|| field.chained(&[counter], chained(0, counter)));
         done.map_err(held)?;
         let between = folds(&mut field)?;
         chain_folds += between - before;
         chain_bytes += usage.allocated;
         let stamp = late + 1 + u64::try_from(at).map_err(|_| "records")?;
-        let (usage, done) = HEAP.measure(|| field.restamp(counter, stamp));
+        let (usage, done) = HEAP.measure(|| field.restamp(&[counter], stamp));
         done.map_err(held)?;
         stamp_folds += folds(&mut field)? - between;
         stamp_bytes += usage.allocated;
     }
     let sent = counters.len().max(1) as f64;
+    let containers = field.containers_mut().ok_or("a kind")?;
+    let (again, apart) = containers.refolded().map_err(held)?;
+    let diverged = containers.read().map_err(held)? != again;
     Ok(json!({
         "table": "first sends",
         "kind": name,
         "records": counters.len(),
+        "diverged": diverged,
+        "entriesApart": apart,
         "chainFolds/send": chain_folds as f64 / sent,
         "chainBytes/send": chain_bytes as f64 / sent,
         "stampFolds/send": stamp_folds as f64 / sent,
         "stampBytes/send": stamp_bytes as f64 / sent,
     }))
+}
+
+/// The first-send gate over [`sends`]: each kind's sends at 100 and at 1,000 records pending, each
+/// one's view a fold of every record again, and the records a send folds again and the bytes it
+/// allocates at 1,000 within [`SENT`] of their count at 100 (docs/spec/principles.yaml, Cost): a
+/// send folds again only the records that touched what the sent one touched.
+pub(super) fn sent(only: Option<&str>, red: &mut Vec<String>) -> Out<()> {
+    for name in KINDS {
+        if only.is_some_and(|only| only != name) {
+            continue;
+        }
+        let small = sends(name, 100)?;
+        let large = sends(name, 1000)?;
+        println!("{small}");
+        println!("{large}");
+        for line in [&small, &large] {
+            if line["diverged"] != json!(false) || line["entriesApart"] != json!(0) {
+                red.push(format!(
+                    "{name} {}: the view is apart from a fold of every record again",
+                    line["records"]
+                ));
+            }
+        }
+        for key in [
+            "chainFolds/send",
+            "stampFolds/send",
+            "chainBytes/send",
+            "stampBytes/send",
+        ] {
+            let (at_small, at_large) = (
+                small[key].as_f64().unwrap_or(f64::NAN),
+                large[key].as_f64().unwrap_or(f64::NAN),
+            );
+            if at_large.is_nan() || at_large > at_small.max(1.0) * SENT {
+                red.push(format!(
+                    "{name}: {key} {at_large} at 1,000 records against {at_small} at 100"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The refusal gate over [`frozen`]: a text of 1,000 chars with 100 and with 1,000 records
+/// pending, each later refusal allocating at 1,000 within [`SENT`] of what it does at 100: the
+/// records after it kept their images at the first, so it walks none of them again. The first
+/// keeps one image of the text for each record after it, which grows with both, and is reported.
+pub(super) fn froze(red: &mut Vec<String>) -> Out<()> {
+    let small = frozen(100, 1000)?;
+    let large = frozen(1000, 1000)?;
+    println!("{small}");
+    println!("{large}");
+    let key = "laterBytes/refusal";
+    let (at_small, at_large) = (
+        small[key].as_f64().unwrap_or(f64::NAN),
+        large[key].as_f64().unwrap_or(f64::NAN),
+    );
+    if at_large.is_nan() || at_large > at_small.max(1.0) * SENT {
+        red.push(format!(
+            "{key} {at_large} at 1,000 records against {at_small} at 100"
+        ));
+    }
+    Ok(())
 }
 
 /// docs/spec/mutations/revisions.yaml, Shown: a text seeded `seed` chars long, then `records`
@@ -1760,7 +1867,9 @@ fn dangling(name: &str) -> Out<Json> {
         .framed(counter, 0)
         .map_err(held)?
         .ok_or("a framed record")?;
-    author.chained(counter, chained(0, counter)).map_err(held)?;
+    author
+        .chained(&[counter], chained(0, counter))
+        .map_err(held)?;
     let mut field = Field::seed(&kind, None, "").map_err(held)?;
     field.name(Some(1));
     field.decide(0, None).map_err(held)?;
@@ -1928,7 +2037,7 @@ fn written(name: &str, left: Left) -> Out<Json> {
             .framed(counter, 0)
             .map_err(held)?
             .ok_or("a framed record")?;
-        by.chained(counter, chained(0, counter)).map_err(held)?;
+        by.chained(&[counter], chained(0, counter)).map_err(held)?;
         field.decide(0, None).map_err(held)?;
         field
             .place(
@@ -2105,7 +2214,7 @@ fn late_row(name: &str) -> Out<Json> {
         member
             .field
             .chained(
-                counter,
+                &[counter],
                 chained(u32::try_from(who).map_err(|_| "member")?, counter),
             )
             .map_err(held)?;
@@ -2354,7 +2463,7 @@ fn offline_row(name: &str) -> Out<Json> {
         member
             .field
             .chained(
-                counter,
+                &[counter],
                 chained(u32::try_from(who).map_err(|_| "member")?, counter),
             )
             .map_err(held)?;
@@ -2516,7 +2625,7 @@ fn collided(name: &str) -> Out<Json> {
             .ok_or("rows")?;
         member
             .field
-            .chained(counter, chained(at, counter))
+            .chained(&[counter], chained(at, counter))
             .map_err(held)?;
         member
             .field

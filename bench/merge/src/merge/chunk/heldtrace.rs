@@ -529,7 +529,7 @@ impl Session {
             .ok_or("a written record is not keyed")?;
         member
             .field
-            .chained(counter, chained(place, counter))
+            .chained(&[counter], chained(place, counter))
             .map_err(held)?;
         let seen = member.placed.clone();
         if let Some(placed) = member.placed.get_mut(me) {
