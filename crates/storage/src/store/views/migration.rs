@@ -24,6 +24,7 @@ subviews!(Migration {
 });
 
 impl Migration<'_> {
+    #[inline(never)]
     pub fn prepare(&self, schema: &StoreSchema) -> Result<MigrationCandidate, StorageError> {
         self.store.read(|txn| txn.migration_prepare(schema))
     }
@@ -35,6 +36,7 @@ impl Migration<'_> {
             .read(|txn| txn.bootstrap_i64_read(ACTIVE_GENERATION_KEY))
     }
 
+    #[inline(never)]
     pub fn bind(&self, schema: &StoreSchema, generation: i64) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.ensure_candidate(generation)?;
@@ -62,6 +64,7 @@ impl Migration<'_> {
         })
     }
 
+    #[inline(never)]
     pub fn unbind(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let bound_generation = txn.driver.generation();
@@ -90,6 +93,7 @@ impl Migration<'_> {
         })
     }
 
+    #[inline(never)]
     pub fn finalize(&self, schema: &StoreSchema, generation: i64) -> Result<(), StorageError> {
         self.store.read(|txn| {
             StoreSchema::decode(schema)?;
@@ -138,6 +142,7 @@ impl Migration<'_> {
 
     /// One page of the check that every row the bound candidate `generation` hydrates holds
     /// `target`, resuming where the last page left it.
+    #[inline(never)]
     pub fn check(&self, target: &Target, generation: i64) -> Result<MigrationStep, StorageError> {
         self.store.read(|txn| {
             txn.ensure_candidate(generation)?;
@@ -150,6 +155,7 @@ impl Migration<'_> {
         })
     }
 
+    #[inline(never)]
     pub fn cutover(&self, schema: &StoreSchema, generation: i64) -> Result<(), StorageError> {
         self.store.read(|txn| {
             StoreSchema::decode(schema)?;
@@ -192,6 +198,7 @@ impl Migration<'_> {
 }
 
 impl CopyPhase<'_> {
+    #[inline(never)]
     pub fn step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
         self.store.read(|txn| {
             txn.ensure_candidate(generation)?;
@@ -222,6 +229,7 @@ impl CopyPhase<'_> {
 }
 
 impl MaterializePhase<'_> {
+    #[inline(never)]
     pub fn step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
         self.store.read(|txn| {
             txn.ensure_candidate(generation)?;
@@ -236,6 +244,7 @@ impl MaterializePhase<'_> {
 }
 
 impl DeletePhase<'_> {
+    #[inline(never)]
     pub fn step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
         self.store.read(|txn| {
             if txn.bootstrap_i64_read(ACTIVE_GENERATION_KEY)? == Some(generation) {
@@ -315,6 +324,7 @@ impl DeletePhase<'_> {
 
 impl Policy<'_> {
     /// One bounded step of the candidate's queue policy against `target`.
+    #[inline(never)]
     pub fn step(&self, target: &Target, generation: i64) -> Result<MigrationStep, StorageError> {
         self.store
             .read(|txn| txn.queue_policy_step(target, generation))

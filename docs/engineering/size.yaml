@@ -67,7 +67,12 @@ Compiles:
     units, each compiled only once it runs hot. Before this the core's turn was one 97 KB function
     whose compile took 28.1 MiB, and the floor's rows stage peaked 35 to 40 MiB over its footprint;
     after it no Rust compile there passes 5 MiB, TurboFan's scratch fell from 389 to 251 MiB, and
-    the rows peak fell to the open peak, which QuickJS's interpreter loop (18.4 MiB) sets.
+    the rows peak fell to the open peak, which QuickJS's interpreter loop set. That loop is C, so
+    the same split is a patch (`crates/runtime/quickjs/interpreter.patch`): every helper it calls
+    for a cold opcode, a throw or one of the collector's phases is `no_inline`, leaving the loop
+    the hot opcodes alone. Its body fell from 76 to 48 KB and its compile from 18.4 to 9.9 MiB,
+    TurboFan's scratch to the floor's answer from 327 to 310 MiB, and the open peak from 93.7 to
+    91.0 MiB.
   from: [principles.Cost]
 
 Generics:

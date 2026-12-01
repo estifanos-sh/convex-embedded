@@ -103,4 +103,6 @@ in the tree: `tools/sources.ts` fetches each by its digest into `target/sources`
 `crates/icu/icu4c` and `crates/runtime/quickjs` hold its `convex-embedded.patch` and license. A change to either goes in the patch file, and only
 where no API of theirs gives the behaviour; a port of an upstream commit is a patch file of its own
 beside it, applied after it in the order `tools/sources.ts` lists, and QuickJS's JSON fast paths
-and number digits are `json.patch`, applied last.
+and number digits are `json.patch`, applied after them; `interpreter.patch`, which keeps the
+interpreter loop's cold helpers out of line (`docs/engineering/size.yaml`, Compiles), is applied
+last.

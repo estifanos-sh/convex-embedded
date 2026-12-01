@@ -385,6 +385,10 @@ below and `crates/runtime/quickjs/json.patch`. The patches make it answer as Con
   ten times as long. His inlined equality and float comparisons measured no win on our code and
   were left out; his global variables as closure references measured at most 1.9% even as a
   ceiling and were not ported.
+- The interpreter loop calls the helpers of its cold opcodes, its throws and the collector's
+  phases out of line (`crates/runtime/quickjs/interpreter.patch`), so V8's optimizing tier
+  compiles a 48 KB loop of the hot opcodes in 9.9 MiB instead of a 76 KB one in 18.4 MiB
+  (`docs/engineering/size.yaml`, Compiles).
 - The pack compiler specialises the code it writes (`crates/runtime/quickjs/specialise.patch`): a
   definite-initialisation pass drops every temporal-dead-zone check it proves, a local's or an
   argument's property read and a comparison with its branch each become one opcode, Math's

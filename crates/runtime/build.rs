@@ -7,9 +7,11 @@
 //! call; then Bellard's `set_loc_check` and `slice`/`splice` ports, `set-loc-check.patch` and
 //! `array-slice-splice.patch`; `specialise.patch`: the pack compiler's temporal-dead-zone
 //! elision and superinstructions, Math's number functions called in place, and a cached global
-//! read; and `json.patch`: `JSON.stringify` writing straight into its
+//! read; `json.patch`: `JSON.stringify` writing straight into its
 //! output, `JSON.parse` building an object from the shape its predecessor took, and Schubfach's
-//! shortest digits for a number's string) with `JSValue` the 16-byte struct on every
+//! shortest digits for a number's string; and `interpreter.patch`: the helpers the interpreter
+//! loop calls for a cold opcode, a throw or a collector phase kept out of line) with `JSValue` the
+//! 16-byte struct on every
 //! target (`sys.rs` declares that one layout) at the profile's own optimization level, but never
 //! for size: a profile built for size (the browser module's) compiles it at 2
 //! (docs/engineering/size.yaml, Interpreter). Without the

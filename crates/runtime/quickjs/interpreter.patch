@@ -1,0 +1,444 @@
+--- a/quickjs-amalgam.c
++++ b/quickjs-amalgam.c
+@@ -14812,7 +14812,7 @@
+ }
+ 
+ /* descr must be a non-numeric string atom */
+-static JSValue JS_NewSymbolFromAtom(JSContext *ctx, JSAtom descr,
++static no_inline JSValue JS_NewSymbolFromAtom(JSContext *ctx, JSAtom descr,
+                                     int atom_type)
+ {
+     JSRuntime *rt = ctx->rt;
+@@ -17293,7 +17293,7 @@
+ }
+ 
+ /* WARNING: proto must be an object or JS_NULL */
+-JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto_val,
++no_inline JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto_val,
+                                JSClassID class_id)
+ {
+     JSShape *sh;
+@@ -17539,7 +17539,7 @@
+     return p->u.func.function_bytecode;
+ }
+ 
+-static void js_method_set_home_object(JSContext *ctx, JSValue func_obj,
++static no_inline void js_method_set_home_object(JSContext *ctx, JSValue func_obj,
+                                       JSValue home_obj)
+ {
+     JSObject *p, *p1;
+@@ -17579,7 +17579,7 @@
+    'flags'. 'flags' is a bitmask of JS_PROP_HAS_GET and
+    JS_PROP_HAS_SET. Also set the home object of the method.
+    Return < 0 if exception. */
+-static int js_method_set_properties(JSContext *ctx, JSValue func_obj,
++static no_inline int js_method_set_properties(JSContext *ctx, JSValue func_obj,
+                                     JSAtom name, int flags, JSValue home_obj)
+ {
+     JSValue name_str;
+@@ -18461,7 +18461,7 @@
+     }
+ }
+ 
+-static void gc_decref(JSRuntime *rt)
++static no_inline void gc_decref(JSRuntime *rt)
+ {
+     struct list_head *el, *el1;
+     JSGCObjectHeader *p;
+@@ -18500,7 +18500,7 @@
+     JS_REF_COUNT(p)++;
+ }
+ 
+-static void gc_scan(JSRuntime *rt)
++static no_inline void gc_scan(JSRuntime *rt)
+ {
+     struct list_head *el;
+     JSGCObjectHeader *p;
+@@ -19092,7 +19092,7 @@
+ }
+ 
+ /* WARNING: obj is freed */
+-JSValue JS_Throw(JSContext *ctx, JSValue obj)
++no_inline JSValue JS_Throw(JSContext *ctx, JSValue obj)
+ {
+     JSRuntime *rt = ctx->rt;
+     JS_FreeValue(ctx, rt->current_exception);
+@@ -19891,7 +19891,7 @@
+     return JS_ThrowTypeError(ctx, "not a symbol");
+ }
+ 
+-static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
++static no_inline JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
+ {
+     return JS_ThrowErrorAtom3(ctx, JS_REFERENCE_ERROR, "", name, " is not defined");
+ }
+@@ -19906,7 +19906,7 @@
+                               "' before initialization");
+ }
+ 
+-static JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
++static no_inline JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
+                                                     JSFunctionBytecode *b,
+                                                     int idx, bool is_ref)
+ {
+@@ -20100,7 +20100,7 @@
+ }
+ 
+ /* Return an Object, JS_NULL or JS_EXCEPTION in case of Proxy object. */
+-JSValue JS_GetPrototype(JSContext *ctx, JSValueConst obj)
++no_inline JSValue JS_GetPrototype(JSContext *ctx, JSValueConst obj)
+ {
+     JSValue val;
+     if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
+@@ -21297,7 +21297,7 @@
+    be added to non-extensible objects. Note that a Proxy's JSObject stays
+    extensible (its trap reflects the target), so private fields can still be
+    stamped onto Proxies. */
+-static int JS_DefinePrivateField(JSContext *ctx, JSValueConst obj,
++static no_inline int JS_DefinePrivateField(JSContext *ctx, JSValueConst obj,
+                                  JSValue name, JSValue val)
+ {
+     JSObject *p;
+@@ -21336,7 +21336,7 @@
+     return 0;
+ }
+ 
+-static JSValue JS_GetPrivateField(JSContext *ctx, JSValueConst obj,
++static no_inline JSValue JS_GetPrivateField(JSContext *ctx, JSValueConst obj,
+                                   JSValueConst name)
+ {
+     JSObject *p;
+@@ -21359,7 +21359,7 @@
+     return js_dup(pr->u.value);
+ }
+ 
+-static int JS_SetPrivateField(JSContext *ctx, JSValueConst obj,
++static no_inline int JS_SetPrivateField(JSContext *ctx, JSValueConst obj,
+                               JSValueConst name, JSValue val)
+ {
+     JSObject *p;
+@@ -21391,7 +21391,7 @@
+ 
+ /* add a private brand field to 'home_obj' if not already present and
+    if obj is != null add a private brand to it */
+-static int JS_AddBrand(JSContext *ctx, JSValueConst obj, JSValueConst home_obj)
++static no_inline int JS_AddBrand(JSContext *ctx, JSValueConst obj, JSValueConst home_obj)
+ {
+     JSObject *p, *p1;
+     JSShapeProperty *prs;
+@@ -23567,7 +23567,7 @@
+     return ret;
+ }
+ 
+-int JS_DefinePropertyValueValue(JSContext *ctx, JSValueConst this_obj,
++no_inline int JS_DefinePropertyValueValue(JSContext *ctx, JSValueConst this_obj,
+                                 JSValue prop, JSValue val, int flags)
+ {
+     JSAtom atom;
+@@ -23679,7 +23679,7 @@
+     return (p->len != 0);
+ }
+ 
+-static int JS_DefineObjectName(JSContext *ctx, JSValue obj,
++static no_inline int JS_DefineObjectName(JSContext *ctx, JSValue obj,
+                                JSAtom name, int flags)
+ {
+     if (name != JS_ATOM_NULL
+@@ -23691,7 +23691,7 @@
+     return 0;
+ }
+ 
+-static int JS_DefineObjectNameComputed(JSContext *ctx, JSValue obj,
++static no_inline int JS_DefineObjectNameComputed(JSContext *ctx, JSValue obj,
+                                        JSValue str, int flags)
+ {
+     if (JS_IsObject(obj) &&
+@@ -23721,7 +23721,7 @@
+ 
+ /* flags is 0, DEFINE_GLOBAL_LEX_VAR or DEFINE_GLOBAL_FUNC_VAR */
+ /* XXX: could support exotic global object. */
+-static int JS_CheckDefineGlobalVar(JSContext *ctx, JSAtom prop, int flags)
++static no_inline int JS_CheckDefineGlobalVar(JSContext *ctx, JSAtom prop, int flags)
+ {
+     JSObject *p;
+     JSShapeProperty *prs;
+@@ -23763,7 +23763,7 @@
+ /* def_flags is (0, DEFINE_GLOBAL_LEX_VAR) |
+    JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE */
+ /* XXX: could support exotic global object. */
+-static int JS_DefineGlobalVar(JSContext *ctx, JSAtom prop, int def_flags)
++static no_inline int JS_DefineGlobalVar(JSContext *ctx, JSAtom prop, int def_flags)
+ {
+     JSObject *p;
+     JSShapeProperty *prs;
+@@ -23796,7 +23796,7 @@
+ 
+ /* 'def_flags' is 0 or JS_PROP_CONFIGURABLE. */
+ /* XXX: could support exotic global object. */
+-static int JS_DefineGlobalFunction(JSContext *ctx, JSAtom prop,
++static no_inline int JS_DefineGlobalFunction(JSContext *ctx, JSAtom prop,
+                                    JSValue func, int def_flags)
+ {
+ 
+@@ -23817,7 +23817,7 @@
+     return 0;
+ }
+ 
+-static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
++static no_inline JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
+                                bool throw_ref_error)
+ {
+     JSObject *p;
+@@ -23874,7 +23874,7 @@
+ }
+ 
+ /* construct a reference to a global variable */
+-static int JS_GetGlobalVarRef(JSContext *ctx, JSAtom prop, JSValue *sp)
++static no_inline int JS_GetGlobalVarRef(JSContext *ctx, JSAtom prop, JSValue *sp)
+ {
+     JSObject *p;
+     JSShapeProperty *prs;
+@@ -23913,7 +23913,7 @@
+ /* flag = 0: normal variable write
+    flag = 1: initialize lexical variable
+ */
+-static inline int JS_SetGlobalVar(JSContext *ctx, JSAtom prop, JSValue val,
++static no_inline int JS_SetGlobalVar(JSContext *ctx, JSAtom prop, JSValue val,
+                                   int flag)
+ {
+     JSObject *p;
+@@ -23967,7 +23967,7 @@
+ }
+ 
+ /* return -1, false or true */
+-static int JS_DeleteGlobalVar(JSContext *ctx, JSAtom prop)
++static no_inline int JS_DeleteGlobalVar(JSContext *ctx, JSAtom prop)
+ {
+     JSProperty *pr;
+     JSObject *p;
+@@ -24686,7 +24686,7 @@
+ }
+ 
+ /* "Class constructor A cannot be invoked without 'new'" */
+-static JSValue JS_ThrowTypeErrorClassCall(JSContext *ctx, JSValueConst func_obj)
++static no_inline JSValue JS_ThrowTypeErrorClassCall(JSContext *ctx, JSValueConst func_obj)
+ {
+     StringBuffer b_s, *b = &b_s;
+     JSString *name;
+@@ -28040,7 +28040,7 @@
+     return -1;
+ }
+ 
+-static __exception int js_post_inc_slow(JSContext *ctx,
++static no_inline __exception int js_post_inc_slow(JSContext *ctx,
+                                         JSValue *sp, OPCodeEnum op)
+ {
+     JSValue op1;
+@@ -29143,7 +29143,7 @@
+     return 0;
+ }
+ 
+-static __exception int js_operator_in(JSContext *ctx, JSValue *sp)
++static no_inline __exception int js_operator_in(JSContext *ctx, JSValue *sp)
+ {
+     JSValue op1, op2;
+     JSAtom atom;
+@@ -29169,7 +29169,7 @@
+     return 0;
+ }
+ 
+-static __exception int js_operator_private_in(JSContext *ctx, JSValue *sp)
++static no_inline __exception int js_operator_private_in(JSContext *ctx, JSValue *sp)
+ {
+     JSValue op1, op2;
+     int ret;
+@@ -29207,7 +29207,7 @@
+     return 0;
+ }
+ 
+-static __exception int js_has_unscopable(JSContext *ctx, JSValue obj,
++static no_inline __exception int js_has_unscopable(JSContext *ctx, JSValue obj,
+                                          JSAtom atom)
+ {
+     JSValue arr, val;
+@@ -29225,7 +29225,7 @@
+     return ret;
+ }
+ 
+-static __exception int js_operator_instanceof(JSContext *ctx, JSValue *sp)
++static no_inline __exception int js_operator_instanceof(JSContext *ctx, JSValue *sp)
+ {
+     JSValue op1, op2;
+     int ret;
+@@ -29241,7 +29241,7 @@
+     return 0;
+ }
+ 
+-static __exception int js_operator_typeof(JSContext *ctx, JSValue op1)
++static no_inline __exception int js_operator_typeof(JSContext *ctx, JSValue op1)
+ {
+     JSAtom atom;
+     uint32_t tag;
+@@ -29292,7 +29292,7 @@
+     return atom;
+ }
+ 
+-static __exception int js_operator_delete(JSContext *ctx, JSValue *sp)
++static no_inline __exception int js_operator_delete(JSContext *ctx, JSValue *sp)
+ {
+     JSValue op1, op2;
+     JSAtom atom;
+@@ -29369,7 +29369,7 @@
+     .define_own_property = js_arguments_define_own_property,
+ };
+ 
+-static JSValue js_build_arguments(JSContext *ctx, int argc, JSValueConst *argv)
++static no_inline JSValue js_build_arguments(JSContext *ctx, int argc, JSValueConst *argv)
+ {
+     JSValue val, *tab;
+     JSProperty props[3];
+@@ -29446,7 +29446,7 @@
+ }
+ 
+ /* legacy arguments object: add references to the function arguments */
+-static JSValue js_build_mapped_arguments(JSContext *ctx, int argc,
++static no_inline JSValue js_build_mapped_arguments(JSContext *ctx, int argc,
+                                          JSValueConst *argv,
+                                          JSStackFrame *sf, int arg_count)
+ {
+@@ -29621,7 +29621,7 @@
+ }
+ 
+ /* obj -> enum_obj */
+-static __exception int js_for_in_start(JSContext *ctx, JSValue *sp)
++static no_inline __exception int js_for_in_start(JSContext *ctx, JSValue *sp)
+ {
+     sp[-1] = build_for_in_iterator(ctx, sp[-1]);
+     if (JS_IsException(sp[-1]))
+@@ -29630,7 +29630,7 @@
+ }
+ 
+ /* enum_obj -> enum_obj value done */
+-static __exception int js_for_in_next(JSContext *ctx, JSValue *sp)
++static no_inline __exception int js_for_in_next(JSContext *ctx, JSValue *sp)
+ {
+     JSValue enum_obj;
+     JSObject *p;
+@@ -29881,7 +29881,7 @@
+    objs. If 'done' is true or in case of exception, 'enum_rec' is set
+    to undefined. If 'done' is true, 'value' is always set to
+    undefined. */
+-static __exception int js_for_of_next(JSContext *ctx, JSValue *sp, int offset)
++static no_inline __exception int js_for_of_next(JSContext *ctx, JSValue *sp, int offset)
+ {
+     JSValue value = JS_UNDEFINED;
+     int done = 1;
+@@ -29931,7 +29931,7 @@
+                                        int argc, JSValueConst *argv,
+                                        int magic, JSValueConst *func_data);
+ 
+-static __exception int js_op_using_check(JSContext *ctx, JSValueConst val,
++static no_inline __exception int js_op_using_check(JSContext *ctx, JSValueConst val,
+                                          int hint, JSValue *pmethod)
+ {
+     JSValue method;
+@@ -29984,7 +29984,7 @@
+     return 0;
+ }
+ 
+-static __exception int js_iterator_get_value_done(JSContext *ctx, JSValue *sp)
++static no_inline __exception int js_iterator_get_value_done(JSContext *ctx, JSValue *sp)
+ {
+     JSValue obj, value;
+     int done;
+@@ -30058,7 +30058,7 @@
+     return false;
+ }
+ 
+-static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)
++static no_inline __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)
+ {
+     JSValue iterator, enumobj, method, value;
+     int is_array_iterator;
+@@ -30449,7 +30449,7 @@
+ 
+ #define JS_DEFINE_CLASS_HAS_HERITAGE     (1 << 0)
+ 
+-static int js_op_define_class(JSContext *ctx, JSValue *sp,
++static no_inline int js_op_define_class(JSContext *ctx, JSValue *sp,
+                               JSAtom class_name, int class_flags,
+                               JSVarRef **cur_var_refs,
+                               JSStackFrame *sf, bool is_computed_name)
+@@ -30580,7 +30580,7 @@
+     }
+ }
+ 
+-static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
++static no_inline void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
+                               JSStackFrame *sf, int var_idx)
+ {
+     JSVarRef *var_ref;
+@@ -30783,7 +30783,7 @@
+ static void print_func_name(JSFunctionBytecode *b);
+ #endif
+ 
+-static bool needs_backtrace(JSValue exc)
++static no_inline bool needs_backtrace(JSValue exc)
+ {
+     return can_store_error_stack(exc) || can_add_backtrace(exc);
+ }
+@@ -30833,6 +30833,9 @@
+     return true;
+ }
+ 
++/* convex-embedded: every helper this loop calls for a cold opcode, a throw or the collector's
++   phases is no_inline, so V8's optimizing tier compiles a loop of the hot opcodes alone; its
++   scratch grows about 300 bytes a byte of body (docs/engineering/size.yaml, Compiles). */
+ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                                JSValueConst this_obj, JSValueConst new_target,
+                                int argc, JSValueConst *argv, int flags)
+@@ -34320,7 +34323,7 @@
+                            argc, argv, JS_CALL_FLAG_COPY_ARGV);
+ }
+ 
+-static JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_obj,
++static no_inline JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_obj,
+                            int argc, JSValueConst *argv)
+ {
+     JSValue res = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED,
+@@ -46677,7 +46680,7 @@
+     return js_dup(obj);
+ }
+ 
+-static JSValue js_import_meta(JSContext *ctx)
++static no_inline JSValue js_import_meta(JSContext *ctx)
+ {
+     JSAtom filename;
+     JSModuleDef *m;
+@@ -46803,7 +46806,7 @@
+     return promise;
+ }
+ 
+-static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
++static no_inline JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
+                                  JSValueConst options)
+ {
+     JSAtom basename;
+@@ -53599,7 +53602,7 @@
+                               flags, scope_idx);
+ }
+ 
+-static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
++static no_inline JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
+                              JSValueConst val, int flags, int scope_idx)
+ {
+     JSValue ret;
+@@ -58437,7 +58440,7 @@
+     return JS_SetProperty(ctx, obj, JS_ATOM_length, js_int64(len));
+ }
+ 
+-static void free_arg_list(JSContext *ctx, JSValue *tab, uint32_t len)
++static no_inline void free_arg_list(JSContext *ctx, JSValue *tab, uint32_t len)
+ {
+     uint32_t i;
+     for(i = 0; i < len; i++) {

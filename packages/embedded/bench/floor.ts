@@ -394,7 +394,9 @@ class Site {
  * app shell's service worker, which precaches every file of the build once the store has opened,
  * is answered 404 unless `shell` lets it run. Each stage names the capability modules the worker
  * has instantiated; `cold` adds a last stage, after the store worker loads each capability module as
- * its first call does, timing each load. Reported, never gated.
+ * its first call does, timing each load. Footprints are reported, never gated; a plain stage (open
+ * through answer) that loaded a capability module fails the run, since a session that seals, links,
+ * merges or searches nothing never reads one (docs/spec/runtime/code.yaml, Cold).
  */
 class Floor {
   private devtools: Devtools | undefined;
@@ -465,7 +467,7 @@ class Floor {
         await devtools.evaluate(session, "tab.open(null)");
         await this.mark(at === 0 ? "open" : `open${at + 1}`);
       }
-      if (sessions.length > 1) return this.stages;
+      if (sessions.length > 1) return this.plain();
       await evaluate(`tab.query("cards:page", ${JSON.stringify(JSON.stringify({ limit: 10 }))})`);
       await this.mark("query");
       await evaluate(`(async () => {
@@ -512,6 +514,7 @@ class Floor {
       })()`);
       console.log(`floor answer ${JSON.stringify(answer)}`);
       await this.mark("answer");
+      this.plain();
       if (this.cold) {
         console.log(`cold: each capability module's first load took ${await this.load()} ms`);
         await this.mark("cold");
@@ -521,6 +524,16 @@ class Floor {
       await browser.close();
       this.site.close();
     }
+  }
+
+  /** The stages so far, refused when any of them loaded a capability module. */
+  private plain(): Stage[] {
+    const loaded = this.stages.flatMap((stage) =>
+      (stage.worker?.cold ?? []).map((name) => `${stage.name}: ${name}`),
+    );
+    if (loaded.length > 0)
+      throw new Error(`a plain stage loaded a capability module (${loaded.join(", ")})`);
+    return this.stages;
   }
 
   /**
