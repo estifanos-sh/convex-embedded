@@ -211,7 +211,12 @@ impl Containers {
     /// renamed where they stand and folded over the view as it arrives ([`Containers::enter`]).
     /// A record placed already, or one its author's pushes are decided through, places
     /// nothing, and answers false; one whose author no status has answered here is held out of
-    /// the view until one does (docs/spec/sync/peers.yaml, Released).
+    /// the view until one does (docs/spec/sync/peers.yaml, Released). A record is its writer and
+    /// stamp: another at a counter of its author this member holds, its author's after a power cut
+    /// took the first back or its re-mint's under a fresh writer, stands there only above the one
+    /// held, by stamp then writer, which leaves pending as a released one does, so every member
+    /// holds one record there whatever order the two reach it in (docs/spec/sync/reclaim.yaml,
+    /// Peered).
     pub fn place(
         &mut self,
         (author, writer): (u32, Writer),
@@ -231,8 +236,15 @@ impl Containers {
             .copied()
             .flatten()
             .is_some_and(|through| frame <= through.saturating_add(1));
-        if self.foreign.contains_key(&dot) || decided {
+        if decided {
             return Ok(false);
+        }
+        if let Some(held) = self.foreign.get(&dot) {
+            if (held.stamp, held.writer) >= (stamp, Some(writer)) {
+                return Ok(false);
+            }
+            self.depart(dot, false);
+            self.fresh()?;
         }
         #[cfg(feature = "counters")]
         let unspelt = crate::Phase::enter("place: unspell");
@@ -511,11 +523,32 @@ impl Containers {
         self.folds.records += 1;
         #[cfg(feature = "counters")]
         let _crossing = crate::Phase::enter("enter: crossed");
-        if self.crossed(dot) {
+        if self.crossed(dot) || self.unfloored(dot)? {
             self.folds.items.tighten.insert(dot);
             self.fresh()?;
         }
         Ok(true)
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed: whether a pending record ranked above placed
+    /// record `dot` touched a name `dot` touches unframed (an own record no session stamped yet):
+    /// its write applied in commit order and left no floor the placed one meets as it arrives, so
+    /// the two fold again from the head in rank order, as a reopen folds them.
+    fn unfloored(&self, dot: Dot) -> Result<bool, StorageError> {
+        let Some(record) = self.pending(dot) else {
+            return Ok(false);
+        };
+        let rank = self.rank(record);
+        let Some(names) = self.touched(record)? else {
+            return Ok(false);
+        };
+        Ok(names.iter().any(|(at, name)| {
+            self.fine
+                .touchers(*at, name)
+                .filter(|other| *other != dot)
+                .filter_map(|other| self.pending(other))
+                .any(|other| self.rank(other) > rank && self.framing(other).is_none())
+        }))
     }
 
     /// docs/spec/fields/conflicts.yaml, Retracted: whether a pending record ranked above placed

@@ -254,20 +254,23 @@ struct Kept {
 }
 
 /// Another member's record a frame placed on a device (docs/spec/sync/peers.yaml, Placed): its
-/// author's device and place, its counter and stamp, and whether a status of its author let it
-/// into the view (Released).
+/// author's device and place, its counter, writer, stamp and words as its frame carried them,
+/// and whether a status of its author let it into the view (Released).
+#[derive(Clone)]
 struct Placed {
     author: usize,
     place: u32,
     counter: i64,
+    writer: Writer,
     stamp: u64,
+    words: String,
     shown: bool,
     /// A status at the version the view stood on showed it committed: it left pending.
     released: bool,
 }
 
-/// A frame on the wire: its author's device, place and writer, its record's counter, stamp and
-/// rows, and the devices that placed it.
+/// A frame on the wire: its author's device, place and writer, its record's counter, stamp,
+/// rows and words.
 struct Wired {
     author: usize,
     place: u32,
@@ -275,7 +278,7 @@ struct Wired {
     counter: i64,
     stamp: u64,
     rows: Vec<u8>,
-    delivered: BTreeSet<usize>,
+    words: String,
 }
 
 /// The principal every member of the twin's session is, and the chain its frames go out at.
@@ -319,6 +322,9 @@ struct Device {
     /// status it read since its store opened.
     placed: Vec<Placed>,
     statused: BTreeSet<u32>,
+    /// The frames of the wire, by index, it took: a power cut takes back those its fence did not
+    /// keep.
+    delivered: BTreeSet<usize>,
     /// docs/spec/fields/conflicts.yaml, Front: the version of the push answer that registered
     /// the store, the first that settled a record, and whether a landing at or past it took up
     /// the field's chunks since, which opens the gate a frame of a held field of any kind but a
@@ -335,6 +341,10 @@ struct Fenced {
     records: Vec<Kept>,
     archived: BTreeSet<i64>,
     at: u32,
+    placed: Vec<Placed>,
+    delivered: BTreeSet<usize>,
+    registered: Option<u32>,
+    gate: bool,
 }
 
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
@@ -441,6 +451,7 @@ impl Device {
             session: None,
             placed: Vec::new(),
             statused: BTreeSet::new(),
+            delivered: BTreeSet::new(),
             registered: None,
             gate: false,
             fenced: None,
@@ -592,6 +603,10 @@ impl Device {
             records: self.records.clone(),
             archived: self.archived.clone(),
             at: self.at,
+            placed: self.placed.clone(),
+            delivered: self.delivered.clone(),
+            registered: self.registered,
+            gate: self.gate,
         });
         Ok(())
     }
@@ -615,6 +630,10 @@ impl Device {
         self.records = fenced.records;
         self.archived = fenced.archived;
         self.at = fenced.at;
+        self.placed = fenced.placed;
+        self.delivered = fenced.delivered;
+        self.registered = fenced.registered;
+        self.gate = fenced.gate;
         self.reopen(kind, false)
     }
 
@@ -719,8 +738,8 @@ struct System<'a> {
     wire: Vec<Wired>,
     committed: BTreeMap<(usize, i64), u32>,
     /// Frames delivered, placed, delivered again and placed nothing, pushes held on a placed
-    /// record, and sends a shut gate held.
-    frames: [u64; 5],
+    /// record, sends a shut gate held, and frames under a record held above them at their counter.
+    frames: [u64; 6],
     /// The next write's seed, and the seeds of the records the model's row applied.
     seeds: u64,
     applied: BTreeSet<u64>,
@@ -904,9 +923,9 @@ struct Ran {
     retracted: u64,
     moved: u64,
     renamed: u64,
-    /// Frames delivered, placed, delivered again, pushes held on a placed record, and sends a
-    /// shut gate held.
-    frames: [u64; 5],
+    /// Frames delivered, placed, delivered again, pushes held on a placed record, sends a shut
+    /// gate held, and frames under a record held above them at their counter.
+    frames: [u64; 6],
     peered: bool,
     /// Power cuts drawn, and the rotations a `taken` answer made.
     cuts: u64,
@@ -937,7 +956,7 @@ impl<'a> System<'a> {
             clock: 0,
             wire: Vec::new(),
             committed: BTreeMap::new(),
-            frames: [0; 5],
+            frames: [0; 6],
             seeds: 0,
             applied: BTreeSet::new(),
             cuts: 0,
@@ -1147,13 +1166,21 @@ impl<'a> System<'a> {
         // docs/spec/sync/peers.yaml, Placed, Released: a placed record a status of its author
         // let in folds over the view at its stamp until a status at the version the view stands
         // on shows it committed.
-        let placed: Vec<(usize, u32, i64, u64)> = device
+        let placed: Vec<(usize, u32, i64, u64, String)> = device
             .placed
             .iter()
             .filter(|placed| placed.shown)
-            .map(|placed| (placed.author, placed.place, placed.counter, placed.stamp))
+            .map(|placed| {
+                (
+                    placed.author,
+                    placed.place,
+                    placed.counter,
+                    placed.stamp,
+                    placed.words.clone(),
+                )
+            })
             .collect();
-        for (author, place, counter, stamp) in placed {
+        for (author, place, counter, stamp, words) in placed {
             if self
                 .committed
                 .get(&(author, counter))
@@ -1161,14 +1188,7 @@ impl<'a> System<'a> {
             {
                 continue;
             }
-            let words = self
-                .devices
-                .get(author)
-                .and_then(|device| device.records.iter().find(|kept| kept.counter == counter))
-                .map(|kept| kept.intent.words.clone());
-            if let Some(words) = words {
-                ranked.push((rank(stamp, place, counter), words));
-            }
+            ranked.push((rank(stamp, place, counter), words));
         }
         ranked.sort_by_key(|(rank, _)| *rank);
         let pending: Vec<String> = ranked.into_iter().map(|(_, words)| words).collect();
@@ -1508,11 +1528,12 @@ impl<'a> System<'a> {
             self.hold(from, "own view after its frames went")?;
         }
         let (mut again, mut fresh) = (Vec::new(), Vec::new());
+        let delivered = self.device(to)?.delivered.clone();
         for (at, wired) in self.wire.iter().enumerate() {
             if wired.author != from || wired.place != author {
                 continue;
             }
-            if wired.delivered.contains(&to) {
+            if delivered.contains(&at) {
                 again.push(at);
             } else {
                 fresh.push(at);
@@ -1576,6 +1597,7 @@ impl<'a> System<'a> {
             if kept.refuse || kept.handler != Handler::As || kept.place != Some(place) {
                 break;
             }
+            let words = kept.intent.words.clone();
             let Some(rows) = device.field()?.framed(counter, place).map_err(held)? else {
                 break;
             };
@@ -1596,7 +1618,7 @@ impl<'a> System<'a> {
                 counter,
                 stamp,
                 rows,
-                delivered: BTreeSet::new(),
+                words,
             });
             went += 1;
         }
@@ -1622,8 +1644,11 @@ impl<'a> System<'a> {
             wired.counter,
             wired.stamp,
         );
-        let rows = wired.rows.clone();
-        let again = wired.delivered.contains(&to);
+        let (rows, words) = (wired.rows.clone(), wired.words.clone());
+        let again = self
+            .devices
+            .get(to)
+            .is_some_and(|device| device.delivered.contains(&index));
         let committed = self.committed.get(&(author, counter)).copied();
         let device = self.devices.get_mut(to).ok_or("no device")?;
         let before = device.read()?;
@@ -1649,11 +1674,13 @@ impl<'a> System<'a> {
             if placed { "placed" } else { "placed nothing" }
         );
         // docs/spec/sync/peers.yaml, Placed: a frame is skipped only where the member holds it,
-        // so one released before a reopen, which keeps no status, is placed again, held out.
+        // so one released before a reopen, which keeps no status, is placed again, held out; so
+        // is one a status had decided, placing nothing, and a landing had folded.
         let released = device
             .placed
             .iter()
-            .any(|held| held.place == place && held.counter == counter && held.released);
+            .any(|held| held.place == place && held.counter == counter && held.released)
+            || committed.is_some_and(|committed| committed <= device.at);
         if again && placed && released {
             device
                 .placed
@@ -1670,11 +1697,18 @@ impl<'a> System<'a> {
         } else if placed {
             self.frames[1] += 1;
             let shown = device.statused.contains(&place);
+            // docs/spec/sync/reclaim.yaml, Peered: a record above the one held at its counter takes
+            // its place.
+            device
+                .placed
+                .retain(|held| !(held.place == place && held.counter == counter));
             device.placed.push(Placed {
                 author,
                 place,
                 counter,
+                writer,
                 stamp,
+                words,
                 shown,
                 released: false,
             });
@@ -1689,7 +1723,15 @@ impl<'a> System<'a> {
         } else {
             let decided = device.statused.contains(&place)
                 && committed.is_some_and(|committed| committed <= device.at);
-            if !decided {
+            let above = device.placed.iter().any(|held| {
+                held.place == place
+                    && held.counter == counter
+                    && (held.stamp, held.writer) > (stamp, writer)
+            });
+            if above {
+                self.frames[5] += 1;
+            }
+            if !decided && !above {
                 return Err(format!(
                     "d{}: d{}#{counter}'s first frame placed nothing, its author's push undecided here",
                     to + 1,
@@ -1697,10 +1739,8 @@ impl<'a> System<'a> {
                 ));
             }
         }
-        if let Some(wired) = self.wire.get_mut(index) {
-            wired.delivered.insert(to);
-        }
         let device = self.devices.get_mut(to).ok_or("no device")?;
+        device.delivered.insert(index);
         device.persist()?;
         let shows = device.read()?;
         let store = device.store.as_ref().ok_or("no store")?;
@@ -2498,7 +2538,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut aligned = Aligned::default();
     let mut phased = Phased::default();
     let mut first = None;
-    let mut frames = [0u64; 6];
+    let mut frames = [0u64; 7];
     for seed in from..from.saturating_add(count) {
         let history = History::draw(seed);
         let timed = Instant::now();
@@ -2572,8 +2612,8 @@ pub fn run(args: &[String]) -> ExitCode {
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
     println!(
-        "twin: {} peered histories, {} frames delivered, {} placed, {} delivered again, {} pushes held on a placed record, {} sends held by a shut gate",
-        frames[0], frames[1], frames[2], frames[3], frames[4], frames[5]
+        "twin: {} peered histories, {} frames delivered, {} placed, {} delivered again, {} pushes held on a placed record, {} sends held by a shut gate, {} frames under a record held above them (Peered)",
+        frames[0], frames[1], frames[2], frames[3], frames[4], frames[5], frames[6]
     );
     let grown = growth::sweep(&mut model, None, None);
     if classes.is_empty() && grown {

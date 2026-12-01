@@ -173,6 +173,34 @@ Taken:
     answered `acked`, whose seed the retired receipt no longer holds, as Settled answers it.
   from: [Settled, Rotate, mutations/admission.Resend, principles.NoLoss]
 
+Peered:
+  rule: >-
+    Between members of a session, a placed record is its writer and its frame's stamp, which its
+    frame takes once, at its first send (sync/peers.Stamp). A rotation's fresh writer counts from 0
+    again, and a power cut that took back a framed record lets the author's next record take its
+    counter again: either hands a member a second record at a counter of that author it holds a
+    placed record at. The arriving record stands there only above the held one, by stamp, then
+    writer; the held one then leaves pending as a released record does (sync/peers.Released), and
+    one arriving below it places nothing. Placement stays a join, so every member holds one record
+    at the counter whatever order and however often the frames reach it
+    (`lean/Embedded/PeerRemint.lean`, `place_comm`, `place_idem`, `orders`). A member runs no
+    record: the author learns its record was taken from the deployment's answer (Taken), adopts the
+    deployment's record and re-mints its own, each running once, and a placed record leaves pending
+    once its author's status decides its counter, the landing's head showing what ran there
+    (`released`). A second frame at a frame counter of the author's the member holds, which a power
+    cut's next frame takes as a restored copy's does, is refused before placement as an
+    equivocation (sync/peers.Signed), the held record taken back, and the landing shows what ran.
+  from:
+    [
+      Taken,
+      Rotate,
+      sync/peers.Placed,
+      sync/peers.Released,
+      sync/peers.Stamp,
+      sync/peers.Signed,
+      principles.NoLoss,
+    ]
+
 Copies:
   rule: Two live copies of one store each rotate on their first reclaimed or taken answer.
   from: [Refused]

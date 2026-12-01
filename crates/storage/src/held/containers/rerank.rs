@@ -243,7 +243,7 @@ impl Containers {
     /// Every name `record`'s ops touch, by keyed container: the heads they default and the
     /// entry they put, sum or take. None where an edit reaches another kind of container or an
     /// op strips a prefix, whose names are a range.
-    fn touched(&self, record: &Draft) -> Result<Option<Vec<Named>>, StorageError> {
+    pub(super) fn touched(&self, record: &Draft) -> Result<Option<Vec<Named>>, StorageError> {
         let mut out = Vec::new();
         for edited in &record.edits {
             let Some(at) = self

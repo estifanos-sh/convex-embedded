@@ -20,7 +20,9 @@
 //! draws, in a history not peered, a power cut after a device's push or call on the wire, which
 //! takes the device back to what its last fence synced, the deployment having admitted what it
 //! sent since, then a write of that device, which takes the counter of a record the cut took
-//! back, and its push (docs/spec/sync/reclaim.yaml, Taken).
+//! back, and its push (docs/spec/sync/reclaim.yaml, Taken). A peered history draws none yet: the
+//! twin does not model when a member lets go of a placed record such a cut took back from its
+//! author, which no push ever decides (docs/spec/sync/reclaim.yaml, Peered).
 
 use serde_json::{Value as Json, json};
 
@@ -384,10 +386,10 @@ const FRAME: f64 = 0.6;
 /// higher stamp (docs/spec/sync/peers.yaml, Placed).
 const REGISTERED: f64 = 0.8;
 const CROSSED: f64 = 0.5;
-/// A registered device writes again and frames it to another this often; that one writes over it
-/// and pushes before the author does, so its push waits on the placed record
+/// A registered device writes again and frames it to another, which writes over it this many
+/// times and pushes before the author does, so its push waits on the placed record
 /// (docs/spec/sync/peers.yaml, Waited).
-const WAITED: f64 = 0.5;
+const OVER: usize = 4;
 
 /// A `frame` delivers one its member placed already below this pick.
 pub(super) const DUPLICATE: f64 = 0.25;
@@ -546,7 +548,7 @@ impl History {
                 framed.push(Step::Sync { d: member });
             }
         }
-        if devices >= 2 && fifth.next() < WAITED && !registered_all.is_empty() {
+        if devices >= 2 && !registered_all.is_empty() {
             let author = registered_all[fifth.below(registered_all.len())];
             let member = (author + 1 + fifth.below(devices - 1)) % devices;
             let (pick, at) = (fifth.next(), fifth.next());
@@ -561,12 +563,14 @@ impl History {
                 to: member,
                 pick: 1.0 - DUPLICATE,
             });
-            framed.push(Step::Write {
-                d: member,
-                pick,
-                at,
-                run: 0.0,
-            });
+            for _ in 0..OVER {
+                framed.push(Step::Write {
+                    d: member,
+                    pick: fifth.next(),
+                    at: fifth.next(),
+                    run: 0.0,
+                });
+            }
             framed.push(Step::Push {
                 d: member,
                 stale: 0,
