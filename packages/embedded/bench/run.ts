@@ -53,7 +53,10 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             on the chunked component, held to a plain-Convex model, each failure
                             class shrunk and printed with its replay (bench/oracle), and the
                             same histories on the device's real held state, its store crashed
-                            and reopened, held to the Lean token model (bench-store twin),
+                            and reopened, held to the Lean token model (bench-store twin);
+                            then on each side the growth sweep, the quadratic gate: each size
+                            axis grown tenfold alone, red where an operation's counted work a
+                            unit grows more than twofold (bench/oracle/growth.ts),
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices

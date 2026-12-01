@@ -54,6 +54,8 @@ export interface History {
    * write copying a value read from another field does: the field's first state keeps each
    * (docs/spec/fields/merge.yaml, Born). */
   readonly named?: boolean;
+  /** How many keys a map draws from, four where unnamed: the growth sweep grows it. */
+  readonly keys?: number;
 }
 
 export const SIZES = [0, 5, 40, 400, 3000] as const;
@@ -206,6 +208,7 @@ export class Histories {
       steps: decoded,
       unstarted: field("unstarted") === true,
       named: field("named") === true,
+      ...(typeof field("keys") === "number" ? { keys: Number(field("keys")) } : {}),
     };
   }
 

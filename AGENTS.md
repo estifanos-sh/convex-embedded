@@ -102,8 +102,9 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
    logarithmic factor; a quadratic is a bug. A value keeps one representation inside the system.
 8. **Typed and measured.** Every visible failure is a typed lexicon code. Problems are found by
    reading the paths, by cross-model review and by one seeded whole-system oracle
-   (`node packages/embedded/bench/run.ts --race oracle`); no example suites. Size is reported, never
-   gated.
+   (`node packages/embedded/bench/run.ts --race oracle`); no example suites. Its growth sweep is the
+   quadratic gate: an operation whose counted work a unit grows more than twofold when one size axis
+   grows tenfold is red. Size is reported, never gated.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
    contract and deletes the old path; no aliases or translation paths. The two exceptions are the
    outbox (`docs/spec/storage/outbox.md`, Frozen): the writes a store has not sent, kept in a

@@ -48,8 +48,12 @@ first").
      pages touched;
    - size: brotli bytes of the shipped artifact (`node tools/build.ts wasm`, `--names` to
      attribute them).
-   A scaling claim is counted at N and 10N (`--race scale` does this for the known gates): linear
-   work grows 10x, a quadratic 100x.
+   A scaling claim is counted at N and 10N: linear work grows 10x, a quadratic 100x. The quadratic
+   gate is the oracle's growth sweep (`--race oracle`, `packages/embedded/bench/oracle/growth.ts` and
+   `bench/store/src/twin/growth.rs`), which grows each size axis tenfold alone under every
+   operation the oracle drives; a known red is a row of
+   `packages/embedded/bench/oracle/reds.json`, debt its owner's fix deletes and only the integrator
+   adds. `--race scale` keeps the hand-made rows.
 3. **Wall time only where it is the product's number**, through the bench, which runs each subject
    in a fresh process, repeats trials in a seeded order, and marks a run invalid when heavy work
    ran beside it (`packages/embedded/bench/SPEC.md`). A run it marks invalid is not evidence.

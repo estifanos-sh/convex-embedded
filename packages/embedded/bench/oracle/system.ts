@@ -163,6 +163,13 @@ type Outcome =
       readonly moved?: true;
     };
 
+/** A growth sweep's meter (`growth.ts`): each step begun and ended, with what the deployment's
+ * mutations spent so far, the row's value after it and the records it carried or folded. */
+export interface Metering {
+  begin(step: number, spent: Versions["metered"]): void;
+  end(step: number, spent: Versions["metered"], value: Value, records: number): void;
+}
+
 export interface Ran {
   readonly failure?: Failure;
   readonly steps: number;
@@ -191,7 +198,7 @@ class Stop {
 
 export class System {
   readonly #store = new Versions((table, version) => this.#outside(table, version));
-  readonly #tokens = new Tokens();
+  readonly #tokens: Tokens;
   readonly #rows: Row[] = [];
   readonly #models: Model[] = [];
   /** Each version: no logged row unfolded at it. */
@@ -212,11 +219,15 @@ export class System {
   #window: Window | undefined;
   #log: string[] | undefined;
   readonly #deployment: Deployment;
+  /** The records the step's push carried or its settle folded. */
+  #carried = 0;
 
   constructor(
     private readonly history: History,
     log = false,
+    private readonly meter?: Metering,
   ) {
+    this.#tokens = new Tokens(history.keys);
     this.#shape = SHAPES[history.kind];
     this.#deployment = new Deployment(this.#store, PLACE.table, [PLACE.name], this.#shape);
     this.#model = new Model(history.kind);
@@ -320,7 +331,10 @@ export class System {
       for (const [at, step] of this.history.steps.entries()) {
         this.#step = at;
         this.#say(Histories.line(step));
+        this.#carried = 0;
+        this.meter?.begin(at, this.#store.metered);
         await this.#guard(() => this.#take(step));
+        this.meter?.end(at, this.#store.metered, this.#row.value, this.#carried);
       }
       this.#step = this.history.steps.length;
       await this.#guard(() => this.#end());
@@ -611,6 +625,7 @@ export class System {
       (record) => record.logged === undefined && record.code === undefined,
     );
     if (sending.length === 0) return;
+    this.#carried = sending.length;
     if (raced !== undefined) await this.#plain(raced.pick, raced.at);
     const before = this.#row;
     const seed = await this.#store.read(
@@ -759,7 +774,10 @@ export class System {
       [{ field: FIELD, ...PLACE }],
       fields.map((held) => [held]),
     ]);
-    await this.#unnamed(ctx, call, stale);
+    this.#store.paused += 1;
+    await this.#unnamed(ctx, call, stale).finally(() => {
+      this.#store.paused -= 1;
+    });
     const outcomes: Outcome[] = [];
     const model = this.#model.copy();
     const stands = new Stands();
@@ -998,6 +1016,7 @@ export class System {
       for (const args of said)
         if (args[0] === "embedded-flipped") this.#say(`hosted row flipped: ${String(args[2])}`);
       folds += 1;
+      if (answer.kind === "folded") this.#carried += answer.records;
       this.#say(
         answer.kind === "folded"
           ? `fold: ${answer.records} record(s), shown ${answer.shown}, more ${answer.more}`

@@ -102,6 +102,7 @@ class Scan implements AsyncIterable<Doc> {
 
   async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
+    this.txn.versions.meter("ranges", 1);
     const fields = this.txn.versions.fields(this.table, this.#index);
     const read: Read = {
       table: this.table,
@@ -118,6 +119,7 @@ class Scan implements AsyncIterable<Doc> {
     try {
       for (const doc of held) {
         read.until = doc;
+        this.txn.versions.meter("read", 1);
         yield { ...doc };
       }
       done = true;
@@ -211,11 +213,16 @@ class Txn {
     query: (table: string) => new Scan(this, table),
     get: async (table: string, id?: string) => {
       this.versions.counted.gets += 1;
+      this.versions.meter("gets", 1);
       const name = id === undefined ? table.split(":")[0] : table;
       this.reads.push({ table: name ?? "", id: id ?? table });
       const held = this.table(name ?? "").get(id ?? table);
-      if (held !== undefined) return { ...held };
-      return this.versions.outside(name ?? "", this.version, id ?? table) ?? null;
+      const found =
+        held === undefined
+          ? this.versions.outside(name ?? "", this.version, id ?? table)
+          : { ...held };
+      if (found !== undefined && found !== null) this.versions.meter("read", 1);
+      return found ?? null;
     },
     normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
     insert: async (table: string, value: Record<string, unknown>) => {
@@ -223,6 +230,7 @@ class Txn {
       const _id = typeof value._id === "string" ? value._id : `${table}:${created}`;
       const doc: Doc = { ...value, _id, _creationTime: created };
       this.versions.stored(table, doc);
+      this.versions.wrote(doc);
       this.#mutable(table).set(_id, doc);
       this.written.add(doc);
       this.writes.push({ table, id: _id, before: undefined, after: doc });
@@ -237,6 +245,7 @@ class Txn {
         if (next === undefined) Reflect.deleteProperty(doc, key);
         else doc[key] = next;
       this.versions.stored(table, doc);
+      this.versions.wrote(doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
@@ -247,6 +256,7 @@ class Txn {
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
       this.versions.stored(table, doc);
+      this.versions.wrote(doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
@@ -254,6 +264,7 @@ class Txn {
     delete: async (table: string, id: string) => {
       const tableOf = this.#mutable(table);
       this.writes.push({ table, id, before: tableOf.get(id), after: undefined });
+      this.versions.meter("written", 1);
       tableOf.delete(id);
     },
     vars: { commitTs: PENDING },
@@ -281,10 +292,30 @@ export class Versions {
     writes: [],
   };
 
+  /** What the deployment's mutations spent (`growth.ts`): every count of {@link counted}, and the
+   * documents they read and wrote and the bytes written, outside any read {@link paused}. */
+  readonly metered = { ranges: 0, gets: 0, read: 0, written: 0, bytes: 0, calls: 0, wire: 0 };
+  #writing = 0;
+  /** Reads the harness makes inside a mutation to check it, which no counter takes. */
+  paused = 0;
+
   constructor(
     readonly outside: (table: string, version: number, id: string) => Doc | null | undefined = () =>
       undefined,
   ) {}
+
+  get metering(): boolean {
+    return this.#writing > 0 && this.paused === 0;
+  }
+
+  meter(counter: keyof Versions["metered"], by: number): void {
+    if (this.metering) this.metered[counter] += by;
+  }
+
+  wrote(doc: Doc): void {
+    this.meter("written", 1);
+    this.meter("bytes", DocumentSize.value(doc));
+  }
   readonly #indexed = new Map<string, string[]>();
   #created = 0;
 
@@ -387,7 +418,10 @@ export class Versions {
     const base = this.#versions[this.now];
     if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
     const txn = new Txn(base, this, true, this.now);
-    const out = await body(this.#ctx(txn, this.now));
+    this.#writing += 1;
+    const out = await body(this.#ctx(txn, this.now)).finally(() => {
+      this.#writing -= 1;
+    });
     const ts = Versions.ts(this.now + 1);
     for (const doc of txn.written)
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;

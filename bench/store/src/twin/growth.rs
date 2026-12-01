@@ -1,0 +1,653 @@
+//! `bench-store twin growth [kind] [axis]`: the growth sweep's device side, the quadratic gate
+//! (AGENTS.md, Principle 7), over the histories `packages/embedded/bench/oracle/growth.ts` builds,
+//! word for word, with the twin's `reopen` in each probe round. Each size axis grows from `s` to
+//! `10s` alone: the items of the field, the operations already applied (history), the records one
+//! push carries, the records a device holds unsent (pending), and the writers the field's
+//! dictionary names. Every probed operation's product work (the held field's write, mint, call,
+//! answer and landing, the store's commit and open; never the harness's model, tokens or the
+//! deployment's stand-in) is attributed to its kind: allocations and bytes allocated (the counting
+//! allocator), the engine's lookups and steps, the store's file writes, bytes written and reads,
+//! the ops a call sends and the answer bytes it lands. Each count is divided by the records the
+//! operation carries and, for one whose output is the field whole ([`LANDS`]), by the row value's
+//! bytes. A kind whose median per-unit count grows more than
+//! twofold for a tenfold axis, and by at least [`SLACK`] counts, is red, unless [`Baseline`]
+//! lists it.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use serde_json::Value as Json;
+use storage::EmbeddedStore;
+
+use super::history::{History, Random, Step};
+use super::values::KEYS;
+use super::{Kind, Model, System};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Axis {
+    Items,
+    History,
+    Records,
+    Pending,
+    Writers,
+}
+
+impl Axis {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Items => "items",
+            Self::History => "history",
+            Self::Records => "records",
+            Self::Pending => "pending",
+            Self::Writers => "writers",
+        }
+    }
+}
+
+/// Each axis's `s` (`growth.ts`, `AXES`): the items past a chunk's bound, a text's at
+/// [`CHARACTERS`].
+const AXES: [(Axis, usize); 5] = [
+    (Axis::Items, 400),
+    (Axis::History, 20),
+    (Axis::Records, 20),
+    (Axis::Pending, 20),
+    (Axis::Writers, 20),
+];
+const CHARACTERS: usize = 2000;
+/// A map's `s` on the items axis, in keys (`growth.ts`, `KEYED`).
+const KEYED: usize = 40;
+const KINDS: [Kind; 7] = [
+    Kind::Text,
+    Kind::List,
+    Kind::Tree,
+    Kind::Map,
+    Kind::Object,
+    Kind::Rich,
+    Kind::Paper,
+];
+const ROUNDS: usize = 6;
+const SEED: u32 = 1;
+const SLACK: f64 = 2.0;
+/// The operations whose output is the field whole, every counter judged per byte of the row's
+/// value: a sync, a reopen, and a push, whose answer from the twin's deployment carries every chunk
+/// of the field (`twin/deployment.rs`, `chunks`).
+const LANDS: [&str; 4] = ["push", "sync", "sync:held", "reopen:held"];
+
+const COUNTERS: [&str; 9] = [
+    "allocations",
+    "allocated",
+    "engine ops",
+    "engine steps",
+    "file writes",
+    "file bytes",
+    "file reads",
+    "ops sent",
+    "answer bytes",
+];
+
+type Spent = [u64; COUNTERS.len()];
+
+thread_local! {
+    static SPENT: Cell<Spent> = const { Cell::new([0; COUNTERS.len()]) };
+}
+
+fn spend(counts: &[(usize, u64)]) {
+    SPENT.with(|spent| {
+        let mut held = spent.get();
+        for (at, count) in counts {
+            if let Some(slot) = held.get_mut(*at) {
+                *slot += count;
+            }
+        }
+        spent.set(held);
+    });
+}
+
+/// The ops a call sent and the answer bytes it landed.
+pub(super) fn wire(ops: u64, answer: u64) {
+    spend(&[(7, ops), (8, answer)]);
+}
+
+/// What the product's work began at, to be added to the spent counts once it ends.
+pub(super) struct Probe {
+    heap: heap::Usage,
+    engine: [u64; 2],
+    files: [u64; 3],
+}
+
+impl Probe {
+    fn engine(store: Option<&EmbeddedStore>) -> [u64; 2] {
+        store.map_or([0, 0], |store| {
+            let counters = store.maintenance().counters();
+            [counters.operations, counters.steps]
+        })
+    }
+
+    fn files() -> [u64; 3] {
+        storage::FILES
+            .read()
+            .iter()
+            .fold([0, 0, 0], |[writes, bytes, reads], tally| {
+                [
+                    writes + tally.writes,
+                    bytes + tally.bytes,
+                    reads + tally.reads,
+                ]
+            })
+    }
+
+    pub(super) fn now(store: Option<&EmbeddedStore>) -> Self {
+        Self {
+            heap: bench_trace::HEAP.thread(),
+            engine: Self::engine(store),
+            files: Self::files(),
+        }
+    }
+
+    /// The work since [`Self::now`], `store` the same store or none.
+    pub(super) fn add(self, store: Option<&EmbeddedStore>) {
+        let heap = bench_trace::HEAP.thread();
+        let engine = Self::engine(store);
+        let files = Self::files();
+        spend(&[
+            (0, heap.blocks.saturating_sub(self.heap.blocks)),
+            (1, heap.allocated.saturating_sub(self.heap.allocated)),
+            (2, engine[0].saturating_sub(self.engine[0])),
+            (3, engine[1].saturating_sub(self.engine[1])),
+            (4, files[0].saturating_sub(self.files[0])),
+            (5, files[1].saturating_sub(self.files[1])),
+            (6, files[2].saturating_sub(self.files[2])),
+        ]);
+    }
+}
+
+/// One probed operation's counts, the row value's bytes after it, and the records it carried.
+#[derive(Clone, Copy)]
+struct Sample {
+    counts: Spent,
+    bytes: u64,
+    records: u64,
+}
+
+/// A history's probed steps, by the operation kind each is judged as, and their samples.
+pub(super) struct Meter {
+    labels: Vec<Option<&'static str>>,
+    samples: BTreeMap<&'static str, Vec<Sample>>,
+}
+
+impl Meter {
+    pub(super) fn begin() -> Spent {
+        SPENT.with(Cell::get)
+    }
+
+    pub(super) fn end(&mut self, step: usize, before: Spent, bytes: u64, records: u64) {
+        let Some(Some(label)) = self.labels.get(step) else {
+            return;
+        };
+        let now = SPENT.with(Cell::get);
+        let mut counts = [0; COUNTERS.len()];
+        for ((count, now), before) in counts.iter_mut().zip(now).zip(before) {
+            *count = now.saturating_sub(before);
+        }
+        self.samples.entry(label).or_default().push(Sample {
+            counts,
+            bytes,
+            records,
+        });
+    }
+}
+
+/// `growth.ts`, `neutral`: a write's pick that keeps the field's size.
+fn neutral(kind: Kind, at: usize) -> f64 {
+    match kind {
+        Kind::Text => {
+            if at.is_multiple_of(2) {
+                0.0
+            } else {
+                0.7
+            }
+        }
+        Kind::List | Kind::Tree | Kind::Rich => 0.9,
+        Kind::Map => 0.5,
+        Kind::Object => 1.9 / 6.0,
+        Kind::Paper => 0.475,
+    }
+}
+
+/// `growth.ts`, `Growth.history`'s steps as they are taken.
+struct Built {
+    kind: Kind,
+    random: Random,
+    writes: usize,
+    steps: Vec<Step>,
+    labels: Vec<Option<&'static str>>,
+}
+
+impl Built {
+    fn take(&mut self, step: Step, label: Option<&'static str>) {
+        self.steps.push(step);
+        self.labels.push(label);
+    }
+
+    fn pick(&mut self) -> f64 {
+        let pick = neutral(self.kind, self.writes);
+        self.writes += 1;
+        pick
+    }
+
+    fn write(&mut self, d: usize, label: Option<&'static str>) {
+        let pick = self.pick();
+        let at = self.random.next();
+        self.take(
+            Step::Write {
+                d,
+                pick,
+                at,
+                run: 0.5,
+            },
+            label,
+        );
+    }
+}
+
+/// `growth.ts`, `Growth.history`: the same steps, with a `reopen` of the held device ending each
+/// probe round.
+fn history(kind: Kind, axis: Axis, n: usize) -> (History, Vec<Option<&'static str>>) {
+    let at = |of: Axis, base: usize| if of == axis { n } else { base };
+    let (items, cycles, records, pending, writers) = (
+        at(Axis::Items, 20),
+        at(Axis::History, 0),
+        at(Axis::Records, 1),
+        at(Axis::Pending, 0),
+        at(Axis::Writers, 2),
+    );
+    let mut built = Built {
+        kind,
+        random: Random::new(SEED),
+        writes: 0,
+        steps: Vec::new(),
+        labels: Vec::new(),
+    };
+    let devices = writers.max(2);
+    for d in 2..devices {
+        built.write(d, None);
+        built.take(Step::Push { d, stale: 0 }, None);
+    }
+    if devices > 2 {
+        built.take(Step::Settle, None);
+    }
+    for _ in 0..cycles {
+        built.write(0, None);
+        built.take(Step::Push { d: 0, stale: 0 }, None);
+        built.take(Step::Settle, None);
+    }
+    if cycles > 0 {
+        built.take(Step::Sync { d: 0 }, None);
+    }
+    for _ in 0..pending {
+        built.write(1, None);
+    }
+    for _ in 0..ROUNDS {
+        for _ in 1..records {
+            built.write(0, None);
+        }
+        built.write(0, Some("write"));
+        built.take(Step::Push { d: 0, stale: 0 }, Some("push"));
+        let pick = built.pick();
+        let at = built.random.next();
+        built.take(Step::Hosted { pick, at, stale: 0 }, Some("hosted"));
+        built.take(Step::Settle, Some("settle"));
+        built.take(Step::Sync { d: 0 }, Some("sync"));
+        built.write(1, Some("write:held"));
+        built.take(Step::Sync { d: 1 }, Some("sync:held"));
+        built.take(Step::Reopen { d: 1 }, Some("reopen:held"));
+    }
+    let history = History {
+        seed: SEED,
+        kind,
+        size: items,
+        devices,
+        steps: built.steps,
+        unstarted: false,
+        named: false,
+        keys: if matches!(kind, Kind::Map) {
+            items
+        } else {
+            KEYS.len()
+        },
+    };
+    (history, built.labels)
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    match values.len() {
+        0 => 0.0,
+        len if len % 2 == 1 => values.get(mid).copied().unwrap_or(0.0),
+        _ => f64::midpoint(
+            values.get(mid - 1).copied().unwrap_or(0.0),
+            values.get(mid).copied().unwrap_or(0.0),
+        ),
+    }
+}
+
+/// `growth.ts`, `Judged`: one counter of one operation kind at `s` and `10s`.
+struct Judged {
+    small: f64,
+    big: f64,
+    units: [f64; 2],
+    growth: f64,
+}
+
+impl Judged {
+    fn new(small: &[(f64, f64)], big: &[(f64, f64)]) -> Self {
+        let counts = |at: &[(f64, f64)]| median(at.iter().map(|(count, _)| *count).collect());
+        let units = |at: &[(f64, f64)]| median(at.iter().map(|(_, units)| *units).collect());
+        let unit =
+            |at: &[(f64, f64)]| median(at.iter().map(|(count, units)| count / units).collect());
+        let (a, b) = (unit(small), unit(big));
+        Self {
+            small: counts(small),
+            big: counts(big),
+            units: [units(small), units(big)],
+            growth: if a == 0.0 {
+                if b == 0.0 { 1.0 } else { f64::INFINITY }
+            } else {
+                b / a
+            },
+        }
+    }
+
+    fn red(&self) -> bool {
+        self.growth > 2.0 && self.big - self.small * (self.units[1] / self.units[0]) >= SLACK
+    }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn judge(
+    small: &BTreeMap<&'static str, Vec<Sample>>,
+    big: &BTreeMap<&'static str, Vec<Sample>>,
+    found: &mut dyn FnMut(&str, &str, &Judged),
+) -> usize {
+    let mut pairs = 0;
+    for (op, at) in small {
+        let grown = big.get(op).map_or(&[][..], Vec::as_slice);
+        for (index, counter) in COUNTERS.iter().enumerate() {
+            let units = |sample: &Sample| {
+                let records = sample.records.max(1) as f64;
+                if LANDS.contains(op) {
+                    records * sample.bytes.max(1) as f64
+                } else {
+                    records
+                }
+            };
+            let pick = |samples: &[Sample]| -> Vec<(f64, f64)> {
+                samples
+                    .iter()
+                    .map(|sample| {
+                        (
+                            sample.counts.get(index).copied().unwrap_or(0) as f64,
+                            units(sample),
+                        )
+                    })
+                    .collect()
+            };
+            let judged = Judged::new(&pick(at), &pick(grown));
+            if judged.small == 0.0 && judged.big == 0.0 {
+                continue;
+            }
+            pairs += 1;
+            found(op, counter, &judged);
+        }
+    }
+    pairs
+}
+
+fn run(
+    model: &mut Model,
+    kind: Kind,
+    axis: Axis,
+    n: usize,
+) -> Result<BTreeMap<&'static str, Vec<Sample>>, String> {
+    let (history, labels) = history(kind, axis, n);
+    let mut system = System::new(&history, kind.schema(), model, false);
+    system.growth = Some(Meter {
+        labels,
+        samples: BTreeMap::new(),
+    });
+    let ran = system.run();
+    if let Some(failure) = ran.failure {
+        return Err(format!(
+            "{} at step {}: {}",
+            failure.check, failure.step, failure.message
+        ));
+    }
+    Ok(system
+        .growth
+        .map_or_else(BTreeMap::new, |meter| meter.samples))
+}
+
+/// `growth.ts`, `Listed`: a red the integrator listed in
+/// `packages/embedded/bench/oracle/reds.json`.
+struct Listed {
+    kind: String,
+    axis: String,
+    op: String,
+    counter: String,
+    growth: f64,
+    owner: String,
+}
+
+/// `growth.ts`, `Baseline`: the known reds; a listed red no worse than listed is reported, and an
+/// unlisted red, a listed one grown worse and a listed row no longer red fail the sweep.
+struct Baseline {
+    listed: Vec<Listed>,
+    seen: Vec<bool>,
+}
+
+impl Baseline {
+    fn decode(input: &str) -> Option<Self> {
+        let rows = serde_json::from_str::<Json>(input).ok()?;
+        let text = |row: &Json, key: &str| row.get(key)?.as_str().map(str::to_owned);
+        let listed: Vec<Listed> = rows
+            .as_array()?
+            .iter()
+            .filter(|row| row.get("side").and_then(Json::as_str) == Some("device"))
+            .map(|row| {
+                Some(Listed {
+                    kind: text(row, "kind")?,
+                    axis: text(row, "axis")?,
+                    op: text(row, "op")?,
+                    counter: text(row, "counter")?,
+                    growth: row.get("growth")?.as_f64()?,
+                    owner: text(row, "owner")?,
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            seen: vec![false; listed.len()],
+            listed,
+        })
+    }
+
+    /// The row a red of `kind`, `axis`, `op` and `counter` at `growth` stands within, or none
+    /// where it fails: unlisted, or worse than listed.
+    fn within(&mut self, red: [&str; 4], growth: f64) -> Option<&Listed> {
+        let at = self.listed.iter().position(|row| {
+            [
+                row.kind.as_str(),
+                row.axis.as_str(),
+                row.op.as_str(),
+                row.counter.as_str(),
+            ] == red
+        })?;
+        if let Some(seen) = self.seen.get_mut(at) {
+            *seen = true;
+        }
+        self.listed
+            .get(at)
+            .filter(|row| (growth * 10.0).round() / 10.0 <= row.growth)
+    }
+
+    /// Prints each row of a (kind, axis) `swept` that found no red, but where `failed` names it,
+    /// and answers how many.
+    fn stale(&self, swept: &[(String, String)], failed: &[(String, String)]) -> usize {
+        let mut stale = 0;
+        for (row, seen) in self.listed.iter().zip(&self.seen) {
+            let at = (row.kind.clone(), row.axis.clone());
+            if *seen || !swept.contains(&at) || failed.contains(&at) {
+                continue;
+            }
+            stale += 1;
+            println!(
+                "growth: RED {} is no longer red: delete its row in bench/oracle/reds.json",
+                Self::line(row)
+            );
+        }
+        stale
+    }
+
+    fn line(row: &Listed) -> String {
+        format!(
+            "device {} {} {} {} (owner {}, listed at {}x)",
+            row.kind, row.axis, row.op, row.counter, row.owner, row.growth
+        )
+    }
+}
+
+fn fixed(n: f64) -> String {
+    if n.fract() == 0.0 {
+        format!("{n:.0}")
+    } else {
+        format!("{n:.1}")
+    }
+}
+
+/// Prints the red `judged` of `kind`'s `op` and `counter` on `axis`, and answers whether
+/// [`Baseline`] lists it.
+fn report(
+    baseline: &mut Baseline,
+    kind: Kind,
+    axis: Axis,
+    op: &str,
+    counter: &str,
+    judged: &Judged,
+) -> bool {
+    let within = baseline
+        .within([kind.name(), axis.name(), op, counter], judged.growth)
+        .map(Baseline::line);
+    println!(
+        "growth: {} device {} {} {op} {counter}: {} a op -> {} ({} a unit; units {} -> {}); seed {SEED}, replay: twin growth {} {}{}",
+        if within.is_some() { "listed" } else { "RED" },
+        kind.name(),
+        axis.name(),
+        fixed(judged.small),
+        fixed(judged.big),
+        if judged.growth.is_finite() {
+            format!("{:.1}x", judged.growth)
+        } else {
+            "from 0".to_owned()
+        },
+        fixed(judged.units[0]),
+        fixed(judged.units[1]),
+        kind.name(),
+        axis.name(),
+        within
+            .as_ref()
+            .map_or_else(String::new, |row| format!("; {row}"))
+    );
+    within.is_some()
+}
+
+/// The sweep over `kind` and `axis` (every one where none is named): every red printed, one line
+/// an axis; whether none was.
+pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -> bool {
+    let Some(mut baseline) = Baseline::decode(include_str!(
+        "../../../../packages/embedded/bench/oracle/reds.json"
+    )) else {
+        println!("growth: RED device: bench/oracle/reds.json does not decode");
+        return false;
+    };
+    let (mut reds, mut known) = (0, 0);
+    let mut swept: Vec<(String, String)> = Vec::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
+    for (axis, s) in AXES
+        .into_iter()
+        .filter(|(each, _)| axis.is_none_or(|name| name == each.name()))
+    {
+        let mut pairs = 0;
+        let mut worst: Option<(String, f64)> = None;
+        let mut kinds = 0;
+        for kind in KINDS
+            .into_iter()
+            .filter(|each| kind.is_none_or(|name| name == each.name()))
+        {
+            kinds += 1;
+            swept.push((kind.name().to_owned(), axis.name().to_owned()));
+            let sized = match (axis, kind) {
+                (Axis::Items, Kind::Text | Kind::Rich) => CHARACTERS,
+                (Axis::Items, Kind::Map) => KEYED,
+                _ => s,
+            };
+            let (small, big) = (
+                run(model, kind, axis, sized),
+                run(model, kind, axis, 10 * sized),
+            );
+            let (small, big) = match (small, big) {
+                (Ok(small), Ok(big)) => (small, big),
+                (Err(failure), _) | (_, Err(failure)) => {
+                    reds += 1;
+                    failed.push((kind.name().to_owned(), axis.name().to_owned()));
+                    println!(
+                        "growth: RED device {} {}: the history failed its checks: {failure}",
+                        kind.name(),
+                        axis.name()
+                    );
+                    continue;
+                }
+            };
+            pairs += judge(&small, &big, &mut |op, counter, judged| {
+                if worst.as_ref().is_none_or(|(_, most)| judged.growth > *most) {
+                    worst = Some((format!("{} {op} {counter}", kind.name()), judged.growth));
+                }
+                if !judged.red() {
+                    return;
+                }
+                if report(&mut baseline, kind, axis, op, counter, judged) {
+                    known += 1;
+                } else {
+                    reds += 1;
+                }
+            });
+        }
+        println!(
+            "growth: device {} {s} -> {}{}: {kinds} kind(s), {pairs} (operation, counter) pairs judged; largest {}",
+            axis.name(),
+            10 * s,
+            if axis == Axis::Items {
+                format!(
+                    " (a text's characters {CHARACTERS} -> {}, a map's keys {KEYED} -> {})",
+                    10 * CHARACTERS,
+                    10 * KEYED
+                )
+            } else {
+                String::new()
+            },
+            worst.map_or_else(
+                || "none".to_owned(),
+                |(what, growth)| format!("{what} {growth:.2}x a unit")
+            )
+        );
+    }
+    reds += baseline.stale(&swept, &failed);
+    println!(
+        "growth: device {}, {known} listed",
+        if reds == 0 {
+            "no red".to_owned()
+        } else {
+            format!("{reds} red")
+        }
+    );
+    reds == 0
+}

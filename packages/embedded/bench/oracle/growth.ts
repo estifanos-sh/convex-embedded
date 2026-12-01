@@ -1,0 +1,461 @@
+/**
+ * `oracle growth [kind] [axis]`: the growth sweep, the quadratic gate (AGENTS.md, Principle 7).
+ * Each size axis grows from `s` to `10s` alone, the others held at their base, over the same
+ * seeded history built by {@link Growth.history}: the items of the field, the operations already
+ * applied (history), the records one push carries, the records a device holds unsent (pending),
+ * and the writers the field's dictionary names; and through {@link Carry}, the rows and the fields
+ * of a row one record names. Every probed operation's counted work is attributed to its kind
+ * (`Versions.metered`: index ranges, point reads, documents read and written, bytes written,
+ * component calls and the bytes crossing them) and divided by what it carries: the records of a
+ * push or a settle, and by the row value's bytes for a counter an operation spends on the row's
+ * value whole ({@link WHOLE}). A kind whose median per-unit count grows more than
+ * twofold for a tenfold axis, and by at least {@link SLACK} counts, is red: it names the kind,
+ * the axis, the counter, both values and the seed, unless {@link Baseline} lists it. The device
+ * side is the twin's
+ * (`bench/store/src/twin/growth.rs`), over the same histories. JavaScript allocations are not
+ * counted here; the device side counts the Rust allocator's.
+ */
+import type { Value } from "convex/values";
+
+import { DocumentSize } from "../../src/lib/size";
+import { Carry, type Stand } from "./carry";
+import reds from "./reds.json";
+import { type History, Random, type Step } from "./history";
+import type { Kind } from "./model";
+import { type Metering, System } from "./system";
+import type { Versions } from "./store";
+
+export type Axis = "items" | "history" | "records" | "pending" | "writers";
+
+/** Each axis's `s`; every other axis stands at {@link BASE} while one grows to `10s`. The items
+ * start past a chunk's bound (`component/chunked/container.ts`, `BOUND`: 4,096 bytes), a list's
+ * 400 items about three chunks and a text's 2,000 characters (three bytes each) one and a half,
+ * so the chunk a write touches is full at both sizes and only what grows past it grows. */
+export const AXES: readonly (readonly [Axis, number])[] = [
+  ["items", 400],
+  ["history", 20],
+  ["records", 20],
+  ["pending", 20],
+  ["writers", 20],
+];
+/** A text's `s` on the items axis, in characters. */
+const CHARACTERS = 2000;
+/** A map's `s` on the items axis, in keys: its `10s` stays under Convex's 1,024 fields an
+ * object. */
+const KEYED = 40;
+const BASE: Readonly<Record<Axis, number>> = {
+  items: 20,
+  history: 0,
+  records: 1,
+  pending: 0,
+  writers: 2,
+};
+export const KINDS: readonly Kind[] = ["text", "list", "tree", "map", "object"];
+/** Probe rounds: each probed kind's median is over this many operations. */
+const ROUNDS = 6;
+const SEED = 1;
+/** The least a red count grows by, so a count of one more (a tree a level deeper) is not red. */
+const SLACK = 2;
+/** The counters each operation spends on the row's value whole, judged per byte of it: a push
+ * hands its replayed handler the row (the wire); a hosted write takes the value whole and reads
+ * every chunk to diff it, and writes the row; a settle writes the row; a sync's output is the
+ * field whole. Every other count of theirs is judged per operation. */
+const WHOLE: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["push", new Set(["wire"])],
+  ["hosted", new Set(["ranges", "gets", "read", "bytes", "wire"])],
+  ["settle", new Set(["bytes", "wire"])],
+  ["sync", new Set(["ranges", "gets", "read", "written", "bytes", "calls", "wire"])],
+  ["sync:held", new Set(["ranges", "gets", "read", "written", "bytes", "calls", "wire"])],
+]);
+type Counter = keyof Versions["metered"];
+const COUNTERS: readonly Counter[] = [
+  "ranges",
+  "gets",
+  "read",
+  "written",
+  "bytes",
+  "calls",
+  "wire",
+];
+
+/** A write's pick that keeps the field's size: a set of a list or tree item, a map's assign, a
+ * text's insert of one character and its delete in turn, an object's `items` set. */
+const neutral = (kind: Kind, at: number): number => {
+  switch (kind) {
+    case "text":
+      return at % 2 === 0 ? 0 : 0.7;
+    case "list":
+    case "tree":
+      return 0.9;
+    case "map":
+      return 0.5;
+    case "object":
+      return 1.9 / 6;
+  }
+};
+
+/** One probed operation's counts, the row value's bytes after it, and the records it carried. */
+interface Sample {
+  readonly counts: Readonly<Record<Counter, number>>;
+  readonly bytes: number;
+  readonly records: number;
+}
+
+/** A history's probed steps, by the operation kind each is judged as. */
+export interface Grown {
+  readonly history: History;
+  readonly labels: readonly (string | undefined)[];
+}
+
+class Meter implements Metering {
+  readonly samples = new Map<string, Sample[]>();
+  #before: Versions["metered"] | undefined;
+
+  constructor(private readonly labels: readonly (string | undefined)[]) {}
+
+  begin(_: number, spent: Versions["metered"]): void {
+    this.#before = { ...spent };
+  }
+
+  end(step: number, spent: Versions["metered"], value: Value, records: number): void {
+    const label = this.labels[step];
+    const before = this.#before;
+    if (label === undefined || before === undefined) return;
+    const counts = { ...spent };
+    for (const counter of COUNTERS) counts[counter] -= before[counter];
+    const held = this.samples.get(label) ?? [];
+    held.push({ counts, bytes: DocumentSize.value(value), records });
+    this.samples.set(label, held);
+  }
+}
+
+/** One red: the kind, the axis, the counter, its per-operation medians at `s` and `10s` and the
+ * per-unit growth. */
+export interface Red {
+  readonly side: string;
+  readonly kind: string;
+  readonly axis: string;
+  readonly op: string;
+  readonly counter: string;
+  readonly small: number;
+  readonly big: number;
+  readonly growth: number;
+  readonly units: readonly [number, number];
+  readonly seed: number;
+}
+
+/** A red the integrator listed in `reds.json`: the row its owner's lane deletes when it fixes it,
+ * and the growth it stood at. */
+interface Listed {
+  readonly side: string;
+  readonly kind: string;
+  readonly axis: string;
+  readonly op: string;
+  readonly counter: string;
+  readonly growth: number;
+  readonly owner: string;
+}
+
+/** The known reds, a baseline of debt as the shape rules' are: a red it lists at no worse growth
+ * than listed is reported, not failed; an unlisted red, a listed one grown worse, and a listed row
+ * no longer red fail the sweep. Only the integrator adds a row; a fix deletes its row. */
+class Baseline {
+  readonly #listed: readonly Listed[];
+  readonly #seen = new Set<Listed>();
+
+  constructor(side: string) {
+    this.#listed = (reds satisfies readonly Listed[]).filter((row) => row.side === side);
+  }
+
+  /** The row `red` stands within, or `undefined` where it fails: unlisted, or worse than listed. */
+  within(red: Red): Listed | undefined {
+    const row = this.#listed.find(
+      (each) =>
+        each.kind === red.kind &&
+        each.axis === red.axis &&
+        each.op === red.op &&
+        each.counter === red.counter,
+    );
+    if (row === undefined) return undefined;
+    this.#seen.add(row);
+    return Math.round(red.growth * 10) / 10 <= row.growth ? row : undefined;
+  }
+
+  /** The rows of `kinds` on `axes` the sweep found no red for, but where `failed` names the
+   * history (`kind axis`) as failing its checks. */
+  stale(
+    kinds: readonly string[],
+    axes: readonly string[],
+    failed: ReadonlySet<string>,
+  ): readonly Listed[] {
+    return this.#listed.filter(
+      (row) =>
+        kinds.includes(row.kind) &&
+        axes.includes(row.axis) &&
+        !failed.has(`${row.kind} ${row.axis}`) &&
+        !this.#seen.has(row),
+    );
+  }
+
+  static line(this: void, row: Listed): string {
+    return `${row.side} ${row.kind} ${row.axis} ${row.op} ${row.counter} (owner ${row.owner}, listed at ${row.growth}x)`;
+  }
+}
+
+const median = (values: readonly number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length === 0
+    ? 0
+    : sorted.length % 2 === 1
+      ? (sorted[mid] ?? 0)
+      : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
+};
+
+/** The growth of one counter of one operation kind between `s` and `10s`: the medians of its
+ * per-operation counts, of its units, and its per-unit growth. */
+export class Judged {
+  readonly small: number;
+  readonly big: number;
+  readonly units: readonly [number, number];
+  readonly growth: number;
+
+  constructor(
+    small: readonly (readonly [number, number])[],
+    big: readonly (readonly [number, number])[],
+  ) {
+    this.small = median(small.map(([count]) => count));
+    this.big = median(big.map(([count]) => count));
+    this.units = [median(small.map(([, units]) => units)), median(big.map(([, units]) => units))];
+    const unit = (samples: readonly (readonly [number, number])[]): number =>
+      median(samples.map(([count, units]) => count / units));
+    const [a, b] = [unit(small), unit(big)];
+    this.growth = a === 0 ? (b === 0 ? 1 : Number.POSITIVE_INFINITY) : b / a;
+  }
+
+  get red(): boolean {
+    return this.growth > 2 && this.big - this.small * (this.units[1] / this.units[0]) >= SLACK;
+  }
+}
+
+export class Growth {
+  static history(this: void, kind: Kind, axis: Axis, n: number): Grown {
+    const at = { ...BASE, [axis]: n };
+    const random = new Random(SEED);
+    const steps: Step[] = [];
+    const labels: (string | undefined)[] = [];
+    let writes = 0;
+    const take = (step: Step, label?: string): void => {
+      steps.push(step);
+      labels.push(label);
+    };
+    const write = (d: number, label?: string): void =>
+      take({ t: "write", d, pick: neutral(kind, writes++), at: random.next(), run: 0.5 }, label);
+    const devices = Math.max(2, at.writers);
+    for (let d = 2; d < devices; d += 1) {
+      write(d);
+      take({ t: "push", d, stale: 0 });
+    }
+    if (devices > 2) take({ t: "settle" });
+    for (let cycle = 0; cycle < at.history; cycle += 1) {
+      write(0);
+      take({ t: "push", d: 0, stale: 0 });
+      take({ t: "settle" });
+    }
+    if (at.history > 0) take({ t: "sync", d: 0 });
+    for (let held = 0; held < at.pending; held += 1) write(1);
+    for (let round = 0; round < ROUNDS; round += 1) {
+      for (let more = 1; more < at.records; more += 1) write(0);
+      write(0, "write");
+      take({ t: "push", d: 0, stale: 0 }, "push");
+      take({ t: "hosted", pick: neutral(kind, writes++), at: random.next(), stale: 0 }, "hosted");
+      take({ t: "settle" }, "settle");
+      take({ t: "sync", d: 0 }, "sync");
+      write(1, "write:held");
+      take({ t: "sync", d: 1 }, "sync:held");
+    }
+    return {
+      history: {
+        seed: SEED,
+        kind,
+        size: at.items,
+        devices,
+        steps,
+        unstarted: false,
+        ...(kind === "map" ? { keys: at.items } : {}),
+      },
+      labels,
+    };
+  }
+
+  /** Every probed kind's samples of `kind`'s history on `axis` at `n`, or its failure. */
+  static async run(
+    this: void,
+    kind: Kind,
+    axis: Axis,
+    n: number,
+  ): Promise<Map<string, Sample[]> | string> {
+    const { history, labels } = Growth.history(kind, axis, n);
+    const meter = new Meter(labels);
+    const ran = await new System(history, false, meter).run();
+    if (ran.failure !== undefined)
+      return `${ran.failure.check} at step ${ran.failure.step}: ${ran.failure.message}`;
+    return meter.samples;
+  }
+
+  /** Each red of `samples` at `s` against `10s`, and how many (kind, counter) pairs it judged. */
+  static judge(
+    this: void,
+    small: ReadonlyMap<string, readonly Sample[]>,
+    big: ReadonlyMap<string, readonly Sample[]>,
+    found: (op: string, counter: Counter, judged: Judged) => void,
+  ): number {
+    let pairs = 0;
+    for (const [op, at] of small) {
+      const grown = big.get(op) ?? [];
+      for (const counter of COUNTERS) {
+        const units = (sample: Sample): number =>
+          Math.max(1, sample.records) *
+          (WHOLE.get(op)?.has(counter) === true ? Math.max(1, sample.bytes) : 1);
+        const pick = (samples: readonly Sample[]) =>
+          samples.map((sample) => [sample.counts[counter], units(sample)] as const);
+        const judged = new Judged(pick(at), pick(grown));
+        if (judged.small === 0 && judged.big === 0) continue;
+        pairs += 1;
+        found(op, counter, judged);
+      }
+    }
+    return pairs;
+  }
+
+  /** The rows and the fields one record names, through {@link Carry}'s `wide`: each phase's
+   * ranges and point reads and the documents written, per row or field. */
+  static async carried(
+    this: void,
+    found: (red: Red) => void,
+  ): Promise<{ pairs: number; worst: Red | undefined }> {
+    let pairs = 0;
+    let worst: Red | undefined;
+    for (const axis of ["rows", "fields"] as const)
+      for (const stand of ["unstarted", "started"] satisfies Stand[]) {
+        const counted = async (n: number) => {
+          const wide = await (axis === "rows" ? new Carry(1, 1, n) : new Carry(1, n)).wide(stand);
+          const spent = [wide.check, wide.admit, wide.log, wide.hold];
+          return {
+            ranges: spent.reduce((sum, each) => sum + each.ranges, 0),
+            gets: spent.reduce((sum, each) => sum + each.gets, 0),
+            written: Object.values(wide.written).reduce((sum, each) => sum + each, 0),
+          };
+        };
+        const [small, big] = [await counted(20), await counted(200)];
+        for (const counter of ["ranges", "gets", "written"] as const) {
+          const judged = new Judged([[small[counter], 20]], [[big[counter], 200]]);
+          if (judged.small === 0 && judged.big === 0) continue;
+          pairs += 1;
+          const red: Red = {
+            side: "deployment",
+            kind: "list",
+            axis,
+            op: `push (${stand})`,
+            counter,
+            small: judged.small,
+            big: judged.big,
+            growth: judged.growth,
+            units: judged.units,
+            seed: 0,
+          };
+          if (worst === undefined || red.growth > worst.growth) worst = red;
+          if (judged.red) found(red);
+        }
+      }
+    return { pairs, worst };
+  }
+
+  static line(this: void, red: Red, tag = "RED"): string {
+    const fixed = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+    return `growth: ${tag} ${red.side} ${red.kind} ${red.axis} ${red.op} ${red.counter}: ${fixed(red.small)} a op -> ${fixed(red.big)} (${Number.isFinite(red.growth) ? red.growth.toFixed(1) : "from 0"}x a unit; units ${fixed(red.units[0])} -> ${fixed(red.units[1])}); seed ${red.seed}, replay: oracle growth ${red.kind} ${red.axis}`;
+  }
+
+  /** The sweep over `kinds` and `axes`: every red printed, one line an axis; whether none was. */
+  static async sweep(
+    this: void,
+    kinds: readonly Kind[] = KINDS,
+    axes: readonly Axis[] = AXES.map(([axis]) => axis),
+    print: (line: string) => void,
+  ): Promise<boolean> {
+    let reds = 0;
+    let known = 0;
+    const baseline = new Baseline("deployment");
+    const failures = new Set<string>();
+    const report = (red: Red): void => {
+      const row = baseline.within(red);
+      if (row !== undefined) {
+        known += 1;
+        print(`${Growth.line(red, "listed")}; ${Baseline.line(row)}`);
+        return;
+      }
+      reds += 1;
+      print(Growth.line(red));
+    };
+    for (const [axis, s] of AXES) {
+      if (!axes.includes(axis)) continue;
+      let pairs = 0;
+      let worst: Red | undefined;
+      for (const kind of kinds) {
+        const sized =
+          axis !== "items" ? s : kind === "text" ? CHARACTERS : kind === "map" ? KEYED : s;
+        const [small, big] = [
+          await Growth.run(kind, axis, sized),
+          await Growth.run(kind, axis, 10 * sized),
+        ];
+        const failed =
+          typeof small === "string"
+            ? `at ${sized}: ${small}`
+            : typeof big === "string"
+              ? `at ${10 * sized}: ${big}`
+              : undefined;
+        if (failed !== undefined || typeof small === "string" || typeof big === "string") {
+          reds += 1;
+          failures.add(`${kind} ${axis}`);
+          print(
+            `growth: RED deployment ${kind} ${axis}: the history failed its checks ${failed ?? ""}; replay: oracle growth ${kind} ${axis}`,
+          );
+          continue;
+        }
+        pairs += Growth.judge(small, big, (op, counter, judged) => {
+          const red: Red = {
+            side: "deployment",
+            kind,
+            axis,
+            op,
+            counter,
+            small: judged.small,
+            big: judged.big,
+            growth: judged.growth,
+            units: judged.units,
+            seed: SEED,
+          };
+          if (worst === undefined || red.growth > worst.growth) worst = red;
+          if (judged.red) report(red);
+        });
+      }
+      print(
+        `growth: deployment ${axis} ${s} -> ${10 * s}${axis === "items" ? ` (a text's characters ${CHARACTERS} -> ${10 * CHARACTERS}, a map's keys ${KEYED} -> ${10 * KEYED})` : ""}: ${kinds.length} kind(s), ${pairs} (operation, counter) pairs judged; largest ${worst === undefined ? "none" : `${worst.kind} ${worst.op} ${worst.counter} ${worst.growth.toFixed(2)}x a unit`}`,
+      );
+    }
+    if (kinds.length === KINDS.length && axes.length === AXES.length) {
+      const carried = await Growth.carried(report);
+      print(
+        `growth: deployment rows and fields 20 -> 200 (carry wide): ${carried.pairs} pairs judged; largest ${carried.worst === undefined ? "none" : `${carried.worst.axis} ${carried.worst.op} ${carried.worst.counter} ${carried.worst.growth.toFixed(2)}x a unit`}`,
+      );
+    }
+    for (const row of baseline.stale(kinds, axes, failures)) {
+      reds += 1;
+      print(
+        `growth: RED ${Baseline.line(row)} is no longer red: delete its row in bench/oracle/reds.json`,
+      );
+    }
+    print(`growth: deployment ${reds === 0 ? "no red" : `${reds} red`}, ${known} listed`);
+    return reds === 0;
+  }
+}

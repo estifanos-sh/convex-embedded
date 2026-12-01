@@ -1,4 +1,5 @@
-//! `bench-store twin [count] [from] [all]`, `twin seed <n> [size]`, `twin replay '<json>'`, `twin
+//! `bench-store twin [count] [from] [all]` (the histories, then the growth sweep, `twin/growth.rs`),
+//! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`, `twin
 //! cases` (the replays a seed once failed on, by name, `twin/cases.rs`), `twin reborn` (a bare push's
 //! re-key of each container kind, `twin/cases.rs`): the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
@@ -39,6 +40,7 @@ mod archived;
 mod cases;
 mod deployment;
 mod drain;
+mod growth;
 mod history;
 mod ids;
 mod model;
@@ -324,6 +326,14 @@ impl Device {
         Ok(device)
     }
 
+    /// The records not yet settled: unsent, or answered and not yet landed folded.
+    fn unsettled(&self) -> u64 {
+        self.records
+            .iter()
+            .filter(|kept| matches!(kept.fate, Fate::Unsent | Fate::Sent))
+            .count() as u64
+    }
+
     /// The records a call carried leave the queue.
     fn sent<T>(&mut self, records: &[(String, i64, T)]) {
         let sent: BTreeSet<i64> = records.iter().map(|(_, counter, _)| *counter).collect();
@@ -499,6 +509,9 @@ struct System<'a> {
     phased: Phased,
     /// Block refs a device minted that a replayed handler renamed to the hosted id.
     renamed: u64,
+    /// A growth sweep's meter (`twin/growth.rs`), and the records the step carried.
+    growth: Option<growth::Meter>,
+    carried: u64,
 }
 
 /// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
@@ -687,7 +700,7 @@ impl<'a> System<'a> {
             history,
             kind,
             model,
-            tokens: Tokens::default(),
+            tokens: Tokens::new(history.keys),
             deployment: Deployment::new(sequence::Kind::Map(Vec::new()), NAME, Value::Null),
             devices: Vec::new(),
             dir,
@@ -696,6 +709,8 @@ impl<'a> System<'a> {
             aligned: Aligned::default(),
             phased: Phased::default(),
             renamed: 0,
+            growth: None,
+            carried: 0,
         }
     }
 
@@ -735,8 +750,18 @@ impl<'a> System<'a> {
         for (at, step) in self.history.steps.iter().enumerate() {
             self.step = at;
             self.say(step.line());
+            self.carried = 0;
+            let before = growth::Meter::begin();
             let took = self.take(step);
             self.count();
+            if let Some(meter) = &mut self.growth {
+                meter.end(
+                    at,
+                    before,
+                    self.deployment.value.size() as u64,
+                    self.carried,
+                );
+            }
             took?;
         }
         self.step = self.history.steps.len();
@@ -878,6 +903,7 @@ impl<'a> System<'a> {
         let view = self.guard(view)?;
         let (next, intent) = self.tokens.write(kind, &view, (pick, at), By::Device);
         let device = self.device(d)?;
+        let probe = growth::Probe::now(device.store.as_ref());
         let wrote: Out<Option<i64>> = (|| {
             let field = device.field()?;
             let version = field.sequence();
@@ -887,6 +913,7 @@ impl<'a> System<'a> {
             device.persist()?;
             Ok(counter)
         })();
+        probe.add(device.store.as_ref());
         let index = device.index;
         let wrote = wrote.map_err(|error| Failure::of(self.step, format!("d{index}'s {error}")))?;
         let Some(counter) = wrote else {
@@ -938,8 +965,12 @@ impl<'a> System<'a> {
             .map(|(_, chunks)| Aligned::answer(chunks))
             .sum();
         bench_trace::phases::clear();
+        let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) =
             bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
+        probe.add(device.store.as_ref());
+        growth::wire(0, answer);
+        self.carried = device.unsettled();
         let settled = settled.map_err(|error| format!("its landing: {error}"))?;
         let rekeyed = device.rekeyed() > was;
         self.aligned
@@ -947,7 +978,9 @@ impl<'a> System<'a> {
         let (refused, unpaired) =
             device.take(settled, self.history.kind, &self.deployment.value, foreign);
         self.aligned.unpaired += unpaired;
+        let probe = growth::Probe::now(device.store.as_ref());
         device.persist()?;
+        probe.add(device.store.as_ref());
         if !refused.is_empty() {
             self.say(format!(
                 "d{} landed, its re-key refusing {}",
@@ -1021,8 +1054,13 @@ impl<'a> System<'a> {
         self.hold(d, "view after its push")
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a call's mint, its stand-in's answer and the device's landing of it, each counted"
+    )]
     fn call(&mut self, d: usize, lost: bool) -> Out<String> {
         let device = self.devices.get_mut(d).ok_or("no device")?;
+        let probe = growth::Probe::now(device.store.as_ref());
         let mut cursor = None;
         let mut fence = false;
         let mut entries = Vec::with_capacity(device.queue.len());
@@ -1038,6 +1076,14 @@ impl<'a> System<'a> {
             .held
             .fly(&mut device.fields, &entries, fence)
             .map_err(|error| format!("its call: {error}"))?;
+        probe.add(device.store.as_ref());
+        self.carried = call.records.len() as u64;
+        let ops: usize = call
+            .records
+            .iter()
+            .flat_map(|(_, _, edits)| edits)
+            .map(|edited| edited.ops.len())
+            .sum();
         let refused: BTreeSet<i64> = device
             .records
             .iter()
@@ -1095,6 +1141,8 @@ impl<'a> System<'a> {
         let replaced = replaced(&call.records, &verdicts);
         let answer = Aligned::answer(&chunks);
         bench_trace::phases::clear();
+        growth::wire(ops as u64, answer);
+        let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             device.held.answer(
                 &mut device.fields,
@@ -1105,6 +1153,7 @@ impl<'a> System<'a> {
                 },
             )
         });
+        probe.add(device.store.as_ref());
         let settled = settled.map_err(|error| format!("its answer: {error}"))?;
         let rekeyed = device.rekeyed() > was;
         self.aligned
@@ -1117,7 +1166,9 @@ impl<'a> System<'a> {
         if !refused.is_empty() {
             said.push(format!("settled refused {}", refused.join(", ")));
         }
+        let probe = growth::Probe::now(device.store.as_ref());
         device.persist()?;
+        probe.add(device.store.as_ref());
         self.took(d, version)?;
         Ok(said.join(", "))
     }
@@ -1159,7 +1210,11 @@ impl<'a> System<'a> {
     fn reopen(&mut self, d: usize, close: bool) -> Result<(), Failure> {
         let kind = self.kind.clone();
         let device = self.device(d)?;
+        let probe = growth::Probe::now(None);
         let reopened = device.reopen(&kind, close);
+        probe.add(None);
+        let carried = device.unsettled();
+        self.carried = carried;
         if let Some(lost) = self.guard(reopened)? {
             return Err(self.fail(
                 "lost",
@@ -1523,6 +1578,15 @@ pub fn run(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             };
         }
+        Some("growth") => {
+            let kind = args.get(1).map(String::as_str);
+            let axis = args.get(2).map(String::as_str);
+            return if growth::sweep(&mut model, kind, axis) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
         Some("cases") => {
             return if cases::cases(&mut model) {
                 ExitCode::SUCCESS
@@ -1663,7 +1727,8 @@ pub fn run(args: &[String]) -> ExitCode {
     );
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
-    if classes.is_empty() {
+    let grown = growth::sweep(&mut model, None, None);
+    if classes.is_empty() && grown {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

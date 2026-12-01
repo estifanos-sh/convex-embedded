@@ -12,6 +12,7 @@
 use serde_json::{Value as Json, json};
 
 use super::Kind;
+use super::values::KEYS;
 
 /// splitmix32: one seed, one stream.
 pub(super) struct Random(u32);
@@ -257,6 +258,8 @@ pub(super) struct History {
     pub unstarted: bool,
     /// `history.ts`, `named`: the row's first value names its list and tree items by `_id`.
     pub named: bool,
+    /// `history.ts`, `keys`: how many keys a map draws from.
+    pub keys: usize,
 }
 
 pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
@@ -363,6 +366,7 @@ impl History {
             steps,
             unstarted,
             named,
+            keys: KEYS.len(),
         }
     }
 
@@ -375,6 +379,7 @@ impl History {
             "steps": self.steps.iter().map(Step::encode).collect::<Vec<_>>(),
             "unstarted": self.unstarted,
             "named": self.named,
+            "keys": self.keys,
         })
     }
 
@@ -400,6 +405,10 @@ impl History {
                 .collect::<Option<_>>()?,
             unstarted: input.get("unstarted").and_then(Json::as_bool) == Some(true),
             named: input.get("named").and_then(Json::as_bool) == Some(true),
+            keys: input
+                .get("keys")
+                .and_then(Json::as_f64)
+                .map_or(KEYS.len(), |keys| keys as usize),
         })
     }
 

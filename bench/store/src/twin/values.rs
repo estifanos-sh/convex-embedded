@@ -15,7 +15,7 @@ use value::{Object, Value};
 
 use super::Kind;
 
-const KEYS: [&str; 4] = ["a", "b", "c", "d"];
+pub(super) const KEYS: [&str; 4] = ["a", "b", "c", "d"];
 
 /// An object's nested containers (`model.ts`, `PARTS`), each a model of its own kind: a text, a
 /// list and a tree of plain objects, a nested map with a text of its own, and the object's plain
@@ -316,9 +316,24 @@ fn placed(value: &Value, name: &str, next: Value) -> Value {
     Value::Object(held)
 }
 
-#[derive(Default)]
 pub(super) struct Tokens {
     next: u64,
+    /// `values.ts`, `Tokens`: how many keys a map draws from, [`KEYS`] then `k<n>` padded to 128
+    /// characters.
+    keys: usize,
+}
+
+impl Default for Tokens {
+    fn default() -> Self {
+        Self::new(KEYS.len())
+    }
+}
+
+fn key(n: usize) -> String {
+    KEYS.get(n).map_or_else(
+        || format!("{:x<128}", format!("k{n}")),
+        |key| (*key).to_owned(),
+    )
 }
 
 #[expect(
@@ -332,6 +347,10 @@ fn place(at: f64, n: usize) -> usize {
 }
 
 impl Tokens {
+    pub(super) const fn new(keys: usize) -> Self {
+        Self { next: 0, keys }
+    }
+
     fn mint(&mut self, kind: Kind) -> String {
         self.next += 1;
         match kind {
@@ -397,9 +416,9 @@ impl Tokens {
                     .collect(),
             ),
             Kind::Map => {
-                let mut out = Object::with_capacity(KEYS.len());
-                for key in KEYS.iter().take(size.min(KEYS.len())) {
-                    out.insert(*key, Value::String(self.mint(kind)));
+                let mut out = Object::with_capacity(size.min(self.keys));
+                for n in 0..size.min(self.keys) {
+                    out.insert(key(n), Value::String(self.mint(kind)));
                 }
                 Value::Object(out)
             }
@@ -747,13 +766,13 @@ impl Tokens {
             parent: None,
         };
         let mut held = object(Some(view));
-        let key = KEYS[(KEYS.len() - 1).min(place(at, KEYS.len()))];
-        if pick < 0.8 || held.get(key).is_none() {
+        let key = key((self.keys - 1).min(place(at, self.keys)));
+        if pick < 0.8 || held.get(&key).is_none() {
             let value = self.mint(Kind::Map);
-            held.insert(key, Value::String(value.clone()));
+            held.insert(key.as_str(), Value::String(value.clone()));
             return (Value::Object(held), plain(format!("asg {key} {value}")));
         }
-        held.remove(key);
+        held.remove(&key);
         (Value::Object(held), plain(format!("asg {key} -")))
     }
 }

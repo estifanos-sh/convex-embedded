@@ -11,6 +11,7 @@ import { getFunctionName, makeFunctionReference } from "convex/server";
 
 import { bodies, hold, hosted, hostedState, log, lows, view } from "../../src/component/chunks";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { DocumentSize } from "../../src/lib/size";
 import type { Kind } from "../../src/sequence/schema";
 import { Folds } from "../../src/server/folds";
 import type { Ctx, Versions } from "./store";
@@ -85,8 +86,11 @@ export class Deployment {
       const before = { ...this.store.counted };
       try {
         this.store.bounded(`${name}'s arguments`, args);
+        this.store.meter("calls", 1);
+        this.store.meter("wire", DocumentSize.value(args));
         const value = await found(ctx, args);
         this.store.bounded(`${name}'s value`, value);
+        this.store.meter("wire", DocumentSize.value(value));
         return value;
       } finally {
         const held = this.spent.get(name) ?? { ranges: 0, gets: 0 };

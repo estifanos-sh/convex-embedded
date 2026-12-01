@@ -84,6 +84,15 @@ const kindOf = (name: string): Flat => PARTS.find(([each]) => each === name)?.[1
 export class Tokens {
   #next = 0;
 
+  /** `keys` is how many keys a map draws from: {@link KEYS}, then `k<n>` padded to 128
+   * characters, so the growth sweep's 40 keys already pass a chunk's bound
+   * (`component/chunked/container.ts`, `BOUND`) and only what grows past it grows. */
+  constructor(private readonly keys: number = KEYS.length) {}
+
+  #key(n: number): string {
+    return KEYS[n] ?? `k${n}`.padEnd(128, "x");
+  }
+
   #mint(kind: Kind): string {
     this.#next += 1;
     return kind === "text"
@@ -123,7 +132,7 @@ export class Tokens {
         }));
       case "map": {
         const out: Item = {};
-        for (const key of KEYS.slice(0, Math.min(size, KEYS.length))) out[key] = this.#mint(kind);
+        for (let n = 0; n < Math.min(size, this.keys); n += 1) out[this.#key(n)] = this.#mint(kind);
         return out;
       }
     }
@@ -256,7 +265,7 @@ export class Tokens {
         )
           for (const [key, value] of Object.entries(view))
             if (value !== undefined) held[key] = value;
-        const key = KEYS[Math.min(KEYS.length - 1, Math.floor(at * KEYS.length))] ?? "a";
+        const key = this.#key(Math.min(this.keys - 1, Math.floor(at * this.keys)));
         if (pick < 0.8) {
           const value = this.#mint(kind);
           return { next: { ...held, [key]: value }, intent: { op: "assign", key, value } };

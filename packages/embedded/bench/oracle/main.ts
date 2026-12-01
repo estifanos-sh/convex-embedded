@@ -11,6 +11,7 @@ import { performance } from "node:perf_hooks";
 
 import { type Carried, Carry, type Count, type Shape } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
+import { AXES, Growth, KINDS } from "./growth";
 import { type Failure, System } from "./system";
 import { LIMITS } from "../../src/lib/limits";
 import type { Kind } from "../../src/sequence/schema";
@@ -439,6 +440,13 @@ const main = async (args: readonly string[]): Promise<number> => {
     await reruns();
     return 0;
   }
+  if (args[0] === "growth") {
+    const kinds = KINDS.filter((kind) => args[1] === undefined || args[1] === kind);
+    const axes = AXES.map(([axis]) => axis).filter(
+      (axis) => args[2] === undefined || args[2] === axis,
+    );
+    return (await Growth.sweep(kinds, axes, (line) => process.stdout.write(`${line}\n`))) ? 0 : 1;
+  }
   const cpu = process.cpuUsage();
   if (args[0] === "replay") {
     const parsed: unknown = JSON.parse(args[1] ?? "{}");
@@ -504,7 +512,10 @@ const main = async (args: readonly string[]): Promise<number> => {
     `oracle: ${runs} histories, ${commits} commits, ${failures.size} failure class(es); wall ${seconds(wall)}, CPU ${seconds((used.user + used.system) / 1000)}; ${(runs / (wall / 1000)).toFixed(1)} histories/s; first failure ${firstAt === undefined ? "none" : seconds(firstAt)}\n`,
   );
   const carried = await carry();
-  return failures.size === 0 && carried ? 0 : 1;
+  const grown = await Growth.sweep(undefined, undefined, (line) =>
+    process.stdout.write(`${line}\n`),
+  );
+  return failures.size === 0 && carried && grown ? 0 : 1;
 };
 
 process.exitCode = await main(process.argv.slice(2));
