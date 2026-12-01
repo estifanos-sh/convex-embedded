@@ -305,7 +305,12 @@ fn ids(op: &mut Op, id: &mut dyn FnMut(&mut ItemId)) {
                 id(&mut item.id);
             }
         }
-        Op::Drop { id: item } | Op::Set { id: item, .. } | Op::Move { id: item, .. } => id(item),
+        Op::Drop { id: item }
+        | Op::Set { id: item, .. }
+        | Op::Move { id: item, .. }
+        | Op::Keyed {
+            item: Some(item), ..
+        } => id(item),
         Op::Hang {
             id: item, parent, ..
         } => {
@@ -314,7 +319,7 @@ fn ids(op: &mut Op, id: &mut dyn FnMut(&mut ItemId)) {
                 id(parent);
             }
         }
-        Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } | Op::Keyed { .. } => {}
+        Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } | Op::Keyed { item: None, .. } => {}
         Op::Ahead(inner) => ids(inner, id),
     }
 }

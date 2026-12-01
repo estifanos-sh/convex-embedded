@@ -13,7 +13,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Content, Fold};
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Node, Placed};
@@ -25,6 +24,7 @@ use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Chars, Seg, Span, Text};
 use sequence::chunk::tree::{self, Standing};
 use sequence::chunk::writers::Writers;
+use sequence::{Kind, Writer};
 use serde_json::json;
 use value::{Object, Value};
 
@@ -144,6 +144,7 @@ impl Tree {
                 .map(|node| Item {
                     id: id(*node),
                     value: valued(u64::try_from(*node).unwrap_or(0)),
+                    keyed: None,
                 })
                 .collect();
             let keys = keyed(&run, group.len(), apart);
@@ -909,7 +910,7 @@ impl Dev {
         let ops = match tree::diff(
             &view.chunks(),
             &view.shelves(),
-            &drawn.written(),
+            (&drawn.written(), &Kind::Map(Vec::new())),
             author,
             &mut self.counter,
             &view.router,
@@ -1315,7 +1316,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
             let ops = match tree::diff(
                 &world.tree.chunks(),
                 &world.tree.shelves(),
-                &drawn.written(),
+                (&drawn.written(), &Kind::Map(Vec::new())),
                 author,
                 &mut d.counter,
                 &world.tree.router,
@@ -1424,7 +1425,7 @@ pub(super) fn diffcost(nodes: usize, apart: bool, case: &str) -> Out<serde_json:
     let ops = tree::diff(
         &chunks,
         &shelves,
-        &written,
+        (&written, &Kind::Map(Vec::new())),
         author,
         &mut counter,
         &tree.router,
@@ -1444,7 +1445,7 @@ pub(super) fn diffcost(nodes: usize, apart: bool, case: &str) -> Out<serde_json:
         tree::diff(
             &chunks,
             &shelves,
-            &written,
+            (&written, &Kind::Map(Vec::new())),
             author,
             &mut counter,
             &tree.router,

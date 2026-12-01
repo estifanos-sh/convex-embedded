@@ -18,7 +18,7 @@ import { type Address, Fold, type Next, type Folded, type View } from "../../seq
 import { type Item, ItemId } from "../../sequence/chunk/items";
 import { type Inc, Key, Runs } from "../../sequence/chunk/key";
 import { Keyeds } from "../../sequence/chunk/keyed";
-import { List } from "../../sequence/chunk/list";
+import { List, PLAIN } from "../../sequence/chunk/list";
 import type { KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Stretches } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
@@ -346,8 +346,13 @@ export class Part {
       parent.children.splice(parent.children.indexOf(branch), 1);
       parents.delete(id);
     };
+    const kind = this.container.kind;
+    const declared = kind.kind === "tree" ? kind.item : PLAIN;
+    const keyeds = new Keyeds(declared);
+    const entries = (item: Item): Value =>
+      item.keyed === undefined ? {} : keyeds.render([item.keyed]);
     const shown = (item: Item): Record<string, Value> => {
-      const fields = Values.object(Fold.node(item, undefined)) ?? unread();
+      const fields = Values.object(Fold.node(item, undefined, declared)) ?? unread();
       const out: Record<string, Value> = {};
       for (const [key, held] of Object.entries(fields)) if (held !== undefined) out[key] = held;
       return out;
@@ -356,7 +361,10 @@ export class Part {
     for (const [id, was] of before) {
       const now = after.get(id);
       if (now === undefined || !sameKey(now.key, was.key)) detach(id);
-      else if (!Values.equal(now.item.value, was.item.value)) {
+      else if (
+        !Values.equal(now.item.value, was.item.value) ||
+        !Values.equal(entries(now.item), entries(was.item))
+      ) {
         const branch = branches.get(id);
         if (branch !== undefined) branch.shown = shown(now.item);
       }

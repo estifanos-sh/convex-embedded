@@ -6,10 +6,12 @@
 //! it stood, with its value, and one the landing added is dropped.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::Kind;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Content;
 use sequence::chunk::items::{Item, ItemId, Placed};
 use sequence::chunk::key::{Inc, Run};
+use sequence::chunk::list::restored;
 use sequence::chunk::op::Op;
 use sequence::chunk::text::{Seg, Span, count};
 use value::Value;
@@ -22,7 +24,7 @@ use crate::error::StorageError;
 /// replaced, over the chunks it wrote, `touched`. A mark stretch of `was` whose value `was` does
 /// not hold is a refusal, never an op that would unmark it.
 pub(super) fn undone(
-    content: Content,
+    (content, kind): (Content, Option<&Kind>),
     was: &Docs,
     now: &Docs,
     touched: &[Inc],
@@ -36,7 +38,10 @@ pub(super) fn undone(
     news.sort_by_key(|chunk| chunk.inc);
     match content {
         Content::Text | Content::Marks => chars(content, &olds, &news, was),
-        Content::List | Content::Tree => Ok(items(content, was, now, &olds, &news)),
+        Content::List | Content::Tree => {
+            let declared = kind.and_then(Kind::item).unwrap_or(&Kind::Value);
+            items((content, declared), was, now, &olds, &news)
+        }
         Content::Keyed => Ok(Vec::new()),
     }
 }
@@ -156,12 +161,12 @@ fn placed<'a>(docs: &'a Docs, id: &ItemId) -> Option<&'a Placed> {
 /// value (a tree's under its parent), each it dropped put back, parents before their children,
 /// and each it added dropped.
 fn items<'a>(
-    content: Content,
+    (content, declared): (Content, &Kind),
     was: &Docs,
     now: &Docs,
     olds: &[&'a Chunk],
     news: &[&'a Chunk],
-) -> Vec<Op> {
+) -> Result<Vec<Op>, StorageError> {
     let tree = content == Content::Tree;
     let parent = |id: &ItemId| {
         placed(was, id)
@@ -216,13 +221,14 @@ fn items<'a>(
             });
         }
         sets(item, &now_item.value, &mut ops);
+        ops.extend(
+            restored(item, now_item.keyed.as_deref(), declared).map_err(crate::fields::engine)?,
+        );
     }
     dropped.sort_by_key(|(depth, _, _)| *depth);
     for (_, key, item) in dropped {
-        let items = vec![Item {
-            id: item.id,
-            value: item.value.clone(),
-        }];
+        let items = vec![Item::new(item.id, item.value.clone())];
+        let entries = restored(item, None, declared).map_err(crate::fields::engine)?;
         if tree {
             ops.push(Op::Nest {
                 parent: parent(&item.id),
@@ -235,6 +241,7 @@ fn items<'a>(
                 items,
             });
         }
+        ops.extend(entries);
     }
     let mut added: Vec<ItemId> = standing
         .keys()
@@ -243,7 +250,7 @@ fn items<'a>(
         .collect();
     added.sort_by(ItemId::order);
     ops.extend(added.into_iter().map(|id| Op::Drop { id }));
-    ops
+    Ok(ops)
 }
 
 /// The segments of `chunks` in their order.

@@ -37,10 +37,11 @@ import { indexed, type Names } from "./names";
 import { Directory, type Edge, type Shelf as Chunked } from "./directory";
 import { Author, type Inc, type Run } from "./key";
 import { Rank } from "./rank";
+import type { Slots } from "./slots";
 import { Values } from "../values";
 import type { Opaque } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
-import type { Last } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Holds, Last } from "../../../../../docs/spec/fields/merge.yaml";
 
 const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -105,9 +106,13 @@ export class ItemId {
   }
 }
 
+/** An item: its id, its plain keys' value, and the entries of the keys its kind declares, none
+ * where it holds none ({@link Holds}). A put's item holds none: the ops after it in its record
+ * fill them. */
 export interface Item {
   readonly id: ItemId;
   value: Value;
+  keyed?: Slots;
 }
 
 export class Items {

@@ -425,11 +425,17 @@ struct Undo {
 }
 
 impl Undo {
-    fn ops(&self) -> Result<&[Op], StorageError> {
+    /// Its ops, the containers' kinds `kinds` naming what an item's declared keys are.
+    fn ops(&self, kinds: &[Kind]) -> Result<&[Op], StorageError> {
         if let Some(ops) = self.ops.get() {
             return Ok(ops);
         }
-        let made = undone(self.content, &self.was, &self.now, &self.touched)?;
+        let made = undone(
+            (self.content, kinds.get(self.at)),
+            &self.was,
+            &self.now,
+            &self.touched,
+        )?;
         Ok(self.ops.get_or_init(|| made))
     }
 }
@@ -439,7 +445,7 @@ impl Landed {
     /// docs)* lp(edits) uv(folded) lp(record)*`, a keyed container's replaced docs as
     /// [`write_docs`] lays them, the ops taking each sequence container back as an own record's
     /// edits, and each record it folded as [`Draft::encode`] keeps it.
-    fn encode(&self, addresses: &[Vec<String>]) -> Result<Vec<u8>, StorageError> {
+    fn encode(&self, addresses: &[Vec<String>], kinds: &[Kind]) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.count(self.replaced.len());
         for (at, docs) in &self.replaced {
@@ -455,7 +461,7 @@ impl Landed {
                         .get(each.at)
                         .ok_or_else(|| lost("container"))?
                         .clone(),
-                    ops: each.ops()?.to_vec(),
+                    ops: each.ops(kinds)?.to_vec(),
                 })
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
@@ -1425,7 +1431,11 @@ fn keyed(chunk: &Chunk) -> impl Iterator<Item = (&Run, i64, &Item)> {
 /// The items an op names by id: the one it drops, moves, sets or hangs, and a node's parent.
 fn names(op: &Op) -> bool {
     match op {
-        Op::Drop { .. } | Op::Move { .. } | Op::Set { .. } | Op::Hang { .. } => true,
+        Op::Drop { .. }
+        | Op::Move { .. }
+        | Op::Set { .. }
+        | Op::Hang { .. }
+        | Op::Keyed { item: Some(_), .. } => true,
         Op::Nest { parent, .. } => parent.is_some(),
         Op::Ahead(inner) => names(inner),
         Op::Insert { .. }

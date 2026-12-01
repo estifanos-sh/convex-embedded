@@ -19,6 +19,9 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Chunk } from "./codec";
 import type { Bound, Next } from "./fold";
 import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
+import { Keyeds } from "./keyed";
+import type { Slots } from "./slots";
+import { type Kind, Schema } from "../schema";
 import { Values as Plain } from "../values";
 import { type Author, DICTIONARY, Key } from "./key";
 import type { Tie } from "./tie";
@@ -29,7 +32,7 @@ import type { Router } from "./router";
 import { Parcel } from "./parcel";
 import type { Span } from "./text";
 import type { Values } from "../../../../../docs/spec/fields/kinds.yaml";
-import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Born, Holds } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** How a write's items are matched to the view's: by `_id`, or by value and occurrence
  * ({@link Values}). */
@@ -40,6 +43,9 @@ const TAKEN = -1;
 
 /** The keys of a written object item that name it rather than hold its value. */
 const LISTED: readonly string[] = ["_id"];
+
+/** An object item's kind that declares no key. */
+export const PLAIN: Kind = { kind: "map", fields: [] };
 
 /** The end of the middle a write moved one item of it to, across the rest, when that is all it
  * changed of the order: the view's last item first, or its first last. */
@@ -239,14 +245,43 @@ export class List {
     );
   }
 
-  /** A written item as the list holds it: a plain value whole, an object without its `_id`. */
-  static #stored(this: void, written: Value, identity: Identity): Value {
+  /** A written item as the list holds it: a plain value whole, an object without its `_id` and
+   * the keys `declared` declares, which its entries hold. */
+  static stored(this: void, written: Value, identity: Identity, declared: Kind): Value {
     const fields = Plain.object(written);
     if (identity === "value" || fields === undefined) return written;
     const value: Record<string, Value> = {};
     for (const [key, held] of Object.entries(fields))
-      if (held !== undefined && key !== "_id") value[key] = held;
+      if (held !== undefined && key !== "_id" && Schema.field(declared, key) === undefined)
+        value[key] = held;
     return value;
+  }
+
+  /** The keyed ops that take the entries `keyed` holds of the item `id`'s keys `declared`
+   * declares to those `now` holds, each naming the item ({@link Holds}): a new item's from none,
+   * after its put. */
+  static nested(
+    this: void,
+    id: ItemId,
+    keyed: Slots | undefined,
+    declared: Kind,
+    now: Value,
+    ops: Op[],
+  ): void {
+    if (declared.kind !== "map" || declared.fields.length === 0) return;
+    const fields = Plain.object(now);
+    if (fields === undefined)
+      throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
+    const written: Record<string, Value> = {};
+    for (const [key] of declared.fields) {
+      const value = fields[key];
+      if (value !== undefined) written[key] = value;
+    }
+    for (const [path, edit] of new Keyeds(declared).edits(
+      keyed === undefined ? [] : [keyed],
+      written,
+    ))
+      ops.push({ kind: "keyed", item: id, path, edit, spans: [] });
   }
 
   /** The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
@@ -264,6 +299,7 @@ export class List {
     counter: Counter,
     router: Router,
     born = false,
+    declared: Kind = PLAIN,
   ): Op[] {
     const whole = List.keyed(chunks);
     let prefix = 0;
@@ -286,7 +322,18 @@ export class List {
     const middle = written.slice(prefix, written.length - suffix);
     const turn = List.#rotation(whole, middle, prefix, whole.length - prefix - suffix, identity);
     if (turn !== undefined)
-      return List.#turned(whole, written, turn, prefix, suffix, author, tie, counter, router);
+      return List.#turned(
+        whole,
+        written,
+        turn,
+        prefix,
+        suffix,
+        author,
+        tie,
+        counter,
+        router,
+        declared,
+      );
     const view = whole.slice(prefix, whole.length - suffix);
     const matched = List.#matched(view, middle, identity, born ? author : undefined);
     if (matched === null) throw List.#refused(whole, written);
@@ -330,7 +377,7 @@ export class List {
         router,
       );
       const spans: Span[] = [];
-      const values: [Value, ItemId | undefined][] = [];
+      const values: [Value, ItemId | undefined, Value][] = [];
       for (let index = at; index < end; index++) {
         const key: Span = { run: made.run, off: made.off + index - at, len: 1 };
         const moved = itemAt(index);
@@ -346,8 +393,9 @@ export class List {
         const named = born && each !== undefined ? List.#named(each) : undefined;
         if (each !== undefined)
           values.push([
-            List.#stored(each, identity),
+            List.stored(each, identity, declared),
             typeof named === "string" ? List.keeps(named, author) : undefined,
+            each,
           ]);
       }
       if (values.length > 0) {
@@ -356,6 +404,9 @@ export class List {
           value,
         }));
         ops.push({ kind: "put", spans, items });
+        items.forEach((item, index) =>
+          List.nested(item.id, undefined, declared, values[index]?.[2] ?? null, ops),
+        );
       }
       at = end;
     }
@@ -367,7 +418,7 @@ export class List {
             : index >= written.length - suffix
               ? whole[index + whole.length - written.length]?.[1]
               : itemAt(index - prefix)?.[1];
-        if (item !== undefined) List.assigned(item, each, LISTED, ops);
+        if (item !== undefined) List.assigned(item, each, LISTED, ops, declared);
       });
     return ops;
   }
@@ -409,6 +460,7 @@ export class List {
     tie: Tie,
     counter: Counter,
     router: Router,
+    declared: Kind,
   ): Op[] {
     const len = whole.length - prefix - suffix;
     const first = whole[prefix] ?? unturned();
@@ -441,16 +493,24 @@ export class List {
             : index === end - 1
               ? moved
               : whole[index + 1]?.[1];
-      if (item !== undefined) List.assigned(item, each, LISTED, ops);
+      if (item !== undefined) List.assigned(item, each, LISTED, ops, declared);
     });
     return ops;
   }
 
-  /** A set of each key `now` changed on `item`, by the object law of a map that declares no key
-   * (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order. The
-   * keys of `now` that place it, `placing` (its `_id`, and a tree node's `parent`), are not keys
-   * of it. */
-  static assigned(this: void, item: Item, now: Value, placing: readonly string[], ops: Op[]): void {
+  /** A set of each plain key `now` changed on `item`, by the object law of a map that declares
+   * no key (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order;
+   * then the keyed ops of the keys `declared` declares ({@link List.nested}). The keys of `now`
+   * that place it, `placing` (its `_id`, and a tree node's `parent`), are not keys of it. */
+  static assigned(
+    this: void,
+    item: Item,
+    now: Value,
+    placing: readonly string[],
+    ops: Op[],
+    declared: Kind = PLAIN,
+  ): void {
+    List.nested(item.id, item.keyed, declared, now, ops);
     const was = Plain.object(item.value);
     const next = Plain.object(now);
     if (was === undefined || next === undefined) {
@@ -460,7 +520,9 @@ export class List {
     const keys = [
       ...new Set([
         ...Object.keys(was),
-        ...Object.keys(next).filter((key) => !placing.includes(key)),
+        ...Object.keys(next).filter(
+          (key) => !placing.includes(key) && Schema.field(declared, key) === undefined,
+        ),
       ]),
     ].sort(Plain.compare);
     for (const key of keys) {

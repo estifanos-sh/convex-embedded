@@ -33,6 +33,7 @@ import { type Hung, Ids, Index, type Item, ItemId, type Kept, Node, type Then } 
 import { type Identity, List } from "./list";
 import { type Author, DICTIONARY, Element, type Inc, Key, type Run, Runs } from "./key";
 import type { Tie } from "./tie";
+import type { Edit } from "./edits";
 import { Keyeds, type Plan } from "./keyed";
 import type { Rank } from "./rank";
 import { Directory } from "./shelves";
@@ -54,7 +55,7 @@ import type {
   Front as FrontRule,
   Retracted,
 } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Born, Last } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Born, Holds, Last } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Diff,
   Nesting,
@@ -340,6 +341,8 @@ export class Fold {
   #filed: Inc[] = [];
   readonly #restocked = new Set<Inc>();
   readonly #keyeds: Keyeds;
+  /** A list's or tree's items' declared keys, whose ops name the item ({@link Holds}). */
+  readonly #declared: Keyeds | undefined;
   /** What {@link Fold.view} read that no op has: a later op takes it from here, never read twice,
    * and the fold writes it again only once an op has. */
   readonly #seen = new Map<Inc, Chunk>();
@@ -376,6 +379,8 @@ export class Fold {
     readonly valued: Valued = new Valued(),
   ) {
     this.#keyeds = new Keyeds(kind);
+    this.#declared =
+      kind.kind === "list" || kind.kind === "tree" ? new Keyeds(kind.item) : undefined;
   }
 
   /** The records folded next are framed at `rank`, none for unframed ones: their keyed resets
@@ -740,7 +745,7 @@ export class Fold {
   /** One keyed op in commit order, a framed one where its rank stands over the floors it meets
    * ({@link Framed}). */
   #keyed(op: Op): void {
-    if (op.kind !== "keyed") return unkinded(this.content);
+    if (op.kind !== "keyed" || op.item !== undefined) return unkinded(this.content);
     const plan = this.#keyeds.plan(op.path, op.edit);
     const rank = this.#rank?.at(this.#op);
     const docs = new Set<Doc>();
@@ -1146,6 +1151,10 @@ export class Fold {
       case "set":
         this.#assigned(op.id.resolved(names), op.key, op.value, docs);
         break;
+      case "keyed":
+        if (op.item === undefined) return unkinded(this.content);
+        this.#within(op.item.resolved(names), op.path, op.edit, docs);
+        break;
       case "ahead": {
         const inner = op.op;
         if (inner.kind === "drop") {
@@ -1186,6 +1195,60 @@ export class Fold {
     }
     const item = (this.#held.get(incOf(at.run)) ?? unread()).item(this.router, at);
     if (item !== undefined) item.value = Fold.assign(item.value, key, value);
+  }
+
+  /** One keyed op on the entries of `id`'s item, when the container holds it ({@link Holds}): as
+   * {@link Fold.#keyed} on a keyed container's, none where a floor it meets outranks it
+   * ({@link Framed}). */
+  #within(id: ItemId, path: readonly string[], edit: Edit, docs: Set<Doc>): void {
+    const at = this.#locate(id, docs);
+    if (at === undefined) return;
+    const plan = (this.#declared ?? unkinded(this.content)).plan(path, edit);
+    const rank = this.#rank?.at(this.#op);
+    const item = (this.#held.get(incOf(at.run)) ?? unread()).item(this.router, at);
+    if (item === undefined) return;
+    item.keyed ??= new Slots(0);
+    Fold.#apply(item.keyed, plan, rank);
+  }
+
+  /** `plan` at `rank` on the entries of one item's declared keys, as {@link Fold.#act} on a keyed
+   * container's chunks. */
+  static #apply(slots: Slots, plan: Plan, rank: Rank | undefined): void {
+    const act = plan.act;
+    if (rank !== undefined) {
+      for (const name of plan.heads) {
+        const slot = slots.slot(name);
+        if (slot?.strip === true && !rank.admits(slot.floor)) return;
+      }
+      if (act.kind !== "none" && !rank.admits(slots.slot(act.name)?.floor)) return;
+    }
+    for (const name of plan.heads) if (slots.get(name) === undefined) slots.reach(name, null);
+    switch (act.kind) {
+      case "put":
+        slots.put(act.name, act.value, rank);
+        return;
+      case "sum": {
+        const entry = slots.get(act.name);
+        const held = entry === undefined ? 0n : entry;
+        const sum = typeof held === "bigint" ? held + BigInt(act.difference) : undefined;
+        if (sum === undefined || BigInt.asIntN(64, sum) !== sum)
+          throw new EmbeddedInvariantError(
+            "sequence: a count's entry that is not an integer sum within 64 bits",
+          );
+        slots.sum(act.name, sum);
+        return;
+      }
+      case "take":
+        slots.take(act.name, rank);
+        return;
+      case "strip": {
+        const head = slots.get(act.name);
+        const [, left] = slots.strip(act.name, rank, []);
+        if (rank !== undefined) slots.marked(act.name, rank, true, left > 0 ? head : undefined);
+        return;
+      }
+      case "none":
+    }
   }
 
   /** The documents one op read: the router and every document in `docs`. */
@@ -1239,6 +1302,13 @@ export class Fold {
         const id = op.id.resolved(names);
         if (this.#climb(id, undefined, docs) !== undefined)
           this.#assigned(id, op.key, op.value, docs);
+        break;
+      }
+      case "keyed": {
+        if (op.item === undefined) return unkinded(this.content);
+        const id = op.item.resolved(names);
+        if (this.#climb(id, undefined, docs) !== undefined)
+          this.#within(id, op.path, op.edit, docs);
         break;
       }
       default:
@@ -1580,13 +1650,13 @@ export class Fold {
       throw new EmbeddedInvariantError("sequence: a list's items of no list");
     const identity = Fold.#identity(kind.item);
     return List.render(chunks).map((item) =>
-      identity === "value" ? item.value : Fold.#shown(item, undefined),
+      identity === "value" ? item.value : Fold.#shown(item, undefined, kind.item),
     );
   }
 
-  /** A tree's node as it renders, its parent's given. */
-  static node(this: void, item: Item, parent: ItemId | undefined): Value {
-    return Fold.#shown(item, parent);
+  /** A tree's node as it renders, its parent's given, `declared` its kind. */
+  static node(this: void, item: Item, parent: ItemId | undefined, declared: Kind): Value {
+    return Fold.#shown(item, parent, declared);
   }
 
   /** The kind at a container's address. */
@@ -1650,7 +1720,7 @@ export class Fold {
       case "tree": {
         Fold.#identity(kind.item);
         return Tree.render(view.chunks, view.ids).map((node) =>
-          Fold.#shown(node.item, node.parent),
+          Fold.#shown(node.item, node.parent, kind.item),
         );
       }
       case "map":
@@ -1667,19 +1737,40 @@ export class Fold {
    * value by value and occurrence ({@link Plain}). */
   static #identity(item: Kind): Identity {
     if (item.kind === "value") return "value";
-    if (item.kind === "map" && item.fields.length === 0) return "id";
+    if (item.kind === "map" && item.fields.every(([, inner]) => Fold.#entered(inner))) return "id";
     throw new EmbeddedInvariantError(
-      "sequence: a kind nested in a list item or tree node: the chunk core keys none",
+      "sequence: a sequence kind nested in a list item or tree node: the chunk core keys none",
     );
   }
 
-  /** An object item as it renders: its keys, its `_id`, and a node's `parent`. */
-  static #shown(item: Item, parent: ItemId | undefined): Value {
+  /** Whether a declared key of `kind` is held as keyed entries alone ({@link Holds}). */
+  static #entered(kind: Kind): boolean {
+    switch (kind.kind) {
+      case "count":
+      case "set":
+      case "cell":
+        return true;
+      case "map":
+        return kind.fields.every(([, inner]) => Fold.#entered(inner));
+      default:
+        return false;
+    }
+  }
+
+  /** An object item as it renders: its plain keys, its declared keys as its entries render them
+   * under `declared`, its `_id`, and a node's `parent`. */
+  static #shown(item: Item, parent: ItemId | undefined, declared: Kind): Value {
     const fields = Values.object(item.value);
     if (fields === undefined)
       throw new EmbeddedInvariantError("sequence: an object list's item that is not an object");
     const out: Record<string, Value> = {};
     for (const [key, value] of Object.entries(fields)) if (value !== undefined) out[key] = value;
+    const nested =
+      item.keyed === undefined
+        ? undefined
+        : Values.object(new Keyeds(declared).render([item.keyed]));
+    for (const [key, value] of Object.entries(nested ?? {}))
+      if (value !== undefined) out[key] = value;
     out._id = item.id.text;
     if (parent !== undefined) out.parent = parent.text;
     return out;
@@ -1829,12 +1920,32 @@ export class Fold {
       case "list": {
         const identity = Fold.#identity(kind.item);
         const items = Fold.#items(written, "a list's value is an array");
-        return List.diff(view.chunks, items, identity, author, tie, counter, view.router, born);
+        return List.diff(
+          view.chunks,
+          items,
+          identity,
+          author,
+          tie,
+          counter,
+          view.router,
+          born,
+          kind.item,
+        );
       }
       case "tree": {
         Fold.#identity(kind.item);
         const items = Fold.#items(written, "a tree's value is an array");
-        return Tree.diff(view.chunks, view.ids, items, author, tie, counter, view.router, born);
+        return Tree.diff(
+          view.chunks,
+          view.ids,
+          items,
+          author,
+          tie,
+          counter,
+          view.router,
+          born,
+          kind.item,
+        );
       }
       case "map":
       case "set":

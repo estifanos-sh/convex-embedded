@@ -19,10 +19,11 @@ import type { Value } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
 import { Carry, type Stand } from "./carry";
-import { FIELDED, Fielded, type Spent } from "./fielded";
+import { FIELDED } from "./fielded";
 import reds from "./reds.json";
 import { type History, Random, type Step } from "./history";
 import type { Kind } from "./model";
+import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metering, System } from "./system";
 import type { Versions } from "./store";
 
@@ -295,10 +296,11 @@ export class Growth {
     kind: Kind,
     axis: Axis,
     n: number,
+    shape?: Shape,
   ): Promise<Map<string, Sample[]> | string> {
     const { history, labels } = Growth.history(kind, axis, n);
     const meter = new Meter(labels);
-    const ran = await new System(history, false, meter).run();
+    const ran = await new System(history, false, meter, shape).run();
     if (ran.failure !== undefined)
       return `${ran.failure.check} at step ${ran.failure.step}: ${ran.failure.message}`;
     return meter.samples;
@@ -372,8 +374,8 @@ export class Growth {
     return { pairs, worst };
   }
 
-  /** The items axis of {@link FIELDED}, a list and a tree whose items nest a collaborative kind,
-   * through the field log: each write's push and fold, per write, at `s` and `10s` items. */
+  /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
+   * kind, over the plain list's and tree's histories at `s` and `10s` items. */
   static async fielded(
     this: void,
     found: (red: Red) => void,
@@ -382,65 +384,42 @@ export class Growth {
     const [, s] = AXES.find(([axis]) => axis === "items") ?? ["items", 400];
     let pairs = 0;
     let failed = 0;
-    for (const [kind, declared] of FIELDED) {
+    for (const [name, kind, shape] of FIELDED) {
       const [small, big] = [
-        await new Fielded(declared, s).run(ROUNDS),
-        await new Fielded(declared, 10 * s).run(ROUNDS),
+        await Growth.run(kind, "items", s, shape),
+        await Growth.run(kind, "items", 10 * s, shape),
       ];
       if (typeof small === "string" || typeof big === "string") {
         failed += 1;
-        const mismatched =
+        const failure =
           typeof small === "string"
             ? `at ${s}: ${small}`
             : `at ${10 * s}: ${typeof big === "string" ? big : ""}`;
         print(
-          `growth: RED deployment ${kind} items: the run mismatched ${mismatched}; replay: oracle growth fielded`,
+          `growth: RED deployment ${name} items: the history failed its checks ${failure}; replay: oracle growth ${name}`,
         );
         continue;
       }
-      for (const op of ["push", "settle"] as const) {
-        const parts: string[] = [];
-        for (const counter of [
-          "ranges",
-          "read",
-          "bytes",
-          "written",
-          "wrote",
-        ] satisfies (keyof Spent)[]) {
-          const pick = (samples: readonly Spent[]) =>
-            samples.map((sample) => [sample[counter], 1] as const);
-          const judged = new Judged(pick(small[op]), pick(big[op]));
-          parts.push(
-            `${counter} ${judged.small} -> ${judged.big} (${Number.isFinite(judged.growth) ? judged.growth.toFixed(2) : "from 0"}x)`,
-          );
-          if (judged.small === 0 && judged.big === 0) continue;
-          pairs += 1;
-          if (judged.red)
-            found({
-              side: "deployment",
-              kind,
-              axis: "items",
-              op,
-              counter,
-              small: judged.small,
-              big: judged.big,
-              growth: judged.growth,
-              units: judged.units,
-              seed: SEED,
-            });
-        }
-        print(
-          `growth: deployment ${kind} items ${s} -> ${10 * s}, one item's write, ${op} a write: ${parts.join(", ")}`,
+      const parts: string[] = [];
+      pairs += Growth.judge(small, big, (op, counter, judged) => {
+        parts.push(
+          `${op} ${counter} ${judged.small} -> ${judged.big} (${Number.isFinite(judged.growth) ? judged.growth.toFixed(2) : "from 0"}x)`,
         );
-      }
-      const written = (tables: ReadonlyMap<string, number>): string =>
-        [...tables]
-          .sort(([, a], [, b]) => b - a)
-          .map(([table, bytes]) => `${table} ${Math.round(bytes)} B`)
-          .join(", ");
-      print(
-        `growth: deployment ${kind} items, a settle's bytes written by table: at ${s} ${written(small.tables)}; at ${10 * s} ${written(big.tables)}`,
-      );
+        if (judged.red)
+          found({
+            side: "deployment",
+            kind: name,
+            axis: "items",
+            op,
+            counter,
+            small: judged.small,
+            big: judged.big,
+            growth: judged.growth,
+            units: judged.units,
+            seed: SEED,
+          });
+      });
+      print(`growth: deployment ${name} items ${s} -> ${10 * s}: ${parts.join(", ")}`);
     }
     return { pairs, failed };
   }
@@ -521,7 +500,7 @@ export class Growth {
       const fielded = await Growth.fielded(report, print);
       reds += fielded.failed;
       print(
-        `growth: deployment items, a list and a tree of objects with fields (the field log): ${fielded.pairs} pairs judged`,
+        `growth: deployment items, a list and a tree whose items declare a cell: ${fielded.pairs} pairs judged`,
       );
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {

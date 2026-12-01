@@ -10,15 +10,17 @@
 //! keys as a map).
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use value::{Value, Writer as Bytes};
+use value::{Object, Value, Writer as Bytes};
 
 use crate::Values;
 use crate::error::Error;
+use crate::schema::Kind;
 
 use super::codec::Chunk;
 use super::fold::Bound;
 use super::items::{Ids, Index, Item, ItemId, Placed, Shelf};
 use super::key::{Author, Inc, Key, Run, Tie, Who};
+use super::keyed::Slots;
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
@@ -397,7 +399,7 @@ fn minted(values: Vec<(Value, Option<ItemId>)>, author: Author, counter: &mut i6
                 *counter += 1;
                 id
             });
-            Item { id, value }
+            Item::new(id, value)
         })
         .collect()
 }
@@ -421,10 +423,14 @@ pub(super) fn keeps(id: ItemId, author: Author) -> bool {
 /// allocates for what it changed, not for the field (docs/spec/principles.yaml, Cost). `born`, a
 /// first state's adoption (docs/spec/fields/merge.yaml, Born): a new item naming an `_id`
 /// [`keeps`] keeps is put under it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one walk of the middle's stretches, each read where it stands"
+)]
 pub fn diff(
     chunks: &[&Chunk],
     written: &[Value],
-    identity: Identity,
+    (identity, declared): (Identity, &Kind),
     (author, tie): (Author, Tie),
     counter: &mut i64,
     router: &Router,
@@ -436,7 +442,15 @@ pub fn diff(
         .unwrap_or_default();
     let len = ends.held - ends.prefix - ends.suffix;
     if let Some(turn) = rotation(chunks, middle, ends.prefix, len, identity) {
-        return turned(chunks, written, turn, ends, (author, tie), counter, router);
+        return turned(
+            chunks,
+            written,
+            (turn, declared),
+            ends,
+            (author, tie),
+            counter,
+            router,
+        );
     }
     let Ends {
         held,
@@ -482,6 +496,7 @@ pub fn diff(
         )?;
         let mut spans: Vec<Span> = Vec::new();
         let mut values = Vec::new();
+        let mut fresh = Vec::new();
         for (step, index) in (at..end).enumerate() {
             let key = Span {
                 run: Run::clone(&made.run),
@@ -504,30 +519,75 @@ pub fn diff(
                     Named::Id(id) if born && keeps(id, author) => Some(id),
                     _ => None,
                 };
-                values.push((stored(each, identity)?, kept));
+                values.push((stored(each, identity, declared)?, kept));
+                fresh.push(each);
             }
         }
-        if !values.is_empty() {
-            let items = minted(values, author, counter);
-            ops.push(Op::Put { spans, items });
-        }
+        put(
+            spans,
+            values,
+            (&fresh, declared),
+            (author, counter),
+            &mut ops,
+        )?;
         at = end;
     }
     if identity == Identity::Id {
-        for ((_, item), each) in forward(chunks, 0).zip(written).take(prefix) {
-            assigned(item, each, LISTED, &mut ops)?;
-        }
-        for (index, each) in middle.iter().enumerate() {
-            if let Some((_, item)) = item_at(index) {
-                assigned(item, each, LISTED, &mut ops)?;
-            }
-        }
-        let tail = written.get(written.len() - suffix..).unwrap_or_default();
-        for ((_, item), each) in forward(chunks, held - suffix).zip(tail) {
-            assigned(item, each, LISTED, &mut ops)?;
-        }
+        let mut matched = middle
+            .iter()
+            .enumerate()
+            .filter_map(|(index, each)| item_at(index).map(|(_, item)| (*item, each)));
+        let ends = (prefix, held - suffix, suffix);
+        sets(chunks, written, ends, &mut matched, declared, &mut ops)?;
     }
     Ok(ops)
+}
+
+/// The put of a stretch's new items, `values` at `spans`, minted under `author`'s `counter`, then
+/// the keyed ops of each one's declared keys as `written` gives them
+/// (docs/spec/fields/merge.yaml, Holds).
+fn put(
+    spans: Vec<Span>,
+    values: Vec<(Value, Option<ItemId>)>,
+    (written, declared): (&[&Value], &Kind),
+    (author, counter): (Author, &mut i64),
+    ops: &mut Vec<Op>,
+) -> Result<(), Error> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    let items = minted(values, author, counter);
+    let mut keyed = Vec::new();
+    for (item, each) in items.iter().zip(written) {
+        nested(item.id, None, declared, each, &mut keyed)?;
+    }
+    ops.push(Op::Put { spans, items });
+    ops.append(&mut keyed);
+    Ok(())
+}
+
+/// [`assigned`] on each object item a write matched: the `prefix` it holds alike from the front,
+/// those of its middle `matched` pairs with a written item, and the `suffix` from the view's
+/// `tail` on.
+fn sets<'a>(
+    chunks: &[&'a Chunk],
+    written: &[Value],
+    (prefix, tail, suffix): (usize, usize, usize),
+    matched: &mut dyn Iterator<Item = (&'a Item, &Value)>,
+    declared: &Kind,
+    ops: &mut Vec<Op>,
+) -> Result<(), Error> {
+    for ((_, item), each) in forward(chunks, 0).zip(written).take(prefix) {
+        assigned(item, each, (LISTED, declared), ops)?;
+    }
+    for (item, each) in matched {
+        assigned(item, each, (LISTED, declared), ops)?;
+    }
+    let last = written.get(written.len() - suffix..).unwrap_or_default();
+    for ((_, item), each) in forward(chunks, tail).zip(last) {
+        assigned(item, each, (LISTED, declared), ops)?;
+    }
+    Ok(())
 }
 
 /// The end of the middle a write moved one item of it to, across the rest, when that is all it
@@ -575,7 +635,7 @@ fn rotation(
 fn turned(
     chunks: &[&Chunk],
     written: &[Value],
-    turn: Rotation,
+    (turn, declared): (Rotation, &Kind),
     ends: Ends,
     (author, tie): (Author, Tie),
     counter: &mut i64,
@@ -617,31 +677,31 @@ fn turned(
         .get(prefix..written.len() - suffix)
         .unwrap_or_default();
     for ((_, item), each) in forward(chunks, 0).zip(written).take(prefix) {
-        assigned(item, each, LISTED, &mut ops)?;
+        assigned(item, each, (LISTED, declared), &mut ops)?;
     }
     match turn {
         Rotation::Front => {
             if let Some(each) = middle.first() {
-                assigned(moved, each, LISTED, &mut ops)?;
+                assigned(moved, each, (LISTED, declared), &mut ops)?;
             }
             let rest = middle.get(1..).unwrap_or_default();
             for ((_, item), each) in forward(chunks, prefix).zip(rest) {
-                assigned(item, each, LISTED, &mut ops)?;
+                assigned(item, each, (LISTED, declared), &mut ops)?;
             }
         }
         Rotation::Back => {
             let rest = middle.get(..len - 1).unwrap_or_default();
             for ((_, item), each) in forward(chunks, prefix + 1).zip(rest) {
-                assigned(item, each, LISTED, &mut ops)?;
+                assigned(item, each, (LISTED, declared), &mut ops)?;
             }
             if let Some(each) = middle.last() {
-                assigned(moved, each, LISTED, &mut ops)?;
+                assigned(moved, each, (LISTED, declared), &mut ops)?;
             }
         }
     }
     let tail = written.get(written.len() - suffix..).unwrap_or_default();
     for ((_, item), each) in forward(chunks, held - suffix).zip(tail) {
-        assigned(item, each, LISTED, &mut ops)?;
+        assigned(item, each, (LISTED, declared), &mut ops)?;
     }
     Ok(ops)
 }
@@ -660,17 +720,59 @@ fn unobject() -> Error {
     Error::invalid("a list item matched by _id that is not an object")
 }
 
-/// A written item as the list holds it: a plain value whole, an object without its `_id`.
-fn stored(value: &Value, identity: Identity) -> Result<Value, Error> {
+/// A written item as the list holds it: a plain value whole, an object without its `_id` and
+/// the keys `declared` declares, which its entries hold.
+pub(super) fn stored(value: &Value, identity: Identity, declared: &Kind) -> Result<Value, Error> {
     match (identity, value) {
         (Identity::Value, _) => Ok(value.clone()),
         (Identity::Id, Value::Object(fields)) => {
             let mut fields = fields.clone();
             fields.remove("_id");
+            if let Kind::Map(keys) = declared {
+                for (key, _) in keys {
+                    fields.remove(key);
+                }
+            }
             Ok(Value::Object(fields))
         }
         (Identity::Id, _) => Err(unobject()),
     }
+}
+
+/// The keyed ops that take the entries `keyed` holds of the item `id`'s keys `declared` declares
+/// to those `now` holds, each naming the item (docs/spec/fields/merge.yaml, Holds): a new item's
+/// from none, after its put.
+pub(super) fn nested(
+    id: ItemId,
+    keyed: Option<&Slots>,
+    declared: &Kind,
+    now: &Value,
+    ops: &mut Vec<Op>,
+) -> Result<(), Error> {
+    let Kind::Map(keys) = declared else {
+        return Ok(());
+    };
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let Value::Object(now) = now else {
+        return Err(unobject());
+    };
+    let mut written = Object::new();
+    for (key, _) in keys {
+        if let Some(value) = now.get(key) {
+            written.insert(key.as_str(), value.clone());
+        }
+    }
+    let held: Vec<&Slots> = keyed.into_iter().collect();
+    for (path, edit) in super::keyed::edits(declared, &held, &Value::Object(written))? {
+        ops.push(Op::Keyed {
+            item: Some(id),
+            path,
+            edit,
+        });
+    }
+    Ok(())
 }
 
 /// The keys of a written object item that name it rather than hold its value.
@@ -679,15 +781,31 @@ const LISTED: &[&str] = &["_id"];
 /// A view's place [`matched`] matched to a written item already.
 const TAKEN: usize = usize::MAX;
 
-/// A set of each key `now` changed on `item`, by the object law of a map that declares no key
-/// (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order. The
-/// `ignored` keys of `now` are its identity or place, not keys of it.
+/// The keyed ops that take the entries `now` holds of `item`'s declared keys, `declared` its
+/// kind, back to those `item` holds, each naming the item: what a base before a landing that
+/// wrote them reads (docs/spec/fields/base.yaml, Device). A floor is not put back.
+pub fn restored(item: &Item, now: Option<&Slots>, declared: &Kind) -> Result<Vec<Op>, Error> {
+    let mut ops = Vec::new();
+    if item.keyed.as_deref() == now {
+        return Ok(ops);
+    }
+    let held: Vec<&Slots> = item.keyed.as_deref().into_iter().collect();
+    let then = super::keyed::render(declared, &held)?;
+    nested(item.id, now, declared, &then, &mut ops)?;
+    Ok(ops)
+}
+
+/// A set of each plain key `now` changed on `item`, by the object law of a map that declares no
+/// key (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order; then
+/// the keyed ops of the keys `declared` declares ([`nested`]). The `ignored` keys of `now` are its
+/// identity or place, not keys of it.
 pub(super) fn assigned(
     item: &Item,
     now: &Value,
-    ignored: &[&str],
+    (ignored, declared): (&[&str], &Kind),
     ops: &mut Vec<Op>,
 ) -> Result<(), Error> {
+    nested(item.id, item.keyed.as_deref(), declared, now, ops)?;
     let (Value::Object(was), Value::Object(now)) = (&item.value, now) else {
         return if Values::same(&item.value, now) {
             Ok(())
@@ -698,7 +816,7 @@ pub(super) fn assigned(
     let mut was = was.iter().peekable();
     let mut now = now
         .iter()
-        .filter(|(key, _)| !ignored.contains(key))
+        .filter(|(key, _)| !ignored.contains(key) && declared.field(key).is_none())
         .peekable();
     loop {
         let (key, value) = match (was.peek().copied(), now.peek().copied()) {

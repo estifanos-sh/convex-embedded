@@ -861,6 +861,23 @@ fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), 
 /// stand, found by name through the chunks' pages: no value is rendered or encoded to compare, and
 /// no entry collected, so a write costs the keys it walks and the edits it authors.
 pub fn diff(kind: &Kind, slots: &[&Slots], written: &Value) -> Result<Vec<Op>, Error> {
+    Ok(edits(kind, slots, written)?
+        .into_iter()
+        .map(|(path, edit)| Op::Keyed {
+            item: None,
+            path,
+            edit,
+        })
+        .collect())
+}
+
+/// [`diff`]'s edits, each with its path: an object item's declared keys take them as ops naming
+/// the item (`list.rs`, `nested`).
+pub(super) fn edits(
+    kind: &Kind,
+    slots: &[&Slots],
+    written: &Value,
+) -> Result<Vec<(Vec<String>, Edit)>, Error> {
     let entries = Entries::new(slots);
     let mut walk = Walk::default();
     walk.at(
@@ -873,11 +890,7 @@ pub fn diff(kind: &Kind, slots: &[&Slots], written: &Value) -> Result<Vec<Op>, E
         }),
         written,
     )?;
-    Ok(walk
-        .out
-        .into_iter()
-        .map(|(path, edit)| Op::Keyed { path, edit })
-        .collect())
+    Ok(walk.out)
 }
 
 /// A cell's value where the root holds no entry: its render's null.

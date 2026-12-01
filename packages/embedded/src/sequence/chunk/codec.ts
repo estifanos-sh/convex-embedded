@@ -235,7 +235,8 @@ export class Chunk {
     if (at > list.length)
       throw new EmbeddedInvariantError("sequence: a chunk's items as many as its keys");
     const after = list.splice(at);
-    for (const item of items) list.push(item instanceof Parcel ? item : new Parcel(item.id, item));
+    for (const item of items)
+      list.push(item instanceof Parcel ? item : new Parcel(item.id, item, item.keyed));
     for (const item of after) list.push(item);
     return true;
   }
@@ -363,7 +364,7 @@ export class Chunk {
     Spelling.segments(out, this.text.segs, names);
     if (this.items !== undefined) {
       for (const item of this.items)
-        (item instanceof Parcel ? item : new Parcel(item.id, item)).write(out);
+        (item instanceof Parcel ? item : new Parcel(item.id, item, item.keyed)).write(out);
       return;
     }
     Spelling.segments(out, this.ahead.segs, names);
@@ -434,7 +435,9 @@ export class Chunk {
       this.text.clone(),
       this.marks,
       this.items?.map((item) =>
-        item instanceof Parcel ? item.named(item.id) : { id: item.id, value: item.value },
+        item instanceof Parcel
+          ? item.named(item.id)
+          : { id: item.id, value: item.value, keyed: item.keyed?.clone() },
       ),
       this.ahead.clone(),
     );

@@ -864,7 +864,12 @@ pub(super) fn spelled(id: ItemId, (from, index): (u32, u32)) -> Option<ItemId> {
 /// Each item id `op` expects, or names as a parent, put through `id`; whether one moved.
 fn expected(op: &mut Op, id: &mut dyn FnMut(&mut ItemId) -> bool) -> bool {
     match op {
-        Op::Drop { id: item } | Op::Set { id: item, .. } | Op::Move { id: item, .. } => id(item),
+        Op::Drop { id: item }
+        | Op::Set { id: item, .. }
+        | Op::Move { id: item, .. }
+        | Op::Keyed {
+            item: Some(item), ..
+        } => id(item),
         Op::Hang {
             id: item, parent, ..
         } => {
@@ -877,7 +882,7 @@ fn expected(op: &mut Op, id: &mut dyn FnMut(&mut ItemId) -> bool) -> bool {
         | Op::Delete { .. }
         | Op::Mark { .. }
         | Op::Put { .. }
-        | Op::Keyed { .. } => false,
+        | Op::Keyed { item: None, .. } => false,
     }
 }
 

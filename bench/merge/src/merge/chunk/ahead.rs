@@ -73,6 +73,7 @@ fn item(id: ItemId) -> Item {
     Item {
         id,
         value: Value::Float64(0.0),
+        keyed: None,
     }
 }
 

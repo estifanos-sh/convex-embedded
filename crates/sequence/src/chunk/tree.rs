@@ -19,12 +19,13 @@ use value::Value;
 
 use crate::error::Error;
 use crate::flat::{group, grouped};
+use crate::schema::Kind;
 
 use super::bits::Bits;
 use super::codec::Chunk;
 use super::items::{Ids, Item, ItemId, Placed};
 use super::key::{Author, Key, Run, Tie};
-use super::list::{Lis, assigned, keeps, keyed, unheld};
+use super::list::{Identity, Lis, assigned, keeps, keyed, nested, unheld};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
@@ -142,7 +143,7 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
 pub fn diff(
     chunks: &[&Chunk],
     ids: &[&Ids],
-    written: &[Value],
+    (written, declared): (&[Value], &Kind),
     (author, tie): (Author, Tie),
     counter: &mut i64,
     router: &Router,
@@ -159,9 +160,9 @@ pub fn diff(
         dirty,
         sets,
         kept,
-    } = match matched(&order, &mut view, born) {
+    } = match matched(&order, &mut view, born, declared) {
         Ok(matched) => matched,
-        Err(error) => return Err(refused(written, &mut view, born).unwrap_or(error)),
+        Err(error) => return Err(refused(written, &mut view, born, declared).unwrap_or(error)),
     };
     let mut placing = Placing {
         view: &view,
@@ -170,6 +171,7 @@ pub fn diff(
         tie,
         counter,
         router,
+        declared,
         ops: Vec::new(),
         fresh: FxHashMap::default(),
         kept,
@@ -208,6 +210,7 @@ fn matched(
     order: &Order<'_>,
     view: &mut Viewed<'_>,
     born: Option<Author>,
+    declared: &Kind,
 ) -> Result<Matched, Error> {
     let mut marked = Bits::new(view.entries.len());
     let mut kept = FxHashSet::default();
@@ -261,7 +264,7 @@ fn matched(
         if let Some((entry, _)) = found
             && let Ok(out) = &mut sets
             && let Some(item) = view.place(entry).and_then(|place| view.item(place))
-            && let Err(error) = assigned(item, node, NODE, out)
+            && let Err(error) = assigned(item, node, (NODE, declared), out)
         {
             sets = Err(error);
         }
@@ -287,12 +290,17 @@ fn matched(
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn refused(written: &[Value], view: &mut Viewed<'_>, born: Option<Author>) -> Option<Error> {
+fn refused(
+    written: &[Value],
+    view: &mut Viewed<'_>,
+    born: Option<Author>,
+    declared: &Kind,
+) -> Option<Error> {
     let order = match crate::flat::preorder(written) {
         Ok(sorted) => Order::Sorted(sorted),
         Err(error) => return Some(error),
     };
-    matched(&order, view, born).err()
+    matched(&order, view, born, declared).err()
 }
 
 /// The `_id` a written node names, none for a new one; [`matched`] refused every other spelling.
@@ -838,6 +846,8 @@ struct Placing<'v, 'o, 'a> {
     tie: Tie,
     counter: &'v mut i64,
     router: &'v Router,
+    /// The keys an object node's kind declares, which its entries hold.
+    declared: &'v Kind,
     ops: Vec<Op>,
     fresh: FxHashMap<usize, ItemId>,
     /// The new nodes' `_id`s a first state keeps ([`Matched`]).
@@ -991,6 +1001,7 @@ impl Placing<'_, '_, '_> {
         )?;
         let mut spans: Vec<Span> = Vec::new();
         let mut items = Vec::new();
+        let mut nodes = Vec::new();
         let mut fresh = Vec::new();
         for (step, (_, id)) in stretch.iter().enumerate() {
             let key = Span {
@@ -1025,12 +1036,12 @@ impl Placing<'_, '_, '_> {
                 id
             });
             self.fresh.insert(at, id);
-            let value = stored(
-                self.order
-                    .node(at)
-                    .ok_or_else(|| Error::mismatch("a written node past the write"))?,
-            );
-            items.push(Item { id, value });
+            let node = self
+                .order
+                .node(at)
+                .ok_or_else(|| Error::mismatch("a written node past the write"))?;
+            items.push(Item::new(id, stored(node, self.declared)?));
+            nodes.push((id, node));
         }
         if !items.is_empty() {
             self.ops.push(Op::Nest {
@@ -1038,19 +1049,23 @@ impl Placing<'_, '_, '_> {
                 spans,
                 items,
             });
+            for (id, node) in nodes {
+                nested(id, None, self.declared, node, &mut self.ops)?;
+            }
         }
         stretch.clear();
         Ok(())
     }
 }
 
-/// A new node as the tree holds it: as written, without the keys that place it.
-fn stored(node: &Value) -> Value {
-    let mut value = node.clone();
+/// A new node as the tree holds it: as written, without the keys that place it and those
+/// `declared` declares, which its entries hold.
+fn stored(node: &Value, declared: &Kind) -> Result<Value, Error> {
+    let mut value = super::list::stored(node, Identity::Id, declared)?;
     if let Value::Object(fields) = &mut value {
         for key in NODE {
             fields.remove(key);
         }
     }
-    value
+    Ok(value)
 }

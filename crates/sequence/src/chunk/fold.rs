@@ -709,6 +709,14 @@ impl<'a> Fold<'a> {
         self
     }
 
+    /// The fold of a list or tree of `kind`, whose object items' declared keys its keyed ops
+    /// name (docs/spec/fields/merge.yaml, Holds).
+    #[must_use]
+    pub const fn holding(mut self, kind: &'a Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
     /// The fold of a rich text, its values found through `valued`.
     #[must_use]
     pub fn valued(mut self, valued: Valued) -> Self {
@@ -1227,22 +1235,22 @@ fn value_of(kind: &Kind, view: &View<'_>) -> Result<Value, Error> {
             out.insert("text", Value::String(joined(view).render()));
             Ok(Value::Object(out))
         }
-        Kind::List(item) => {
-            let identity = identity(item)?;
+        Kind::List(declared) => {
+            let identity = identity(declared)?;
             list::render(view.chunks)
                 .into_iter()
                 .map(|item| match identity {
                     Identity::Value => Ok(item.value.clone()),
-                    Identity::Id => shown(item, None),
+                    Identity::Id => shown(item, None, declared),
                 })
                 .collect::<Result<Vec<_>, Error>>()
                 .map(Value::Array)
         }
-        Kind::Tree(item) => {
-            identity(item)?;
+        Kind::Tree(declared) => {
+            identity(declared)?;
             tree::render(view.chunks, view.ids)?
                 .iter()
-                .map(|node| shown(node.item, node.parent))
+                .map(|node| shown(node.item, node.parent, declared))
                 .collect::<Result<Vec<_>, Error>>()
                 .map(Value::Array)
         }
@@ -1260,25 +1268,45 @@ fn joined(view: &View<'_>) -> Text {
 }
 
 /// How a list's or tree's items of `item` are told apart: an object item by its `_id`, a plain
-/// value by value and occurrence (docs/spec/fields/kinds.yaml, Values).
+/// value by value and occurrence (docs/spec/fields/kinds.yaml, Values). An object item's declared
+/// keys are counts, sets, cells and maps of those, which it holds as its own keyed entries
+/// (docs/spec/fields/merge.yaml, Holds); a sequence kind nested in an item the chunk core keys
+/// none of.
 fn identity(item: &Kind) -> Result<Identity, Error> {
     match item {
         Kind::Value => Ok(Identity::Value),
-        Kind::Map(fields) if fields.is_empty() => Ok(Identity::Id),
+        Kind::Map(fields) if fields.iter().all(|(_, inner)| entries(inner)) => Ok(Identity::Id),
         _ => Err(Error::mismatch(
-            "a kind nested in a list item or tree node: the chunk core keys none",
+            "a sequence kind nested in a list item or tree node: the chunk core keys none",
         )),
     }
 }
 
-/// An object item as it renders: its keys, its `_id`, and a node's `parent`.
-fn shown(item: &Item, parent: Option<ItemId>) -> Result<Value, Error> {
+/// Whether a declared key of `kind` is held as keyed entries alone.
+fn entries(kind: &Kind) -> bool {
+    match kind {
+        Kind::Count | Kind::Set | Kind::Cell => true,
+        Kind::Map(fields) => fields.iter().all(|(_, inner)| entries(inner)),
+        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value => false,
+    }
+}
+
+/// An object item as it renders: its plain keys, its declared keys as its entries render them
+/// under `declared`, its `_id`, and a node's `parent`.
+fn shown(item: &Item, parent: Option<ItemId>, declared: &Kind) -> Result<Value, Error> {
     let Value::Object(fields) = &item.value else {
         return Err(Error::mismatch(
             "an object list's item that is not an object",
         ));
     };
     let mut out = fields.clone();
+    if let Some(keyed) = &item.keyed
+        && let Value::Object(nested) = super::keyed::render(declared, &[&**keyed])?
+    {
+        for (key, value) in nested.iter() {
+            out.insert(key, value.clone());
+        }
+    }
     out.insert("_id", Value::String(item.id.text()));
     if let Some(parent) = parent {
         out.insert("parent", Value::String(parent.text()));
@@ -1472,7 +1500,7 @@ fn ops_of(
             list::diff(
                 view.chunks,
                 items,
-                identity,
+                (identity, item),
                 author,
                 counter,
                 view.router,
@@ -1485,7 +1513,7 @@ fn ops_of(
             tree::diff(
                 view.chunks,
                 view.ids,
-                written,
+                (written, item),
                 author,
                 counter,
                 view.router,

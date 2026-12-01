@@ -863,6 +863,7 @@ pub(super) fn hostile() -> Out<serde_json::Value> {
     let mut nested = Container::new(Kind::Map(vec![("t".to_owned(), Kind::Text)]), SEARCHED);
     let row = |edit: keyed::Edit| Row {
         ops: vec![Op::Keyed {
+            item: None,
             path: vec!["t".to_owned()],
             edit,
         }],
@@ -887,6 +888,7 @@ pub(super) fn hostile() -> Out<serde_json::Value> {
         .iter()
         .map(|difference| Row {
             ops: vec![Op::Keyed {
+                item: None,
                 path: Vec::new(),
                 edit: keyed::Edit::Count(*difference),
             }],

@@ -340,7 +340,7 @@ impl Containers {
             }
             for each in &landing.undo {
                 if let Some(slot) = undo.get_mut(each.at) {
-                    slot.extend(each.ops()?.iter().cloned());
+                    slot.extend(each.ops(&self.kinds)?.iter().cloned());
                 }
             }
         }

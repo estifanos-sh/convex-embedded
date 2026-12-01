@@ -1050,7 +1050,15 @@ export class Field {
       const wanted = new Map<Inc, Holding>();
       for (const node of standing) wanted.set(incOf(node.key.run), "chunk");
       await this.#read(container, wanted);
-      return Tree.corrected(standing, subtrees.written, author, tie, counter, part.fold.router);
+      return Tree.corrected(
+        standing,
+        subtrees.written,
+        author,
+        tie,
+        counter,
+        part.fold.router,
+        kind.kind === "tree" ? kind.item : undefined,
+      );
     }
     if (Values.equal(old, now)) return [];
     const units = Field.#units(container.content, old, now);
@@ -1241,8 +1249,9 @@ export class Field {
         case "insert":
         case "delete":
         case "mark":
-        case "keyed":
           return { ...op, spans: spans(op.spans) };
+        case "keyed":
+          return { ...op, item: parent(op.item), spans: spans(op.spans) };
         case "put":
           return { ...op, spans: spans(op.spans), items: items(op.items) };
         case "nest":

@@ -12,7 +12,8 @@
  *         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
  *         | 7 parent spans (slot zig(counter) value)* -- a tree's put: nodes of one parent
  *         | 8 slot zig(counter) parent spans  -- a tree's move: the node under its parent, to one key
- *         | 9 change                          -- a keyed value's (`keyed.ts`)
+ *         | 9 opt(slot zig(counter)) change   -- a keyed value's (`keyed.ts`), in an object item
+ *                                               of a list or tree where it names one by id
  *         | 10 op                             -- a delete, drop or move ahead of what it names
  * parent  = opt(slot zig(counter))            -- none: a root
  * answer  = uv(records) (zig(counter) uv(ops) op*)* router
@@ -41,6 +42,7 @@ import { type Entry, Router } from "./router";
 import { Scalars, type Span } from "./text";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Holds } from "../../../../../docs/spec/fields/merge.yaml";
 
 export type Op =
   | { readonly kind: "insert"; readonly spans: readonly Span[]; readonly text: string }
@@ -82,9 +84,12 @@ export type Op =
       readonly spans: readonly Span[];
     }
   /** A keyed value's edit at the path of declared keys and the key it names, none for the
-   * container itself; its spans are none. */
+   * container itself; in a list or a tree, of the declared keys of the object item `item` names,
+   * wherever it stands. Its spans are none. */
   | {
       readonly kind: "keyed";
+      /** The item whose own entries the edit is at, none in a keyed container ({@link Holds}). */
+      readonly item?: ItemId;
       readonly path: readonly string[];
       readonly edit: Edit;
       readonly spans: readonly Span[];
@@ -181,6 +186,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
       break;
     case "keyed":
       out.u32(9);
+      writeParent(out, op.item, names);
       out.count(op.path.length);
       for (const key of op.path) out.str(key);
       Edits.encode(out, op.edit);
@@ -245,10 +251,14 @@ const readOp = (reader: Reader, names: Names): Op => {
       reader.refuse("a delete, a drop or a move ahead");
     return { kind: "ahead", op, spans: op.spans };
   }
+  const item = readParent(reader, names);
   const n = reader.count();
   const path: string[] = [];
   for (let step = 0; step < n; step++) path.push(reader.str());
-  return { kind: "keyed", path, edit: Edits.decode(reader), spans: [] };
+  const edit = Edits.decode(reader);
+  return item === undefined
+    ? { kind: "keyed", path, edit, spans: [] }
+    : { kind: "keyed", item, path, edit, spans: [] };
 };
 
 /** One record's ops as a row spells them, against the name table of the call that carries it: its

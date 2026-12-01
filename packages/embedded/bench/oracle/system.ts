@@ -232,9 +232,10 @@ export class System {
     private readonly history: History,
     log = false,
     private readonly meter?: Metering,
+    shape: Shape = SHAPES[history.kind],
   ) {
     this.#tokens = new Tokens(history.keys);
-    this.#shape = SHAPES[history.kind];
+    this.#shape = shape;
     this.#deployment = new Deployment(this.#store, PLACE.table, [PLACE.name], this.#shape);
     this.#model = new Model(history.kind);
     this.#devices = Array.from({ length: history.devices }, (_, at) => ({

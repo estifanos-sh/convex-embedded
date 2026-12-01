@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rustc_hash::FxHashSet;
-use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items};
@@ -26,6 +25,7 @@ use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Chars, Seg, Span, Text};
 use sequence::chunk::writers::Writers;
+use sequence::{Kind, Writer};
 use serde_json::json;
 use value::{Object, Value};
 
@@ -58,7 +58,15 @@ fn diffed(
             (_, value) => value.clone(),
         })
         .collect();
-    list::diff(chunks, &lent, identity, author, counter, router, false)
+    list::diff(
+        chunks,
+        &lent,
+        (identity, &Kind::Map(Vec::new())),
+        author,
+        counter,
+        router,
+        false,
+    )
 }
 
 #[derive(Clone, Default)]
@@ -161,6 +169,7 @@ impl List {
                         counter: 0,
                     },
                     value: value.clone(),
+                    keyed: None,
                 })
                 .collect();
             let keys = Text::new(vec![Seg {
@@ -802,6 +811,7 @@ fn apply(
                             Ok(Item {
                                 id: id_of(&item.id)?,
                                 value: item.value.clone(),
+                                keyed: None,
                             })
                         })
                         .collect::<Out<_>>()?;

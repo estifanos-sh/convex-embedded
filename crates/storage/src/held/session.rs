@@ -233,7 +233,7 @@ pub(super) fn rename(op: &mut Op, who: &mut dyn FnMut(Who) -> Who) {
             parent.iter_mut().for_each(&mut id);
             run(span, &mut id);
         }
-        Op::Keyed { .. } => {}
+        Op::Keyed { item, .. } => item.iter_mut().for_each(&mut id),
         Op::Ahead(inner) => rename(inner, who),
     }
 }

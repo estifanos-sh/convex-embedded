@@ -338,7 +338,11 @@ impl Containers {
             };
             let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
             for op in &edited.ops {
-                if let sequence::chunk::op::Op::Keyed { path, edit } = op
+                if let sequence::chunk::op::Op::Keyed {
+                    item: None,
+                    path,
+                    edit,
+                } = op
                     && let Some((name, Some(_))) = sequence::chunk::keyed::reaches(kind, path, edit)
                         .map_err(crate::fields::engine)?
                 {
@@ -379,7 +383,11 @@ impl Containers {
             };
             let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
             for op in &edited.ops {
-                if let sequence::chunk::op::Op::Keyed { path, edit } = op
+                if let sequence::chunk::op::Op::Keyed {
+                    item: None,
+                    path,
+                    edit,
+                } = op
                     && let Some((name, under)) = sequence::chunk::keyed::resets(kind, path, edit)
                         .map_err(crate::fields::engine)?
                 {

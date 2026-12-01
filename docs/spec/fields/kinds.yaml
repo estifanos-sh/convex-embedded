@@ -50,7 +50,15 @@ Values:
   rule: >-
     A list of plain values (`e.list(v.id("blocks"))`) is its own identity under the list law: the
     prefix and suffix the base and the write hold alike match in place, as a text's are trimmed,
-    and between them a value held twice is told apart by occurrence.
+    and between them a value held twice is told apart by occurrence. A list of objects is
+    identified by `_id`; an object item's plain keys are its value, each changed key one set, and
+    the keys its validator declares a count, set or cell, or a map of those, are its own entries:
+    a write authors on them the keyed ops a map of those keys authors against the item's entries,
+    each naming the item by its id, after the put that adds the item and before its sets, and they
+    fold by the keyed law in commit order wherever the item stands, an op on an item the list no
+    longer holds folding to nothing (`lean/Embedded/Items.lean`, `absent`, `moved_carries`,
+    `drop_add`, `add_add`). The item renders its plain keys, then its entries as that map renders
+    them.
   from: [Diff]
 
 Opaque:

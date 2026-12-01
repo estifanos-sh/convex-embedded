@@ -179,18 +179,27 @@ pub(super) fn holds(kind: &Kind) -> bool {
 }
 
 /// Whether the held store takes every container of `kind`: a list's or a tree's item a plain
-/// value or an object of plain fields, a map's fields cells, values or such kinds, and no rich
-/// text.
+/// value or an object whose declared keys are counts, sets, cells and maps of those, which the
+/// item holds as its own entries; a map's fields cells, values or such kinds; and no rich text.
 fn keyed(kind: &Kind) -> bool {
     match kind {
         Kind::List(item) | Kind::Tree(item) => match &**item {
             Kind::Value => true,
-            Kind::Map(fields) => fields.is_empty(),
+            Kind::Map(fields) => fields.iter().all(|(_, inner)| entries(inner)),
             _ => false,
         },
         Kind::Map(fields) => fields.iter().all(|(_, inner)| keyed(inner)),
         Kind::Rich => false,
         Kind::Text | Kind::Set | Kind::Count | Kind::Cell | Kind::Value => true,
+    }
+}
+
+/// Whether an item's declared key of `kind` is held among the item's own entries.
+fn entries(kind: &Kind) -> bool {
+    match kind {
+        Kind::Count | Kind::Set | Kind::Cell => true,
+        Kind::Map(fields) => fields.iter().all(|(_, inner)| entries(inner)),
+        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value => false,
     }
 }
 

@@ -11,7 +11,8 @@
 //!         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
 //!         | 7 parent spans (slot zig(counter) value)* -- a tree's put: nodes of one parent
 //!         | 8 slot zig(counter) parent spans  -- a tree's move: the node under its parent, to one key
-//!         | 9 change                          -- a keyed value's (`keyed.rs`)
+//!         | 9 opt(slot zig(counter)) change   -- a keyed value's (`keyed.rs`), in an object item
+//!                                               of a list or tree where it names one by id
 //!         | 10 op                             -- a delete, drop or move ahead of what it names
 //! parent  = opt(slot zig(counter))            -- none: a root
 //! answer  = uv(records) (zig(counter) uv(ops) op*)* router
@@ -85,8 +86,10 @@ pub enum Op {
         span: Span,
     },
     /// A keyed value's edit at the path of declared keys and the key it names, none for the
-    /// container itself.
+    /// container itself; in a list or a tree, of the declared keys of the object item `item`
+    /// names, wherever it stands (docs/spec/fields/merge.yaml, Holds).
     Keyed {
+        item: Option<ItemId>,
         path: Vec<String>,
         edit: Edit,
     },
@@ -180,8 +183,9 @@ impl Op {
                 parent(out, under.as_ref(), names)?;
                 codec::spans(out, std::slice::from_ref(span), names)?;
             }
-            Self::Keyed { path, edit } => {
+            Self::Keyed { item, path, edit } => {
                 out.u32(9);
+                parent(out, item.as_ref(), names)?;
                 out.count(path.len());
                 for key in path {
                     out.str(key);
@@ -267,12 +271,14 @@ impl Op {
                 }
             }
             _ => {
+                let item = parent(reader, names)?;
                 let n = reader.count()?;
                 let mut path = Vec::with_capacity(n.min(reader.rest().len()));
                 for _ in 0..n {
                     path.push(reader.str()?);
                 }
                 Ok(Self::Keyed {
+                    item,
                     path,
                     edit: Edit::read(reader)?,
                 })

@@ -121,7 +121,7 @@ impl Containers {
                 .reusing(std::mem::take(&mut traced.scratch))
                 .tracing(std::mem::take(&mut traced.names));
             fold = match content {
-                Content::List | Content::Tree => fold.indexed(index),
+                Content::List | Content::Tree => fold.indexed(index).holding(kind),
                 Content::Keyed => fold.keyed(directory, kind),
                 Content::Marks => fold.valued(head.valued.clone()),
                 Content::Text => fold,

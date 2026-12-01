@@ -137,7 +137,12 @@ impl Containers {
             }
             let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
             for (place, op) in edited.ops.iter().enumerate() {
-                let Op::Keyed { path, edit } = op else {
+                let Op::Keyed {
+                    item: None,
+                    path,
+                    edit,
+                } = op
+                else {
                     return Ok(false);
                 };
                 let Some((name, _)) =
@@ -253,7 +258,12 @@ impl Containers {
             }
             let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
             for op in &edited.ops {
-                let Op::Keyed { path, edit } = op else {
+                let Op::Keyed {
+                    item: None,
+                    path,
+                    edit,
+                } = op
+                else {
                     return Ok(None);
                 };
                 let Some(names) = keyed::names(kind, path, edit).map_err(crate::fields::engine)?
@@ -280,7 +290,12 @@ impl Containers {
             };
             let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
             for (place, op) in edited.ops.iter().enumerate() {
-                let Op::Keyed { path, edit } = op else {
+                let Op::Keyed {
+                    item: None,
+                    path,
+                    edit,
+                } = op
+                else {
                     return Ok(false);
                 };
                 let heads = keyed::names(kind, path, edit).map_err(crate::fields::engine)?;

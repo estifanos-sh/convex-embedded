@@ -15,13 +15,14 @@ import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { Flat, type Placed as Ordered } from "../flat";
+import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Bits } from "./bits";
 import type { Chunk } from "./codec";
 import { type Ids, type Item, ItemId, type Placed } from "./items";
 import { type Author, Key } from "./key";
 import type { Tie } from "./tie";
-import { List } from "./list";
+import { List, PLAIN } from "./list";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
 import type { Router } from "./router";
@@ -77,11 +78,13 @@ const listed = (node: Value, held: boolean): ItemId | undefined => {
   return id;
 };
 
-/** A new node as the tree holds it: as written, without the keys that place it. */
-const stored = (node: Value): Value => {
+/** A new node as the tree holds it: as written, without the keys that place it and those
+ * `declared` declares, which its entries hold. */
+const stored = (node: Value, declared: Kind): Value => {
   const value: Record<string, Value> = {};
   for (const [key, held] of Object.entries(Values.object(node) ?? {}))
-    if (held !== undefined && !NODE.includes(key)) value[key] = held;
+    if (held !== undefined && !NODE.includes(key) && Schema.field(declared, key) === undefined)
+      value[key] = held;
   return value;
 };
 
@@ -582,6 +585,7 @@ class Placing {
     readonly router: Router,
     /** The new nodes' `_id`s a first state keeps, by name ({@link Matched}). */
     readonly kept: ReadonlySet<string>,
+    readonly declared: Kind,
   ) {}
 
   /** The id of the node a slot's array hangs under, none for the roots. */
@@ -661,15 +665,20 @@ class Placing {
       fresh.push([at, id]);
     });
     const items: Item[] = [];
+    const nodes: [ItemId, Value][] = [];
     for (const [at, kept] of fresh) {
       const id = kept ?? new ItemId(this.author, this.counter.next++);
       this.#fresh.set(at, id);
       const node = this.order.node(at);
       if (node === undefined)
         throw new EmbeddedInvariantError("sequence: a written node past the write");
-      items.push({ id, value: stored(node) });
+      items.push({ id, value: stored(node, this.declared) });
+      nodes.push([id, node]);
     }
-    if (items.length > 0) this.ops.push({ kind: "nest", parent, spans, items });
+    if (items.length > 0) {
+      this.ops.push({ kind: "nest", parent, spans, items });
+      for (const [id, node] of nodes) List.nested(id, undefined, this.declared, node, this.ops);
+    }
     stretch.length = 0;
   }
 }
@@ -730,8 +739,18 @@ export class Tree {
     counter: Counter,
     router: Router,
     born = false,
+    declared: Kind = PLAIN,
   ): Op[] {
-    return Tree.#diff(new Viewed(chunks, ids), written, author, tie, counter, router, born);
+    return Tree.#diff(
+      new Viewed(chunks, ids),
+      written,
+      author,
+      tie,
+      counter,
+      router,
+      born,
+      declared,
+    );
   }
 
   /** {@link Tree.diff} of the nodes a correction reduced to (`component/chunked/subtrees.ts`):
@@ -745,8 +764,9 @@ export class Tree {
     tie: Tie,
     counter: Counter,
     router: Router,
+    declared: Kind = PLAIN,
   ): Op[] {
-    return Tree.#diff(new Reduced(view), written, author, tie, counter, router, false);
+    return Tree.#diff(new Reduced(view), written, author, tie, counter, router, false, declared);
   }
 
   static #diff(
@@ -757,16 +777,17 @@ export class Tree {
     counter: Counter,
     router: Router,
     born: boolean,
+    declared: Kind,
   ): Op[] {
     const order = Order.decode(written) ?? new Order(written, Flat.decode(written));
     const keeps = born ? author : undefined;
     let matched: Matched;
     try {
-      matched = Tree.#matched(order, view, keeps);
+      matched = Tree.#matched(order, view, keeps, declared);
     } catch (error) {
-      throw Tree.#refused(written, view, keeps) ?? error;
+      throw Tree.#refused(written, view, keeps, declared) ?? error;
     }
-    const placing = new Placing(view, order, author, tie, counter, router, matched.kept);
+    const placing = new Placing(view, order, author, tie, counter, router, matched.kept, declared);
     const arrays = Tree.#arrays(order, view, matched.dirty);
     for (let from = 0; from < arrays.length;) {
       const slot = arrays[from]?.[0];
@@ -788,7 +809,12 @@ export class Tree {
    * sibling it stood after; every other array keeps each of its nodes' keys and authors nothing.
    * Given a first state's adoption author `born`, an `_id` none of `view` holds that
    * {@link List.keeps} keeps is a new node's, once. */
-  static #matched(order: Order, view: Standings, born: Author | undefined): Matched {
+  static #matched(
+    order: Order,
+    view: Standings,
+    born: Author | undefined,
+    declared: Kind,
+  ): Matched {
     const marked = new Bits(view.length);
     const kept = new Set<string>();
     let twice: ItemId | undefined;
@@ -828,7 +854,7 @@ export class Tree {
       const item = id === undefined || refusal !== undefined ? undefined : view.item(id);
       if (item !== undefined)
         try {
-          List.assigned(item, node, NODE, sets);
+          List.assigned(item, node, NODE, sets, declared);
         } catch (error) {
           refusal = { error };
         }
@@ -840,9 +866,14 @@ export class Tree {
 
   /** A refusal of a write walked as written spelled as a write put in pre-order spells it: a node
    * that names its parent by an `_id` more than one node holds reads the first of them there. */
-  static #refused(written: readonly Value[], view: Standings, born: Author | undefined): unknown {
+  static #refused(
+    written: readonly Value[],
+    view: Standings,
+    born: Author | undefined,
+    declared: Kind,
+  ): unknown {
     try {
-      Tree.#matched(new Order(written, Flat.decode(written)), view, born);
+      Tree.#matched(new Order(written, Flat.decode(written)), view, born, declared);
     } catch (error) {
       return error;
     }

@@ -65,12 +65,22 @@ impl Fold<'_> {
                     self.assign(&id, key, value.as_ref(), &mut docs)?;
                 }
             }
+            Op::Keyed {
+                item: Some(id),
+                path,
+                edit,
+            } => {
+                let id = id.resolved(names)?;
+                if self.climb(&id, None, &mut docs)?.is_some() {
+                    self.nested(&id, path, edit, &mut docs)?;
+                }
+            }
             Op::Insert { .. }
             | Op::Delete { .. }
             | Op::Mark { .. }
             | Op::Put { .. }
             | Op::Move { .. }
-            | Op::Keyed { .. } => return Err(unkinded(self.content)),
+            | Op::Keyed { item: None, .. } => return Err(unkinded(self.content)),
         }
         self.tally(&mut docs);
         self.docs = docs;

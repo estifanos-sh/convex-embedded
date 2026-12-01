@@ -236,7 +236,14 @@ impl Sequence {
                     ),
                     other => return Err(format!("an op {other:?}")),
                 };
-                ops.push((field, Op::Keyed { path, edit }));
+                ops.push((
+                    field,
+                    Op::Keyed {
+                        item: None,
+                        path,
+                        edit,
+                    },
+                ));
             }
             records.push(Record {
                 id: int(record, "id")?,

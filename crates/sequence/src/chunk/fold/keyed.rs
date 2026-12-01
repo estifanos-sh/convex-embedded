@@ -6,6 +6,7 @@ use std::sync::Arc;
 use value::Value;
 
 use crate::error::Error;
+use crate::schema::Kind;
 
 use super::super::directory::Seats;
 use super::super::keyed::{Act, Plan, Shelf, Slots, least, plan};
@@ -31,7 +32,12 @@ impl Fold<'_> {
     /// One keyed op in commit order, a framed one where its rank stands over the floors it meets
     /// (docs/spec/fields/conflicts.yaml, Framed).
     pub(super) fn entry_op(&mut self, op: &Op) -> Result<(), Error> {
-        let Op::Keyed { path, edit } = op else {
+        let Op::Keyed {
+            item: None,
+            path,
+            edit,
+        } = op
+        else {
             return Err(unkinded(self.content));
         };
         let plan = plan(self.kind, path, edit)?;
@@ -162,6 +168,14 @@ impl Fold<'_> {
         Ok(())
     }
 
+    /// The item kind of a list's or tree's fold, whose object items declare keys of it.
+    pub(super) fn item_kind(&self) -> Result<&Kind, Error> {
+        match self.kind {
+            Kind::List(item) | Kind::Tree(item) => Ok(item),
+            _ => Err(unkinded(self.content)),
+        }
+    }
+
     /// The chunk that holds `name`, read once a fold.
     fn file(&mut self, name: &[u8], docs: &mut Touched) -> Result<&mut Slots, Error> {
         let number = self.directory.find(name)?;
@@ -242,4 +256,62 @@ impl Fold<'_> {
         self.filed = queue;
         Ok(())
     }
+}
+
+/// `plan` at `rank` on the entries of one object item's declared keys, as [`Fold::entry_op`] does
+/// on a keyed container's: none where a floor it meets outranks it
+/// (docs/spec/fields/conflicts.yaml, Framed). Answers whether an entry changed.
+pub(super) fn apply(slots: &mut Slots, plan: Plan<'_>, rank: Option<Rank>) -> Result<bool, Error> {
+    if let Some(rank) = &rank {
+        let outranked = |name: &[u8], strip: bool| {
+            slots
+                .slot(name)
+                .is_some_and(|slot| (slot.strip || !strip) && !rank.admits(slot.floor.as_ref()))
+        };
+        if plan.heads.iter().any(|(name, _)| outranked(name, true)) {
+            return Ok(false);
+        }
+        match &plan.act {
+            Act::Put(name, _) | Act::Sum(name, _) | Act::Take(name) | Act::Strip(name)
+                if outranked(name, false) =>
+            {
+                return Ok(false);
+            }
+            _ => {}
+        }
+    }
+    let mut changed = false;
+    for (name, head) in plan.heads {
+        if slots.get(&name).is_none() {
+            changed |= slots.reach(name, head);
+        }
+    }
+    changed |= match plan.act {
+        Act::Put(name, value) => slots.put(name, value.clone(), rank),
+        Act::Sum(name, difference) => {
+            let held = match slots.get(&name) {
+                None => 0,
+                Some(Value::Int64(held)) => *held,
+                Some(_) => return Err(unsummed()),
+            };
+            let sum = held.checked_add(difference).ok_or_else(unsummed)?;
+            slots.sum(name, sum)
+        }
+        Act::Take(name) => slots.take(&name, rank),
+        Act::Strip(prefix) => {
+            let head = slots.get(&prefix).cloned();
+            let (taken, left) = slots.strip(&prefix, rank.as_ref(), &mut Vec::new());
+            let marked = rank.is_some_and(|rank| {
+                slots.marked(
+                    prefix,
+                    rank,
+                    true,
+                    if left > 0 { head.as_ref() } else { None },
+                )
+            });
+            taken > 0 || marked
+        }
+        Act::None => false,
+    };
+    Ok(changed)
 }

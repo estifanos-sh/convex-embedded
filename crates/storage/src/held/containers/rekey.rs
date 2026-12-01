@@ -825,7 +825,16 @@ impl Lane {
                 }
                 None => None,
             },
-            Op::Keyed { .. } => Some(op.clone()),
+            Op::Keyed {
+                item: Some(id),
+                path,
+                edit,
+            } => self.id(id, foreign)?.map(|id| Op::Keyed {
+                item: Some(id),
+                path: path.clone(),
+                edit: edit.clone(),
+            }),
+            Op::Keyed { item: None, .. } => Some(op.clone()),
             Op::Ahead(inner) => self
                 .op(inner, foreign, (author, counter), placed)?
                 .map(|inner| Op::Ahead(Box::new(inner))),

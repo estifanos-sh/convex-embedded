@@ -735,7 +735,7 @@ impl Deployment {
             let mut reader = docs.clone();
             let mut fold = Fold::new(*content, router, &maps, &mut reader);
             fold = match content {
-                Content::List | Content::Tree => fold.indexed(index),
+                Content::List | Content::Tree => fold.indexed(index).holding(kind),
                 Content::Keyed => fold.keyed(directory, kind),
                 Content::Marks => fold.valued(docs.valued.clone()),
                 Content::Text => fold,

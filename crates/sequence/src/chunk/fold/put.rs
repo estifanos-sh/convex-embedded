@@ -3,6 +3,7 @@
 use super::super::codec::Chunk;
 use super::super::items::{Hung, Item, ItemId, Kept, Node, Placed, Then};
 use super::super::key::{Inc, Run};
+use super::super::keyed::{Edit, plan};
 use super::super::map::Map;
 use super::super::op::Op;
 use super::super::router::Entry;
@@ -12,6 +13,7 @@ use crate::error::Error;
 use rustc_hash::FxHashMap;
 use value::Value;
 
+use super::keyed::apply;
 use super::{
     Bound, Content, Doc, Fold, Folded, Scratch, Touched, Unchanged, inc_of, rekey, shelve,
     unkinded, unread,
@@ -43,10 +45,7 @@ impl Fold<'_> {
                     let item = items
                         .next()
                         .ok_or_else(|| Error::mismatch("a put's items as many as its keys"))?;
-                    let item = Item {
-                        id: item.id.resolved(names)?,
-                        value: item.value.clone(),
-                    };
+                    let item = Item::new(item.id.resolved(names)?, item.value.clone());
                     let entries = self.shelf(&item.id, docs)?;
                     let stands = entries.get(&item.id).is_some();
                     let kept = if stands {
@@ -213,6 +212,13 @@ impl Fold<'_> {
             Op::Set { id, key, value } => {
                 self.assign(&id.resolved(names)?, key, value.as_ref(), &mut docs)?;
             }
+            Op::Keyed {
+                item: Some(id),
+                path,
+                edit,
+            } => {
+                self.nested(&id.resolved(names)?, path, edit, &mut docs)?;
+            }
             Op::Ahead(inner) => match &**inner {
                 Op::Drop { id } => {
                     let id = id.resolved(names)?;
@@ -239,7 +245,7 @@ impl Fold<'_> {
             | Op::Mark { .. }
             | Op::Nest { .. }
             | Op::Hang { .. }
-            | Op::Keyed { .. } => {
+            | Op::Keyed { item: None, .. } => {
                 return Err(unkinded(self.content));
             }
         }
@@ -284,6 +290,28 @@ impl Fold<'_> {
                 })?
                 .transpose()?;
         }
+        Ok(())
+    }
+
+    /// A keyed op on the declared keys of `id`'s object item when the list holds it, in commit
+    /// order among that item's entries, a framed one where its rank stands over the floors it meets
+    /// there (docs/spec/fields/merge.yaml, Holds; docs/spec/fields/conflicts.yaml, Framed).
+    pub(super) fn nested(
+        &mut self,
+        id: &ItemId,
+        path: &[String],
+        edit: &Edit,
+        docs: &mut Touched,
+    ) -> Result<(), Error> {
+        let Some(at) = self.locate(id, docs)? else {
+            return Ok(());
+        };
+        let plan = plan(self.item_kind()?, path, edit)?;
+        let rank = self.rank.map(|rank| rank.at(self.op));
+        let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
+        chunk
+            .item(&self.router, &at, |item| apply(item.slots(), plan, rank))?
+            .transpose()?;
         Ok(())
     }
 

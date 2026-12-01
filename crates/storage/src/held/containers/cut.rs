@@ -179,7 +179,10 @@ impl Containers {
                     self.folds.walked += 1;
                     match then.remove(&item.id) {
                         Some((key, was))
-                            if key.run == *run && key.off == off && was.value == item.value => {}
+                            if key.run == *run
+                                && key.off == off
+                                && was.value == item.value
+                                && was.keyed == item.keyed => {}
                         Some((key, _)) => apart.push((item.id, Some(key))),
                         None => apart.push((item.id, None)),
                     }
@@ -372,9 +375,11 @@ impl Containers {
             .filter(|edited| edited.address == *address)
             .flat_map(|edited| edited.ops.iter().enumerate())
             .filter_map(|(op, each)| match each {
-                sequence::chunk::op::Op::Keyed { path, edit } => {
-                    Some((op, sequence::chunk::keyed::names(kind, path, edit).ok()??))
-                }
+                sequence::chunk::op::Op::Keyed {
+                    item: None,
+                    path,
+                    edit,
+                } => Some((op, sequence::chunk::keyed::names(kind, path, edit).ok()??)),
                 _ => None,
             })
             .rev()
@@ -530,7 +535,12 @@ impl Containers {
                     .filter(|edited| edited.address == *address)
                     .flat_map(|edited| edited.ops.iter())
                 {
-                    let sequence::chunk::op::Op::Keyed { path, edit } = op else {
+                    let sequence::chunk::op::Op::Keyed {
+                        item: None,
+                        path,
+                        edit,
+                    } = op
+                    else {
                         return None;
                     };
                     for name in sequence::chunk::keyed::names(kind, path, edit).ok()?? {

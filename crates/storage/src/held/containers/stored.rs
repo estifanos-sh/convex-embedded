@@ -418,7 +418,7 @@ impl Containers {
                     0,
                     Doc::Landing,
                     landing_number(sequence)?,
-                    Some(landing.encode(&self.addresses)?),
+                    Some(landing.encode(&self.addresses, &self.kinds)?),
                 ));
                 self.stored_landings.insert(sequence);
             }

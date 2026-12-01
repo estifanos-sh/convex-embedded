@@ -9,8 +9,13 @@
 //! key is translated through the re-key's map where an op reads it and written again there, and a
 //! fold moves the entries it holds through the re-keys it made.
 //!
+//! An object item whose kind declares keys (a count, a set, a cell, a map of those) holds them as
+//! its own keyed entries (`keyed.rs`), folded by the ops that name the item by id, so a write of
+//! one item's count reads and writes that item's chunk alone (docs/spec/fields/merge.yaml, Holds).
+//!
 //! ```text
-//! items     = (slot zig(counter) lp(value))*    -- one a position, in key order
+//! items     = (slot zig(counter) uv(2 len + keyed) value slots?)*  -- one a position, in key
+//!             order: `len` the value's bytes, `keyed` 1 where its declared keys' entries follow
 //! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
 //!             floor)* uv(kept) (slot zig(counter) then floor)* uv(sets) (slot zig(counter)
 //!             str(key) rank)*
@@ -33,6 +38,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use super::codec::{Names, read_run, read_slot, run, slot};
 use super::directory::{Directory, Edge, Shelf as Chunk};
 use super::key::{Author, Inc, Key, Minter, Run, Who};
+use super::keyed::Slots;
 use super::pages::{Fill, Pages, Sink, Weighed};
 use super::rank::Rank;
 use crate::error::Error;
@@ -123,13 +129,32 @@ impl ItemId {
     }
 }
 
+/// An item: its id, its plain keys' value, and the entries of the keys its kind declares, none
+/// where it holds none. A put's item holds none: the ops after it in its record fill them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: ItemId,
     pub value: Value,
+    pub keyed: Option<Box<Slots>>,
 }
 
 impl Item {
+    #[must_use]
+    pub const fn new(id: ItemId, value: Value) -> Self {
+        Self {
+            id,
+            value,
+            keyed: None,
+        }
+    }
+
+    /// Its declared keys' entries, made empty where it held none.
+    pub fn slots(&mut self) -> &mut Slots {
+        self.keyed
+            .get_or_insert_with(|| Box::new(Slots::new(0, Vec::new())))
+    }
+
+    /// The item as a put spells it: its id and value, never its entries.
     pub fn write(&self, out: &mut Bytes, names: &Names) -> Result<(), Error> {
         self.id.write(out, names)?;
         self.value.write(out);
@@ -137,10 +162,10 @@ impl Item {
     }
 
     pub(super) fn read(reader: &mut Reader<'_>, names: &Names) -> Result<Self, Refusal> {
-        Ok(Self {
-            id: ItemId::read(reader, names)?,
-            value: Value::read(reader)?,
-        })
+        Ok(Self::new(
+            ItemId::read(reader, names)?,
+            Value::read(reader)?,
+        ))
     }
 }
 
@@ -572,6 +597,9 @@ fn decimal(text: &str) -> Option<u64> {
 impl Weighed for Item {
     fn bytes(&self, _: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
+        if let Some(keyed) = &self.keyed {
+            keyed.write(&mut out);
+        }
         self.write(&mut out, &Names::indexed())
             .map_or_default(|()| out.size())
     }
@@ -666,15 +694,20 @@ fn read_floor(reader: &mut Reader<'_>) -> Result<Option<Rank>, Refusal> {
 }
 
 /// Items in order, as a list chunk spells them: each value framed by its length, so a reader
-/// takes an item's value bytes without decoding them.
+/// takes an item's value bytes without decoding them, then its declared keys' entries where it
+/// holds any.
 pub fn items<'a>(out: &mut Bytes, items: impl Iterator<Item = &'a Item>) -> Result<(), Error> {
     let names = Names::indexed();
     for item in items {
         item.id.write(out, &names)?;
         let mut measured = Bytes::measure();
         item.value.write(&mut measured);
-        out.count(measured.size());
+        let keyed = item.keyed.as_deref();
+        out.count(measured.size() * 2 + usize::from(keyed.is_some()));
         item.value.write(out);
+        if let Some(keyed) = keyed {
+            keyed.write(out);
+        }
     }
     Ok(())
 }
@@ -696,9 +729,15 @@ fn read_items_into(
     let mut fields = value::Names::default();
     for _ in 0..n {
         let id = ItemId::read(reader, &names)?;
-        let length = reader.count()?;
-        let value = Value::decode_with(reader.take(length)?, &mut fields)?;
-        list.put(Item { id, value });
+        let framed = reader.u32()?;
+        let len = usize::try_from(framed / 2).unwrap_or(usize::MAX);
+        let value = Value::decode_with(reader.take(len)?, &mut fields)?;
+        let keyed = if framed % 2 == 1 {
+            Some(Box::new(Slots::read(reader, 0)?))
+        } else {
+            None
+        };
+        list.put(Item { id, value, keyed });
     }
     Ok(())
 }

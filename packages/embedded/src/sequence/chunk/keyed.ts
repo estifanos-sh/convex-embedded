@@ -305,10 +305,21 @@ export class Keyeds {
    * `written`, in key order ({@link Diff}). The entries are read where they stand: no value is
    * rendered or spelled to compare, so a write costs the keys it walks and the edits it authors. */
   diff(slots: readonly Slots[], written: Value): Op[] {
+    return this.edits(slots, written).map(([path, edit]) => ({
+      kind: "keyed",
+      path,
+      edit,
+      spans: [],
+    }));
+  }
+
+  /** {@link diff}'s edits, each with its path: an object item's declared keys take them as ops
+   * naming the item (`list.ts`, `List.nested`). */
+  edits(slots: readonly Slots[], written: Value): [string[], Edit][] {
     const entries = new Entries(slots);
     const out: [string[], Edit][] = [];
     Keyeds.#at(this.kind, [], { entries, from: 0, to: entries.length, prefix: 0 }, written, out);
-    return out.map(([path, edit]) => ({ kind: "keyed", path, edit, spans: [] }));
+    return out;
   }
 
   /** Its live entries, each with its number. */
