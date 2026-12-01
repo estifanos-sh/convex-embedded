@@ -9,7 +9,7 @@ use storage::{EmbeddedStore, StorageError};
 use value::Time;
 
 use super::{
-    ClientState, Core, IDLE, Phase, Step, Stored, client, done, failed, indeterminate, stage,
+    ClientState, Core, IDLE, Phase, Step, Stored, client, done, failed, indeterminate, pages, stage,
 };
 
 impl Core {
@@ -255,7 +255,11 @@ impl Core {
         match self.phase {
             Phase::Stopping if self.reopening => Ok(IDLE),
             Phase::Open | Phase::Stopping if self.setup.is_some() => self.migrate(now),
-            Phase::Open | Phase::Stopping => self.maintain(),
+            Phase::Open | Phase::Stopping => {
+                let step = self.maintain()?;
+                self.pages.maintained(step == Step::Busy);
+                Ok(step)
+            }
             Phase::Closing => {
                 // A reopen that carries the calls closes in one unit, so no call of the host's
                 // between units meets the closing instance (docs/spec/sync/reset.md, Epoch).
@@ -270,6 +274,7 @@ impl Core {
                 }
                 self.phase = Phase::Closed;
                 self.urls.sweep();
+                pages::release();
                 if self.reopening && self.asked.closes.is_empty() {
                     self.reopen(now);
                     return Ok(Step::Busy);

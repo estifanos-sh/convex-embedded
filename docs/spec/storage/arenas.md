@@ -28,3 +28,13 @@ So cleaning never copies more than it frees, and the arenas hold at most about t
 ## Untimed
 
 A release, a discard or a deduped publish calls for a look, never time.
+
+## Returned
+
+Every byte the native core allocates has an owner whose end frees it, and the allocator's free
+pages go back to the system on the core's events alone, never on a timer or a threshold: the end
+of a maintenance pass (a unit that owed another followed by one that owes none), the store's
+close, the core's drop (after every other part of it), and a suspension, which first drops the
+engine's cached blocks. The release is the host allocator's own: `malloc_trim` on glibc,
+`mallopt(M_PURGE)` on bionic, `malloc_zone_pressure_relief` on Darwin. The browser module has
+none, since its linear memory cannot shrink.

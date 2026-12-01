@@ -468,7 +468,6 @@ impl Driver {
         Ok([keys, versions, live + frozen])
     }
 
-    #[cfg(feature = "counters")]
     pub(crate) fn uncache(&self) {
         self.engine.uncache();
     }

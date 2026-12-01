@@ -659,8 +659,7 @@ impl Engine {
         Ok([live[0] + frozen[0], live[1] + frozen[1]])
     }
 
-    /// Drops every cached block and partition, for the bench's probe of what letting the cache go returns.
-    #[cfg(feature = "counters")]
+    /// Drops every cached block and partition.
     pub fn uncache(&self) {
         self.cache.clear();
     }

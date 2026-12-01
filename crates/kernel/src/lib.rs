@@ -81,6 +81,7 @@ mod install;
 mod instance;
 mod life;
 mod member;
+mod pages;
 mod probe;
 mod step;
 mod watch;
@@ -262,6 +263,8 @@ pub struct Core {
     sealing: seal::Entropy,
     #[cfg(feature = "counters")]
     corrupting: Option<u32>,
+    /// Last: fields drop in order, so this one's drop follows every other's.
+    pages: pages::Pages,
 }
 
 struct Opened {
@@ -424,6 +427,7 @@ impl Core {
             authoring: BTreeMap::new(),
             #[cfg(feature = "counters")]
             corrupting: None,
+            pages: pages::Pages::default(),
             setup: None,
             #[cfg(unix)]
             served: None,

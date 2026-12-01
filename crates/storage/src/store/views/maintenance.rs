@@ -116,8 +116,8 @@ impl Maintenance<'_> {
         self.store.driver.tally().map_err(crate::keyspace::engine)
     }
 
-    /// Drops every block the engine caches, for the bench's probe.
-    #[cfg(feature = "counters")]
+    /// Drops every block the engine caches, which a suspended process lets go of
+    /// (docs/spec/storage/arenas.md, Returned).
     pub fn uncache(&self) {
         self.store.driver.uncache();
     }

@@ -22,7 +22,10 @@ impl Core {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn suspend(&self) -> Result<(), StorageError> {
         self.fence()?;
-        self.store.suspend()
+        self.store.suspend()?;
+        self.store.maintenance().uncache();
+        crate::pages::release();
+        Ok(())
     }
 
     /// Takes the store's lease again, waiting for any holder. When another open took it
