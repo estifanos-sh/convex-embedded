@@ -371,11 +371,12 @@ impl Engine {
     /// drawing from `seed`: the clock and seed every module's top level reads as it evaluates,
     /// kept in its state for every run, as Convex keeps it. `Intl` reads ICU's data from the
     /// same pack's `icu` section, an item at its first use.
-    pub fn open(pack: ::pack::Installed, now: Now, seed: [u8; 16]) -> Result<Self, ScriptError> {
-        let manifest = pack.manifest();
-        if manifest.section("icu").map(|section| section.digest) != Some(icu::DATA) {
-            return Err(ScriptError::pack("a pack whose ICU data is not Convex's"));
-        }
+    pub fn open(
+        mut pack: ::pack::Installed,
+        now: Now,
+        seed: [u8; 16],
+    ) -> Result<Self, ScriptError> {
+        Self::verify(&mut pack)?;
         let entries: Box<dyn ::pack::Pack> = Box::new(pack.fork());
         let chunks: Box<dyn ::pack::Pack> = Box::new(pack.fork());
         let mut pack: Box<dyn ::pack::Pack> = Box::new(pack);
@@ -464,6 +465,18 @@ impl Engine {
         engine.install();
         engine.load(&entry)?;
         Ok(engine)
+    }
+
+    /// Refuses a `pack` this engine cannot open: one whose ICU data is not Convex's, or that
+    /// names no entry module. Nothing is made.
+    ///
+    /// # Errors
+    /// [`ScriptError`] naming what the pack lacks.
+    pub fn verify(pack: &mut ::pack::Installed) -> Result<(), ScriptError> {
+        if pack.manifest().section("icu").map(|section| section.digest) != Some(icu::DATA) {
+            return Err(ScriptError::pack("a pack whose ICU data is not Convex's"));
+        }
+        modules::entry(pack).map(drop)
     }
 
     fn ctx(&self) -> *mut JSContext {

@@ -10,11 +10,28 @@
 use storage::{EmbeddedStore, MigrationStep, StorageError, StoreSchema, Target};
 
 use crate::handlers::Root;
+use crate::sealer::Sealer;
+
+/// What an install's checks hand to the pack it installs: the sealed and membership fields its
+/// schema declares, and the digest of the pack whose engine opened for the first time over this
+/// store, recorded once the store is laid out (docs/spec/runtime/handlers.yaml, Touched).
+pub(crate) struct Checked {
+    pub(crate) sealer: Sealer,
+    pub(crate) opened: Option<String>,
+}
+
+impl Checked {
+    pub(crate) const fn new(sealer: Sealer, opened: Option<String>) -> Self {
+        Self { sealer, opened }
+    }
+}
 
 pub struct Setup {
     /// The install this setup answers.
     pub(crate) call: u32,
     pub(crate) root: Root,
+    /// What the install's checks hand to the pack once it is installed.
+    checked: Checked,
     target: Target,
     stage: Stage,
     /// The generations the store no longer reads from, deleted after the install is answered.
@@ -49,10 +66,16 @@ impl Setup {
     ///
     /// # Errors
     /// A schema the store refuses to hold.
-    pub(crate) fn new(call: u32, root: Root, schema: StoreSchema) -> Result<Self, StorageError> {
+    pub(crate) fn new(
+        call: u32,
+        root: Root,
+        schema: StoreSchema,
+        checked: Checked,
+    ) -> Result<Self, StorageError> {
         Ok(Self {
             call,
             root,
+            checked,
             target: Target::new(schema)?,
             stage: Stage::Prepare,
             deleted: Vec::new(),
@@ -65,9 +88,11 @@ impl Setup {
         matches!(self.stage, Stage::Delete)
     }
 
-    /// The install was answered: what remains is deleting the replaced generations.
-    pub fn delete(&mut self) {
+    /// The install is answered with what its checks hand over: what remains is deleting the
+    /// replaced generations.
+    pub(crate) fn delete(&mut self) -> Checked {
         self.stage = Stage::Delete;
+        std::mem::replace(&mut self.checked, Checked::new(Sealer::new(None), None))
     }
 
     /// The candidate the store holds bound, which a failure must release.

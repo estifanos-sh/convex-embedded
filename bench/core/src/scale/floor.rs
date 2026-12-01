@@ -1,13 +1,18 @@
 //! `floor <pack> [dir]`: what a native host's process is charged for one store, stage by stage,
 //! the core driven as a host's core thread drives it: the core opened over a fresh store, the pack
-//! installed (the schema set up, the shim and the application evaluated), its replication started
-//! against a deployment that never answers, a first query and mutation, 1,000 rows written, then
+//! installed (verified and the schema set up), its replication started against a deployment that
+//! never answers, a first query (the engine made, the shim and the application evaluated) and
+//! mutation, 1,000 rows written, then
 //! 50 local watches held. Each stage prints the kernel's `phys_footprint` and its peak, as
 //! `/usr/bin/footprint` reads them (the ledger jetsam kills on, iOS's as macOS arm64's), the
 //! counting allocator's live Rust bytes and blocks, and QuickJS's own count of its runtime
 //! (`JS_ComputeMemoryUsage`). With `FLOOR_JSON=<dir>` each stage's region breakdown
 //! (`footprint -j -w`) is written there; with `FLOOR_PAUSE=<stage>,...` the run waits for a line on
-//! stdin after those stages, for `heap` or `vmmap` to read the process. Reported, never gated.
+//! stdin after those stages, for `heap` or `vmmap` to read the process. Each stage also prints the
+//! instructions the process retired since the last (`proc_pid_rusage`) and the Rust allocations
+//! each named phase of the core made in it. The install is a first placement over a fresh store;
+//! with `FLOOR_RETURNING` set the run reopens the store `dir` already holds, a returning launch of a
+//! pack whose engine opened there before. Reported, never gated.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -17,6 +22,7 @@ use value::{Object, Value};
 
 use super::device::{Driven, place, remote_options, request};
 use crate::HEAP;
+use bench_trace::phases;
 
 const ROWS: u32 = 1_000;
 const WATCHES: u32 = 50;
@@ -29,9 +35,36 @@ fn mib(bytes: i64) -> f64 {
     bytes as f64 / 1_048_576.0
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a process's instructions stay far below 2^52, where an f64 is exact"
+)]
+fn millions(count: u64) -> f64 {
+    count as f64 / 1e6
+}
+
 struct Stages {
     json: Option<String>,
     last: i64,
+    instructions: u64,
+}
+
+/// The instructions this process has retired.
+fn instructions() -> u64 {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: `info` is a `rusage_info_v4`, the record `RUSAGE_INFO_V4` asks the kernel to fill.
+    let read = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            info.as_mut_ptr().cast(),
+        )
+    };
+    if read != 0 {
+        return 0;
+    }
+    // SAFETY: the kernel filled the record.
+    unsafe { info.assume_init() }.ri_instructions
 }
 
 impl Stages {
@@ -91,6 +124,18 @@ impl Stages {
             mib(i64::try_from(rust.allocated).unwrap_or(i64::MAX)),
         );
         self.last = footprint;
+        let retired = instructions();
+        println!(
+            "floor {stage:<10} instructions {:.3} M",
+            millions(retired - self.instructions)
+        );
+        self.instructions = instructions();
+        for (label, [entries, blocks, bytes]) in phases::take() {
+            println!(
+                "floor {stage:<10}   phase {label:<24} entered {entries:>6} blocks {blocks:>8} allocated {:8.3} MiB",
+                mib(i64::try_from(bytes).unwrap_or(i64::MAX))
+            );
+        }
         if std::env::var("FLOOR_PAUSE").is_ok_and(|at| at.split(',').any(|at| at == stage)) {
             eprintln!("paused at {stage}: pid {pid}");
             let mut line = String::new();
@@ -109,11 +154,15 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 }
 
 fn floor(pack: &str, dir: &Path) -> Result<(), String> {
-    std::fs::remove_dir_all(dir).ok();
+    if std::env::var_os("FLOOR_RETURNING").is_none() {
+        std::fs::remove_dir_all(dir).ok();
+    }
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    bench_trace::phased();
     let mut stages = Stages {
         json: std::env::var("FLOOR_JSON").ok(),
         last: 0,
+        instructions: instructions(),
     };
     if let Some(json) = &stages.json {
         std::fs::create_dir_all(json).map_err(|error| error.to_string())?;

@@ -23,7 +23,22 @@ subviews!(Migration {
     policy: Policy,
 });
 
+/// The meta key holding the digest of the pack whose engine opened over this store.
+const PACK_KEY: &str = "pack_opened";
+
 impl Migration<'_> {
+    /// The digest of the last pack whose engine opened over this store
+    /// (docs/spec/runtime/handlers.yaml, Touched).
+    pub fn pack(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        self.store.read(|txn| txn.read_meta(PACK_KEY))
+    }
+
+    /// Records `digest` as the pack whose engine opened over this store.
+    pub fn pack_write(&self, digest: &[u8]) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.write_meta(PACK_KEY, digest)))
+    }
+
     #[inline(never)]
     pub fn prepare(&self, schema: &StoreSchema) -> Result<MigrationCandidate, StorageError> {
         self.store.read(|txn| txn.migration_prepare(schema))

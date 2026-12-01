@@ -2,7 +2,7 @@
 
 use crate::handlers::{Handlers, Root};
 use crate::journal::Refused;
-use crate::setup::{Setup, Unit};
+use crate::setup::{Checked, Setup, Unit};
 use binding::{CoreAnswer, CoreInput, Failure};
 use storage::StorageError;
 use value::Time;
@@ -80,12 +80,31 @@ impl Core {
     /// Sets the store up for the schema the pack at `root` holds, which the install `call` is
     /// answered after; a pack that holds none installs at once.
     pub(crate) fn install(&mut self, now: Time, call: u32, root: Root) {
-        match handlers::schema(&root) {
-            Ok(Some(schema)) => match Setup::new(call, root, schema) {
-                Ok(setup) => self.setup = Some(setup),
-                Err(error) => self.install_refused(now, call, &error.into()),
-            },
-            Ok(None) => self.installed(now, call, &root),
+        let opened = match self.tried(now, &root) {
+            Ok(opened) => opened,
+            Err(failure) => return self.install_refused(now, call, &failure),
+        };
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("install schema");
+        let schema = handlers::pack_schema(&root).and_then(|schema| {
+            schema
+                .map(|schema| {
+                    let sealer = sealer::Sealer::new(Some(&schema));
+                    storage::StoreSchema::try_from(schema).map(|store| (store, sealer))
+                })
+                .transpose()
+        });
+        match schema {
+            Ok(Some((schema, sealer))) => {
+                match Setup::new(call, root, schema, Checked::new(sealer, opened)) {
+                    Ok(setup) => self.setup = Some(setup),
+                    Err(error) => self.install_refused(now, call, &error.into()),
+                }
+            }
+            Ok(None) => {
+                let checked = Checked::new(sealer::Sealer::new(None), opened);
+                self.installed(now, call, &root, checked);
+            }
             Err(failure) => self.install_refused(now, call, &failure),
         }
     }
@@ -106,13 +125,15 @@ impl Core {
     }
 
     /// Installs the application's functions from the pack whose manifest is `root`.
-    pub(super) fn installed(&mut self, now: Time, call: u32, root: &Root) {
+    pub(super) fn installed(&mut self, now: Time, call: u32, root: &Root, checked: Checked) {
         let options = self.options().cloned();
-        match Handlers::open(root, &mut self.entropy, now, options.as_ref()) {
+        match Handlers::open(root, &mut self.entropy, options.as_ref()) {
             Ok(handlers) => {
                 self.handlers = Some(handlers);
-                self.outbox.sealer =
-                    sealer::Sealer::new(handlers::pack_schema(root).ok().flatten().as_ref());
+                self.outbox.sealer = checked.sealer;
+                if let Some(digest) = checked.opened {
+                    self.record(&digest);
+                }
                 self.watches.seal(self.outbox.sealer.filed());
                 let mut active = Ok(None);
                 let read = self
@@ -126,6 +147,30 @@ impl Core {
                 self.carry();
                 self.install_refused(now, call, &failure);
             }
+        }
+    }
+
+    /// Opens the engine of a pack this store has not seen open once: its digest, which the
+    /// install records once it is answered (docs/spec/runtime/handlers.yaml, Touched).
+    fn tried(&self, now: Time, root: &Root) -> Result<Option<String>, Failure> {
+        let mut opened = Ok(None);
+        self.store
+            .job(&mut |store| opened = store.migration().pack())?;
+        handlers::trial(root, now, opened?.as_deref())
+    }
+
+    /// Records `digest` as the pack whose engine opened over this store. A store that refuses
+    /// the record only costs the next install of the pack one more trial.
+    fn record(&mut self, digest: &str) {
+        let mut written = Ok(());
+        let job = self
+            .store
+            .job(&mut |store| written = store.migration().pack_write(digest.as_bytes()));
+        if let Err(error) = job.and(written) {
+            self.outbox.effect(&binding::CoreEffect::Trace {
+                span: "store.pack".to_owned(),
+                error: error.message(),
+            });
         }
     }
 
@@ -172,7 +217,11 @@ impl Core {
             return Ok(IDLE);
         };
         let mut unit = Err(StorageError::Ended);
+        #[cfg(feature = "counters")]
+        let stepping = storage::Phase::enter("install setup");
         let ran = self.store.job(&mut |store| unit = setup.step(store));
+        #[cfg(feature = "counters")]
+        drop(stepping);
         match ran.and(unit) {
             Ok(Unit::Ran { phase, records }) => {
                 self.outbox.effect(&binding::CoreEffect::Migrated {
@@ -181,9 +230,9 @@ impl Core {
                 });
             }
             Ok(Unit::Ready) => {
-                setup.delete();
+                let checked = setup.delete();
                 let (call, root) = (setup.call, setup.root.clone());
-                self.installed(now, call, &root);
+                self.installed(now, call, &root, checked);
             }
             Ok(Unit::Done) => self.setup = None,
             // The reopened instance answers the install the end interrupted

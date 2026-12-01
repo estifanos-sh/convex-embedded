@@ -15,6 +15,7 @@ bench-trace = { workspace = true }
 binding = { workspace = true }
 host = { workspace = true, features = ["abi-c"] }
 kernel = { workspace = true, features = ["counters"] }
+libc = { workspace = true }
 pack = { workspace = true }
 remote = { workspace = true, features = ["counters"] }
 runtime = { workspace = true, features = ["counters"] }

@@ -302,8 +302,56 @@ struct Active {
     state: State,
 }
 
+/// The application's engine: made by the first run, from the pack its install verified
+/// (docs/spec/runtime/handlers.yaml, Touched).
+enum Script {
+    /// Installed and verified, with the seed every module's top level will draw from.
+    Placed {
+        root: Root,
+        seed: [u8; 16],
+    },
+    Open(runtime::Engine),
+    /// The engine the pack would make refused to open: every run is refused alike.
+    Refused(Failure),
+}
+
+impl Script {
+    /// The engine, made at `now` if no run made it yet.
+    fn open(&mut self, now: Now) -> Result<&mut runtime::Engine, Fault> {
+        if let Self::Placed { root, seed } = self {
+            #[cfg(feature = "counters")]
+            let _phase = storage::Phase::enter("engine open");
+            let opened = installed(root)
+                .map_err(|error| definition(&error.to_string()))
+                .and_then(|pack| {
+                    runtime::Engine::open(pack, now, *seed)
+                        .map_err(|error| definition(&error.to_string()))
+                });
+            *self = match opened {
+                Ok(engine) => Self::Open(engine),
+                Err(failure) => Self::Refused(failure),
+            };
+        }
+        match self {
+            Self::Open(engine) => Ok(engine),
+            Self::Refused(failure) => Err(Box::new(failure.clone())),
+            Self::Placed { .. } => Err(fault(
+                "EMBEDDED_INVARIANT",
+                "the application's engine did not open",
+            )),
+        }
+    }
+
+    const fn engine(&self) -> Option<&runtime::Engine> {
+        match self {
+            Self::Open(engine) => Some(engine),
+            Self::Placed { .. } | Self::Refused(_) => None,
+        }
+    }
+}
+
 pub(crate) struct Handlers {
-    engine: runtime::Engine,
+    script: Script,
     registry: Registry,
     ids: Ids,
     entropy: Entropy,
@@ -455,14 +503,32 @@ pub fn mapped(root: &str) -> Result<Placed, Failure> {
 /// The `app` section's item the packer writes the store's encoded schema to.
 const STORE_SCHEMA: &str = "app/schema";
 
-/// The store's schema the installed pack at `root` holds, `None` for a pack whose application
-/// declares no table, which carries it empty.
-pub(crate) fn schema(root: &Root) -> Result<Option<storage::StoreSchema>, Failure> {
-    pack_schema(root)?.map(TryInto::try_into).transpose()
+/// Opens the engine of the pack at `root` once at `now` and drops it, unless `opened` names that
+/// pack, so a pack whose engine refuses to open is refused by its install
+/// (docs/spec/runtime/handlers.yaml, Touched): the digest of the pack whose engine opened.
+pub(crate) fn trial(
+    root: &Root,
+    now: Time,
+    opened: Option<&[u8]>,
+) -> Result<Option<String>, Failure> {
+    let pack = installed(root).map_err(|error| definition(&error.to_string()))?;
+    let digest = pack.manifest().digest().hex();
+    if opened == Some(digest.as_bytes()) {
+        return Ok(None);
+    }
+    #[cfg(feature = "counters")]
+    let _phase = storage::Phase::enter("engine trial");
+    let now = Now {
+        wall_ms: now.wall_ms(),
+        mono_ms: now.mono_ms(),
+    };
+    runtime::Engine::open(pack, now, [0; 16]).map_err(|error| definition(&error.to_string()))?;
+    Ok(Some(digest))
 }
 
 /// The schema the installed pack at `root` holds as the packer wrote it, with what the store's
-/// own omits: its sealed and membership fields (docs/spec/fields/sealed.yaml, Call).
+/// own omits: its sealed and membership fields (docs/spec/fields/sealed.yaml, Call); `None` for a
+/// pack whose application declares no table, which carries it empty.
 pub(crate) fn pack_schema(root: &Root) -> Result<Option<binding::Schema>, Failure> {
     let name = pack::Name::decode(STORE_SCHEMA)
         .ok_or_else(|| definition(&pack::Error::Malformed(STORE_SCHEMA.to_owned()).to_string()))?;
@@ -638,13 +704,15 @@ fn pending(value: &Value) -> bool {
 }
 
 impl Handlers {
-    /// Opens the application's installed pack, rooted at `root`, in a warm engine.
+    /// The application's functions the installed pack rooted at `root` holds, verified: its
+    /// engine is made by their first run.
     pub(crate) fn open(
         root: &Root,
         entropy: &mut Entropy,
-        now: Time,
         options: Option<&RemoteOptions>,
     ) -> Result<Self, Failure> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("install registry");
         let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
         let registry = runtime::functions(&mut pack)
             .map_err(|error| definition(&error.to_string()))
@@ -654,22 +722,17 @@ impl Handlers {
         if let Some(options) = options {
             skewed(&schema_hash, &module_graph_hash, options)?;
         }
+        runtime::Engine::verify(&mut pack).map_err(|error| definition(&error.to_string()))?;
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);
-        let engine = runtime::Engine::open(
-            pack,
-            Now {
-                wall_ms: now.wall_ms(),
-                mono_ms: now.mono_ms(),
-            },
-            seed,
-        )
-        .map_err(|error| definition(&error.to_string()))?;
         let ids = Ids::new(prefix(entropy));
         let own = Entropy::new(entropy.read());
         Ok(Self {
-            engine,
+            script: Script::Placed {
+                root: root.clone(),
+                seed,
+            },
             registry,
             ids,
             entropy: own,
@@ -764,19 +827,21 @@ impl Handlers {
 
     /// Returns the spans the engine's region holds nothing in.
     pub(crate) fn release(&self) {
-        self.engine.release();
+        if let Some(engine) = self.script.engine() {
+            engine.release();
+        }
     }
 
     /// What the engine's region maps and lends, for the bench's memory floor.
     #[cfg(feature = "counters")]
     pub(crate) fn held(&self) -> value::region::Held {
-        self.engine.held()
+        self.script.engine().map_or_default(runtime::Engine::held)
     }
 
     /// What the engine's runtime holds, for the bench's memory floor.
     #[cfg(feature = "counters")]
     pub(crate) fn memory(&self) -> runtime::Memory {
-        self.engine.memory()
+        self.script.engine().map_or_default(runtime::Engine::memory)
     }
 
     /// The sleeping entries the engine has examined, for the scale gates.
@@ -1098,13 +1163,17 @@ impl Handlers {
         (seed, time): ([u8; 16], f64),
     ) -> Result<Vec<Requested>, Fault> {
         let Self {
-            engine,
+            script,
             registry,
             ids,
             entropy,
             names,
             ..
         } = self;
+        let engine = script.open(Now {
+            wall_ms: cx.now.wall_ms(),
+            mono_ms: cx.now.mono_ms(),
+        })?;
         let mut env = Env {
             store: cx.store,
             registry,
@@ -1687,13 +1756,18 @@ impl Handlers {
             return Ok(Vec::new());
         };
         let Self {
-            engine,
+            script,
             registry,
             ids,
             entropy,
             names,
             ..
         } = self;
+        let now = Now {
+            wall_ms: cx.now.wall_ms(),
+            mono_ms: cx.now.mono_ms(),
+        };
+        let engine = script.open(now)?;
         let mut env = Env {
             store: cx.store,
             registry,
@@ -1706,10 +1780,6 @@ impl Handlers {
             names,
         };
         let mut session = Session::new(&mut env, &mut active.state);
-        let now = Now {
-            wall_ms: cx.now.wall_ms(),
-            mono_ms: cx.now.mono_ms(),
-        };
         let completed = match answer {
             Ok(value) => {
                 let bytes = value.encode();

@@ -18,6 +18,19 @@ Owned:
     no runner.
   from: [principles.OnePath]
 
+Touched:
+  rule: >-
+    An install verifies the pack (its manifest under the application's key, its ICU data, its entry
+    module, its registered functions and its schema) and makes nothing that runs. The first install
+    of a pack over a store, named by its manifest's digest, opens its engine once and drops it, and
+    an engine that does not open refuses that install `EMBEDDED_DEFINITION` before its setup, so the
+    pack that served before serves on (storage/end.md, Reopen); the store records the digest once
+    the install is answered, and a later install of that digest opens nothing. The engine that runs
+    is made by the first run, at the core's clock then, which is the open clock every top level
+    reads (runtime/modules.yaml, Import); one that does not open refuses that run and every later
+    one `EMBEDDED_DEFINITION`.
+  from: [principles.Cost, Owned]
+
 Staged:
   rule: >-
     A mutation holds the store's gate throughout and stages its writes, committed with its receipt,

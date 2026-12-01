@@ -38,6 +38,8 @@ impl TableRuntime {
     pub(super) fn all(
         schema: &crate::types::StoreSchema,
     ) -> Result<FxHashMap<String, Arc<Self>>, StorageError> {
+        #[cfg(feature = "counters")]
+        let _phase = crate::Phase::enter("table runtimes");
         let mut built = schema
             .tables
             .iter()
