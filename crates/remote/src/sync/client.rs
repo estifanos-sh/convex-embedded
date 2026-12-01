@@ -16,10 +16,10 @@ use super::{
 struct LocalQuery {
     path: UdfPath,
     args: SerializedArgs,
-    subscribers: usize,
+    subscribers: u32,
     /// The index in the newest subscriber's id; it only grows, so no two subscribers of one
-    /// query ever share an id.
-    issued: usize,
+    /// query ever share an id. As wide as the browser module's `usize`.
+    issued: u32,
 }
 
 /// A mutation's or an action's answer as the deployment gave it: its request id, its result, and

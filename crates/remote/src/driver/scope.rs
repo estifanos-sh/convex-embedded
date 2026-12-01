@@ -4,9 +4,38 @@
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::Arc;
 
 use super::RemoteSubscription;
+
+/// A scope entry's key: the digest of its query, held once and shared by the scope, the rows
+/// lane's sets of entries and each page opened for it. A thin pointer, so each set of entries
+/// pays a word for it; the store keeps it as its thirty-two bytes, and its text is the digest in
+/// lowercase hex.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Key(Arc<value::Digest>);
+
+impl Key {
+    pub(crate) fn of(subscription: &RemoteSubscription) -> Self {
+        Self(Arc::new(super::remote_subscription_key(subscription)))
+    }
+
+    /// The key a held page's record names, as [`Self::hex`] spells it.
+    pub(crate) fn decode(text: &str) -> Option<Self> {
+        value::Hex::array::<32>(text).map(|digest| Self(Arc::new(digest)))
+    }
+
+    pub(crate) fn hex(&self) -> String {
+        value::Hex::encode(&*self.0)
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.hex())
+    }
+}
 
 /// The published scope, keyed once by each entry's subscription key when it is written, so no
 /// lookup re-encodes an entry, and counted by result key, so whether any entry still reads a
@@ -15,14 +44,14 @@ use super::RemoteSubscription;
 /// read it is swept once that entry leaves or reads another key.
 #[derive(Default)]
 pub(crate) struct Scope {
-    entries: BTreeMap<Arc<str>, Arc<RemoteSubscription>>,
-    readers: BTreeMap<ResultKey, usize>,
+    entries: BTreeMap<Key, Arc<RemoteSubscription>>,
+    readers: BTreeMap<ResultKey, u32>,
     unread: BTreeSet<String>,
 }
 
 impl Scope {
     #[must_use]
-    pub(crate) fn get(&self, key: &str) -> Option<&Arc<RemoteSubscription>> {
+    pub(crate) fn get(&self, key: &Key) -> Option<&Arc<RemoteSubscription>> {
         self.entries.get(key)
     }
 
@@ -37,7 +66,7 @@ impl Scope {
         self.readers.contains_key(key)
     }
 
-    pub(crate) fn insert(&mut self, key: Arc<str>, subscription: Arc<RemoteSubscription>) {
+    pub(crate) fn insert(&mut self, key: Key, subscription: Arc<RemoteSubscription>) {
         *self
             .readers
             .entry(ResultKey(Arc::clone(&subscription)))
@@ -47,7 +76,7 @@ impl Scope {
         }
     }
 
-    pub(crate) fn remove(&mut self, key: &str) {
+    pub(crate) fn remove(&mut self, key: &Key) {
         if let Some(before) = self.entries.remove(key) {
             self.release(&before.result_cache_key);
         }

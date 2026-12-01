@@ -81,7 +81,7 @@ impl std::fmt::Debug for FunctionResult {
 /// One subscriber to a query: several subscribers to the same function and arguments share one
 /// query on the wire.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SubscriberId(pub(crate) QueryId, pub(crate) usize);
+pub struct SubscriberId(pub(crate) QueryId, pub(crate) u32);
 
 impl SubscriberId {
     /// The query on the wire this subscriber shares with every other subscriber to the same
@@ -149,7 +149,7 @@ pub struct QueryResults {
 impl QueryResults {
     #[must_use]
     pub fn get(&self, subscriber: &SubscriberId) -> Option<&FunctionResult> {
-        match self.held(subscriber)? {
+        match self.held(*subscriber)? {
             (_, Held::Whole(result, _)) => Some(&**result),
             (_, Held::Taken(_)) => None,
         }
@@ -159,7 +159,7 @@ impl QueryResults {
     /// however many hand it on.
     #[must_use]
     pub fn shared(&self, subscriber: &SubscriberId) -> Option<Arc<FunctionResult>> {
-        match self.held(subscriber)? {
+        match self.held(*subscriber)? {
             (_, Held::Whole(result, _)) => Some(Arc::clone(result)),
             (_, Held::Taken(_)) => None,
         }
@@ -169,15 +169,15 @@ impl QueryResults {
     /// a new result by it, never by comparing results.
     #[must_use]
     pub fn stamp(&self, subscriber: &SubscriberId) -> Option<u64> {
-        self.held(subscriber).map(|(stamp, _)| *stamp)
+        self.held(*subscriber).map(|(stamp, _)| *stamp)
     }
 
     pub(crate) fn holds(&self, query: QueryId) -> bool {
         self.results.contains_key(&query)
     }
 
-    fn held(&self, subscriber: &SubscriberId) -> Option<&(u64, Held)> {
-        if !self.subscribers.contains(subscriber) {
+    fn held(&self, subscriber: SubscriberId) -> Option<&(u64, Held)> {
+        if !self.subscribers.contains(&subscriber) {
             return None;
         }
         self.results.get(&subscriber.0)

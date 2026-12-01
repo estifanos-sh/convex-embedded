@@ -3,6 +3,7 @@
 //! write goes through the pull lane's write queue, one batch at a time.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU64;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use super::{
     front::Front,
     ops::Waiter,
     pages::{self, Effect, Event, Kept, Names, Seen},
-    scope::{ResultKey, Scope},
+    scope::{Key, ResultKey, Scope},
     session::{Session, contract_failure, failure_parts},
     subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settling, WriteQueue},
 };
@@ -103,7 +104,8 @@ struct PageWatch {
     /// them, so the watch keeps no copy of its own.
     span: value::Digest,
     prints: Arc<[storage::RemotePrint]>,
-    taken: Option<u64>,
+    /// The stamp of the answer last taken up; a result's stamp is never 0.
+    taken: Option<NonZeroU64>,
     /// The console output its answers last printed.
     printed: Option<Box<[String]>>,
     first: First,
@@ -172,7 +174,7 @@ pub(crate) struct HeldPage {
     /// carries that page's cursor.
     own_args: Option<Box<Value>>,
     /// The scope entry it was opened for.
-    pub scope: Arc<str>,
+    pub scope: Key,
     /// Where it sits among the entry's pages, in byte order: segments of four hex digits, empty
     /// for the page the entry opened. A split's pieces extend the position of the page they split
     /// from, so they sort after it and before whatever followed it.
@@ -280,7 +282,7 @@ enum Answered {
 
 struct Staging {
     page_id: String,
-    scope: Arc<str>,
+    scope: Key,
     page: pull::PullPage,
     kept: bool,
     part: Answered,
@@ -288,7 +290,7 @@ struct Staging {
 
 impl HeldPage {
     /// The page the store's record `page` holds.
-    fn stored(page: storage::RemoteHeldPage) -> Self {
+    fn stored(page: storage::RemoteHeldPage, scope: Key) -> Self {
         Self {
             query: Arc::new(RemoteSubscription {
                 pull_fn: page.function,
@@ -298,7 +300,7 @@ impl HeldPage {
                 end: None,
             }),
             own_args: None,
-            scope: Arc::from(page.scope),
+            scope,
             position: page.position.into_boxed_str(),
             answered: page.answered,
             end: page.cursor.map(|cursor| {
@@ -357,7 +359,7 @@ impl HeldPage {
         Self {
             query: Arc::clone(&self.query),
             own_args: self.own_args.clone(),
-            scope: Arc::clone(&self.scope),
+            scope: self.scope.clone(),
             position: self.position.clone(),
             answered: false,
             end: None,
@@ -607,14 +609,17 @@ enum Stage {
 /// An open pass: the entries ready to open, those waiting on a page no held page offers yet, and,
 /// once none is ready, the later pages it opens alone or leaves orphaned.
 struct Opening {
-    ready: VecDeque<Arc<str>>,
-    waiting: Vec<Arc<str>>,
-    late: Option<VecDeque<Arc<str>>>,
+    ready: VecDeque<Key>,
+    waiting: Vec<Key>,
+    late: Option<VecDeque<Key>>,
 }
 
 /// A page an open reads: the page it holds once answered, the open as the request names it, and
 /// the pin its entry is opened at.
-type Opened = (HeldPage, ::value::Object, Box<str>);
+type Opened = (HeldPage, ::value::Object, Pin);
+
+/// Where an entry pins its page end: the digest of its `end`, `None` for no end.
+type Pin = Option<Box<value::Digest>>;
 
 /// docs/spec/sync/pages.yaml, Standing
 struct Failing {
@@ -641,7 +646,7 @@ struct Standing {
     /// Its first page's rows are in the store.
     landed: bool,
     /// Its pages the deployment has not answered yet.
-    pending: usize,
+    pending: u32,
     /// Why it is held back, when it is.
     back: Option<Mark>,
 }
@@ -710,20 +715,20 @@ pub(crate) struct RowsLane {
     unsettled: BTreeSet<Arc<str>>,
     tailing: BTreeMap<String, Vec<storage::PageTail>>,
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
-    entries: BTreeMap<(Arc<str>, String), Arc<str>>,
+    entries: BTreeMap<(Key, Box<str>), Arc<str>>,
     restored: bool,
     /// How many held pages are `landed`.
     landed: usize,
     /// Where each scope entry stands, by key: exactly the scope's keys.
-    standings: BTreeMap<Arc<str>, Standing>,
+    standings: BTreeMap<Key, Standing>,
     /// The entries of `standings` waiting on their first page, and those held back.
     waiting: usize,
     refused: usize,
     /// Scope entries that hold no page and are to open one: none failed, orphaned or invalid.
-    opening: BTreeSet<Arc<str>>,
+    opening: BTreeSet<Key>,
     /// Later pages whose cursor continues no held page, and those waiting on a pending page of
     /// their query: opened again once a page a later page can open after is held.
-    orphans: BTreeSet<Arc<str>>,
+    orphans: BTreeSet<Key>,
     /// Held pages still pending their first answer, by `function` and page id: a later page of
     /// the same query waits on one rather than being orphaned.
     pendings: BTreeSet<(String, Arc<str>)>,
@@ -732,12 +737,12 @@ pub(crate) struct RowsLane {
     /// While the lane opens the scope, the entries waiting on an endpoint no held page offers
     /// yet, by that endpoint, and those a page held since offers it to: holding a page wakes its
     /// dependents alone, so opening a chain never rescans every waiting entry.
-    blocked: BTreeMap<Endpoint, Vec<Arc<str>>>,
-    unblocked: Vec<Arc<str>>,
+    blocked: BTreeMap<Endpoint, Vec<Key>>,
+    unblocked: Vec<Key>,
     /// The entries a scope written this session named. Only such an entry's leaving closes its
     /// pages: a page restored at open stays held, its rows kept, until the app subscribes to its
     /// query and drops it again.
-    subscribed: BTreeSet<Arc<str>>,
+    subscribed: BTreeSet<Key>,
     /// docs/spec/sync/pages.yaml, `CatchUp`
     dormant: BTreeSet<Arc<str>>,
     /// docs/spec/sync/pages.yaml, Held: the lingering pages of dropped queries, let go rather than
@@ -747,14 +752,14 @@ pub(crate) struct RowsLane {
     /// holds.
     unprinted: BTreeSet<Arc<str>>,
     /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
-    refusals: BTreeMap<Arc<str>, Option<Refused>>,
+    refusals: BTreeMap<Key, Option<Refused>>,
     /// docs/spec/sync/pages.yaml, Owed: the reason each entry last reported of its handler.
-    said: BTreeMap<Arc<str>, Refused>,
+    said: BTreeMap<Key, Refused>,
     /// docs/spec/sync/pages.yaml, Standing
-    failing: BTreeMap<Arc<str>, Failing>,
+    failing: BTreeMap<Key, Failing>,
     /// Entries whose first page landed since the turn last reported them: a host holding an entry
     /// anew learns its retained result is the deployment's copy again, changed or not.
-    stood: BTreeSet<Arc<str>>,
+    stood: BTreeSet<Key>,
     /// Each held page a later page can open after, by `function \0 continue cursor`.
     ends: BTreeSet<(String, Arc<str>)>,
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
@@ -762,17 +767,17 @@ pub(crate) struct RowsLane {
     lasts: BTreeSet<(String, Arc<str>)>,
     /// Each page the store refused, by entry and position, read whole again since and not yet
     /// landed.
-    rereading: BTreeSet<(Arc<str>, String)>,
+    rereading: BTreeSet<(Key, String)>,
     /// How many held pages file their result under each key, and the keys a page or a scope
     /// entry left or went from since a sweep: a retained result nothing reads is deleted (`sweep`).
-    filed: BTreeMap<ResultKey, usize>,
+    filed: BTreeMap<ResultKey, u32>,
     unread: BTreeSet<String>,
     /// The lane's own page request on the wire, and the pass it belongs to; a
     /// reconcile asked for while one is under way runs once it ends.
     asking: Option<Asking>,
     ahead: BTreeMap<u64, Asking>,
     fronts: u64,
-    asked: BTreeSet<Arc<str>>,
+    asked: BTreeSet<Key>,
     owning: usize,
     standing: Vec<Arc<str>>,
     pass: Pass,
@@ -838,9 +843,9 @@ pub(crate) struct RowsLane {
     begun: bool,
     /// The pin each entry's pages were opened at, by entry, as `pin` renders it. An entry restored
     /// from the store is absent until its pages are checked against its pin.
-    pins: BTreeMap<Arc<str>, Box<str>>,
+    pins: BTreeMap<Key, Pin>,
     /// Entries whose pin moved, or whose restored pages are not yet checked against it.
-    repinning: BTreeSet<Arc<str>>,
+    repinning: BTreeSet<Key>,
     /// The entries whose page an application waits on, opened ahead of the lane's own reads.
     front: Front,
     /// docs/spec/queries/pagination.yaml, Complete: how many held pages are `lived`.
@@ -979,7 +984,7 @@ impl RowsLane {
             self.mark(&page.scope, Mark::Landed, page.landed);
         }
         self.entries.insert(
-            (Arc::clone(&page.scope), String::from(&*page.position)),
+            (page.scope.clone(), page.position.clone()),
             Arc::clone(&page_id),
         );
         let dormant =
@@ -1117,13 +1122,13 @@ impl RowsLane {
                 .get(&held.scope)
                 .is_some_and(|standing| standing.opens())
         {
-            self.opening.insert(Arc::clone(&held.scope));
+            self.opening.insert(held.scope.clone());
         }
         Some(*held)
     }
 
     /// docs/spec/sync/pages.yaml, Closing
-    fn lull(&mut self, session: &Session, key: &str) -> RemoteResult<()> {
+    fn lull(&mut self, session: &Session, key: &Key) -> RemoteResult<()> {
         if !self.subscribed.remove(key) {
             return Ok(());
         }
@@ -1176,14 +1181,8 @@ impl RowsLane {
     }
 
     /// The scope's own key for the entry `key`, which every set of entries shares.
-    fn entry_key(&self, key: &str) -> Arc<str> {
-        self.standings
-            .get_key_value(key)
-            .map_or_else(|| Arc::from(key), |(key, _)| Arc::clone(key))
-    }
-
     /// Sets one of an entry's marks, keeping the counts; whether it changed.
-    fn mark(&mut self, key: &str, mark: Mark, on: bool) -> bool {
+    fn mark(&mut self, key: &Key, mark: Mark, on: bool) -> bool {
         let Some(standing) = self.standings.get_mut(key) else {
             return false;
         };
@@ -1198,12 +1197,12 @@ impl RowsLane {
         let after = *standing;
         let changed = before.landed != after.landed || before.back != after.back;
         if after.landed && !before.landed {
-            self.stood.insert(self.entry_key(key));
+            self.stood.insert(key.clone());
         }
         self.count(Some(before), Some(after));
         if before.refuses() && !after.refuses() {
             self.said.remove(key);
-            self.refusals.insert(self.entry_key(key), None);
+            self.refusals.insert(key.clone(), None);
         }
         if matches!(mark, Mark::Failed | Mark::Withheld) && on {
             self.opening.remove(key);
@@ -1212,7 +1211,7 @@ impl RowsLane {
     }
 
     /// Counts one more, or one fewer, of an entry's pages pending.
-    fn pend(&mut self, key: &str, on: bool) {
+    fn pend(&mut self, key: &Key, on: bool) {
         let Some(standing) = self.standings.get_mut(key) else {
             return;
         };
@@ -1249,8 +1248,8 @@ impl RowsLane {
     /// scope held.
     pub(crate) fn rescope(
         &mut self,
-        (released, left): (&BTreeSet<Arc<str>>, &BTreeSet<Arc<str>>),
-        held: &BTreeSet<Arc<str>>,
+        (released, left): (&BTreeSet<Key>, &BTreeSet<Key>),
+        held: &BTreeSet<Key>,
         session: &Session,
         pulls: &mut PullLane,
     ) -> RemoteResult<(Vec<String>, Vec<String>)> {
@@ -1289,11 +1288,11 @@ impl RowsLane {
             if !self.standings.contains_key(key) {
                 self.rehold(key, &mut reheld);
             }
-            if self.subscribed.insert(Arc::clone(key)) {
+            if self.subscribed.insert(key.clone()) {
                 self.rouse(session, key)?;
             }
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
-                self.repinning.insert(Arc::clone(key));
+                self.repinning.insert(key.clone());
             }
             let rekeyed: Vec<Arc<str>> =
                 self.entry_pages(key)
@@ -1314,7 +1313,7 @@ impl RowsLane {
             let standing = Standing {
                 landed: self
                     .entries
-                    .get(&(Arc::clone(key), String::new()))
+                    .get(&(key.clone(), Box::default()))
                     .and_then(|page_id| self.pages.get(page_id))
                     .is_some_and(|page| page.landed),
                 pending: self
@@ -1324,17 +1323,17 @@ impl RowsLane {
                             .get(&**page_id)
                             .is_some_and(|page| !page.answered)
                     })
-                    .count(),
+                    .fold(0, |pending, _| pending + 1),
                 back: (!subscription.paged()).then_some(Mark::Invalid),
             };
             self.count(None, Some(standing));
             if standing.landed {
-                self.stood.insert(Arc::clone(key));
+                self.stood.insert(key.clone());
             }
-            self.standings.insert(Arc::clone(key), standing);
+            self.standings.insert(key.clone(), standing);
             if !standing.opens() {
                 self.refusals.insert(
-                    Arc::clone(key),
+                    key.clone(),
                     Some(
                         RemoteError::InvalidConfig(
                             "a replicated query's page size is not a whole number of at least 1"
@@ -1345,7 +1344,7 @@ impl RowsLane {
                     ),
                 );
             } else if self.entry_pages(key).next().is_none() {
-                self.opening.insert(Arc::clone(key));
+                self.opening.insert(key.clone());
                 self.front.push(key);
             }
         }
@@ -1354,7 +1353,7 @@ impl RowsLane {
 
     /// docs/spec/sync/pages.yaml, Held: a query the app holds again no longer has its pages
     /// lingering, and the records of those it dropped are no longer closing.
-    fn rehold(&mut self, key: &str, reheld: &mut Vec<String>) {
+    fn rehold(&mut self, key: &Key, reheld: &mut Vec<String>) {
         let pages = self
             .entry_pages(key)
             .map(|(_, page_id)| Arc::clone(page_id))
@@ -1369,7 +1368,7 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/pages.yaml, `CatchUp`
-    fn rouse(&mut self, session: &Session, key: &str) -> RemoteResult<()> {
+    fn rouse(&mut self, session: &Session, key: &Key) -> RemoteResult<()> {
         let dormant = self
             .entry_pages(key)
             .filter(|(_, page_id)| self.dormant.contains(*page_id))
@@ -1404,7 +1403,7 @@ impl RowsLane {
     }
 
     fn unmark(&mut self, page_id: &Arc<str>, held: &HeldPage) {
-        let entry = (Arc::clone(&held.scope), String::from(&*held.position));
+        let entry = (held.scope.clone(), held.position.clone());
         if self
             .entries
             .get(&entry)
@@ -1502,36 +1501,36 @@ impl RowsLane {
 
     /// Whether the entry is marked failed, which only a refusing page of it sets: an entry not
     /// marked has no refusing page to look for among its pages.
-    fn failed(&self, entry: &str) -> bool {
+    fn failed(&self, entry: &Key) -> bool {
         self.standings
             .get(entry)
             .is_some_and(|standing| standing.back == Some(Mark::Failed))
     }
 
     /// The pages of `scope`, in position order.
-    fn entry_pages(&self, scope: &str) -> impl Iterator<Item = (&String, &Arc<str>)> + use<'_> {
-        let scope = Arc::<str>::from(scope);
+    fn entry_pages(&self, scope: &Key) -> impl Iterator<Item = (&str, &Arc<str>)> + use<'_> {
+        let scope = scope.clone();
         self.entries
             .range((
-                Bound::Included((Arc::clone(&scope), String::new())),
+                Bound::Included((scope.clone(), Box::default())),
                 Bound::Unbounded,
             ))
             .take_while(move |((entry, _), _)| *entry == scope)
-            .map(|((_, position), page_id)| (position, page_id))
+            .map(|((_, position), page_id)| (&**position, page_id))
     }
 
     /// The position a split's `index`th piece of the page at `position` takes: after it, and
     /// before the next page of its entry, which may be a piece of an earlier split of it. The
     /// entry's last page places its pieces beside it, so a chain of pending pages, each the last
     /// piece of the one before, keeps positions of one length.
-    fn piece(&self, scope: &Arc<str>, position: &str, index: usize) -> String {
-        let after = (Arc::clone(scope), position.to_owned());
+    fn piece(&self, scope: &Key, position: &str, index: usize) -> String {
+        let after = (scope.clone(), Box::<str>::from(position));
         let following = self
             .entries
             .range((Bound::Excluded(after), Bound::Unbounded))
             .next()
             .filter(|((entry, _), _)| entry == scope)
-            .map(|((_, following), _)| following.as_str());
+            .map(|((_, following), _)| &**following);
         if following.is_none() && position.len() >= SEGMENT {
             let (stem, last) = position.split_at(position.len() - SEGMENT);
             let beside = usize::from_str_radix(last, 16)
@@ -1580,13 +1579,19 @@ impl RowsLane {
                 continue;
             };
             // docs/spec/sync/pages.yaml, Held
+            // A record names its entry by the key the lane wrote it with; one naming no key the
+            // lane can spell belongs to no entry.
+            let Some(scope) = Key::decode(&page.scope) else {
+                self.superseded.push(page.subscription);
+                continue;
+            };
             let page_id = Arc::<str>::from(page_id);
-            let subscribed = self.subscribed.contains(page.scope.as_str());
+            let subscribed = self.subscribed.contains(&scope);
             let lingers = pending.contains(&page.subscription) && (page.closing || !subscribed);
             let gone = if page.closing {
                 !lingers
             } else {
-                !self.standings.contains_key(page.scope.as_str()) && subscribed
+                !self.standings.contains_key(&scope) && subscribed
             };
             if gone {
                 self.superseded.push(page.subscription);
@@ -1604,7 +1609,7 @@ impl RowsLane {
             } else {
                 self.unprinted.insert(Arc::clone(&page_id));
             }
-            let mut page = HeldPage::stored(page);
+            let mut page = HeldPage::stored(page, scope);
             page.landed = true;
             self.hold(page_id, page);
         }
@@ -1651,7 +1656,7 @@ impl RowsLane {
     /// docs/spec/queries/watches.yaml, `StoreRefused`
     fn discarded(&mut self, pulls: &mut PullLane, page_id: &Arc<str>) -> Option<Staging> {
         let held = self.pages.get(page_id)?;
-        let scope = Arc::clone(&held.scope);
+        let scope = held.scope.clone();
         if self.entry_pages(&scope).nth(1).is_none() {
             self.forget(page_id);
             self.release(pulls, Self::key(page_id));
@@ -1713,11 +1718,11 @@ impl RowsLane {
         error: &RemoteError,
     ) -> Option<Staging> {
         let held = self.pages.get(page_id)?;
-        let scope = Arc::clone(&held.scope);
+        let scope = held.scope.clone();
         if !self.refusing.contains_key(page_id)
             && self
                 .rereading
-                .insert((Arc::clone(&scope), String::from(&*held.position)))
+                .insert((scope.clone(), String::from(&*held.position)))
         {
             return self.discarded(pulls, page_id);
         }
@@ -1727,7 +1732,7 @@ impl RowsLane {
         let mut held = held.asked();
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals
-                .insert(Arc::clone(&scope), Some(error.cause().into()));
+                .insert(scope.clone(), Some(error.cause().into()));
         }
         let nothing = Self::nothing();
         held.prints = Arc::from([]);
@@ -1745,17 +1750,17 @@ impl RowsLane {
     /// Holds `scope`'s entry back on a refused open (docs/spec/sync/pages.yaml, Withheld): its
     /// refusal reported once, and nothing asked for it again until the session connects again,
     /// never on a clock.
-    fn withhold(&mut self, scope: Arc<str>, why: Refused) {
+    fn withhold(&mut self, scope: Key, why: Refused) {
         if self.mark(&scope, Mark::Withheld, true) {
             self.refusals.insert(scope, Some(why));
         }
     }
 
     /// Lets go of the entry's first refusals: a page opened again at their positions is another.
-    fn unreread(&mut self, entry: &Arc<str>) {
+    fn unreread(&mut self, entry: &Key) {
         let reread = self
             .rereading
-            .range((Arc::clone(entry), String::new())..)
+            .range((entry.clone(), String::new())..)
             .take_while(|(held, _)| held == entry)
             .cloned()
             .collect::<Vec<_>>();
@@ -1765,7 +1770,7 @@ impl RowsLane {
     }
 
     /// Opens an entry that may open and holds no page again on the turn's pass.
-    fn reopen(&mut self, scope: Arc<str>) {
+    fn reopen(&mut self, scope: Key) {
         if self
             .standings
             .get(&scope)
@@ -1801,7 +1806,7 @@ impl RowsLane {
 
     /// docs/spec/queries/watches.yaml, Rewritten
     pub(crate) fn rewritten(&mut self, page_id: &str) {
-        let scope = self.pages.get(page_id).map(|page| Arc::clone(&page.scope));
+        let scope = self.pages.get(page_id).map(|page| page.scope.clone());
         if let Some(scope) = scope {
             self.stood.insert(scope);
         }
@@ -1813,8 +1818,8 @@ impl RowsLane {
         let Some(page) = self.pages.get(page_id) else {
             return;
         };
-        let entry = Arc::clone(&page.scope);
-        let scope = page.primary().then(|| Arc::clone(&page.scope));
+        let entry = page.scope.clone();
+        let scope = page.primary().then(|| page.scope.clone());
         let answered = page.answered;
         if let Some(at) = read_at.filter(|_| !self.dormant.contains(page_id)) {
             self.answered_at(page_id, at);
@@ -1823,7 +1828,7 @@ impl RowsLane {
         if !self.refusing.contains_key(page_id) {
             if answered && let Some(page) = self.pages.get(page_id) {
                 self.rereading
-                    .remove(&(Arc::clone(&entry), String::from(&*page.position)));
+                    .remove(&(entry.clone(), String::from(&*page.position)));
             }
             if self.failed(&entry)
                 && !self
@@ -1925,7 +1930,7 @@ impl RowsLane {
                 self.watches.get(&**page_id).is_some_and(|watch| {
                     results
                         .stamp(&watch.subscriber_id)
-                        .is_some_and(|latest| Some(latest) != watch.taken)
+                        .is_some_and(|latest| NonZeroU64::new(latest) != watch.taken)
                 })
             })
     }
@@ -2009,7 +2014,7 @@ impl RowsLane {
             })
             .map(|(page_id, page)| {
                 (
-                    Arc::clone(&page.scope),
+                    page.scope.clone(),
                     String::from(&*page.position),
                     Arc::clone(page_id),
                 )
@@ -2023,7 +2028,7 @@ impl RowsLane {
         for (key, standing) in &mut self.standings {
             if standing.back == Some(Mark::Withheld) && !self.failing.contains_key(key) {
                 standing.back = Some(Mark::Reasked);
-                self.opening.insert(Arc::clone(key));
+                self.opening.insert(key.clone());
                 self.reopening = true;
                 self.owed = true;
             }
@@ -2343,8 +2348,8 @@ impl RowsLane {
         (held, open, pin): Opened,
         own: bool,
     ) -> RemoteResult<()> {
-        self.pins.insert(Arc::clone(&held.scope), pin);
-        self.asked.insert(Arc::clone(&held.scope));
+        self.pins.insert(held.scope.clone(), pin);
+        self.asked.insert(held.scope.clone());
         self.owning += usize::from(own);
         self.fronts += 1;
         self.ask(
@@ -2360,7 +2365,7 @@ impl RowsLane {
 
     /// `key`'s first page, opened where `start` puts it: after the page it continues or past its
     /// boundary.
-    fn begin(key: &Arc<str>, subscription: &Arc<RemoteSubscription>, start: Start) -> Opened {
+    fn begin(key: &Key, subscription: &Arc<RemoteSubscription>, start: Start) -> Opened {
         let pin = Self::pin(subscription);
         let (after, own_args, boundary) = match start {
             Start::First | Start::Orphan => (None, None, None),
@@ -2370,7 +2375,7 @@ impl RowsLane {
         let held = HeldPage {
             query: Arc::clone(subscription),
             own_args: own_args.map(Box::new),
-            scope: Arc::clone(key),
+            scope: key.clone(),
             position: Box::default(),
             answered: false,
             end: None,
@@ -2526,7 +2531,7 @@ impl RowsLane {
     }
 
     /// Whether a page request on the wire opens `key`.
-    fn opens(&self, key: &str) -> bool {
+    fn opens(&self, key: &Key) -> bool {
         self.asked.contains(key)
     }
 
@@ -2603,7 +2608,7 @@ impl RowsLane {
                 open: true,
                 span: PageWatch::span(page, None),
                 prints: Arc::clone(&page.prints),
-                taken: Some(stamp),
+                taken: NonZeroU64::new(stamp),
                 printed: None,
                 first: First::Taken,
             });
@@ -2664,11 +2669,11 @@ impl RowsLane {
             }
             Then::Open { open, .. } => {
                 let why = Refused::answered(&refused, (code, refusal, data), session.results_ts);
-                self.withhold(Arc::clone(&open.scope), why.clone());
-                self.said.insert(Arc::clone(&open.scope), why);
+                self.withhold(open.scope.clone(), why.clone());
+                self.said.insert(open.scope.clone(), why);
                 if let Some((subscriber, stamp)) = standing {
                     self.failing.insert(
-                        Arc::clone(&open.scope),
+                        open.scope.clone(),
                         Failing {
                             subscriber,
                             stamp,
@@ -2699,7 +2704,7 @@ impl RowsLane {
             return Ok(());
         }
         let reaches = self.reaches(session);
-        let scopes = self.failing.keys().map(Arc::clone).collect::<Vec<_>>();
+        let scopes = self.failing.keys().cloned().collect::<Vec<_>>();
         for scope in scopes {
             if !self.standings.contains_key(&scope) {
                 let dropped = self.failing.remove(&scope);
@@ -2985,18 +2990,19 @@ impl RowsLane {
         self.repinning.extend(opening);
     }
 
-    /// The pin `subscription` carries, as the hex of its binary encoding: empty for none. Kept
-    /// as text so the lane's map of pins is one the lane already compiles.
-    fn pin(subscription: &RemoteSubscription) -> Box<str> {
-        subscription.end.as_ref().map_or_else(Box::default, |end| {
-            value::Hex::encode(&end.encode()).into_boxed_str()
+    /// The pin `subscription` carries.
+    fn pin(subscription: &RemoteSubscription) -> Pin {
+        subscription.end.as_ref().map(|end| {
+            let mut hash = value::Hasher::new(value::Domain::VALUE);
+            hash.value(end);
+            Box::new(hash.finish())
         })
     }
 
     /// Whether the entry's pages run to the end of the range, which a first page that pins
     /// nothing yet keeps: one a previous run left not done ended where that run's journal
     /// pinned it, so it opens again unpinned (docs/spec/queries/pagination.yaml, Reloaded).
-    fn done(&self, key: &str) -> bool {
+    fn done(&self, key: &Key) -> bool {
         self.entry_pages(key)
             .filter_map(|(_, page_id)| self.pages.get(&**page_id))
             .last()
@@ -3005,7 +3011,7 @@ impl RowsLane {
 
     /// Whether the entry's pages end where `pin` puts its end: past the pin's row while not done,
     /// or at the end of the range once done. Any end holds for no pin.
-    fn ends_at(&self, key: &str, pin: Option<&Value>) -> bool {
+    fn ends_at(&self, key: &Key, pin: Option<&Value>) -> bool {
         let Some(pin) = pin else {
             return true;
         };
@@ -3120,7 +3126,7 @@ impl RowsLane {
                     held.lived,
                     held.part.as_deref().unwrap_or("-"),
                     self.dormant.contains(page),
-                    self.subscribed.contains(page),
+                    self.subscribed.contains(&held.scope),
                     watch.is_some(),
                     watch.is_some_and(|watch| session
                         .base
@@ -3146,7 +3152,7 @@ impl RowsLane {
     fn drop_entry(
         &mut self,
         session: &Session,
-        key: &str,
+        key: &Key,
         dropped: &mut Vec<String>,
     ) -> RemoteResult<()> {
         let pages = self
@@ -3548,7 +3554,7 @@ impl RowsLane {
             return Ok(());
         };
         let answered = session.base.latest_results().stamp(&watch.subscriber_id);
-        let fresh = answered.filter(|latest| Some(*latest) != watch.taken);
+        let fresh = answered.filter(|latest| NonZeroU64::new(*latest) != watch.taken);
         let fenced = fence.filter(|at| session.base.version().ts < *at);
         let seen = match (
             watch.spans(held),
@@ -3943,7 +3949,7 @@ impl RowsLane {
             && (!held.primary() || self.back(&held.scope) == Some(Mark::Refused))
     }
 
-    fn back(&self, key: &str) -> Option<Mark> {
+    fn back(&self, key: &Key) -> Option<Mark> {
         self.standings.get(key).and_then(|standing| standing.back)
     }
 
@@ -3952,7 +3958,7 @@ impl RowsLane {
             .pages
             .get(page_id)
             .filter(|held| held.primary())
-            .map(|held| Arc::clone(&held.scope))
+            .map(|held| held.scope.clone())
         else {
             return;
         };
@@ -3971,7 +3977,7 @@ impl RowsLane {
 
     fn refuses(
         &mut self,
-        scope: &Arc<str>,
+        scope: &Key,
         refused: &str,
         typed: (Option<String>, Option<String>, Option<Value>),
         at: Option<Timestamp>,
@@ -3981,13 +3987,13 @@ impl RowsLane {
         }
         if self.back(scope) == Some(Mark::Refused) {
             let why = Refused::answered(refused, typed, at);
-            self.report_refused(Arc::clone(scope), why);
+            self.report_refused(scope.clone(), why);
         }
     }
 
-    fn report_refused(&mut self, scope: Arc<str>, why: Refused) {
+    fn report_refused(&mut self, scope: Key, why: Refused) {
         if !self.said.get(&scope).is_some_and(|said| said.same(&why)) {
-            self.said.insert(Arc::clone(&scope), why.clone());
+            self.said.insert(scope.clone(), why.clone());
             self.refusals.insert(scope, Some(why));
         }
     }
@@ -4057,7 +4063,7 @@ impl RowsLane {
         let Some(watch) = self.watches.get_mut(page_id) else {
             return;
         };
-        watch.taken = Some(latest);
+        watch.taken = NonZeroU64::new(latest);
         let retail = self.pages.get(page_id).is_some_and(|page| page.retail);
         if !retail && self.refollow.remove(page_id) {
             let page_id = self.page_key(page_id);
@@ -4165,7 +4171,7 @@ impl RowsLane {
     /// The scope entry `key` names, when it holds no page, no open on the wire names it, and it
     /// may open one. An entry an open pass listed can be withheld before the pass reaches it, by
     /// an interactive open's answer.
-    fn openable(&self, pulls: &PullLane, key: &str) -> Option<Arc<RemoteSubscription>> {
+    fn openable(&self, pulls: &PullLane, key: &Key) -> Option<Arc<RemoteSubscription>> {
         let subscription = pulls.scope.get(key)?;
         (self.entry_pages(key).next().is_none()
             && !self.opens(key)
@@ -4178,11 +4184,11 @@ impl RowsLane {
 
     /// Marks a later page whose cursor names nothing it could start from as orphaned, refused on
     /// its own query the first time, and releases the rows its retained result alone named.
-    fn abandoned(&mut self, session: &Session, pulls: &mut PullLane, key: &str) {
+    fn abandoned(&mut self, session: &Session, pulls: &mut PullLane, key: &Key) {
         if self.mark(key, Mark::Orphaned, true) {
             Self::orphan(session, pulls, key);
             self.refusals.insert(
-                self.entry_key(key),
+                key.clone(),
                 Some(
                     RemoteError::Protocol(
                         "a later page's cursor names no row or page it continues".to_owned(),
@@ -4192,17 +4198,17 @@ impl RowsLane {
                 ),
             );
         }
-        self.orphans.insert(self.entry_key(key));
+        self.orphans.insert(key.clone());
     }
 
     /// Clears an orphaned entry's retained result as a refused page's answer does, so the rows it
     /// alone named leave the store: no held page returns them.
-    fn orphan(session: &Session, pulls: &mut PullLane, scope: &str) {
+    fn orphan(session: &Session, pulls: &mut PullLane, scope: &Key) {
         let Some(descriptor) = pulls.scope.get(scope) else {
             return;
         };
         let page = Self::empty(None);
-        let key = format!("{ORPHAN_KEY}{scope}");
+        let key = format!("{ORPHAN_KEY}{}", scope.hex());
         let part = PullLane::result_part(descriptor, String::new(), Self::nothing(), None);
         let (mut write, _) = PullLane::prepare_page(session, page, &key);
         write.results = vec![part];
@@ -4284,7 +4290,7 @@ impl RowsLane {
                 }
             };
             if let Some((page_id, page, kept, part)) = page {
-                let scope = Arc::clone(&held.scope);
+                let scope = held.scope.clone();
                 let key = self.page_key(&page_id);
                 if printed {
                     self.printed.insert(Arc::clone(&key));
@@ -4471,7 +4477,7 @@ impl RowsLane {
     fn record(page_id: &str, held: &HeldPage) -> storage::RemoteHeldPage {
         storage::RemoteHeldPage {
             subscription: Self::key(page_id),
-            scope: held.scope.to_string(),
+            scope: held.scope.hex(),
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             position: String::from(&*held.position),

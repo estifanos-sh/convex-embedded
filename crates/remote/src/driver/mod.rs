@@ -105,7 +105,7 @@ impl RemoteSubscription {
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn key(&self) -> String {
-        remote_subscription_key(self)
+        value::Hex::encode(&remote_subscription_key(self))
     }
 
     /// Whether held pages can serve this query: an unpaginated query, or a page of any whole
@@ -144,7 +144,7 @@ pub struct RemoteScope {
 
 /// A subscription's identity: the digest of its function, arguments and cursor, whose binary
 /// encoding orders an object's fields by name.
-fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
+fn remote_subscription_key(subscription: &RemoteSubscription) -> value::Digest {
     let mut hash = value::Hasher::new(value::Domain::SUBSCRIPTION_KEY);
     hash.bytes(subscription.pull_fn.as_bytes())
         .value(&subscription.pull_args);
@@ -155,7 +155,7 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
             .bytes(cursor.path.as_bytes())
             .value(&cursor.boundary),
     };
-    value::Hex::encode(&hash.finish())
+    hash.finish()
 }
 
 /// The parts of the driver the bench frees one at a time to count what each holds.
@@ -1427,12 +1427,12 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/replication.yaml, Waiting
-    fn identified(&mut self, subscriber: &crate::sync::SubscriberId) {
+    fn identified(&mut self, subscriber: crate::sync::SubscriberId) {
         self.unaccepted = self
             .session
             .base
             .latest_results()
-            .get(subscriber)
+            .get(&subscriber)
             .is_none_or(|result| Session::identity_answer(result).is_err());
         if self.unaccepted {
             self.held
@@ -1458,7 +1458,7 @@ impl RemoteDriver {
                 Waiter::Identity { .. } | Waiter::Stamp | Waiter::Epoch
             );
             if matches!(waiter, Waiter::Identity { .. }) {
-                self.identified(&subscriber);
+                self.identified(subscriber);
             }
             let results = self.session.base.latest_results();
             if identity && Session::resetting(results.get(&subscriber)) {
@@ -2135,7 +2135,7 @@ impl RemoteDriver {
         let mut gone = |subscriptions: &[Arc<RemoteSubscription>]| {
             let mut keys = BTreeSet::new();
             for subscription in subscriptions {
-                let key = Arc::<str>::from(remote_subscription_key(subscription));
+                let key = scope::Key::of(subscription);
                 self.pulls.scope.remove(&key);
                 keys.insert(key);
             }
@@ -2148,10 +2148,10 @@ impl RemoteDriver {
             if subscription.pull_fn.is_empty() {
                 continue;
             }
-            let key = Arc::<str>::from(remote_subscription_key(&subscription));
+            let key = scope::Key::of(&subscription);
             released.remove(&key);
             left.remove(&key);
-            self.pulls.scope.insert(Arc::clone(&key), subscription);
+            self.pulls.scope.insert(key.clone(), subscription);
             held.insert(key);
         }
         self.scope_written = true;

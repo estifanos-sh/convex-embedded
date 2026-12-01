@@ -2,34 +2,35 @@
 //! page an application waits on, read beside the lane's own requests in the turn they arrive.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+
+use super::scope::Key;
 
 #[derive(Default)]
 pub(crate) struct Front {
     /// The entries waiting, in arrival order, each with its arrival number. An entry taken out
     /// leaves its place stale.
-    queue: VecDeque<(Arc<str>, u64)>,
+    queue: VecDeque<(Key, u64)>,
     /// Each entry waiting, by key, with its arrival number.
-    waiting: BTreeMap<Arc<str>, u64>,
+    waiting: BTreeMap<Key, u64>,
     arrivals: u64,
 }
 
 impl Front {
     /// `key`'s page waits to open; an entry already waiting keeps its place.
-    pub(crate) fn push(&mut self, key: &Arc<str>) {
+    pub(crate) fn push(&mut self, key: &Key) {
         if self.waiting.contains_key(key) {
             return;
         }
         self.arrivals += 1;
-        self.waiting.insert(Arc::clone(key), self.arrivals);
-        self.queue.push_back((Arc::clone(key), self.arrivals));
+        self.waiting.insert(key.clone(), self.arrivals);
+        self.queue.push_back((key.clone(), self.arrivals));
     }
 
-    pub(crate) fn remove(&mut self, key: &str) {
+    pub(crate) fn remove(&mut self, key: &Key) {
         self.waiting.remove(key);
     }
 
-    pub(crate) fn holds(&self, key: &str) -> bool {
+    pub(crate) fn holds(&self, key: &Key) -> bool {
         self.waiting.contains_key(key)
     }
 
@@ -44,7 +45,7 @@ impl Front {
     }
 
     /// The next entry to open: the first waiting.
-    pub(crate) fn next(&mut self) -> Option<Arc<str>> {
+    pub(crate) fn next(&mut self) -> Option<Key> {
         while let Some((key, arrival)) = self.queue.pop_front() {
             if self.waiting.get(&key) == Some(&arrival) {
                 self.waiting.remove(&key);
