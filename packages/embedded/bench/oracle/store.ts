@@ -399,7 +399,7 @@ export class Versions {
           scheduledFunctionArgsBytes: left,
         }),
       },
-      // The fold's one nested query, its writers' stale lows: none past 0, as `walker checkread`.
+      // The fold's one nested query, its writers' stale lows: none past 0.
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
     };
   }

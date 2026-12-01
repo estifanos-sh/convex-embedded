@@ -26,6 +26,7 @@ import { Folds } from "../../src/server/folds";
 import { Pull } from "../../src/server/pull";
 import { Returns } from "./returns";
 import type { Ctx, Versions } from "./store";
+import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
@@ -162,7 +163,12 @@ export class Deployment {
         if (named(reference) === named(Folds.CHECK))
           this.stale = options?.useStaleSnapshot === true;
         if (options?.useStaleSnapshot !== true) return await run(this.ctx(ctx, stale), args);
-        return await this.store.read(stale, async (read) => await run(this.ctx(read, stale), args));
+        const answer = await this.store.read(
+          stale,
+          async (read) => await run(this.ctx(read, stale), args),
+        );
+        if (named(reference) === named(Folds.FURTHER)) Deployment.#further(args, answer);
+        return answer;
       },
       runMutation: async (reference: unknown, args: unknown) => {
         this.calls += 1;
@@ -178,6 +184,23 @@ export class Deployment {
       this.ctx(ctx, stale),
       { request },
     );
+  }
+
+  /** {@link Snapshot}: a further read at the control's version answers every chunk asked, which
+   * the router at that version names, so a correction moved past the check's reads is read and the
+   * call never rolls back unread while the field stood still; `null` only where the control moved. */
+  static #further(this: void, args: unknown, answer: unknown): void {
+    if (answer === null) return;
+    const incs: unknown = Reflect.get(Object(args), "incs");
+    const asked = Array.isArray(incs) ? incs : [];
+    const answered = new Set(
+      (Array.isArray(answer) ? answer : []).map((doc: unknown) => Reflect.get(Object(doc), "inc")),
+    );
+    const missed = asked.filter((inc) => !answered.has(inc));
+    if (missed.length > 0)
+      throw new EmbeddedInvariantError(
+        `oracle: a further read at the control's version answered ${asked.length - missed.length} of ${asked.length} chunks asked`,
+      );
   }
 
   /** A server mutation's write of the field, as `server/mutation.ts` calls the component's. */

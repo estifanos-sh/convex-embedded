@@ -6,8 +6,9 @@
  * component's `chunks.hosted` over its stale `hostedState`, and a settle the fold, each through
  * the {@link Deployment}'s handlers as Convex runs them. A device is the engine's TypeScript port authoring its
  * records over its own view (the head at the version it last synced, adopted, with its own
- * unfolded records applied pending), as `walker checkread` authors them; the device's Rust held
- * state is not in this process.
+ * unfolded records applied pending), a further read past its check's answering every chunk asked
+ * at the control's version ({@link Deployment}); the device's Rust held state is not in this
+ * process.
  *
  * After every step the reads are held to the {@link Model}: a device's own view after each of its
  * writes, offline included (its last synced state and its unsent writes); the row after every

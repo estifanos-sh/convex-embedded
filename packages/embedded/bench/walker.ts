@@ -68,8 +68,6 @@
  *   outcome domain's TypeScript port (`walker/outcome.ts`).
  * - `pages <trace> [plain]` replays a pages trace through the deployment's step, the pages
  *   domain's TypeScript port (`walker/pages.ts`).
- * - `checkread` runs a push's and a hosted run's `S` over their checks' stale snapshots where the
- *   write reaches a document the check never read (`walker/checkread.ts`).
  * - `keyrings [members]` runs the keyrings check's forged and honest appends, and a `Reset`'s
  *   call, over the component's `append` (`walker/keyrings.ts`).
  */
@@ -112,7 +110,6 @@ import { UnplacedRun } from "./walker/unplaced";
 import { NamedSpell } from "./walker/named";
 import { OutcomeTrace } from "./walker/outcome";
 import { PagesTrace } from "./walker/pages";
-import { CheckRead } from "./walker/checkread";
 import { KeyringAppends } from "./walker/keyrings";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -124,8 +121,6 @@ if (command === "scale") {
   OutcomeTrace.run(rest[0], rest[1] === "plain");
 } else if (command === "pages" && rest[0] !== undefined) {
   PagesTrace.run(rest[0], rest[1] === "plain");
-} else if (command === "checkread") {
-  if (!(await CheckRead.run())) process.exitCode = 1;
 } else if (command === "keyrings") {
   if (!(await KeyringAppends.run(rest[0] === undefined ? undefined : Number(rest[0]))))
     process.exitCode = 1;
