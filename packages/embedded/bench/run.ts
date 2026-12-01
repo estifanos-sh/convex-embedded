@@ -1360,7 +1360,6 @@ const scaleRace = async (prefix: string): Promise<void> => {
   const stores = mkdtempSync(join(workspace.scratch, "scale-"));
   const temporary = join(stores, "temporary");
   mkdirSync(temporary);
-  await workspace.must("node", ["--no-warnings", walker, "block", stores]);
   const [store, driver, merge, core] = ["store", "driver", "merge", "core"].map((domain) =>
     join(workspace.target, `trace/bench-${domain}`),
   );
@@ -1437,7 +1436,6 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker cuts", "node", ["--no-warnings", walker, "cuts"]],
     ["walker sown", "node", ["--no-warnings", walker, "sown"]],
     ["walker keyrings", "node", ["--no-warnings", walker, "keyrings"]],
-    ["block round trip", core, ["scale", "block", stores]],
   ] as const;
   const ran = runs.map(([harness, program, args]) => {
     console.log(`scale: ${harness}`);

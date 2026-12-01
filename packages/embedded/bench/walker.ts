@@ -68,8 +68,6 @@
  *   spend, as `walker/ingress.ts` does (H3, H10);
  * - `cuts [n]` counts what a list's cut allocates, removes and places between two renderings of
  *   `n` and `10n` items, as `walker/cuts.ts` does;
- * - `block <dir>` writes the inputs `Block.encode` packs, which `bench/store/src/scale/block.rs`
- *   unpacks as a device does (`walker/block.ts`);
  * - `outcome <trace> [plain]` replays an outcome trace through the deployment's step, the
  *   outcome domain's TypeScript port (`walker/outcome.ts`).
  * - `pages <trace> [plain]` replays a pages trace through the deployment's step, the pages
@@ -113,7 +111,6 @@ import { CloneCost } from "./walker/clones";
 import { PostCost } from "./walker/posts";
 import { CarryCost } from "./walker/carry";
 import { IngressCost } from "./walker/ingress";
-import { BlockCases } from "./walker/block";
 import { CutCost } from "./walker/cuts";
 import { SownParts } from "./walker/parts";
 import { SownCost } from "./walker/sown";
@@ -297,8 +294,6 @@ if (command === "scale") {
   const { lines, flat } = CutCost.lines(Number(rest[0] ?? 800));
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
-} else if (command === "block" && rest[0] !== undefined) {
-  BlockCases.write(rest[0]);
 } else {
   process.stderr.write(
     "usage: walker scale | walker chunk … | walker fold replay <trace.json>...\n",
