@@ -12,6 +12,7 @@ import { performance } from "node:perf_hooks";
 import { type Carried, Carry, type Count, type Shape } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { AXES, Growth, KINDS } from "./growth";
+import { FIELDED } from "./fielded";
 import { type Failure, System } from "./system";
 import { LIMITS } from "../../src/lib/limits";
 import type { Kind } from "../../src/sequence/schema";
@@ -441,6 +442,17 @@ const main = async (args: readonly string[]): Promise<number> => {
   const began = performance.now();
   if (args[0] === "carry") return (await carry()) ? 0 : 1;
   if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
+  if (args[0] === "growth" && FIELDED.some(([kind]) => args[1] === "fielded" || args[1] === kind)) {
+    let red = 0;
+    const said = (line: string) =>
+      process.stdout.write(`${line}
+`);
+    const { failed } = await Growth.fielded((found) => {
+      red += 1;
+      said(Growth.line(found));
+    }, said);
+    return red + failed === 0 ? 0 : 1;
+  }
   if (args[0] === "growth") {
     const kinds = KINDS.filter((kind) => args[1] === undefined || args[1] === kind);
     const axes = AXES.map(([axis]) => axis).filter(

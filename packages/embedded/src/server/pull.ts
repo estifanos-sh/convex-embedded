@@ -16,6 +16,7 @@ import { ReplicaId } from "../component/replicaid";
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
 import { listedValidator } from "../component/listed";
+import { statusAnswerValidator } from "../component/status";
 import { hostedError } from "../lib/error";
 import { contractValidator, startedValidator, unstartedValidator } from "./batch";
 import { placeArgs } from "./folds";
@@ -138,10 +139,7 @@ const pullReturnsValidator = () =>
     readValidator(),
     unstartedValidator(),
     startedValidator(),
-    v.object({
-      status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
-      index: v.optional(v.number()),
-    }),
+    statusAnswerValidator(),
     v.object({
       markers: v.array(
         v.object({

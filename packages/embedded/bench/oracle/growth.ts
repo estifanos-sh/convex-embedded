@@ -19,6 +19,7 @@ import type { Value } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
 import { Carry, type Stand } from "./carry";
+import { FIELDED, Fielded, type Spent } from "./fielded";
 import reds from "./reds.json";
 import { type History, Random, type Step } from "./history";
 import type { Kind } from "./model";
@@ -371,6 +372,79 @@ export class Growth {
     return { pairs, worst };
   }
 
+  /** The items axis of {@link FIELDED}, a list and a tree whose items nest a collaborative kind,
+   * through the field log: each write's push and fold, per write, at `s` and `10s` items. */
+  static async fielded(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const [, s] = AXES.find(([axis]) => axis === "items") ?? ["items", 400];
+    let pairs = 0;
+    let failed = 0;
+    for (const [kind, declared] of FIELDED) {
+      const [small, big] = [
+        await new Fielded(declared, s).run(ROUNDS),
+        await new Fielded(declared, 10 * s).run(ROUNDS),
+      ];
+      if (typeof small === "string" || typeof big === "string") {
+        failed += 1;
+        const mismatched =
+          typeof small === "string"
+            ? `at ${s}: ${small}`
+            : `at ${10 * s}: ${typeof big === "string" ? big : ""}`;
+        print(
+          `growth: RED deployment ${kind} items: the run mismatched ${mismatched}; replay: oracle growth fielded`,
+        );
+        continue;
+      }
+      for (const op of ["push", "settle"] as const) {
+        const parts: string[] = [];
+        for (const counter of [
+          "ranges",
+          "read",
+          "bytes",
+          "written",
+          "wrote",
+        ] satisfies (keyof Spent)[]) {
+          const pick = (samples: readonly Spent[]) =>
+            samples.map((sample) => [sample[counter], 1] as const);
+          const judged = new Judged(pick(small[op]), pick(big[op]));
+          parts.push(
+            `${counter} ${judged.small} -> ${judged.big} (${Number.isFinite(judged.growth) ? judged.growth.toFixed(2) : "from 0"}x)`,
+          );
+          if (judged.small === 0 && judged.big === 0) continue;
+          pairs += 1;
+          if (judged.red)
+            found({
+              side: "deployment",
+              kind,
+              axis: "items",
+              op,
+              counter,
+              small: judged.small,
+              big: judged.big,
+              growth: judged.growth,
+              units: judged.units,
+              seed: SEED,
+            });
+        }
+        print(
+          `growth: deployment ${kind} items ${s} -> ${10 * s}, one item's write, ${op} a write: ${parts.join(", ")}`,
+        );
+      }
+      const written = (tables: ReadonlyMap<string, number>): string =>
+        [...tables]
+          .sort(([, a], [, b]) => b - a)
+          .map(([table, bytes]) => `${table} ${Math.round(bytes)} B`)
+          .join(", ");
+      print(
+        `growth: deployment ${kind} items, a settle's bytes written by table: at ${s} ${written(small.tables)}; at ${10 * s} ${written(big.tables)}`,
+      );
+    }
+    return { pairs, failed };
+  }
+
   static line(this: void, red: Red, tag = "RED"): string {
     const fixed = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(1));
     return `growth: ${tag} ${red.side} ${red.kind} ${red.axis} ${red.op} ${red.counter}: ${fixed(red.small)} a op -> ${fixed(red.big)} (${Number.isFinite(red.growth) ? red.growth.toFixed(1) : "from 0"}x a unit; units ${fixed(red.units[0])} -> ${fixed(red.units[1])}); seed ${red.seed}, replay: oracle growth ${red.kind} ${red.axis}`;
@@ -441,6 +515,13 @@ export class Growth {
       }
       print(
         `growth: deployment ${axis} ${s} -> ${10 * s}${axis === "items" ? ` (a text's characters ${CHARACTERS} -> ${10 * CHARACTERS}, a map's keys ${KEYED} -> ${10 * KEYED})` : ""}: ${kinds.length} kind(s), ${pairs} (operation, counter) pairs judged; largest ${worst === undefined ? "none" : `${worst.kind} ${worst.op} ${worst.counter} ${worst.growth.toFixed(2)}x a unit`}`,
+      );
+    }
+    if (kinds.length === KINDS.length && axes.includes("items")) {
+      const fielded = await Growth.fielded(report, print);
+      reds += fielded.failed;
+      print(
+        `growth: deployment items, a list and a tree of objects with fields (the field log): ${fielded.pairs} pairs judged`,
       );
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {

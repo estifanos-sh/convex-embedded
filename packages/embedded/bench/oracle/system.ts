@@ -44,6 +44,11 @@ import { Heads } from "../../src/server/heads";
 import { Stands } from "../../src/server/stands";
 import { Hosting } from "../../src/component/chunked/hosted";
 import { Lineage } from "../../src/component/sequenced/lineage";
+import { Ancestry } from "../../src/component/sequenced/ancestry";
+import { ReplicaId } from "../../src/component/replicaid";
+import { Hex } from "../../src/lib/digest";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Writer } from "../../src/sequence/id";
 import { Deployment } from "./deployment";
 import type { Handler, History, Step } from "./history";
 import { Histories, decodeHandler } from "./history";
@@ -499,6 +504,47 @@ export class System {
     const row = this.#row.value;
     const differs = this.#model.differs(Tokens.observe(this.history.kind, row));
     if (differs !== undefined) this.#fail("lost", `final row: ${differs}`);
+    for (const device of this.#devices) await this.#rotated(device);
+  }
+
+  /** `device`'s writer retired for a fresh one whose push 0 took over its pushes past its last,
+   * filed in the root's ancestry as the fresh writer's first admitted push files it, then a status
+   * read of its last placed record through `embedded:pull`, which names the successor
+   * (docs/spec/sync/peers.yaml, Moved). A device whose writer is no replica id, the growth
+   * sweep's past the ninth, is none a status read names. */
+  async #rotated(device: Device): Promise<void> {
+    if (ReplicaId.decode(device.writer) === undefined) return;
+    const fresh = `e${device.writer.slice(1)}`;
+    const writers = [device.writer, fresh].map((hex) => {
+      const bytes = Hex.decode(hex);
+      if (bytes === undefined) throw new EmbeddedInvariantError(`oracle: writer ${hex} not hex`);
+      return new Writer(bytes);
+    });
+    const [retired, successor] = writers;
+    if (retired === undefined || successor === undefined) return;
+    const from = device.counter + 1;
+    await this.#store.write(async (ctx) => {
+      const ancestry: Ancestry = Reflect.construct(Ancestry, [ctx.db]);
+      await ancestry.file(device.writer, retired, undefined, {});
+      await ancestry.file(device.writer, successor, undefined, { from });
+    });
+    const now = this.#store.now;
+    const answer = await this.#store.read(
+      now,
+      async (ctx) =>
+        await this.#deployment.pull(ctx, now, {
+          kind: "status",
+          writer: device.writer,
+          field: FIELD,
+          record: device.counter,
+        }),
+    );
+    const next: unknown = Reflect.get(Object(answer), "next");
+    if (Reflect.get(Object(next), "writer") !== fresh || Reflect.get(Object(next), "from") !== from)
+      this.#fail(
+        "read",
+        `status of ${device.writer.slice(0, 2)}'s record ${device.counter} after its rotation names no successor ${fresh.slice(0, 2)} from ${from}: ${JSON.stringify(answer)}`,
+      );
   }
 
   /** Records of `device` its view at `version` holds pending: not refused, and unfolded there. */

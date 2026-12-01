@@ -30,6 +30,7 @@ import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
 import { Stamp } from "./stamp";
+import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
 import type { Adopted, Behind, Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
@@ -83,19 +84,6 @@ const askedValidator = () => ({
   job: v.optional(v.string()),
   own: v.optional(v.array(ownedValidator())),
 });
-
-const statusValidator = () => v.object({ counter: v.number(), through: v.optional(v.number()) });
-
-/** {@link Moved}: the writer that succeeded a member's, the push of it its push 0 took over, and
- * what its own status read answers. */
-const nextValidator = () =>
-  v.object({
-    writer: v.string(),
-    from: v.number(),
-    status: v.union(v.null(), statusValidator()),
-    ready: v.optional(v.number()),
-    index: v.optional(v.number()),
-  });
 
 /** {@link Moved}: what a status read of `writer`'s placed record answers of its successor, on the
  * same snapshot, where one took over its pushes. */
@@ -661,11 +649,7 @@ export const status = query({
     return { writer: v.string(), field: v.string(), record: v.optional(v.number()) };
   },
   get returns() {
-    return v.object({
-      status: v.union(v.null(), statusValidator()),
-      index: v.optional(v.number()),
-      next: v.optional(nextValidator()),
-    });
+    return statusAnswerValidator();
   },
   handler: async (ctx, args) => {
     const answers = new Answers(new ConvexReads(ctx));

@@ -25,5 +25,41 @@
     "counter": "allocated",
     "growth": 2.1,
     "owner": "wquadheld2"
+  },
+  {
+    "side": "deployment",
+    "kind": "list:fields",
+    "axis": "items",
+    "op": "settle",
+    "counter": "bytes",
+    "growth": 8.2,
+    "owner": "wnestitems"
+  },
+  {
+    "side": "deployment",
+    "kind": "list:fields",
+    "axis": "items",
+    "op": "settle",
+    "counter": "wrote",
+    "growth": 9.8,
+    "owner": "wnestitems"
+  },
+  {
+    "side": "deployment",
+    "kind": "tree:fields",
+    "axis": "items",
+    "op": "settle",
+    "counter": "bytes",
+    "growth": 8.2,
+    "owner": "wnestitems"
+  },
+  {
+    "side": "deployment",
+    "kind": "tree:fields",
+    "axis": "items",
+    "op": "settle",
+    "counter": "wrote",
+    "growth": 9.8,
+    "owner": "wnestitems"
   }
 ]

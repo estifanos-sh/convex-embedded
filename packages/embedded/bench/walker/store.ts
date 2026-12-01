@@ -208,7 +208,10 @@ export class Store {
   }
 
   async run<T>(
-    body: (ctx: { db: Store["db"]; meta: unknown }, snapshot: bigint) => Promise<T>,
+    body: (
+      ctx: { db: Store["db"]; meta: unknown; scheduler: unknown },
+      snapshot: bigint,
+    ) => Promise<T>,
   ): Promise<T> {
     const snapshot = this.#ts;
     const meta = {
@@ -226,7 +229,8 @@ export class Store {
         };
       },
     };
-    const out = await body({ db: this.db, meta }, snapshot);
+    const scheduler = { runAfter: async () => `job:${snapshot}` };
+    const out = await body({ db: this.db, meta, scheduler }, snapshot);
     this.#ts += 1_000n;
     for (const doc of this.#written)
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = this.#ts;

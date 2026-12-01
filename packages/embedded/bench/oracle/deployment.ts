@@ -9,20 +9,45 @@
  */
 import { getFunctionName, makeFunctionReference } from "convex/server";
 
-import { bodies, hold, hosted, hostedState, log, lows, view } from "../../src/component/chunks";
+import {
+  bodies,
+  hold,
+  hosted,
+  hostedState,
+  log,
+  lows,
+  status,
+  view,
+} from "../../src/component/chunks";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
 import type { Kind } from "../../src/sequence/schema";
 import { Folds } from "../../src/server/folds";
+import { Pull } from "../../src/server/pull";
+import { Returns } from "./returns";
 import type { Ctx, Versions } from "./store";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
-const handler = (registered: unknown): Handler => {
-  const held: unknown = Reflect.get(Object(registered), "_handler");
-  if (typeof held !== "function")
+/** A registered function's handler and its `returns` validator, which every call's value is held
+ * to as Convex holds it. */
+interface Registered {
+  readonly run: Handler;
+  readonly returns: Returns;
+}
+
+const registered = (registration: unknown): Registered => {
+  const held: unknown = Reflect.get(Object(registration), "_handler");
+  const exported: unknown = Reflect.get(Object(registration), "exportReturns");
+  if (typeof held !== "function" || typeof exported !== "function")
     throw new EmbeddedInvariantError("oracle: a registered function without its handler");
-  return async (ctx, args) => await Promise.resolve(Reflect.apply(held, undefined, [ctx, args]));
+  const returns: unknown = Reflect.apply(exported, registration, []);
+  if (typeof returns !== "string")
+    throw new EmbeddedInvariantError("oracle: a registered function's returns not exported");
+  return {
+    run: async (ctx, args) => await Promise.resolve(Reflect.apply(held, undefined, [ctx, args])),
+    returns: new Returns(returns),
+  };
 };
 
 const named = (reference: unknown): string => {
@@ -37,7 +62,7 @@ export class Deployment {
     readonly component: { readonly chunks: Record<string, unknown> };
     readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   };
-  readonly #handlers = new Map<string, Handler>();
+  readonly #handlers = new Map<string, Registered>();
   #jobs = 0;
   /** Whether the last push check read the stale snapshot: the view its push stood on. */
   stale = false;
@@ -58,13 +83,14 @@ export class Deployment {
       log: makeFunctionReference<"mutation">("chunks:log"),
       hold: makeFunctionReference<"mutation">("chunks:hold"),
       hosted: makeFunctionReference<"mutation">("chunks:hosted"),
+      status: makeFunctionReference<"query">("chunks:status"),
     };
     this.installation = {
       component: { chunks },
       kinds: new Map([[table, new Map(names.map((name) => [name, kind] as const))]]),
     };
     const folds: unknown = Reflect.construct(Folds, [this.installation]);
-    for (const [reference, registered] of [
+    for (const [reference, registration] of [
       [Folds.CHECK, Reflect.get(Object(folds), "checking")],
       [Folds.FURTHER, Reflect.get(Object(folds), "further")],
       [chunks.view, view],
@@ -72,10 +98,13 @@ export class Deployment {
       [chunks.log, log],
       [chunks.hold, hold],
       [chunks.hosted, hosted],
+      [chunks.status, status],
     ] as const)
-      this.#handlers.set(named(reference), handler(registered));
-    this.#handlers.set("chunks:hostedState", handler(hostedState));
-    this.#handlers.set("chunks:lows", handler(lows));
+      this.#handlers.set(named(reference), registered(registration));
+    this.#handlers.set("chunks:hostedState", registered(hostedState));
+    this.#handlers.set("chunks:lows", registered(lows));
+    const pull: unknown = Reflect.construct(Pull, [this.installation]);
+    this.#handlers.set("embedded:pull", registered(Reflect.get(Object(pull), "query")));
   }
 
   #handler(reference: unknown): Handler {
@@ -88,7 +117,12 @@ export class Deployment {
         this.store.bounded(`${name}'s arguments`, args);
         this.store.meter("calls", 1);
         this.store.meter("wire", DocumentSize.value(args));
-        const value = await found(ctx, args);
+        const value = await found.run(ctx, args);
+        const refused = found.returns.refusal(value);
+        if (refused !== undefined)
+          throw new EmbeddedInvariantError(
+            `oracle: ${name} returned what its returns validator refuses: ${refused}`,
+          );
         this.store.bounded(`${name}'s value`, value);
         this.store.meter("wire", DocumentSize.value(value));
         return value;
@@ -135,6 +169,15 @@ export class Deployment {
         return await this.#handler(reference)(this.ctx(ctx, stale), args);
       },
     };
+  }
+
+  /** The application's `embedded:pull` query as a device calls it, its value held to its returns
+   * validator. */
+  async pull(ctx: Ctx, stale: number, request: Record<string, unknown>): Promise<unknown> {
+    return await this.#handler(makeFunctionReference<"query">("embedded:pull"))(
+      this.ctx(ctx, stale),
+      { request },
+    );
   }
 
   /** A server mutation's write of the field, as `server/mutation.ts` calls the component's. */
