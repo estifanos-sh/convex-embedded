@@ -59,6 +59,8 @@ export interface Link {
   acknowledged?: string[];
   /** What ended the generation, once it is disposed. */
   ended?: Error;
+  /** The generation a promotion replaced this one with, which a caller awaiting it follows. */
+  promoted?: Link;
   /** Its init is posted: a frame posted from now runs behind it. */
   sent?: boolean;
   ready: Promise<void>;
@@ -148,8 +150,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     path: P,
     args: RunnerCall<P>["args"],
   ): Promise<RunnerCall<P>["result"]> {
-    const link = this.current();
-    await link.ready;
+    const link = await this.opened(this.current());
     const result = await this.request(link, { args, op: "call", path });
     return result as RunnerCall<P>["result"];
   }
@@ -426,6 +427,21 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     if (pending.link !== undefined) this.catchUp(pending.link);
   }
 
+  /** Resolves with the generation that opened, following a promotion that replaced `link` first. */
+  protected async opened(link: L): Promise<L> {
+    let each = link;
+    for (;;) {
+      try {
+        await each.ready;
+        return each;
+      } catch (error) {
+        const next = each.promoted;
+        if (next === undefined || this.state === "closed") throw error;
+        each = next as L;
+      }
+    }
+  }
+
   protected current(): L {
     this.ensureOpen();
     if (this.error) throw this.error;
@@ -463,7 +479,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     for (const pending of this.pending.values()) {
       if (
         pending.link !== link ||
-        (carries && (pending.kept || (this.moving && pending.request.op === "call")))
+        (carries &&
+          (pending.kept ||
+            (this.moving && (pending.request.op === "call" || pending.request.op === "reset"))))
       )
         continue;
       this.reject(pending, error);

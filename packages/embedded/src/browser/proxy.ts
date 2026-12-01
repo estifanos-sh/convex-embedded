@@ -464,7 +464,7 @@ export class WorkerRunner extends PortRunner<Link> {
       throw error;
     }
     this.link = link;
-    await link.ready;
+    await this.opened(link);
   }
 
   /**
@@ -696,6 +696,7 @@ export class WorkerRunner extends PortRunner<Link> {
   private connect(link: Link, port: EmbeddedWorker): void {
     const onMessage = (event: { data: WorkerResponse }) => {
       if (this.link === link) this.receive(link, event.data);
+      else if (event.data.op === "fence") this.fenced(event.data.fence);
     };
     const onError = (event: unknown) => {
       if (this.link !== link) return;
@@ -855,6 +856,7 @@ export class WorkerRunner extends PortRunner<Link> {
       this.moving = false;
     }
     const next = this.spawn(true);
+    link.promoted = next;
     this.link = next;
     for (const [watchId, watch] of this.watches) this.startWatch(next, watchId, watch);
     if (this.networkOnline !== undefined) this.hint(this.networkOnline);

@@ -107,6 +107,8 @@ export class Coordinator {
   private promotion: Promise<void> | undefined;
   private erasing: Promise<void> | undefined;
   private readonly closing = new Once();
+  /** Every lock request this coordinator queues: a request outlives the coordinator unless aborted. */
+  private readonly queued = new AbortController();
   /** The newest term whose leader let go of this worker ({@link Leave}). */
   private released: Term | undefined;
   private parting: { term: Term; done: PromiseWithResolvers<void> } | undefined;
@@ -789,6 +791,7 @@ export class Coordinator {
     this.unlead();
     this.control?.close();
     await parting;
+    this.queued.abort();
     this.inbox?.close();
     // A page that asked to close ends this worker once it has the answer: the lease it watches
     // for this worker's death must not drop before the answer reaches it.
@@ -847,7 +850,7 @@ export class Coordinator {
   private hold(workerId: string, held: () => unknown): Promise<void> {
     const acquired = Promise.withResolvers<void>();
     void this.locks
-      .request(workerName(this.scope, workerId), async () => {
+      .request(workerName(this.scope, workerId), { signal: this.queued.signal }, async () => {
         acquired.resolve();
         await held();
       })
@@ -859,7 +862,7 @@ export class Coordinator {
     if (this.stored !== undefined) return this.stored;
     const acquired = Promise.withResolvers<void>();
     void this.locks
-      .request(storeName(this.scope), async () => {
+      .request(storeName(this.scope), { signal: this.queued.signal }, async () => {
         acquired.resolve();
         await this.lease.promise;
       })

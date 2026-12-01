@@ -31,7 +31,8 @@ Failover:
     whose follower is granted the store's lock ends that follower and starts its worker in the
     grant's task, the lock held for the worker; the worker takes every call, watch and token source
     the follower held, each sent as it was, and its fence rises above every term the page's
-    coordinators heard.
+    coordinators heard, those of the follower included; an open or call awaiting the follower
+    follows the promotion to the worker and is not rejected by it, nor is a reset in flight.
   from: [Leader, principles.Events]
   checked: [failover]
 
@@ -54,7 +55,9 @@ Leave:
     last on its pair, or on the door while its attach is unanswered, for the leader hears a pair
     only once it admits the worker, and lets its lock go once the leader answered it, reset the
     term or died; a released lock has the leader post `ended` on the pair itself, and the leader
-    lets go of the worker only on hearing that frame. A follower's coordinator holds its lock in its
+    lets go of the worker only on hearing that frame. A suspending page's follower coordinator
+    departs in the suspend's own task, so its `ended` is posted before a freeze can stop the page,
+    and the locks it queued end with it. A follower's coordinator holds its lock in its
     page, so a page's death releases it as a worker's does.
   from: [Leader, principles.Deterministic, principles.NoLoss]
   checked: [failover, carried]

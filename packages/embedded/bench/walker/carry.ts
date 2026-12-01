@@ -244,7 +244,9 @@ class Locks {
   }
 
   worker(owner: string): LockManagerLike {
-    return { request: (name, callback) => this.request(owner, name, {}, () => callback()) };
+    return {
+      request: (name, options, callback) => this.request(owner, name, options, () => callback()),
+    };
   }
 
   page(owner: string): PageLockManager {
