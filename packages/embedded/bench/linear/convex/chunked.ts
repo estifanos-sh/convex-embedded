@@ -28,6 +28,7 @@ import { Chain } from "../../../src/component/chunked/chain";
 import type { Further } from "../../../src/component/chunked/further";
 import { Head } from "../../../src/component/chunked/head";
 import { Heads } from "../../../src/server/heads";
+import { Paged } from "../../../src/server/paged";
 import { type Logged, Records, writerTie } from "../../../src/component/chunked/records";
 import { type Snap, Snapshot } from "../../../src/component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../../../src/component/chunked/version";
@@ -197,7 +198,7 @@ export const push = mutation({
     const wake = await ctx.scheduler.runAfter(0, SETTLE, { field: note });
     await ctx.runMutation(components.embedded.chunks.log, {
       writer,
-      rows: [
+      rows: Paged.encode([
         {
           field: note,
           rowId: note,
@@ -205,7 +206,7 @@ export const push = mutation({
           last: last.counter,
           wake,
         },
-      ],
+      ]),
       forget: [],
       deployed: head.counter,
     });

@@ -18,7 +18,14 @@ import {
   type RegisteredMutation,
   type RegisteredQuery,
 } from "convex/server";
-import { ConvexError, type GenericId, type ObjectType, type Value, v } from "convex/values";
+import {
+  ConvexError,
+  type GenericId,
+  type Infer,
+  type ObjectType,
+  type Value,
+  v,
+} from "convex/values";
 
 import type { Logging as Adoption } from "../component/chunked/adoptions";
 import type { Driving } from "../component/chunked/answer";
@@ -35,6 +42,7 @@ import type { Landed } from "./batch";
 import type { Installation } from "./installation";
 import { entryOf, Settles, shows, valueOf } from "./settles";
 import { Transport } from "./transport";
+import { Paged, pagedValidator } from "./paged";
 import type {
   Born,
   Exit,
@@ -88,13 +96,21 @@ export type Wake = ObjectType<ReturnType<typeof wakeArgs>>;
 const rowArgs = () => ({ ...wakeArgs(), rest: v.optional(v.array(v.object(wakeArgs()))) });
 export type Job = ObjectType<ReturnType<typeof rowArgs>>;
 
+const askedArgs = () =>
+  v.object({ ...placeArgs(), ops: v.array(v.bytes()), unstarted: v.optional(v.boolean()) });
+
 const checkArgs = () => ({
   writer: v.string(),
   whole: v.boolean(),
-  fields: v.array(
-    v.object({ ...placeArgs(), ops: v.array(v.bytes()), unstarted: v.optional(v.boolean()) }),
-  ),
+  fields: pagedValidator(askedArgs()),
 });
+
+/** What a push's check asks: its writer, and each field it reads, the fields of a row together. */
+interface Asking {
+  readonly writer: string;
+  readonly whole: boolean;
+  readonly fields: readonly Infer<ReturnType<typeof askedArgs>>[];
+}
 
 export interface Checked {
   readonly fields: readonly {
@@ -121,11 +137,14 @@ async function live(ctx: Query, named: string | undefined): Promise<boolean> {
   return scheduled?.state.kind === "pending" || scheduled?.state.kind === "inProgress";
 }
 
+/** {@link Checked} as it crosses the call, its fields {@link Paged}. */
+type Crossing = Omit<Checked, "fields"> & { readonly fields: Checked["fields"][number][][] };
+
 export class Folds {
   static readonly CHECK = makeFunctionReference<
     "query",
     ObjectType<ReturnType<typeof checkArgs>>,
-    Checked
+    Crossing
   >(`${MODULE}:checking`);
   static readonly FURTHER = makeFunctionReference<
     "query",
@@ -143,7 +162,7 @@ export class Folds {
   readonly checking: RegisteredQuery<
     "internal",
     ObjectType<ReturnType<typeof checkArgs>>,
-    Promise<Checked>
+    Promise<Crossing>
   >;
   /** The chunks a push's correction needs past its check's, on its stale snapshot. */
   readonly further: RegisteredQuery<
@@ -172,7 +191,8 @@ export class Folds {
       get args() {
         return checkArgs();
       },
-      handler: async (ctx: Query, { writer, whole, fields }) => {
+      handler: async (ctx: Query, { writer, whole, fields: pages }) => {
+        const fields = Paged.decode(pages);
         const rows: { value: Value; entry: Version | undefined }[] = [];
         const asked: {
           field: string;
@@ -202,17 +222,18 @@ export class Folds {
         const why = Transport.BENCH_WHY;
         const before = why ? await ctx.meta.getTransactionMetrics() : undefined;
         const {
-          snaps,
+          snaps: answered,
           writer: written,
           stamp,
-        }: { snaps: Snap[]; writer: Snap; stamp: string } = await ctx.runQuery(
+        }: { snaps: Snap[][]; writer: Snap; stamp: string } = await ctx.runQuery(
           component.chunks.view,
           {
             writer,
             whole,
-            fields: asked,
+            fields: Paged.encode(asked),
           },
         );
+        const snaps = Paged.decode(answered);
         if (before !== undefined) {
           const after = await ctx.meta.getTransactionMetrics();
           Transport.why(
@@ -224,11 +245,13 @@ export class Folds {
           );
         }
         return {
-          fields: rows.map(({ value, entry }, at) => ({
-            value,
-            ...(entry === undefined ? {} : { entry }),
-            snap: snaps[at] ?? Folds.#unviewed(),
-          })),
+          fields: Paged.encode(
+            rows.map(({ value, entry }, at) => ({
+              value,
+              ...(entry === undefined ? {} : { entry }),
+              snap: snaps[at] ?? Folds.#unviewed(),
+            })),
+          ),
           writer: written,
           at: ctx.meta.getSnapshotTs(),
           stamp,
@@ -336,6 +359,20 @@ export class Folds {
     });
   }
 
+  /** {@link Snapshot}: the push's check of `asking`, on its stale snapshot where `stale`. */
+  static async check(
+    this: void,
+    ctx: Pick<Mutation, "runQuery">,
+    asking: Asking,
+    stale = false,
+  ): Promise<Checked> {
+    const args = { ...asking, fields: Paged.encode(asking.fields) };
+    const { fields, ...checked } = await (stale
+      ? ctx.runQuery(Folds.CHECK, args, { useStaleSnapshot: true })
+      : ctx.runQuery(Folds.CHECK, args));
+    return { ...checked, fields: Paged.decode(fields) };
+  }
+
   static #unviewed(this: void): never {
     throw hostedError("EMBEDDED_INVARIANT", "a call's view answered fewer fields");
   }
@@ -417,8 +454,8 @@ export class Folds {
     const entries = new Map<string, unknown>();
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
-        fields: holding.map(
-          ({ place, kind, own, stood, level, adoption, unstarted, answer, row }) => {
+        fields: Paged.encode(
+          holding.map(({ place, kind, own, stood, level, adoption, unstarted, answer, row }) => {
             const entry = entryOf(row, place.name);
             return {
               ...place,
@@ -433,7 +470,7 @@ export class Folds {
               ...(unstarted === undefined ? {} : { unstarted }),
               ...(answer === undefined ? {} : { answer }),
             };
-          },
+          }),
         ),
       })
       .catch((error: unknown) => {
@@ -441,7 +478,7 @@ export class Folds {
         Transport.why("hold", "rolled");
         return [];
       });
-    for (const [at, { folded, held, chunks }] of answers.entries()) {
+    for (const [at, { folded, held, chunks }] of Paged.decode(answers).entries()) {
       const each = holding[at];
       if (each === undefined) break;
       const { place, id, row, kind } = each;

@@ -505,9 +505,11 @@ impl HeldEntry {
         }
         entry.push(("pair", Json::Object(keyed)));
         entry.push(("rowId", Json::Text(&self.row_id)));
+        // docs/spec/sync/push.yaml, Sent: one row a container the record wrote, which a field of
+        // more than 8,192 containers passes.
         entry.push((
             "rows",
-            Json::List(
+            pages(
                 rows.iter()
                     .map(|(address, row)| {
                         Json::Object(vec![

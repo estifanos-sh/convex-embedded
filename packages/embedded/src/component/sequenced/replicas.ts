@@ -12,7 +12,7 @@ import type {
   AnsweredEffects,
   Committed,
   Effects,
-  HeldAnswer,
+  HeldVerdicts,
   Receipt,
   Refused,
   Settled,
@@ -366,7 +366,7 @@ export class Replicas {
     effects?: Effects,
     error?: Refused,
     fields: readonly Committed[] = [],
-    verdicts: readonly HeldAnswer[] = [],
+    verdicts?: HeldVerdicts,
   ): Promise<Answered> {
     const { envelope, rows, clock, minted, chain, acked, identity, root } = this.claimed;
     const low = Math.max(this.row?.low ?? 0, this.claimed.low ?? 0);
@@ -379,7 +379,7 @@ export class Replicas {
       ...(effects === undefined ? {} : { effects }),
       ...(error === undefined ? {} : { error }),
       ...(fields.length === 0 ? {} : { fields: [...fields] }),
-      ...(verdicts.length === 0 ? {} : { held: [...verdicts] }),
+      ...(verdicts === undefined || verdicts.each.length === 0 ? {} : { held: verdicts }),
     };
     const hex = this.writer.hex;
     const kept = error?.data === undefined ? receipt : Replicas.#bounded(hex, receipt);

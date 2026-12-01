@@ -24,7 +24,8 @@ import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { pairValidator, versionValidator } from "./chunked/version";
-import { heldAnswerValidator } from "./sequenced/answers";
+import { judgedValidator } from "./sequenced/answers";
+import { Paged, pagedValidator } from "../server/paged";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
@@ -210,7 +211,7 @@ export const view = query({
     return {
       writer: v.string(),
       whole: v.boolean(),
-      fields: v.array(
+      fields: pagedValidator(
         v.object({
           field: v.string(),
           rowId: v.string(),
@@ -224,19 +225,24 @@ export const view = query({
   },
   get returns() {
     return v.object({
-      snaps: v.array(snapValidator()),
+      snaps: pagedValidator(snapValidator()),
       writer: snapValidator(),
       stamp: v.string(),
     });
   },
-  handler: async (ctx, { writer, whole, fields }) => {
+  handler: async (ctx, { writer, whole, fields: pages }) => {
+    const fields = Paged.decode(pages);
     const check = new Check(
       new ConvexReads(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId]))),
     );
     const snaps: Snap[] = [];
     for (const asked of fields)
       snaps.push(await check.field({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
-    return { snaps, writer: await check.writer(writer), stamp: await new Stamp(ctx.db).version() };
+    return {
+      snaps: Paged.encode(snaps),
+      writer: await check.writer(writer),
+      stamp: await new Stamp(ctx.db).version(),
+    };
   },
 });
 
@@ -275,25 +281,30 @@ export const log = mutation({
   get args() {
     return {
       writer: v.string(),
-      rows: v.array(rowValidator()),
-      forget: v.array(v.id("chunkMarkers")),
+      rows: pagedValidator(rowValidator()),
+      forget: pagedValidator(v.id("chunkMarkers")),
       deployed: v.optional(v.number()),
       held: v.optional(v.number()),
       trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
       /** Each record's held verdicts where one is not applied, kept on its receipt so a resend is
        * answered them. */
       verdicts: v.optional(
-        v.array(v.object({ counter: v.number(), held: v.array(heldAnswerValidator()) })),
+        pagedValidator(v.object({ counter: v.number(), held: judgedValidator() })),
       ),
     };
   },
   get returns() {
-    return v.array(v.id("chunkRows"));
+    return pagedValidator(v.id("chunkRows"));
   },
-  handler: async (ctx, { verdicts, ...args }) => {
-    await new Receipts(ctx.db, args.writer).hold(verdicts ?? []);
+  handler: async (ctx, { verdicts, rows, forget, ...args }) => {
+    await new Receipts(ctx.db, args.writer).hold(Paged.decode(verdicts ?? []));
     const stamp = args.trusted === undefined ? undefined : await new Stamp(ctx.db).version();
-    return await new Log(new ConvexStore(ctx)).write(args, stamp);
+    return Paged.encode(
+      await new Log(new ConvexStore(ctx)).write(
+        { ...args, rows: Paged.decode(rows), forget: Paged.decode(forget) },
+        stamp,
+      ),
+    );
   },
 });
 
@@ -394,7 +405,7 @@ export const attempt = internalMutation({
 export const hold = mutation({
   get args() {
     return {
-      fields: v.array(
+      fields: pagedValidator(
         v.object({
           ...askedValidator(),
           stood: v.optional(v.number()),
@@ -416,7 +427,7 @@ export const hold = mutation({
     };
   },
   get returns() {
-    return v.array(
+    return pagedValidator(
       v.object({
         folded: foldedValidator(),
         held: v.boolean(),
@@ -424,7 +435,8 @@ export const hold = mutation({
       }),
     );
   },
-  handler: async (ctx, { fields }) => {
+  handler: async (ctx, { fields: pages }) => {
+    const fields = Paged.decode(pages);
     const answers = [];
     const capabilities = await Capabilities.open(ctx.db);
     const reads = new Answers(new ConvexReads(ctx));
@@ -483,7 +495,7 @@ export const hold = mutation({
         chunks: ship.members === undefined ? ship : { ...ship, members },
       });
     }
-    return answers;
+    return Paged.encode(answers);
   },
 });
 

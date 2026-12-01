@@ -5,6 +5,7 @@ import { envelopeValidator } from "./sequenced/claim";
 import { cutValidator } from "./sequenced/cut";
 import { positionsValidator } from "./sequenced/lineage";
 import { tailValidator } from "./sequenced/tail";
+import { pagedValidator } from "../server/paged";
 
 export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
@@ -62,7 +63,7 @@ export const pushedValidator = () =>
     epoch: epochValidator(),
     outcome: settledValidator(),
     effects: v.optional(effectsValidator()),
-    inserted: v.array(
+    inserted: pagedValidator(
       v.object({
         table: v.string(),
         id: v.string(),
@@ -74,8 +75,8 @@ export const pushedValidator = () =>
     seq: v.number(),
     fields: v.array(writeValidator()),
     rendering: v.boolean(),
-    fence: v.array(rowValidator()),
-    bump: v.array(rowValidator()),
+    fence: pagedValidator(rowValidator()),
+    bump: pagedValidator(rowValidator()),
     adopted: v.array(
       v.object({
         field: v.string(),

@@ -39,6 +39,12 @@ import {
 import { Crossed } from "../../src/server/crossed";
 import { Paged } from "../../src/server/paged";
 import { Minted } from "../../src/lib/minted";
+import { Judged } from "../../src/component/sequenced/judged";
+import { Taken } from "../../src/component/sequenced/taken";
+import { Receipts } from "../../src/component/sequenced/receipts";
+import { Rows } from "../../src/component/sequenced/dropped";
+import type { Receipt } from "../../src/component/sequenced/answers";
+import { LIMITS } from "../../src/lib/limits";
 import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
 import { memberKey } from "../../src/server/capture";
@@ -203,8 +209,20 @@ export interface Wide {
    * `_id`; of `member` rows, the fields not held Raw, none where the check refused the record
    * over the Raw field it started (docs/spec/fields/log.yaml, Raw); none elsewhere. */
   readonly moved: number;
-  /** What the call held past Convex's 8,192 items an array, which fails it untyped there. */
+  /** What the call held past Convex's 8,192 items an array or a document past its 1 MiB, which
+   * fails it untyped there. */
   readonly past: ReadonlyMap<string, number>;
+  /** Of `replaced` rows, the record's receipt once the call's log kept its verdicts on it, its
+   * inserts' ids at the longest a hosted id takes: its documents, the bytes of the largest, the
+   * most items an array of it holds, and the bytes of the one document it took spelled as before
+   * this rotation, each insert's ordinal, table and id and each verdict an object. */
+  readonly receipt?: {
+    readonly documents: number;
+    readonly bytes: number;
+    readonly most: number;
+    readonly before: number;
+    readonly verdicts: number;
+  };
 }
 
 /** Of one record writing every row of a call, each inserted with a held field: the most items an
@@ -222,6 +240,13 @@ export interface Lists {
   readonly replayed: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
   /** The bytes of the record, the answer, the transport and its answer as they go. */
   readonly bytes: number;
+  /** The lists of its `fields/push` that grow with its rows, as `server/replays.ts` spells them
+   * (`inserted`, `effects.inserts`, `fence`, `bump`, the answer's `born` and `effects.inserts`),
+   * and `fields/collect`'s, one bytes value. */
+  readonly push: { readonly flat: number; readonly sent: number };
+  /** One held field writing one row a container, as many as the call's rows, in a record as its
+   * device sends it. */
+  readonly entry: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
 }
 
 export class Carry {
@@ -492,6 +517,7 @@ export class Carry {
         | "scheduled"
         | "moved"
         | "past"
+        | "receipt"
       >
     > =>
       await store.write(async (ctx) => {
@@ -573,8 +599,21 @@ export class Carry {
       });
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
       // A replaced verdict is kept on its record's receipt, which the push's admission files.
-      if (stand === "replaced")
-        await ctx.db.insert("receipts", { writer: WRITER, from: 1, through: 1, entries: [] });
+      if (stand !== "replaced") return;
+      const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, WRITER]);
+      await receipts.file({
+        counter: 1,
+        claim: "c".repeat(64),
+        seed: new ArrayBuffer(32),
+        outcome: "merge",
+        effects: {
+          inserts: Taken.encode(rowIds.map((id, ordinal) => ({ ordinal, id: Carry.#hosted(id) }))),
+          schedules: [],
+          uploads: [],
+          revisions: [],
+        },
+      });
+      await receipts.close();
     });
     if (stand === "started") await call(1);
     if (stand === "reborn") {
@@ -602,7 +641,9 @@ export class Carry {
       chunks.add(`${table}\u0000${id}`);
     }
     const raw = store.docs("chunkHeads").filter((doc) => doc.raw === true).length;
+    const receipt = stand === "replaced" ? Carry.#receipt(store.docs("receipts")) : undefined;
     return {
+      ...(receipt === undefined ? {} : { receipt }),
       fields: this.fields,
       rows: this.rows,
       stand,
@@ -753,7 +794,11 @@ export class Carry {
       t: 0,
       p: new Uint8Array(8).buffer,
     };
-    const sent: SentRecord = { ...record, i: ids.join(","), h: Paged.encode(held) };
+    const sent: SentRecord = {
+      ...record,
+      i: ids.join(","),
+      h: Paged.encode(held.map((entry) => ({ ...entry, rows: Paged.encode(entry.rows) }))),
+    };
     const decoded = decodeSent(sent);
     const pushed = Carry.#pushed(held[0] ?? Carry.#none());
     const inserted = decoded.inserts.map(({ ordinal, table }, at) => ({
@@ -766,8 +811,8 @@ export class Carry {
       outcome: "none",
       readyThrough: 1,
       rows: changes,
-      effects: { inserts: inserted },
-      held: held.map(() => ({ verdict: "applied" as const })),
+      effects: { inserts: Taken.encode(inserted) },
+      held: Judged.encode(held.map(() => ({ verdict: "applied" as const }))),
     };
     const answered = encodeAnswer(answer, 1);
     const written = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
@@ -803,8 +848,56 @@ export class Carry {
       admission: null,
     };
     const returned = Crossed.encode(transportedValidator(), replayed);
+    const rowsOf = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
+    const lineages = inserted.map(({ ordinal, table, id }) => ({
+      table,
+      id,
+      ordinal,
+      lineage: ids[ordinal] ?? "",
+      named: true,
+    }));
+    const fields = inserted.map(({ id }) => Lineage.ref(TABLE, id, "f0"));
+    const push = {
+      flat: Versions.most({
+        inserted: lineages,
+        effects: { inserts: inserted },
+        fence: rowsOf,
+        bump: rowsOf,
+        answer: { born: fields, effects: { inserts: inserted } },
+      }),
+      sent: Versions.most({
+        inserted: Paged.encode(lineages),
+        effects: { inserts: Taken.encode(inserted) },
+        fence: Paged.encode(rowsOf),
+        bump: Paged.encode(rowsOf),
+        answer: { born: Paged.encode(fields), effects: { inserts: Taken.encode(inserted) } },
+        collect: {
+          rows: Rows.encode(
+            rowsOf.map((row) => ({ ...row, fields: [Lineage.ref(TABLE, row.rowId, "f0")] })),
+          ),
+        },
+      }),
+    };
+    const containers = {
+      ...(held[0] ?? Carry.#none()),
+      rows: Array.from({ length: rows }, (_, at) => ({
+        address: [`c${at}`],
+        row: new Uint8Array([at & 255]).buffer,
+      })),
+    };
+    const one: SentRecord = {
+      ...record,
+      h: Paged.encode([{ ...containers, rows: Paged.encode(containers.rows) }]),
+    };
+    const entry = {
+      flat: Versions.most({ ...record, h: [containers] }),
+      sent: Versions.most(one),
+      decoded: same(decodeSent(one).held ?? [], [containers]),
+    };
     return {
       rows,
+      push,
+      entry,
       record: {
         flat: Versions.most({ ...record, i: ids, h: held }),
         sent: Versions.most(sent),
@@ -814,7 +907,7 @@ export class Carry {
           same(decoded.held ?? [], held),
       },
       answer: {
-        flat: Versions.most({ ...answer, effects: { inserts: ids } }),
+        flat: Versions.most({ ...answer, effects: { inserts: ids }, held: ids }),
         sent: Versions.most(answered),
       },
       replay: {
@@ -829,6 +922,54 @@ export class Carry {
       },
       bytes: DocumentSize.value([sent, answered, crossed, returned]),
     };
+  }
+
+  /** A row's id as long as a hosted id may be, as its receipt keeps it. */
+  static #hosted(this: void, rowId: string): string {
+    return rowId.padEnd(LIMITS.longestId, "0");
+  }
+
+  /** {@link Wide.receipt} of `docs`, the receipts the call left. */
+  static #receipt(this: void, docs: readonly Doc[]): NonNullable<Wide["receipt"]> {
+    let bytes = 0;
+    let most = 0;
+    const parts: Receipt[] = [];
+    for (const doc of docs) {
+      bytes = Math.max(bytes, DocumentSize.measure(doc, LIMITS.longestId));
+      most = Math.max(most, Versions.most(doc));
+      const entries: unknown = doc.entries;
+      if (Array.isArray(entries)) parts.push(...entries);
+    }
+    const [first] = parts;
+    if (first === undefined) return { documents: docs.length, bytes, most, before: 0, verdicts: 0 };
+    const held = Judged.decode({
+      each: parts.map((part) => part.held?.each ?? "").join(""),
+      ...(first.held?.code === undefined ? {} : { code: first.held.code }),
+      corrections: Paged.encode(
+        parts.flatMap((part) => Paged.decode(part.held?.corrections ?? [])),
+      ),
+    });
+    const inserts = Taken.decode(parts.map((part) => part.effects?.inserts ?? "").join(""));
+    const spelled = {
+      ...first,
+      ...(first.effects === undefined
+        ? {}
+        : {
+            effects: {
+              ...first.effects,
+              inserts: inserts.flatMap((id, ordinal) =>
+                id === null ? [] : [{ ordinal, table: TABLE, id }],
+              ),
+            },
+          }),
+      held,
+    };
+    const before = DocumentSize.measure(
+      { writer: WRITER, from: first.counter, through: first.counter, entries: [spelled] },
+      LIMITS.longestId,
+    );
+    const verdicts = held.filter(({ verdict }) => verdict !== "applied").length;
+    return { documents: docs.length, bytes, most, before, verdicts };
   }
 
   static #none(this: void): never {

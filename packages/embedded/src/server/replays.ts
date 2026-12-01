@@ -48,6 +48,8 @@ import type { Installation } from "./installation";
 import { Digests } from "./digests";
 import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
+import { Paged } from "./paged";
+import { Taken } from "../component/sequenced/taken";
 import { Run } from "./run";
 import type { Mutation } from "./mutation";
 import { Settles, valueOf } from "./settles";
@@ -431,15 +433,17 @@ export class Replays {
       epoch: replay.epoch,
       outcome,
       effects: {
-        inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
+        inserts: Taken.encode(inserts.taken),
         schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
         uploads: run.uploads.list().map((url, ordinal) => ({ ordinal, url })),
         revisions: run.revisions.named(),
       },
-      inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
-        localId === undefined
-          ? []
-          : [{ table, id, ordinal, lineage: localId, named: this.installation.named.has(table) }],
+      inserted: Paged.encode(
+        inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
+          localId === undefined
+            ? []
+            : [{ table, id, ordinal, lineage: localId, named: this.installation.named.has(table) }],
+        ),
       ),
       seq: replay.seq,
       fields: await Promise.all(
@@ -456,8 +460,10 @@ export class Replays {
         }),
       ),
       rendering,
-      fence: rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
-      bump: capture.fenced(),
+      fence: Paged.encode(
+        rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
+      ),
+      bump: Paged.encode(capture.fenced()),
       tails: Replays.#handed(run.source?.tails(names) ?? [], verdicts, replay.replicaId),
       adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
         field: ref,
@@ -564,7 +570,7 @@ export class Replays {
     { rendered: _, tails, born, ...answered }: Logged,
     digests: ReadonlyMap<string, string> = new Map(),
   ): Replayed {
-    const births = new Set(born);
+    const births = new Set(Paged.decode(born));
     const viewed = new Map(deferred.fresh.map(({ field, tail }) => [field, new Handed(tail)]));
     return {
       ...answered,

@@ -84,8 +84,10 @@ Sent:
     call's bytes, so no count of rows a run may read fails the call untyped where plain Convex
     applies it, and the deployment's rows handed to a record replayed alone and the rows its
     replay missed travel the same way. A list of objects that grows with the rows, fields or items
-    a record writes (its fields' rows `w`, its held fields `h`) goes as pages of at most 8,192
-    items, so a record writing up to Convex's 16,000 documents fails no call untyped either.
+    a record writes (its fields' rows `w`, its held fields `h`, and a held field's rows, one a
+    container it wrote) goes as pages of at most 8,192 items, so a record writing up to Convex's
+    16,000 documents fails no call untyped either, nor does any list that grows with those rows
+    as the deployment passes it between its functions and its component, which goes so too.
   from: [Envelope, principles.Cost]
 
 Answered:

@@ -3,12 +3,28 @@ import { ConvexError } from "convex/values";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import type { Doc, MutationCtx } from "../server";
-import type { HeldAnswer, Receipt } from "./answers";
+import type { Committed, HeldVerdicts, Receipt } from "./answers";
+import { Paged } from "../../server/paged";
 import type { Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** {@link Retired} */
 const RETIRED = 2;
+
+/** What a receipt's `fields` adds before its first entry: its key and its array. */
+const FIELDS_BYTES = "fields".length + 1 + 2;
+/** What a held `corrections` adds before its first entry: its key, its pages and the first page. */
+const CORRECTIONS_BYTES = "corrections".length + 1 + 2 + 2;
+/** What another page of corrections adds. */
+const PAGE_BYTES = 2;
+
+/** The receipts of a document as a call reads them: its documents, one or a receipt's parts. */
+interface Filed {
+  readonly docs: readonly Doc<"receipts">[];
+  readonly from: number;
+  readonly through: number;
+  readonly entries: readonly Receipt[];
+}
 
 /**
  * {@link Resend}: a writer's receipts, one document a component call that settled records, each
@@ -18,7 +34,7 @@ const RETIRED = 2;
  * where the next would carry one past Convex's document bounds.
  */
 export class Receipts {
-  #read: Doc<"receipts"> | null = null;
+  #read: Filed | null = null;
   readonly #filed: Receipt[] = [];
   #bytes = 0;
 
@@ -35,11 +51,11 @@ export class Receipts {
   /** `counter`'s receipt, none once `acked` passed it or its document retired. */
   async find(counter: number, acked = -1): Promise<Receipt | null> {
     if (counter <= acked) return null;
-    const doc = await this.#holding(counter);
-    return doc?.entries[counter - doc.from] ?? null;
+    const filed = await this.#holding(counter);
+    return filed?.entries[counter - filed.from] ?? null;
   }
 
-  async #holding(counter: number): Promise<Doc<"receipts"> | null> {
+  async #holding(counter: number): Promise<Filed | null> {
     const read = this.#read;
     if (read !== null && read.from <= counter && counter <= read.through) return read;
     const doc = await this.db
@@ -48,8 +64,28 @@ export class Receipts {
         q.eq("writer", this.writer).gte("through", counter),
       )
       .first();
-    this.#read = doc;
-    return doc !== null && doc.from <= counter ? doc : null;
+    if (doc === null || doc.from > counter) {
+      this.#read = null;
+      return null;
+    }
+    const docs =
+      (doc.parts ?? 1) === 1
+        ? [doc]
+        : await this.db
+            .query("receipts")
+            .withIndex("by_writer_and_through", (q) =>
+              q.eq("writer", this.writer).eq("through", doc.through),
+            )
+            .take(doc.parts ?? 1);
+    const parts = docs.flatMap(({ entries }) => entries);
+    const filed = {
+      docs,
+      from: doc.from,
+      through: doc.through,
+      entries: docs.length === 1 ? doc.entries : [Receipts.#merged(parts)],
+    };
+    this.#read = filed;
+    return filed;
   }
 
   /** Files a settled record's receipt, the next counter after the last filed. */
@@ -80,18 +116,140 @@ export class Receipts {
     const first = entries[0];
     const last = entries.at(-1);
     if (first === undefined || last === undefined) return;
-    await this.db.insert("receipts", {
-      writer: this.writer,
-      from: first.counter,
-      through: last.counter,
-      entries,
+    const doc = { writer: this.writer, from: first.counter, through: last.counter, entries };
+    if (entries.length > 1 || DocumentSize.measure(doc, LIMITS.longestId) <= LIMITS.documentBytes) {
+      await this.db.insert("receipts", doc);
+      return;
+    }
+    const parts = Receipts.#parts(this.writer, first);
+    for (const [at, part] of parts.entries())
+      await this.db.insert("receipts", {
+        ...doc,
+        entries: [part],
+        ...(at === 0 ? { parts: parts.length } : {}),
+      });
+  }
+
+  /**
+   * {@link Resend}: a receipt past a document's bounds alone as the documents it fills in order,
+   * each holding its counter, claim, seed and outcome and the next slice of its lists that fits:
+   * its inserts' and verdicts' text, its fields and its corrections; the first its error and the
+   * rest of its effects. A record's receipt so costs a document a document's bytes it holds.
+   */
+  static #parts(this: void, writer: string, receipt: Receipt): Receipt[] {
+    const { effects, error, fields = [], held, ...head } = receipt;
+    const corrections = Paged.decode(held?.corrections ?? []);
+    const parts: Receipt[] = [];
+    let inserts = effects?.inserts ?? "";
+    let each = held?.each ?? "";
+    let field = 0;
+    let correction = 0;
+    while (
+      parts.length === 0 ||
+      inserts.length + each.length > 0 ||
+      field < fields.length ||
+      correction < corrections.length
+    ) {
+      const first = parts.length === 0;
+      const part: Receipt = {
+        ...head,
+        ...(first && error !== undefined ? { error } : {}),
+        ...(effects === undefined
+          ? {}
+          : {
+              effects: first
+                ? { ...effects, inserts: "" }
+                : { inserts: "", schedules: [], uploads: [], revisions: [] },
+            }),
+        ...(held === undefined
+          ? {}
+          : {
+              held: { each: "", ...(first && held.code !== undefined ? { code: held.code } : {}) },
+            }),
+      };
+      const room =
+        LIMITS.documentBytes - DocumentSize.measure(Receipts.alone(writer, part), LIMITS.longestId);
+      let left = room;
+      // Both texts are ASCII, a byte a character: hosted ids and one verdict letter each.
+      const text = (from: string): [string, string] => {
+        const taken = from.slice(0, Math.max(0, left));
+        left -= taken.length;
+        return [taken, from.slice(taken.length)];
+      };
+      if (part.effects !== undefined) [part.effects.inserts, inserts] = text(inserts);
+      if (part.held !== undefined) [part.held.each, each] = text(each);
+      const kept: Committed[] = [];
+      for (; field < fields.length && kept.length < LIMITS.arrayItems; field += 1) {
+        const item = fields[field] ?? Receipts.#unfit();
+        const bytes = DocumentSize.value(item) + (kept.length === 0 ? FIELDS_BYTES : 0);
+        if (bytes > left) break;
+        left -= bytes;
+        kept.push(item);
+      }
+      if (kept.length > 0) part.fields = kept;
+      const corrected: { at: number; correction: ArrayBuffer }[] = [];
+      for (; part.held !== undefined && correction < corrections.length; correction += 1) {
+        const item = corrections[correction] ?? Receipts.#unfit();
+        const bytes =
+          DocumentSize.value(item) +
+          (corrected.length === 0
+            ? CORRECTIONS_BYTES
+            : corrected.length % LIMITS.arrayItems === 0
+              ? PAGE_BYTES
+              : 0);
+        if (bytes > left) break;
+        left -= bytes;
+        corrected.push(item);
+      }
+      if (part.held !== undefined && corrected.length > 0)
+        part.held.corrections = Paged.encode(corrected);
+      if (!first && left === room) Receipts.#unfit();
+      parts.push(part);
+    }
+    return parts;
+  }
+
+  /** A receipt of `parts` as one, each list's slices in order. */
+  static #merged(this: void, parts: readonly Receipt[]): Receipt {
+    const [first] = parts;
+    if (first === undefined) throw Receipts.#unfit();
+    const fields = parts.flatMap((part) => part.fields ?? []);
+    const corrections = parts.flatMap((part) => Paged.decode(part.held?.corrections ?? []));
+    const { fields: _, ...head } = first;
+    return {
+      ...head,
+      ...(first.effects === undefined
+        ? {}
+        : {
+            effects: {
+              ...first.effects,
+              inserts: parts.map((part) => part.effects?.inserts ?? "").join(""),
+            },
+          }),
+      ...(fields.length === 0 ? {} : { fields }),
+      ...(first.held === undefined
+        ? {}
+        : {
+            held: {
+              ...first.held,
+              each: parts.map((part) => part.held?.each ?? "").join(""),
+              ...(corrections.length === 0 ? {} : { corrections: Paged.encode(corrections) }),
+            },
+          }),
+    };
+  }
+
+  static #unfit(this: void): never {
+    throw new ConvexError({
+      code: "EMBEDDED_INVARIANT",
+      message: "a receipt's slice fits no document of its own",
     });
   }
 
   /** Keeps each record's held verdicts, those {@link Verdicts} answers, on its receipt, one patch
    * a document, so a resend is answered them ({@link Resend}). */
-  async hold(verdicts: readonly { counter: number; held: readonly HeldAnswer[] }[]): Promise<void> {
-    let doc: Doc<"receipts"> | null = null;
+  async hold(verdicts: readonly { counter: number; held: HeldVerdicts }[]): Promise<void> {
+    let filed: Filed | null = null;
     let entries: Receipt[] = [];
     for (const { counter, held } of verdicts) {
       const holding = await this.#holding(counter);
@@ -100,31 +258,40 @@ export class Receipts {
           code: "EMBEDDED_INVARIANT",
           message: "a held record's verdict names no receipt",
         });
-      if (holding !== doc) {
-        if (doc !== null) await this.#patch(doc, entries);
-        doc = holding;
+      if (holding !== filed) {
+        if (filed !== null) await this.#patch(filed, entries);
+        filed = holding;
         entries = [...holding.entries];
       }
       const at = counter - holding.from;
       const entry = entries[at];
-      if (entry !== undefined) entries[at] = { ...entry, held: [...held] };
+      if (entry !== undefined) entries[at] = { ...entry, held };
     }
-    if (doc !== null) await this.#patch(doc, entries);
+    if (filed !== null) await this.#patch(filed, entries);
   }
 
-  /** `doc` holding `entries`, packed again as a call files them where they no longer fit it
-   * ({@link Resend}). */
-  async #patch(doc: Doc<"receipts">, entries: Receipt[]): Promise<void> {
-    if (DocumentSize.measure({ ...doc, entries }, LIMITS.longestId) <= LIMITS.documentBytes) {
+  /** `filed` holding `entries`, packed again as a call files them where they no longer fit its
+   * one document ({@link Resend}). */
+  async #patch(filed: Filed, entries: Receipt[]): Promise<void> {
+    const [doc] = filed.docs;
+    if (
+      doc !== undefined &&
+      filed.docs.length === 1 &&
+      DocumentSize.measure({ ...doc, entries }, LIMITS.longestId) <= LIMITS.documentBytes
+    ) {
       await this.db.patch("receipts", doc._id, { entries });
-      if (this.#read === doc) this.#read = { ...doc, entries };
+      if (this.#read === filed) this.#read = { ...filed, docs: [{ ...doc, entries }], entries };
       return;
     }
-    await this.db.delete("receipts", doc._id);
-    this.#read = null;
+    await this.#delete(filed);
     const packed = new Receipts(this.db, this.writer);
     for (const entry of entries) await packed.file(entry);
     await packed.close();
+  }
+
+  async #delete(filed: Filed): Promise<void> {
+    for (const { _id } of filed.docs) await this.db.delete("receipts", _id);
+    this.#read = null;
   }
 
   /** Names `field` among the fields `counter`'s receipt answers, where it is held, moving that
@@ -132,15 +299,14 @@ export class Receipts {
    * receipts of a call whose records flip one by one are each written again at most a logarithmic
    * number of times ({@link Resend}). */
   async refuse(counter: number, field: string): Promise<void> {
-    const doc = await this.#holding(counter);
-    const at = doc === null ? -1 : counter - doc.from;
-    const entry = doc?.entries[at];
-    if (doc === null || entry === undefined) return;
-    const entries = [...doc.entries];
+    const filed = await this.#holding(counter);
+    const at = filed === null ? -1 : counter - filed.from;
+    const entry = filed?.entries[at];
+    if (filed === null || entry === undefined) return;
+    const entries = [...filed.entries];
     entries[at] = { ...entry, fields: [...(entry.fields ?? []), { field }] };
-    if (entries.length === 1) return await this.#patch(doc, entries);
-    await this.db.delete("receipts", doc._id);
-    this.#read = null;
+    if (entries.length === 1) return await this.#patch(filed, entries);
+    await this.#delete(filed);
     let low = 0;
     let high = entries.length;
     while (high - low > 1) {

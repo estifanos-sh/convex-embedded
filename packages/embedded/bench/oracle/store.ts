@@ -7,6 +7,7 @@
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
+import { DocumentSize } from "../../src/lib/size";
 import schema from "../../src/component/schema";
 
 export type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
@@ -221,7 +222,7 @@ class Txn {
       const created = this.versions.create();
       const _id = typeof value._id === "string" ? value._id : `${table}:${created}`;
       const doc: Doc = { ...value, _id, _creationTime: created };
-      this.versions.bounded(`a ${table} document`, doc);
+      this.versions.stored(table, doc);
       this.#mutable(table).set(_id, doc);
       this.written.add(doc);
       this.writes.push({ table, id: _id, before: undefined, after: doc });
@@ -235,7 +236,7 @@ class Txn {
       for (const [key, next] of Object.entries(value))
         if (next === undefined) Reflect.deleteProperty(doc, key);
         else doc[key] = next;
-      this.versions.bounded(`a ${table} document`, doc);
+      this.versions.stored(table, doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
@@ -245,7 +246,7 @@ class Txn {
       const held = tableOf.get(id);
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
-      this.versions.bounded(`a ${table} document`, doc);
+      this.versions.stored(table, doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
@@ -302,13 +303,23 @@ export class Versions {
     );
   }
 
-  /** Each value past Convex's 8,192 items an array that a call would fail on untyped, by what
-   * held it, the most items it held: counted, never thrown, so every row still counts. */
+  /** Each value past Convex's 8,192 items an array, and each document past its 1 MiB, that a
+   * call would fail on untyped, by what held it, the most items or bytes it held: counted, never
+   * thrown, so every row still counts. */
   readonly past = new Map<string, number>();
 
   bounded(what: string, value: unknown): void {
     const most = Versions.most(value);
     if (most > LIMITS.arrayItems) this.past.set(what, Math.max(most, this.past.get(what) ?? 0));
+  }
+
+  /** {@link bounded}, and the document's bytes as Convex measures them, at the longest `_id`. */
+  stored(table: string, doc: Doc): void {
+    const what = `a ${table} document`;
+    this.bounded(what, doc);
+    const bytes = DocumentSize.measure(doc, LIMITS.longestId);
+    if (bytes > LIMITS.documentBytes)
+      this.past.set(`${what}'s bytes`, Math.max(bytes, this.past.get(`${what}'s bytes`) ?? 0));
   }
 
   /** The fields `index` of `table` orders by, as the component's schema declares them. */

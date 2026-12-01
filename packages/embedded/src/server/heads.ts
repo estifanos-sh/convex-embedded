@@ -24,6 +24,7 @@ import {
 import type { Kept } from "../component/chunked/applied";
 import type { Further } from "../component/chunked/further";
 import { Head } from "../component/chunked/head";
+import { Judged } from "../component/sequenced/judged";
 import type { Logging } from "../component/chunked/log";
 import { type Logged, Records, writerTie } from "../component/chunked/records";
 import { type Snap, Snapshot } from "../component/chunked/snapshot";
@@ -41,6 +42,7 @@ import { type Checked, Folds, type Place, type Wake } from "./folds";
 import { Settles, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
+import { Paged } from "./paged";
 import type { Installation } from "./installation";
 import type {
   Adopted,
@@ -309,12 +311,9 @@ export class Heads {
       }
     };
     const read = this.places.filter((place) => !this.#born(place));
-    if (this.call.whole || read.length === 0)
-      take(read, await this.ctx.runQuery(Folds.CHECK, asking(read)));
+    if (this.call.whole || read.length === 0) take(read, await Folds.check(this.ctx, asking(read)));
     else {
-      const stale = await this.ctx.runQuery(Folds.CHECK, asking(read), {
-        useStaleSnapshot: true,
-      });
+      const stale = await Folds.check(this.ctx, asking(read), true);
       const behind = read.filter((_, at) => stale.fields[at]?.snap.behind === true);
       const before = new Map(read.map((place, at) => [place.field, stale.fields[at]] as const));
       const unstarted = new Set(
@@ -331,7 +330,7 @@ export class Heads {
         };
         take(read, stale);
         if (behind.length > 0) {
-          const again = await this.ctx.runQuery(Folds.CHECK, asking(behind, unstarted));
+          const again = await Folds.check(this.ctx, asking(behind, unstarted));
           take(behind, again);
           for (const [at, { field }] of behind.entries()) {
             const stood = before.get(field)?.snap;
@@ -345,7 +344,7 @@ export class Heads {
               });
           }
         }
-      } else take(read, await this.ctx.runQuery(Folds.CHECK, asking(read)));
+      } else take(read, await Folds.check(this.ctx, asking(read)));
     }
     for (const place of this.places) {
       const kind = this.installation.kinds.get(place.table)?.get(place.name);
@@ -1032,12 +1031,14 @@ export class Heads {
       if (held.has(holding.place.field)) through = Math.max(through ?? last, last);
     await this.ctx.runMutation(this.installation.component.chunks.log, {
       writer: this.call.writer,
-      rows,
-      forget: this.call.forget,
+      rows: Paged.encode(rows),
+      forget: Paged.encode(this.call.forget),
       ...(deployed === undefined ? {} : { deployed }),
       ...(through === undefined ? {} : { held: through }),
       ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
-      verdicts: this.#verdicts,
+      verdicts: Paged.encode(
+        this.#verdicts.map(({ counter, held }) => ({ counter, held: Judged.encode(held) })),
+      ),
     });
     return landed;
   }

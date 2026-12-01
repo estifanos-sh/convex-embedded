@@ -18,6 +18,7 @@ import {
 } from "./server";
 import { internal } from "./_generated/api";
 import { Pass } from "./pass";
+import { Paged, pagedValidator } from "../server/paged";
 import { Stamp } from "./stamp";
 import {
   admissionValidator,
@@ -26,7 +27,7 @@ import {
   cursorValidator,
   epochValidator,
   errorValidator,
-  heldAnswerValidator,
+  judgedValidator,
   tailedValidator,
   type Committed,
 } from "./sequenced/answers";
@@ -548,7 +549,7 @@ const loggedAnswerValidator = () =>
       }),
     ),
     tails: v.array(v.object({ field: v.string(), tail: tailValidator() })),
-    born: v.array(v.string()),
+    born: pagedValidator(v.string()),
     admission: admissionValidator(),
   });
 
@@ -567,7 +568,7 @@ const logged = async (
   const counter = args.envelope.mutationId;
   if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
   const dot = counter + 1;
-  await insertions.insert(args.inserted, counter, args.root);
+  await insertions.insert(Paged.decode(args.inserted), counter, args.root);
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);
   const writing = new Writing(ctx.db, snapshot);
@@ -638,8 +639,8 @@ const logged = async (
   const appending = spent.now();
   for (const { step, ...named } of args.adopted)
     await writing.apply({ ...named, started: false }, step);
-  for (const row of args.fence) await writing.fence(row);
-  for (const row of args.bump) await writing.bump(row);
+  for (const row of Paged.decode(args.fence)) await writing.fence(row);
+  for (const row of Paged.decode(args.bump)) await writing.bump(row);
   for (const {
     compile,
     at,
@@ -715,7 +716,7 @@ const logged = async (
     stamp: now,
     rendered,
     tails: [...tails].map(([field, tail]) => ({ field, tail: tail.fresh() })),
-    born: [...writing.born],
+    born: Paged.encode([...writing.born]),
     admission: replicas.admission,
   };
 };
@@ -770,7 +771,7 @@ export const refuse = mutation({
       ...claimedValidator(),
       error: errorValidator(),
       gone: v.array(droppedValidator()),
-      held: v.optional(v.array(heldAnswerValidator())),
+      held: v.optional(judgedValidator()),
       admission: v.optional(admissionValidator()),
     };
   },

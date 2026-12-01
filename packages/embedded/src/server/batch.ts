@@ -11,8 +11,11 @@ import {
   answerValidator,
   epochValidator,
   errorValidator,
+  heldAnswerValidator,
 } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
+import { Judged } from "../component/sequenced/judged";
+import { Taken } from "../component/sequenced/taken";
 import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
@@ -197,7 +200,7 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * arguments, `c` its counter, `k` its clock, `m` the ids it minted (absent for none), `s` its seed,
  * `t` its time, `p` its logical fingerprint's eight bytes then each row's print, `i` the id it
  * minted for each row it inserted, which names the row's table, joined by `,`, `w` its fields' rows
- * and `h` its held fields, each {@link Paged}, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
+ * and `h` its held fields, each {@link Paged}, a held field's rows too, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
  * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `r` its
  * revision checkpoints, `g` its author's chain, and `o` and `x` a
  * stub's size and failure. A list it holds nothing in is absent.
@@ -215,7 +218,14 @@ export const sentValidator = () => {
     p: v.bytes(),
     i: v.optional(v.string()),
     w: v.optional(pagedValidator(pushedFieldValidator())),
-    h: v.optional(pagedValidator(heldFieldValidator())),
+    h: v.optional(
+      pagedValidator(
+        v.object({
+          ...heldFieldValidator().fields,
+          rows: pagedValidator(heldFieldValidator().fields.rows.element),
+        }),
+      ),
+    ),
     d: pushed.idPaths,
     e: v.optional(v.number()),
     u: v.optional(v.number()),
@@ -257,7 +267,9 @@ export function decodeSent(sent: SentRecord): Pushed {
     ...(prints.length > 8 ? { rows: prints.slice(8).buffer } : {}),
     inserts,
     fields: sent.w === undefined ? [] : Paged.decode(sent.w),
-    ...(sent.h === undefined ? {} : { held: Paged.decode(sent.h) }),
+    ...(sent.h === undefined
+      ? {}
+      : { held: Paged.decode(sent.h).map((held) => ({ ...held, rows: Paged.decode(held.rows) })) }),
     ...(sent.d === undefined ? {} : { idPaths: sent.d }),
     schedules: ordinals(sent.e),
     uploads: ordinals(sent.u),
@@ -359,7 +371,7 @@ export const sentAnswerValidator = () =>
       }),
     ),
     fields: v.optional(pagedValidator(answerValidator().fields.fields.element)),
-    held: v.optional(pagedValidator(answerValidator().fields.held.element)),
+    held: v.optional(pagedValidator(heldAnswerValidator())),
     rows: v.optional(pagedValidator(changeValidator())),
   });
 export type SentAnswer = Infer<ReturnType<typeof sentAnswerValidator>>;
@@ -371,18 +383,12 @@ export function encodeAnswer(answer: RecordAnswer, counter: number | undefined):
   if (readyThrough !== counter) sent.readyThrough = readyThrough;
   if (rows.length > 0) sent.rows = Paged.encode(rows);
   if (fields !== undefined && fields.length > 0) sent.fields = Paged.encode(fields);
-  if (held !== undefined && held.length > 0) sent.held = Paged.encode(held);
+  if (held !== undefined && held.each.length > 0) sent.held = Paged.encode(Judged.decode(held));
   if (effects !== undefined) {
     const { inserts, ...made } = effects;
     sent.effects = made;
-    if (inserts !== undefined && inserts.length > 0) {
-      const ids: (string | null)[] = [];
-      for (const { ordinal, id } of inserts) {
-        while (ids.length < ordinal) ids.push(null);
-        ids[ordinal] = id;
-      }
-      sent.effects.inserts = Paged.encode(ids);
-    }
+    if (inserts !== undefined && inserts.length > 0)
+      sent.effects.inserts = Paged.encode(Taken.decode(inserts));
   }
   return sent;
 }

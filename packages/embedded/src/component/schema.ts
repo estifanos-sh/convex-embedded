@@ -217,13 +217,16 @@ export default defineSchema({
   }).index("by_writer", ["writer"]),
   /**
    * A writer's receipts its device has not acknowledged, one document a component call that
-   * settled records, holding each of its counters `from` through `through` in order ({@link Resend}).
+   * settled records, holding each of its counters `from` through `through` in order ({@link Resend});
+   * a receipt past a document's bounds alone goes as `parts` documents of its counter, the first
+   * naming how many, each holding its lists' next slice.
    */
   receipts: defineTable({
     writer: v.string(),
     from: v.number(),
     through: v.number(),
     entries: v.array(receiptValidator()),
+    parts: v.optional(v.number()),
   }).index("by_writer_and_through", ["writer", "through"]),
   /** The component's secret (`Secret`). */
   keys: defineTable({ secret: v.bytes() }),

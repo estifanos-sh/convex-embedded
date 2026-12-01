@@ -38,6 +38,8 @@ import {
   transportedValidator,
 } from "./batch";
 import { Crossed } from "./crossed";
+import { Judged } from "../component/sequenced/judged";
+import { Taken } from "../component/sequenced/taken";
 import { Paged } from "./paged";
 import { Chain } from "./chain";
 import { Heads, type Preparing } from "./heads";
@@ -808,7 +810,7 @@ export class Call {
   }
 
   #answer(held: RecordAnswer): void {
-    const bytes = DocumentSize.value(held);
+    const bytes = DocumentSize.value(encodeAnswer(held, undefined));
     this.#result.bytes += bytes;
     this.#result.largest = Math.max(this.#result.largest, bytes);
     this.#answers.push(held);
@@ -886,7 +888,7 @@ export class Call {
         ...(await this.#claimed(pushed, lookup)),
         error,
         gone,
-        ...(held === undefined ? {} : { held: [...held] }),
+        ...(held === undefined ? {} : { held: Judged.encode(held) }),
         ...(this.#admission === undefined ? {} : { admission: this.#admission }),
       },
     );
@@ -943,13 +945,15 @@ export class Call {
   }
 
   async #judged(record: Entry, replayed: Replayed): Promise<HeldAnswer[] | undefined> {
-    return this.#heads === undefined || record.held === undefined
-      ? undefined
-      : await this.#heads.judge(record, ({ table, rowId, name }) =>
-          replayed.heads?.find(
-            (entry) => entry.table === table && entry.rowId === rowId && entry.name === name,
-          ),
-        );
+    if (this.#heads === undefined || record.held === undefined) return undefined;
+    const heads = new Map(
+      (replayed.heads ?? []).map(
+        (entry) => [`${entry.table}\u0000${entry.rowId}\u0000${entry.name}`, entry] as const,
+      ),
+    );
+    return await this.#heads.judge(record, ({ table, rowId, name }) =>
+      heads.get(`${table}\u0000${rowId}\u0000${name}`),
+    );
   }
 
   async #settled(
@@ -988,7 +992,9 @@ export class Call {
     else this.#folds = Meter.plus(this.#folds, holds);
     const digested = { ...replied, rows: this.#digested(pushed, replied) };
     this.#answer(
-      held === undefined || held.length === 0 ? digested : { ...digested, held: [...held] },
+      held === undefined || held.length === 0
+        ? digested
+        : { ...digested, held: Judged.encode(held) },
     );
   }
 
@@ -998,11 +1004,11 @@ export class Call {
    * answer binds it.
    */
   #digested(pushed: Entry, answered: Pick<RecordAnswer, "rows" | "effects">): RecordAnswer["rows"] {
-    const inserts = answered.effects?.inserts ?? [];
+    const ids = Taken.decode(answered.effects?.inserts ?? "");
     const taken = new Set<string>();
-    for (const { ordinal, id } of inserts) {
-      const localId = pushed.inserts.find((insert) => insert.ordinal === ordinal)?.localId;
-      if (localId === undefined) continue;
+    for (const { ordinal, localId } of pushed.inserts) {
+      const id = ids[ordinal];
+      if (localId === undefined || id === undefined || id === null) continue;
       taken.add(id);
       this.#minted.set(id, localId);
     }

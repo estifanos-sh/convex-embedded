@@ -324,6 +324,12 @@ export class System {
       }
       this.#step = this.history.steps.length;
       await this.#guard(() => this.#end());
+      const past = this.#store.past;
+      if (past.size > 0)
+        this.#fail(
+          "invariant",
+          `past Convex's bounds (8,192 items an array, 1 MiB a document): ${[...past].map(([what, most]) => `${what} ${most}`).join(", ")}`,
+        );
       return this.#ran();
     } catch (error) {
       if (error instanceof Stop) return this.#ran(error.failure);

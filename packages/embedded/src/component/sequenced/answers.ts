@@ -1,6 +1,7 @@
 import { type Infer, v } from "convex/values";
 
 import { namedValidator } from "./lineage";
+import { pagedValidator } from "../../server/paged";
 import type { Bound, Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type {
@@ -30,7 +31,8 @@ export type Settled = Infer<ReturnType<typeof settledValidator>>;
  */
 export const effectsValidator = () =>
   v.object({
-    inserts: v.array(v.object({ ordinal: v.number(), table: v.string(), id: v.string() })),
+    /** The hosted id each device insert took, by its ordinal (`Taken`). */
+    inserts: v.string(),
     schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
     uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
     revisions: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
@@ -86,6 +88,16 @@ export const heldAnswerValidator = () =>
   });
 export type HeldAnswer = Infer<ReturnType<typeof heldAnswerValidator>>;
 
+/** {@link Resend}: a record's held verdicts as one value (`Judged`): a letter each, in its held
+ * fields' order, the code its refused ones carry, and each correction by its verdict's place. */
+export const judgedValidator = () =>
+  v.object({
+    each: v.string(),
+    code: v.optional(v.string()),
+    corrections: v.optional(pagedValidator(v.object({ at: v.number(), correction: v.bytes() }))),
+  });
+export type HeldVerdicts = Infer<ReturnType<typeof judgedValidator>>;
+
 export const receiptValidator = () =>
   v.object({
     counter: v.number(),
@@ -96,7 +108,7 @@ export const receiptValidator = () =>
     error: v.optional(errorValidator()),
     fields: v.optional(v.array(committedValidator())),
     /** {@link Resend} */
-    held: v.optional(v.array(heldAnswerValidator())),
+    held: v.optional(judgedValidator()),
   });
 export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 
@@ -117,7 +129,7 @@ export const answerValidator = () =>
     effects: v.optional(answeredEffectsValidator()),
     error: v.optional(errorValidator()),
     fields: v.optional(v.array(fieldAnswerValidator())),
-    held: v.optional(v.array(heldAnswerValidator())),
+    held: v.optional(judgedValidator()),
   });
 export type Answered = Infer<ReturnType<typeof answerValidator>>;
 
