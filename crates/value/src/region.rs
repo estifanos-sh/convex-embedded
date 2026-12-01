@@ -33,7 +33,8 @@ struct Span {
     next: *mut Self,
     prev: *mut Self,
     free: *mut Free,
-    /// The bytes mapped: `SPAN` for a class's span, the whole mapping for a large block.
+    /// The bytes mapped: `SPAN` for a class's span, the whole mapping for a large block, a multiple
+    /// of `SPAN` so that no other allocator's block shares a span with it ([`owned`]).
     length: usize,
     /// The index into `CLASSES`, or `LARGE`.
     class: u32,
@@ -193,8 +194,8 @@ impl Region {
         let offset = layout.align().max(HEAD);
         let Some(length) = layout
             .size()
-            .checked_add(offset + PAGE - 1)
-            .map(|end| end & !(PAGE - 1))
+            .checked_add(offset + SPAN - 1)
+            .map(|end| end & !(SPAN - 1))
         else {
             return ptr::null_mut();
         };
@@ -391,16 +392,28 @@ fn leaf(address: usize, make: bool) -> Option<(&'static AtomicU64, u64)> {
     Some((word, 1 << (index % 64)))
 }
 
-fn mark(span: *mut Span, on: bool) {
-    if let Some((word, bit)) = leaf(span.addr(), on) {
-        if on {
+/// Sets or clears `span`'s bit, answering whether the map records it as asked.
+fn mark(span: *mut Span, on: bool) -> bool {
+    match leaf(span.addr(), on) {
+        Some((word, bit)) if on => {
             word.fetch_or(bit, Ordering::Release);
-        } else {
-            word.fetch_and(!bit, Ordering::Release);
+            true
         }
+        Some((word, bit)) => {
+            word.fetch_and(!bit, Ordering::Release);
+            true
+        }
+        None => !on,
     }
 }
 
+/// Whether a region lent `block`. No system block lies in a marked `SPAN`, on any target: `map`
+/// marks a span only once it holds a mapping of a whole number of spans from the span's start,
+/// so the system allocator lends no byte of a marked span while it is mapped (`mmap`'s pages are
+/// the region's alone; wasm's `memalign` gives back only the excess before and after the
+/// `SPAN`-aligned multiple it lends), and `unmap` clears the bit before the system can lend the
+/// pages again. A region's block keeps its span marked while it is lent: `map` fails unless the
+/// mark is recorded, and a span is unmapped only once nothing in it is lent.
 fn owned(block: *const u8) -> bool {
     leaf(span_of(block).addr(), false)
         .is_some_and(|(word, bit)| word.load(Ordering::Acquire) & bit != 0)
@@ -434,7 +447,10 @@ fn map(length: usize) -> *mut Span {
             libc::munmap(span.add(length).cast::<libc::c_void>(), tail);
         }
         let span = span.cast::<Span>();
-        mark(span, true);
+        if !mark(span, true) {
+            libc::munmap(span.cast(), length);
+            return ptr::null_mut();
+        }
         span
     }
 }
@@ -453,8 +469,10 @@ fn map(length: usize) -> *mut Span {
     };
     // SAFETY: the layout is non-zero.
     let span = unsafe { System.alloc(layout) }.cast::<Span>();
-    if !span.is_null() {
-        mark(span, true);
+    if !span.is_null() && !mark(span, true) {
+        // SAFETY: the system allocator lent `span` for `layout` just now.
+        unsafe { System.dealloc(span.cast(), layout) };
+        return ptr::null_mut();
     }
     span
 }
