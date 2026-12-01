@@ -56,7 +56,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           admissions: Array<any>;
           adoptions?: Array<any>;
-          applied?: Array<any>;
           asked: Array<string>;
           behind?: true;
           bodies: Array<any>;
@@ -89,7 +88,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | {
             adopted: boolean;
             chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
-            clock?: number;
             control: { counter: number; nonce: string };
             directory?: ArrayBuffer;
             kind: "started";
@@ -114,7 +112,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             own?: number;
             raw?: any;
-            ready?: number;
             router: ArrayBuffer;
             row: {
               digest: string;
@@ -359,11 +356,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { writer: string },
-        Array<{
-          _id: string;
-          field: string;
-          flipped: Array<{ code: string; counter: number }>;
-        }>,
+        {
+          clock?: number;
+          markers: Array<{
+            _id: string;
+            field: string;
+            flipped: Array<{ code: string; counter: number }>;
+          }>;
+          ready?: number;
+        },
         Name
       >;
       narrow: FunctionReference<
@@ -404,7 +405,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status: null | { counter: number; through?: number };
             writer: string;
           };
-          ready?: number;
           status: null | { counter: number; through?: number };
         },
         Name
@@ -438,7 +438,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             Array<{
               admissions: Array<any>;
               adoptions?: Array<any>;
-              applied?: Array<any>;
               asked: Array<string>;
               behind?: true;
               bodies: Array<any>;
@@ -456,7 +455,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           writer: {
             admissions: Array<any>;
             adoptions?: Array<any>;
-            applied?: Array<any>;
             asked: Array<string>;
             behind?: true;
             bodies: Array<any>;
