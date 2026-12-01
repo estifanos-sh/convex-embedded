@@ -1910,7 +1910,9 @@ Unlanded:
     judge, above.
     A started answer
     that landed before the seed is asked for again from no version; and a started answer landing
-    on the seed lays its chunks as the head and keys each unsent write again on them, in counter
+    on the seed (one an unstarted answer confirmed too, where the log was born from another value,
+    a bare push's replaced record having moved the row since, for its keys are not that seed's)
+    lays its chunks as the head and keys each unsent write again on them, in counter
     order under its own counter, through one map from the seed's cells to the log's read once
     for the field, at the cost of the two values' lengths and what they differ by: each write's
     ops are rewritten through it at the logarithm of the field's length an op, with no fold or

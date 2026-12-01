@@ -1907,7 +1907,8 @@ fn land(
                         land_text(chars, own, (containers, &docs), maps, foreign)?;
                     }
                     Field::Kinds(held) => {
-                        unkeyed = land_containers(held, own, (containers, docs), maps, foreign)?;
+                        unkeyed =
+                            land_containers(held, own, (containers, docs), maps, (seed, foreign))?;
                     }
                 }
             }
@@ -2292,15 +2293,16 @@ pub fn cut(cells: impl IntoIterator<Item = (Run, i64)>) -> Vec<Span> {
 
 /// Any other kind's answer lands as a clean jump: each container's router and shelves the
 /// answer's, each document it carries placed in the container that names it, each map in the
-/// container whose head held its incarnation; on a seed, its records keyed again through one map
-/// from the seed to the log, by exact identity where the answer is `foreign`
-/// ([`Containers::reseed`]).
+/// container whose head held its incarnation; on a seed no answer confirmed, or one of another
+/// value than the log was born from (`seed`, a bare push's handler having moved the row since an
+/// answer confirmed it), its records keyed again through one map from the seed to the log, by
+/// exact identity where the answer is `foreign` ([`Containers::reseed`]).
 fn land_containers(
     field: &mut Containers,
     own: Option<u32>,
     (containers, docs): (Vec<Shape>, Vec<(u32, Vec<u8>)>),
     maps: Vec<Map>,
-    foreign: bool,
+    (seed, foreign): (u128, bool),
 ) -> Out<Vec<Unkeyed>> {
     let mut heads: Vec<(Vec<String>, Content, Head)> = Vec::with_capacity(containers.len());
     for shape in containers {
@@ -2396,7 +2398,7 @@ fn land_containers(
         .into_iter()
         .map(|(address, _, head)| (address, head))
         .collect();
-    if field.seeded() || foreign {
+    if field.seeded() || field.origin.is_some_and(|origin| origin.digest != seed) {
         return Ok(field.reseed(heads, own, foreign)?);
     }
     field.jump(heads, own)?;
