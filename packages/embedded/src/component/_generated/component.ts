@@ -102,6 +102,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 writer: string;
               };
               ready?: number;
+              sealed?: true;
               status: null | { counter: number; through?: number };
               writer: string;
             }>;
@@ -233,6 +234,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   writer: string;
                 };
                 ready?: number;
+                sealed?: true;
                 status: null | { counter: number; through?: number };
                 writer: string;
               }>;
@@ -367,6 +369,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             flipped: Array<{ code: string; counter: number }>;
           }>;
           ready?: number;
+          sealed?: true;
         },
         Name
       >;
