@@ -22,7 +22,7 @@
 //! plain write left for an adoption. The TypeScript oracle (`packages/embedded/bench/oracle`)
 //! drives those over the real component.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use std::rc::Rc;
 
@@ -747,7 +747,7 @@ impl Deployment {
             let mut folded = fold
                 .finish(&bound, &mut self.next, version)
                 .map_err(|e| e.to_string())?;
-            let mut entered: HashMap<Inc, Values> = folded
+            let mut entered: BTreeMap<Inc, Values> = folded
                 .values
                 .drain(..)
                 .map(|values| (values.number, values))
