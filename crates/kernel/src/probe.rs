@@ -41,10 +41,11 @@ impl Core {
     }
 
     /// What the store's engine holds in memory: memtables, cached blocks, segment tables, its
-    /// segments, and the values its memtables hold, for the bench's floor.
+    /// segments, the values its memtables hold, their sorted runs' share and the memtables as
+    /// made, for the bench's floor.
     #[cfg(feature = "counters")]
     #[must_use]
-    pub fn store_memory(&self) -> [u64; 5] {
+    pub fn store_memory(&self) -> [u64; 7] {
         self.store.maintenance().memory().unwrap_or_default()
     }
 

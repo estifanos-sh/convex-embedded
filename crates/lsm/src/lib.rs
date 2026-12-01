@@ -39,6 +39,7 @@ mod pool;
 mod range;
 mod ranged;
 mod segment;
+mod sorted;
 #[cfg(feature = "counters")]
 mod spool;
 mod version;
@@ -52,6 +53,8 @@ pub use cipher::{Cipher, Data, Key, Kind, NONCE, Stream, TAG};
 pub use engine::{
     Admit, Batch, Counters, Engine, Options, Order, Row, STEP, Step, Transaction, Visit,
 };
+#[cfg(feature = "counters")]
+pub use engine::{Probe, probe};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;

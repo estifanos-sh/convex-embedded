@@ -10,24 +10,6 @@
   },
   {
     "side": "device",
-    "kind": "tree",
-    "axis": "items",
-    "op": "write",
-    "counter": "allocated",
-    "growth": 3.4,
-    "owner": "wquadheld2"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "records",
-    "op": "sync:held",
-    "counter": "allocated",
-    "growth": 2.1,
-    "owner": "wquadheld2"
-  },
-  {
-    "side": "device",
     "class": "read | d1's view after a sync | key k#xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     "seed": 147,
     "owner": "wpeerfresh3",

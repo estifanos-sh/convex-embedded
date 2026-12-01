@@ -450,10 +450,10 @@ pub(crate) struct Block {
 
 /// One entry as it lies in a block's entries: the length its key shares with the key before it,
 /// the rest of the key, and where its value lies, `None` for a deletion.
-struct Entry<'a> {
-    shared: usize,
-    suffix: &'a [u8],
-    value: Option<std::ops::Range<usize>>,
+pub(crate) struct Entry<'a> {
+    pub(crate) shared: usize,
+    pub(crate) suffix: &'a [u8],
+    pub(crate) value: Option<std::ops::Range<usize>>,
 }
 
 #[cold]
@@ -480,7 +480,7 @@ fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, [u8; NONCE], [u8; T
 }
 
 /// How many leading bytes `a` and `b` share, compared eight bytes at a time.
-fn common(a: &[u8], b: &[u8]) -> usize {
+pub(crate) fn common(a: &[u8], b: &[u8]) -> usize {
     let (left, _) = a.as_chunks::<8>();
     let (right, _) = b.as_chunks::<8>();
     let at = 8 * left.iter().zip(right).take_while(|(a, b)| a == b).count();
@@ -570,13 +570,87 @@ impl Block {
         Ok(block)
     }
 
-    /// The entries' bytes.
+    /// Its entries and restarts, borrowed.
+    pub(crate) const fn view(&self) -> View<'_> {
+        View {
+            bytes: self.bytes.as_slice(),
+            end: self.end,
+            restarts: self.restarts,
+        }
+    }
+
     fn entries(&self) -> &[u8] {
+        self.view().entries()
+    }
+
+    fn restart(&self, number: usize) -> usize {
+        self.view().restart(number)
+    }
+
+    fn entry(&self, at: usize) -> Result<(Entry<'_>, usize), Error> {
+        self.view().entry(at)
+    }
+
+    /// The bytes it holds, as the cache counts them: what it allocated.
+    pub(crate) fn size(&self) -> usize {
+        std::mem::size_of::<Self>() + self.bytes.capacity()
+    }
+
+    fn find(&self, key: &[u8], visit: &mut dyn FnMut(Option<&[u8]>)) -> Result<bool, Error> {
+        self.view().find(key, visit)
+    }
+
+    fn run(&self, bound: &[u8]) -> Result<Option<usize>, Error> {
+        self.view().run(bound)
+    }
+
+    fn run_end(&self, number: usize) -> usize {
+        self.view().run_end(number)
+    }
+}
+
+/// One block's entries and restarts as they lie unpacked, borrowed from a cached block or from a
+/// memtable's sorted run, which keeps its blocks in the same encoding.
+#[derive(Clone, Copy)]
+pub(crate) struct View<'a> {
+    bytes: &'a [u8],
+    /// Where its entries end in `bytes`: its restarts follow.
+    end: usize,
+    restarts: usize,
+}
+
+impl<'a> View<'a> {
+    /// The block `bytes` hold, its restarts' count in its last four bytes, written by this
+    /// process: its restarts are not checked as an opened file's are.
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        let count = bytes
+            .last_chunk()
+            .map_or_default(|field| u32::from_le_bytes(*field)) as usize;
+        let end = bytes.len().saturating_sub(count * 4 + 4);
+        Self {
+            bytes,
+            end,
+            restarts: count,
+        }
+    }
+
+    /// The entries' bytes.
+    pub(crate) fn entries(self) -> &'a [u8] {
         &self.bytes[..self.end]
     }
 
+    /// Where its entries end: past the last.
+    pub(crate) const fn end(self) -> usize {
+        self.end
+    }
+
+    /// Restarts it holds.
+    pub(crate) const fn restarts(self) -> usize {
+        self.restarts
+    }
+
     /// Where restart `number` lies among the entries; `open` checked each.
-    fn restart(&self, number: usize) -> usize {
+    pub(crate) fn restart(self, number: usize) -> usize {
         let at = self.end + number * 4;
         let mut word = [0; 4];
         word.copy_from_slice(&self.bytes[at..at + 4]);
@@ -584,7 +658,7 @@ impl Block {
     }
 
     /// The entry at `at` among the entries, and where the next starts.
-    fn entry(&self, at: usize) -> Result<(Entry<'_>, usize), Error> {
+    pub(crate) fn entry(self, at: usize) -> Result<(Entry<'a>, usize), Error> {
         // The block's tag held when it was read, so its varints are read lax.
         let mut cursor = value::Lax::new(self.entries().get(at..).unwrap_or_default());
         let parsed = (|| {
@@ -610,7 +684,7 @@ impl Block {
     }
 
     /// The whole key restart `number` holds.
-    fn restart_key(&self, number: usize) -> Result<&[u8], Error> {
+    pub(crate) fn restart_key(self, number: usize) -> Result<&'a [u8], Error> {
         let (entry, _) = self.entry(self.restart(number))?;
         if entry.shared != 0 {
             return Err(malformed("a restart shares a prefix"));
@@ -618,15 +692,14 @@ impl Block {
         Ok(entry.suffix)
     }
 
-    /// The bytes it holds, as the cache counts them: what it allocated.
-    pub(crate) fn size(&self) -> usize {
-        std::mem::size_of::<Self>() + self.bytes.capacity()
-    }
-
     /// Hands what the block holds for `key` to `visit`: its value, or `None` for its deletion;
     /// answers whether it holds the key. A search of the restarts, then a walk of one run that
     /// compares each key as it lies, never rebuilding one.
-    fn find(&self, key: &[u8], visit: &mut dyn FnMut(Option<&[u8]>)) -> Result<bool, Error> {
+    pub(crate) fn find(
+        self,
+        key: &[u8],
+        visit: &mut dyn FnMut(Option<&'a [u8]>),
+    ) -> Result<bool, Error> {
         let Some(run) = self.run(key)? else {
             return Ok(false);
         };
@@ -657,6 +730,30 @@ impl Block {
             at = next;
         }
         Ok(false)
+    }
+
+    /// The restart run the key `bound` falls in: the last whose first key is at most `bound`, if
+    /// any is.
+    pub(crate) fn run(self, bound: &[u8]) -> Result<Option<usize>, Error> {
+        let (mut low, mut high) = (0, self.restarts);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.restart_key(middle)? <= bound {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(low.checked_sub(1))
+    }
+
+    /// Where restart run `number` ends among the entries.
+    pub(crate) fn run_end(self, number: usize) -> usize {
+        if number + 1 < self.restarts {
+            self.restart(number + 1)
+        } else {
+            self.end
+        }
     }
 }
 
@@ -717,30 +814,6 @@ impl Keyed {
 }
 
 impl Block {
-    /// The restart run the key `bound` falls in: the last whose first key is at most `bound`, if
-    /// any is.
-    fn run(&self, bound: &[u8]) -> Result<Option<usize>, Error> {
-        let (mut low, mut high) = (0, self.restarts);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.restart_key(middle)? <= bound {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        Ok(low.checked_sub(1))
-    }
-
-    /// Where restart run `number` ends among the entries.
-    fn run_end(&self, number: usize) -> usize {
-        if number + 1 < self.restarts {
-            self.restart(number + 1)
-        } else {
-            self.end
-        }
-    }
-
     /// The work of its entries within `[lower, upper)`: each key, value and nine bytes.
     fn within(&self, lower: &[u8], upper: &[u8]) -> Result<u64, Error> {
         let mut at = self.run(lower)?.map_or_default(|run| self.restart(run));
@@ -761,7 +834,7 @@ impl Block {
 }
 
 /// Rebuilds in `key`, which holds the key before it, the key `entry` holds.
-fn rebuild(key: &mut Vec<u8>, entry: &Entry<'_>) -> Result<(), Error> {
+pub(crate) fn rebuild(key: &mut Vec<u8>, entry: &Entry<'_>) -> Result<(), Error> {
     if entry.shared > key.len() {
         return Err(malformed("a prefix longer than the key before it"));
     }

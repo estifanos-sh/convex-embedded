@@ -36,6 +36,8 @@ impl Engine {
         state: &mut State,
         segments: Vec<u64>,
     ) -> Result<Option<Frozen>, Error> {
+        let mut mem = state.live.clone();
+        mem.sort(state.stamp)?;
         state.log.order()?;
         let frozen = state
             .frozen
@@ -54,9 +56,9 @@ impl Engine {
         log.inherit(&state.log);
         let retired = std::mem::replace(&mut state.manifest, next);
         log.retire(&state.manifest);
-        let mem = std::mem::take(&mut state.live);
+        state.live = Mem::default();
         Ok(state.frozen.replace(Frozen {
-            left: mem.memtable.work(),
+            left: mem.work(),
             log: Some(std::mem::replace(&mut state.log, log)),
             mem,
             generation: retired.generation,
@@ -100,9 +102,11 @@ impl Engine {
                     self.publish(&mut state);
                     return Ok((0, Progress::Pending));
                 }
-                let mem = std::mem::take(&mut state.live);
+                let mut mem = state.live.clone();
+                mem.sort(state.stamp)?;
+                state.live = Mem::default();
                 state.frozen = Some(Frozen {
-                    left: mem.memtable.work(),
+                    left: mem.work(),
                     log: None,
                     mem,
                     generation: state.manifest.generation,
@@ -175,7 +179,7 @@ impl Engine {
         };
         if let Some(frozen) = state.frozen.as_mut() {
             frozen.taken = 0;
-            frozen.left = frozen.mem.memtable.work();
+            frozen.left = frozen.mem.work();
         }
         Err(failed)
     }
@@ -193,7 +197,7 @@ impl Engine {
         let writes = self.levels(state) as u64 + 1;
         let free = Self::free(state);
         let frozen = state.frozen.as_ref()?;
-        let own = frozen.mem.memtable.work();
+        let own = frozen.mem.work();
         let taken = Self::tier(own, free, own.saturating_mul(writes));
         let members = free[..taken].to_vec();
         let mem = frozen.mem.clone();

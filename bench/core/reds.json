@@ -1,8 +1,1 @@
-[
-  {
-    "item": "bounded",
-    "gate": "regions mapped and malloc in use, 10 watches, by stored rows",
-    "growth": 1.7329,
-    "owner": "wmemtable"
-  }
-]
+[]

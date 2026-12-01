@@ -354,6 +354,7 @@ version = "0.0.0"
 dependencies = [
  "bench-trace",
  "heap",
+ "libc",
  "lsm",
  "remote",
  "seal",

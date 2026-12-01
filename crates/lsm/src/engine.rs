@@ -431,9 +431,10 @@ impl Engine {
         let mut live_bytes = 0u64;
         let mut next = from;
         let mut broken = None;
+        let mut failed = None;
         let mut durable = from;
         let mut apply = |sequence: u64, synced: u64, payload: &[u8]| {
-            if broken.is_some() {
+            if broken.is_some() || failed.is_some() {
                 return;
             }
             if sequence != next {
@@ -462,11 +463,17 @@ impl Engine {
             for op in ops {
                 Self::replay(into, op, &mut along, stamp);
             }
+            if let Err(error) = into.settle(*stamp) {
+                failed = Some(error);
+            }
             next += 1;
             durable = durable.max(synced);
         };
         if !fresh {
             journal.replay(&manifest.store, from, &mut apply)?;
+        }
+        if let Some(error) = failed {
+            return Err(error);
         }
         if broken.is_some() || next < manifest.first {
             return Err(Error::corrupt(
@@ -474,8 +481,15 @@ impl Engine {
                 format!("batch {next} of the store does not read, and later ones do"),
             ));
         }
+        let frozen = match frozen {
+            Some((mut mem, bytes, generation)) => {
+                mem.sort(*stamp)?;
+                Some((mem, bytes, generation))
+            }
+            None => None,
+        };
         let frozen = frozen.map(|(mem, bytes, generation)| Frozen {
-            left: mem.memtable.work(),
+            left: mem.work(),
             log: Some(Log::journaled(
                 journal,
                 manifest.store,
@@ -633,30 +647,40 @@ impl Engine {
         }
     }
 
-    /// The bytes the live and frozen memtables hold, as made and as filled, for the bench's
-    /// resident count.
+    /// The bytes the live and frozen memtables and their sorted runs hold, as made and as filled,
+    /// for the bench's resident count.
     #[cfg(feature = "counters")]
     pub fn tally(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;
-        let frozen = state
-            .frozen
-            .as_ref()
-            .map_or_default(|frozen| frozen.mem.memtable.tally());
-        let live = state.live.memtable.tally();
-        Ok([live[0] + frozen[0], live[1] + frozen[1]])
+        let mut tally = [0; 2];
+        for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
+            let made = mem.memtable.tally();
+            let sorted = mem
+                .sorted
+                .as_deref()
+                .map_or_default(|sorted| sorted.held() as u64);
+            tally[0] += made[0] + sorted;
+            tally[1] += made[1] + sorted;
+        }
+        Ok(tally)
     }
 
-    /// The keys and versions the live and frozen memtables hold, for the bench's count of
-    /// records a write makes.
+    /// The keys and versions the live and frozen memtables and their sorted runs hold, for the
+    /// bench's count of records a write makes.
     #[cfg(feature = "counters")]
     pub fn census(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;
-        let frozen = state
-            .frozen
-            .as_ref()
-            .map_or_default(|frozen| frozen.mem.memtable.census());
-        let live = state.live.memtable.census();
-        Ok([live[0] + frozen[0], live[1] + frozen[1]])
+        let mut census = [0; 2];
+        for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
+            let [keys, versions] = mem.memtable.census();
+            let sorted = mem
+                .sorted
+                .as_deref()
+                .map_or_default(|sorted| sorted.len() as u64);
+            census[0] += keys + sorted;
+            census[1] += versions + sorted;
+        }
+        Ok(census)
     }
 
     /// Drops every cached block and partition.
@@ -664,15 +688,23 @@ impl Engine {
         self.cache.clear();
     }
 
-    /// What the engine holds in memory, for the bench's floor: its memtables as filled, the
-    /// blocks and partitions its cache holds, its segments' tables (their partitions' first keys
-    /// and places, and range deletions), its segments, and the bytes of the values its memtables
-    /// hold.
+    /// What the engine holds in memory, for the bench's floor: its memtables and sorted runs as
+    /// filled, the blocks and partitions its cache holds, its segments' tables (their partitions'
+    /// first keys and places, and range deletions), its segments, the bytes of the values its
+    /// memtables and runs hold, the sorted runs' share of the first, and the memtables and runs
+    /// as made.
     #[cfg(feature = "counters")]
-    pub fn resident(&self) -> Result<[u64; 5], Error> {
-        let memtables = self.tally()?[1];
+    pub fn resident(&self) -> Result<[u64; 7], Error> {
+        let [made, memtables] = self.tally()?;
         let version = self.pin()?;
-        let values = version.mems().map(|mem| mem.memtable.values()).sum::<u64>();
+        let (mut values, mut sorted_held) = (0, 0);
+        for mem in version.mems() {
+            values += mem.memtable.values();
+            if let Some(sorted) = &mem.sorted {
+                values += sorted.values()?;
+                sorted_held += sorted.held() as u64;
+            }
+        }
         let tables = version
             .segments
             .iter()
@@ -684,6 +716,8 @@ impl Engine {
             tables,
             version.segments.len() as u64,
             values,
+            sorted_held,
+            made,
         ])
     }
 
@@ -969,4 +1003,85 @@ impl Transaction {
         }
         self.engine.commit(Batch { ops: self.overlay }, durable)
     }
+}
+
+/// What one in-process comparison of a memtable and the sorted run made from it counted: the log
+/// bytes its commits framed, the bytes each holds as filled, the keys and versions the memtable
+/// holds, and the median instructions per round of a point read of every key from each.
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Probe {
+    pub logged: u64,
+    pub memtable: u64,
+    pub sorted: u64,
+    pub keys: u64,
+    pub versions: u64,
+    pub memtable_reads: u64,
+    pub sorted_reads: u64,
+}
+
+/// Applies `batches` to one memtable as commits do, sorts it into a run, and reads every key from
+/// each, the two alternating for `rounds` rounds, `instructions` read around each pass.
+#[cfg(feature = "counters")]
+pub fn probe(
+    batches: Vec<Batch>,
+    instructions: &dyn Fn() -> u64,
+    rounds: usize,
+) -> Result<Probe, Error> {
+    let mem = Mem::default();
+    let mut stamp = 0u64;
+    let mut logged = 0u64;
+    for batch in batches {
+        logged += crate::frame::size(batch.ops.ops())? as u64;
+        let mut along = mem.shelve(batch.ops.points.values().flatten().map(|value| &**value));
+        for (key, value) in batch.ops.points {
+            stamp += 1;
+            let placed = value.map(|value| along.place(value.len()));
+            mem.write(&key, placed, stamp);
+        }
+    }
+    let sorted = crate::sorted::Sorted::new(&mem.memtable, None, &mem.ranges, stamp)?;
+    let mut keys = Vec::new();
+    let mut entries = mem
+        .memtable
+        .range(Bound::Unbounded, Bound::Unbounded, false, u64::MAX);
+    loop {
+        let mut key = Vec::new();
+        if entries.next_into(&mut key).is_none() {
+            break;
+        }
+        keys.push(key);
+    }
+    let mut reads = [Vec::with_capacity(rounds), Vec::with_capacity(rounds)];
+    for _ in 0..rounds {
+        let start = instructions();
+        for key in &keys {
+            std::hint::black_box(
+                mem.memtable
+                    .get(key, u64::MAX)
+                    .map(|spot| mem.memtable.value(spot)),
+            );
+        }
+        let middle = instructions();
+        for key in &keys {
+            std::hint::black_box(sorted.get(key)?);
+        }
+        let end = instructions();
+        reads[0].push(middle - start);
+        reads[1].push(end - middle);
+    }
+    let median = |counts: &mut Vec<u64>| {
+        counts.sort_unstable();
+        counts.get(counts.len() / 2).copied().unwrap_or(0)
+    };
+    let [census_keys, versions] = mem.memtable.census();
+    Ok(Probe {
+        logged,
+        memtable: mem.memtable.held() as u64,
+        sorted: sorted.held() as u64,
+        keys: census_keys,
+        versions,
+        memtable_reads: median(&mut reads[0]),
+        sorted_reads: median(&mut reads[1]),
+    })
 }

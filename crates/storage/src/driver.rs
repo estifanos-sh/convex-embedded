@@ -44,8 +44,9 @@ const LAID: u8 = 2;
 // The engine's blocks and the partitions of its segments' block indexes and filters are held
 // within `CACHE` bytes, evicted by CLOCK, one whose reference bit is clear first (`lsm` `Cache`),
 // and only a query's reads admit them (docs/spec/storage/segments.md, Admission); beside them the
-// engine's memtables, the keys and values of the current log and of one frozen while it folds,
-// with some 45 bytes an entry beside them, at most three `BACKLOG`s of log between them, and each
+// writes of the current log and of one frozen while it folds, each a sorted run of one entry a
+// key, the live one under a memtable of every version within a third of the two
+// (docs/spec/storage/segments.md, Sorted), at most three `BACKLOG`s of log between them, and each
 // segment's table, some 20 bytes and a key for each 4 KiB of index and filter. The field store
 // caches no decoded field: each is decoded for the operation that reads it (`store/fields.rs`,
 // `Residents`). Maintenance scales with the backlog and holds its laws at any size: a store of
@@ -473,7 +474,7 @@ impl Driver {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) fn memory(&self) -> Result<[u64; 5], lsm::Error> {
+    pub(crate) fn memory(&self) -> Result<[u64; 7], lsm::Error> {
         self.engine.resident()
     }
 

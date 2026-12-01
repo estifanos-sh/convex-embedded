@@ -18,6 +18,7 @@ device = []
 [dependencies]
 bench-trace = { workspace = true }
 heap = { workspace = true }
+libc = { workspace = true }
 lsm = { workspace = true, features = ["counters"] }
 remote = { workspace = true, features = ["counters"] }
 seal = { workspace = true }

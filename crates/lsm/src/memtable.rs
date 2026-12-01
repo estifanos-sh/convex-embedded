@@ -1,4 +1,5 @@
-//! One log generation's writes and deletions, every version of each key, readable by any thread
+//! A log's latest writes and deletions, every version of each key, until they are sorted into the
+//! log's run ([`crate::sorted::Sorted`]), readable by any thread
 //! while one writer adds to it (the `LevelDB` memtable contract: the writer is serialized outside,
 //! readers take no lock and need only the memtable to outlive their read).
 //!
@@ -35,11 +36,14 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// Bits of an address that name a word in its chunk; the rest name the chunk.
 const OFFSET: u32 = 14;
+const MASK: usize = (1 << OFFSET) - 1;
 /// Words an arena chunk is made with, unless a record needs more: it then gets a chunk of its
-/// own. A chunk never grows, so each full chunk leaves less than one record unused.
-const CHUNK: usize = 1 << OFFSET;
-/// Chunks a directory holds, and directories a memtable may make: 65,536 chunks, past what
-/// three backlogs hold.
+/// own. A chunk never grows, so each full chunk leaves less than one record unused. It is 7 KiB,
+/// the largest of a page allocator's size classes (`value::region`) nine of which fill a 64 KiB
+/// span, so a memtable a sort has just emptied costs a few KiB, not a span.
+const CHUNK: usize = 7 * 1024 / size_of::<AtomicU32>();
+/// Chunks a directory holds, and directories a memtable may make: 65,536 chunks, 448 MiB, past
+/// what three backlogs hold.
 const SPAN: usize = 256;
 /// Levels of the skip list. A node reaches each level above its first with probability one in
 /// four, so the top level is about `log4` of the keys and 16 index any memtable addressable.
@@ -64,8 +68,9 @@ const VERSION_OLDER: usize = 3;
 const VERSION_VALUE: usize = 4;
 const VERSION_AT: usize = 5;
 const VERSION_WORDS: usize = 6;
-/// Bits of a slot number that name a slot in its shelf; the rest name the shelf.
-const SHELF: u32 = 10;
+/// Bits of a slot number that name a slot in its rack; the rest name the rack. A rack of 256
+/// slots is 6 KiB, within an allocator's size classes, where 1,024 took a 64 KiB span.
+const SHELF: u32 = 8;
 
 const WRITE: u32 = 1 << 31;
 
@@ -127,6 +132,8 @@ struct Cursor {
     words: usize,
     /// Value slots taken.
     slots: usize,
+    /// Bytes of the values shelved.
+    shelved: usize,
     seed: u64,
     finger: [u32; LEVELS],
 }
@@ -165,6 +172,7 @@ impl Default for Memtable {
                 chunks: 0,
                 words: 0,
                 slots: 0,
+                shelved: 0,
                 seed: 0,
                 finger: [HEAD; LEVELS],
             }),
@@ -198,7 +206,7 @@ impl Memtable {
     /// The words from the record at `address` to its chunk's end.
     fn record(&self, address: u32) -> &[AtomicU32] {
         let chunk = usize::try_from(address >> OFFSET).unwrap_or(usize::MAX);
-        let word = usize::try_from(address).unwrap_or(usize::MAX) & (CHUNK - 1);
+        let word = usize::try_from(address).unwrap_or(usize::MAX) & MASK;
         self.chunk(chunk)
             .and_then(|chunk| chunk.get(word..))
             .unwrap_or_default()
@@ -238,6 +246,7 @@ impl Memtable {
 
     fn shelved(&self, cursor: &mut Cursor, value: Box<[u8]>) -> u32 {
         let taken = cursor.slots;
+        cursor.shelved += value.len();
         let rack = taken >> SHELF;
         if let Some(directory) = self.values.get(rack / SPAN) {
             let racks = directory.get_or_init(|| (0..SPAN).map(|_| OnceLock::new()).collect());
@@ -684,6 +693,13 @@ impl Memtable {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The bytes it holds as filled so far: its arena's records, its value slots and its values.
+    pub(crate) fn held(&self) -> usize {
+        let cursor = self.writer();
+        let filled = cursor.words - (cursor.room - cursor.used);
+        filled * size_of::<AtomicU32>() + cursor.slots * size_of::<Slot>() + cursor.shelved
     }
 
     /// The bytes it holds, its arena's chunks and value shelves as made and every value, then as

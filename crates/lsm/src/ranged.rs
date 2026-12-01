@@ -79,6 +79,11 @@ fn last(link: &Link) -> Option<&Node> {
 }
 
 impl Ranged {
+    pub(crate) const EMPTY: Self = Self {
+        root: None,
+        seed: 0,
+    };
+
     fn node(&mut self, lower: Arc<[u8]>, upper: Arc<[u8]>, stamp: u64) -> Arc<Node> {
         self.seed = self.seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut drawn = self.seed;

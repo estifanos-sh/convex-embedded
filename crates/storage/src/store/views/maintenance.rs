@@ -123,9 +123,10 @@ impl Maintenance<'_> {
     }
 
     /// What the engine holds in memory: its memtables as filled, its cached blocks, its
-    /// segments' tables, its segments, and the values its memtables hold.
+    /// segments' tables, its segments, the values its memtables hold, their sorted runs' share,
+    /// and the memtables as made.
     #[cfg(feature = "counters")]
-    pub fn memory(&self) -> Result<[u64; 5], StorageError> {
+    pub fn memory(&self) -> Result<[u64; 7], StorageError> {
         self.store.driver.memory().map_err(crate::keyspace::engine)
     }
 

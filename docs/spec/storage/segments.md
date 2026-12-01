@@ -4,7 +4,7 @@ What the engine merges, the files it holds, and how reads see it.
 
 ## Fold
 
-A fold is a merge whose newest source is the frozen memtable, taking in the newest segments the tier
+A fold is a merge whose newest source is the frozen log's sorted run (Sorted), taking in the newest segments the tier
 rule would merge while its work stays within what the store writes of each byte anyway (once by the
 fold, once a level), so commits owe no more a byte than the store's depth; a deeper run follows as a
 merge, which replay does not wait on.
@@ -100,8 +100,9 @@ hit that admits nothing leaves the cache's order as it was.
 
 ## Pin
 
-A read pins the engine's version (the live memtable to its last commit, the frozen one, the segments),
-swapped whole by each commit, fold and merge, taking neither the state nor the work lock.
+A read pins the engine's version (the live memtable to its last commit and its sorted run, the
+frozen run, the segments), swapped whole by each commit, fold and merge, taking neither the state
+nor the work lock.
 
 ## Arc
 
@@ -110,13 +111,34 @@ The version's mutex is held only to clone or swap its `Arc`, the replaced one dr
 
 ## Memtable
 
-The memtable has one writer and readers on any thread (LevelDB's contract) and holds its values, at
-most about three backlogs of log (the live one and the frozen one while it folds), so no read touches the log.
-A commit's values are copied once, one after another, into one shelf set in its slot before any of
-its versions is published, and each version names its shelf and offset: a point read hands the value
-to its reader borrowed. The memtable's values are then one block a commit, freed with it, never one
-small block a value left among the commit's transient allocations, where it would keep the
-allocator's pages dirty after the commit freed its own.
+The memtable has one writer and readers on any thread (LevelDB's contract) and holds its values, so
+no read touches the log. A commit's values are copied once, one after another, into one shelf set in
+its slot before any of its versions is published, and each version names its shelf and offset: a
+point read hands the value to its reader borrowed. The memtable's values are then one block a
+commit, freed with it, never one small block a value left among the commit's transient allocations,
+where it would keep the allocator's pages dirty after the commit freed its own. Its arena chunks and
+the racks of its shelves' slots are sized to a page allocator's size classes (7 KiB, nine to a 64
+KiB span; 256 slots), so each takes what it holds and not the next class up, and a memtable a sort
+has just emptied costs a few KiB, not a span.
+
+## Sorted
+
+A log's writes are one memtable over one sorted run: the run holds each key's newest version once,
+in a segment's block encoding (prefix-shared keys in restart runs, each value after its key), laid
+in slabs made once at their size and filled by whole blocks. Once the memtable holds half the run's
+bytes, the commit that brought it there sorts it into the run: the run's entries and the memtable's
+newest versions merged, the memtable's winning a key both hold, an entry its log's range deletions
+hide left out, and the new run stamped at that commit, so a range deletion stamped later hides its
+entries and no earlier one does. A fresh memtable then takes the next commits. A freeze sorts the
+whole memtable, so the frozen log a fold reads is a run alone. A reader pinned before the sort keeps
+the memtable and run it pinned, every version it may read among them; a reader pinned after reads
+at a stamp no entry of the run is newer than. The run is rewritten about twice per byte it holds,
+and the memtable, which holds every version of each key, stays within a third of the two: a log's
+writes are resident at about half to four fifths of their logged bytes where every version in the
+memtable held 1.7 to 2 times them (`bench-store scale memtable`), and at most about three backlogs
+of log are resident (the live one and the frozen one while it folds). A point read searches the
+memtable, then the run's blocks by their first keys and one block's restarts; a scan merges the
+memtable and the run, the run carrying the log's range deletions.
 
 ## Lengths
 

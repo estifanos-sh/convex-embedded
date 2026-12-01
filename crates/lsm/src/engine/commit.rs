@@ -113,11 +113,17 @@ impl Engine {
             let placed = value.map(|value| along.place(value.len()));
             state.live.write(&key, placed, stamp);
         }
+        let fresh = state.live.memtable.deleted().saturating_sub(deleted);
+        let stamp = state.stamp;
+        if let Err(error) = state.live.settle(stamp) {
+            self.end(&mut state);
+            self.publish(&mut state);
+            return Err(error);
+        }
         let appended = state.log.size().saturating_sub(before);
         let owed = Self::owed(&state);
         let accrued = state.debt.min(owed);
         let room = self.options.backlog.saturating_sub(before);
-        let fresh = state.live.memtable.deleted().saturating_sub(deleted);
         let paced = if fresh > 0 && state.clear != Clear::Idle {
             fresh.saturating_mul(Self::stored(&state).mean().saturating_mul(PACE))
         } else {
@@ -240,13 +246,11 @@ impl Engine {
         let mems = std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem));
         let mut stored = Stored::default();
         for mem in mems {
-            let deleted = mem.memtable.deleted();
-            stored.work += mem.memtable.work();
-            stored.values += (mem.memtable.len() as u64).saturating_sub(deleted);
-            stored.valued += mem
-                .memtable
-                .work()
-                .saturating_sub(mem.memtable.deleted_work());
+            let (deleted, deleted_work) = mem.deleted();
+            let work = mem.work();
+            stored.work += work;
+            stored.values += (mem.len() as u64).saturating_sub(deleted);
+            stored.valued += work.saturating_sub(deleted_work);
             stored.deleted += deleted;
         }
         for segment in state.segments.iter() {

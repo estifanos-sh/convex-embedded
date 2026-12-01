@@ -131,7 +131,7 @@ impl Engine {
         };
         let sources = members.len() + usize::from(mem.is_some());
         let readers = members.iter().map(|_| Lane::new(sources)).collect();
-        let total = mem.as_ref().map_or_default(|mem| mem.memtable.work())
+        let total = mem.as_ref().map_or_default(Mem::work)
             + members.iter().map(|segment| segment.work).sum::<u64>();
         Ok(Job {
             mem,
@@ -354,12 +354,9 @@ impl Engine {
         slice: &mut Slice,
     ) -> Result<bool, Error> {
         let mut held: Vec<Near> = older.iter().map(|_| Near::default()).collect();
-        let mut sources = Vec::with_capacity(members.len() + 1);
+        let mut sources = Vec::with_capacity(members.len() + 2);
         if let Some(mem) = &job.mem {
-            sources.push(Member::new(
-                mem.source(lower, upper, false, u64::MAX),
-                &mem.ranges,
-            ));
+            mem.members((lower, upper), false, u64::MAX, &mut sources);
         }
         for (segment, lane) in members.iter().zip(job.readers.iter_mut()) {
             sources.push(Member::new(

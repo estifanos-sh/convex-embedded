@@ -5,9 +5,9 @@
 //! bytes written 1,000 to a mutation, `watches` cards written one to a mutation, then a watch held
 //! over each card, and the store's maintenance run until it idles. It prints the process's
 //! `phys_footprint` and peak, the counting allocator's live Rust bytes, what the engine holds
-//! (memtables as filled and the values they hold, cached blocks, segment tables), QuickJS's own
-//! count and the bytes every malloc zone holds in use: the footprint past that is pages the
-//! allocator keeps dirty after their blocks were freed. With `BOUNDED_UNCACHE` set it also prints
+//! (memtables and their sorted runs as filled and as made, the values they hold, cached blocks,
+//! segment tables), QuickJS's own count and the bytes every malloc zone holds in use: the
+//! footprint past that is pages the allocator keeps dirty after their blocks were freed. With `BOUNDED_UNCACHE` set it also prints
 //! the footprint before and after the engine drops its cached blocks, and with `BOUNDED_REGIONS`
 //! the footprint's regions. The gate reads what the allocators hold from the system, counted: the
 //! turn's and QuickJS's regions' mapped bytes and the bytes every malloc zone holds in use. It is red
@@ -146,7 +146,7 @@ fn shape(pack: &str, dir: &Path, stored: u32, watches: u32) -> Result<(), String
     let (resident, peak) = footprint()?;
     let malloc = malloced();
     let rust = HEAP.process();
-    let [memtables, cache, tables, segments, values] = driven.core.store_memory();
+    let [memtables, cache, tables, segments, values, sorted, made] = driven.core.store_memory();
     let quickjs = driven
         .core
         .script_memory()
@@ -157,7 +157,7 @@ fn shape(pack: &str, dir: &Path, stored: u32, watches: u32) -> Result<(), String
     let [_, _, segment, _, outbox] = files.map(|tally| (tally.bytes, tally.fetched));
     let logged = files[0].bytes;
     println!(
-        "bounded {stored} {watches} written {} fetched {} logged {logged} outboxed {} footprint {resident} peak {peak} install-peak {before} write-peak {written} rust {} rust-peak {} memtables {memtables} values {values} cache {cache} tables {tables} segments {segments} quickjs {quickjs} malloc {malloc} turn-mapped {} turn-lent {} script-mapped {} script-lent {}",
+        "bounded {stored} {watches} written {} fetched {} logged {logged} outboxed {} footprint {resident} peak {peak} install-peak {before} write-peak {written} rust {} rust-peak {} memtables {memtables} values {values} sorted {sorted} made {made} cache {cache} tables {tables} segments {segments} quickjs {quickjs} malloc {malloc} turn-mapped {} turn-lent {} script-mapped {} script-lent {}",
         segment.0,
         segment.1,
         outbox.0,
@@ -234,7 +234,7 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
         };
         let held = read("turn-mapped") + read("script-mapped") + read("malloc");
         println!(
-            "bounded {stored:>7} rows {watches:>5} watches: held {:6.2} MiB, footprint {:6.2}, peak {:6.2}, rust {:6.2} (peak {:6.2}), memtables {:5.2} (values {:5.2}), cache {:5.2}, tables {:5.2} in {} segments, quickjs {:5.2}, malloc in use {:6.2}",
+            "bounded {stored:>7} rows {watches:>5} watches: held {:6.2} MiB, footprint {:6.2}, peak {:6.2}, rust {:6.2} (peak {:6.2}), memtables {:5.2} (values {:5.2}, sorted runs {:5.2}, made {:5.2}), cache {:5.2}, tables {:5.2} in {} segments, quickjs {:5.2}, malloc in use {:6.2}, turn lent {:6.2}, past rust {:6.2}",
             mib(held),
             mib(read("footprint")),
             mib(read("peak")),
@@ -242,11 +242,15 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
             mib(read("rust-peak")),
             mib(read("memtables")),
             mib(read("values")),
+            mib(read("sorted")),
+            mib(read("made")),
             mib(read("cache")),
             mib(read("tables")),
             read("segments"),
             mib(read("quickjs")),
             mib(read("malloc")),
+            mib(read("turn-lent")),
+            mib(read("turn-lent") - read("rust")),
         );
         helds.push(((stored, watches), held));
     }
