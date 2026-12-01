@@ -446,4 +446,243 @@ set_option maxRecDepth 100000 in
 theorem sealed_final : ∀ es ∈ histories session 5, (run .sealed es).late = false := by
   decide +kernel
 
+/-! ## Peers: a placed record is its writer and counter
+
+One author device, its frames and one member (`docs/spec/sync/peers.yaml`, Stamp, Placed,
+Signed, Released, Indexed; `docs/spec/sync/reclaim.yaml`, Peered). The author writes under the
+`sealed` design: a marker the first send arms, a fresh writer at an open after a cut, its retired
+writers named sealed by the next call. Every record is framed as it is written, the frame stamped
+one past the author's Lamport clock, which a cut takes back with the store. A frame states its
+writer and counter and its number in the store's frame numbering, the frames the store's earlier
+writers took and then its counter; a fresh writer's first frame states the writer it succeeds.
+
+Two ways a member keys an author's frames are weighed:
+
+- `place`, as the product stood: by author and frame number, every writer of an author held under
+  the author's one session place. A cut that took back a framed record numbers the fresh writer's
+  first frame as the lost one, an equivocation (`place_equivocates`), and once the author has a
+  fresh writer the place holds two writers' items unindexed, the oracle's class 257 ("one writer's
+  places under two ties", `place_two_ties`), with no cut needed: a crash with the marker set does
+  it.
+- `writer`: by author, writer and counter, each writer of an author its own held index. No two
+  frames meet at one key (`writer_unequivocal`), each index holds one writer by construction, and
+  a member ends on the log with nothing placed and no writer held unindexed (`peers_end`): a writer
+  leaves the member's held indexes once a read shows a row of it (the dictionary names it) or shows
+  it sealed, and a placed record once a read shows a row at its counter or its writer sealed.
+
+A frame's rank breaks a stamp tie by the writer's order before the counter: a cut takes the clock
+back, so the lost frame and the fresh writer's first carry one stamp (`stamps_tie`), while under
+one writer stamps follow counters, and no two frames share a rank (`ranks_distinct`,
+`ranks_follow`). Every frame a fresh writer sends first names the writer it succeeds
+(`succession_stated`).
+-/
+
+namespace Peers
+
+inductive Keying
+  | place
+  | writer
+deriving DecidableEq, Repr
+
+structure Frame where
+  record : Rec
+  stamp : Nat
+  number : Nat
+  succeeds : Option Nat
+deriving DecidableEq, Repr
+
+/-- The key a member holds a frame at. -/
+def Frame.key (k : Keying) (f : Frame) : Nat × Nat :=
+  match k with
+  | .place => (0, f.number)
+  | .writer => (f.record.writer, f.record.counter)
+
+/-- What one author's store keeps: a cut takes it back to its last fence. -/
+structure Author where
+  writer : Nat := 0
+  next : Nat := 0
+  /-- The frames the store's earlier writers took. -/
+  base : Nat := 0
+  clock : Nat := 0
+  armed : Bool := false
+  queue : List Rec := []
+  retired : List Nat := []
+  /-- The writer the current one succeeds, until its first frame states it. -/
+  succeeds : Option Nat := none
+deriving DecidableEq, Repr
+
+structure Member where
+  heard : Nat := 0
+  placed : List Frame := []
+  /-- The writers whose items the member holds under a held index of their own. -/
+  held : List Nat := []
+  /-- Two frames of two seeds met at one key. -/
+  equivocated : Bool := false
+  /-- Two writers' items stood under one held index. -/
+  tied : Bool := false
+deriving DecidableEq, Repr
+
+structure S where
+  author : Author := {}
+  fenced : Author := {}
+  ran : List Rec := []
+  sealed : List Nat := []
+  air : List Frame := []
+  member : Member := {}
+  seeds : Nat := 0
+  writers : Nat := 1
+deriving DecidableEq, Repr
+
+def S.admitted (s : S) (w : Nat) : Nat := (s.ran.filter (·.writer == w)).length
+
+def arm (s : S) : S :=
+  if !s.author.armed then
+    let a := { s.author with armed := true }
+    { s with author := a, fenced := a }
+  else s
+
+/-- A write, framed at once: stamped one past the clock, numbered past the earlier writers'. -/
+def write (s : S) : S :=
+  let s := arm s
+  let a := s.author
+  let r : Rec := ⟨a.writer, a.next, s.seeds⟩
+  let f : Frame := ⟨r, a.clock + 1, a.base + a.next + 1, a.succeeds⟩
+  { s with author := { a with next := a.next + 1, clock := a.clock + 1, queue := a.queue ++ [r],
+                              succeeds := none },
+           air := s.air ++ [f], seeds := s.seeds + 1 }
+
+/-- A call: it names each retired writer none of whose records is queued, then carries the
+queue's front, which the deployment runs at its counter or answers from its receipt. -/
+def push (s : S) : S :=
+  let s := arm s
+  let a := s.author
+  let stated := a.retired.filter fun w => !a.queue.any (·.writer == w)
+  let s := { s with sealed := s.sealed ++ stated,
+                    author := { a with retired := a.retired.filter (!stated.contains ·) } }
+  let a := s.author
+  match a.queue with
+  | [] => s
+  | r :: rest =>
+    if r.counter = s.admitted r.writer then
+      { s with ran := s.ran ++ [r], author := { a with queue := rest } }
+    else if s.ran.any (fun q => q.dot r.writer r.counter && q.seed == r.seed) then
+      { s with author := { a with queue := rest } }
+    else s
+
+def cut (s : S) : S :=
+  let a := s.fenced
+  if a.armed then
+    { s with author := { a with writer := s.writers, next := 0, base := a.base + a.next,
+                                armed := false, retired := a.retired ++ [a.writer],
+                                succeeds := some a.writer },
+             writers := s.writers + 1 }
+  else { s with author := a }
+
+/-- The member hears every frame sent since, in order: one at a key it holds of the same record
+places nothing, one of another record there is an equivocation, and a writer it holds no items of
+takes a held index; under `place` every writer of the author shares the author's one. -/
+def hear (k : Keying) (s : S) : S :=
+  let m := (s.air.drop s.member.heard).foldl
+    (fun (m : Member) f =>
+      match m.placed.find? (·.key k == f.key k) with
+      | some g => { m with equivocated := m.equivocated || g.record.seed != f.record.seed }
+      | none =>
+        let tied := k == .place && m.held.any (· != f.record.writer)
+        { m with placed := m.placed ++ [f], tied := m.tied || tied,
+                 held := if m.held.contains f.record.writer then m.held else m.held ++ [f.record.writer] })
+    { s.member with heard := s.air.length }
+  { s with member := m }
+
+/-- A status read: a writer the dictionary named (a row of it ran) or the deployment sealed leaves
+the held indexes, and a placed record leaves pending once a row stands at its counter or its
+writer is sealed. -/
+def read (s : S) : S :=
+  let m := s.member
+  let decided (w c : Nat) : Bool := s.ran.any (·.dot w c) || s.sealed.contains w
+  { s with member := { m with
+      placed := m.placed.filter fun f => !decided f.record.writer f.record.counter,
+      held := m.held.filter fun w => !(s.ran.any (·.writer == w)) && !s.sealed.contains w } }
+
+def step (k : Keying) (s : S) : Event → S
+  | .insert | .write => write s
+  | .push => push s
+  | .land => s
+  | .fence => { s with fenced := s.author }
+  | .edge =>
+    let a := { s.author with armed := false }
+    { s with author := a, fenced := a }
+  | .cut => cut s
+  | .hear => hear k s
+  | .read => read s
+
+def run (k : Keying) (es : List Event) : S := es.foldl (step k) {}
+
+def equivocal (k : Keying) (s : S) : Bool :=
+  s.air.any fun f => s.air.any fun g => f.key k == g.key k && f.record.seed != g.record.seed
+
+/-- A frame's rank: its stamp, then its writer's order (writers are drawn in order), then its
+counter. -/
+def Frame.rank (f : Frame) : Nat × Nat × Nat := (f.stamp, f.record.writer, f.record.counter)
+
+def ranksDistinct (s : S) : Bool :=
+  s.air.all fun f => s.air.all fun g => f.record.seed == g.record.seed || f.rank != g.rank
+
+/-- Under one writer, a later counter carries a later stamp. -/
+def ranksFollow (s : S) : Bool :=
+  s.air.all fun f => s.air.all fun g =>
+    !(f.record.writer == g.record.writer && f.record.counter < g.record.counter) || f.stamp < g.stamp
+
+def stated (s : S) : Bool :=
+  s.air.all fun f => f.record.writer == 0 || f.record.counter != 0 || f.succeeds.isSome
+
+def drain : List Event := [.push, .push, .push, .push, .push, .push, .hear, .read]
+
+def ended (k : Keying) (es : List Event) : Bool :=
+  let s := run k (es ++ drain)
+  s.author.queue.isEmpty && s.member.placed.isEmpty && s.member.held.isEmpty &&
+    !s.member.equivocated && !s.member.tied
+
+def session : List Event := [.write, .push, .fence, .cut, .hear, .read]
+
+/-- A framed record the cut took back and the fresh writer's first: one frame number, two seeds. -/
+def lost : List Event := [.write, .cut, .write]
+
+/-- The oracle's 257: a record framed and heard, the process killed with the marker set (a fence
+of everything, then the cut), the fresh writer's record framed and heard. -/
+def crashed : List Event := [.write, .hear, .fence, .cut, .write, .hear]
+
+theorem place_equivocates :
+    equivocal .place (run .place lost) = true ∧ equivocal .writer (run .writer lost) = false ∧
+      (run .place (lost ++ [.hear])).member.equivocated = true := by
+  decide
+
+theorem place_two_ties :
+    (run .place crashed).member.tied = true ∧ (run .writer crashed).member.tied = false ∧
+      (run .writer crashed).member.held = [0, 1] := by
+  decide
+
+theorem stamps_tie :
+    ((run .writer lost).air.map (·.stamp)) = [1, 1] ∧ ranksDistinct (run .writer lost) = true := by
+  decide
+
+set_option maxRecDepth 100000 in
+theorem writer_unequivocal :
+    ∀ es ∈ histories session 5, equivocal .writer (run .writer es) = false ∧
+      (run .writer es).member.equivocated = false ∧ (run .writer es).member.tied = false := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+theorem ranks_distinct :
+    ∀ es ∈ histories session 5, ranksDistinct (run .writer es) = true ∧
+      ranksFollow (run .writer es) = true ∧ stated (run .writer es) = true := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+/-- Every member ends on the log: nothing queued, nothing placed, no writer held unindexed, no
+equivocation and no index under two writers. -/
+theorem peers_end : ∀ es ∈ histories session 4, ended .writer es = true := by
+  decide +kernel
+
+end Peers
+
 end Embedded.Cut

@@ -1,8 +1,13 @@
-//! A session's writers in a held field (docs/spec/sync/peers.yaml, Placed): a member the field's
-//! dictionary has not indexed is held under one index past every index the dictionary gives,
-//! `MEMBER + place`, its place in the session, on every member alike, its own included, so every
-//! member orders two members' keys at one position as every other does. A frame spells them as
-//! names (docs/spec/fields/ids.yaml, Named): place 0 its author, place `1 + m` member `m`.
+//! A session's writers in a held field (docs/spec/sync/peers.yaml, Placed, Indexed): a member's
+//! writer the field's dictionary has not indexed is held under an index of its own past every
+//! index the dictionary gives, `MEMBER + slot`, its slot the order the field first held it in. A
+//! writer is its author's place in the session and its tie: a fresh writer at its author's open is
+//! another writer of the same place, held apart (docs/spec/sync/reclaim.yaml, Fresh). Which index
+//! a member holds a writer under changes no order, for a place at a position breaks a tie between
+//! two writers by their ties (`sequence::chunk::key::Tie`). A frame spells them as names
+//! (docs/spec/fields/ids.yaml, Named): name 0 the writer its record pushes under, and each name
+//! past it a writer by its place and tie, which the frame's row states, so a member reads each
+//! name as the writer it is whatever slot it holds that writer under.
 
 use sequence::chunk::codec::Names;
 use sequence::chunk::fold::Edited;
@@ -14,25 +19,19 @@ use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::error::StorageError;
 
-/// The first index a session's member is held under. The dictionary indexes writers from 0 in
+/// The first index a session's writer is held under. The dictionary indexes writers from 0 in
 /// the order the deployment admits them, and a first state keeps no `_id` at or above this one,
 /// so it never reaches the top half of the indexes, and `u32::MAX` stays a container field's
 /// unindexed own writer.
 const MEMBER: u32 = sequence::chunk::fold::DICTIONARY;
 
-/// The index member `place` of the session is held under.
-pub(super) const fn index(place: u32) -> u32 {
-    MEMBER.saturating_add(place)
+/// The index slot `slot` is held under.
+pub(super) const fn index(slot: u32) -> u32 {
+    MEMBER.saturating_add(slot)
 }
 
-/// The writer member `place` of the session is held as.
-#[must_use]
-pub(super) const fn member(place: u32) -> Who {
-    Who::Index(index(place))
-}
-
-/// The session place an index holds, when it is one.
-const fn place(who: Who) -> Option<u32> {
+/// The slot an index holds, when it is one.
+const fn slot(who: Who) -> Option<u32> {
     match who {
         Who::Index(index)
             if index >= MEMBER && index <= super::owners::RETIRED - super::owners::RETIRING =>
@@ -43,18 +42,133 @@ const fn place(who: Who) -> Option<u32> {
     }
 }
 
-/// `ops` as a frame of member `me` spells them, its own writer, by name or by its member index,
-/// place 0 and member `m` place `1 + m`, and how many names the spelling takes: one past the
-/// highest place it names.
-fn spelled(ops: &[Op], me: u32) -> (Vec<Op>, u32) {
+/// A session writer: its author's place and its tie.
+pub type Member = (u32, Tie);
+
+/// The highest slot: the member indexes end below every retired writer's held one.
+const TOP: u32 = super::owners::RETIRED - super::owners::RETIRING - MEMBER;
+
+/// The session writers a field holds items of, each under its slot; its store keeps them with
+/// the field's head, for the view's documents name each by its slot's index. A place's first
+/// writer takes the place's own slot, as every member's does, and each later writer of it a slot
+/// from the top of the member indexes down, which no place reaches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Members(Vec<(u32, Member)>);
+
+impl Members {
+    /// The slot `member` is held under, taken where the field holds none.
+    pub(super) fn slot(&mut self, member: Member) -> u32 {
+        if let Some(at) = self.find(member) {
+            return at;
+        }
+        let taken = |slot: u32| self.0.iter().any(|(held, _)| *held == slot);
+        let slot = if taken(member.0) {
+            let extra = self
+                .0
+                .iter()
+                .filter(|(held, (place, _))| held != place)
+                .count();
+            TOP.saturating_sub(u32::try_from(extra).unwrap_or(u32::MAX))
+        } else {
+            member.0
+        };
+        self.0.push((slot, member));
+        slot
+    }
+
+    /// The slot `member` is held under, none where the field holds none.
+    #[must_use]
+    pub fn find(&self, member: Member) -> Option<u32> {
+        self.0
+            .iter()
+            .find(|(_, held)| *held == member)
+            .map(|(slot, _)| *slot)
+    }
+
+    /// The writer slot `slot` holds.
+    #[must_use]
+    pub(super) fn of(&self, slot: u32) -> Option<Member> {
+        self.0
+            .iter()
+            .find(|(held, _)| *held == slot)
+            .map(|(_, member)| *member)
+    }
+
+    /// `uv(members) (u32 u32 u64)*`
+    pub fn encode(&self, out: &mut Bytes) {
+        out.count(self.0.len());
+        for (slot, (place, tie)) in &self.0 {
+            out.u32(*slot);
+            out.u32(*place);
+            out.u64(*tie);
+        }
+    }
+
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let n = reader.count()?;
+        let mut members = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            members.push((reader.u32()?, (reader.u32()?, reader.u64()?)));
+        }
+        Ok(Self(members))
+    }
+}
+
+/// How a row names its writers: as its store keeps it, by index and its own writer by name 0; or as a
+/// frame carries it, name 0 the record's writer, `own`, and every other writer by a name its
+/// row's table states as a place and a tie, each own writer of this member's under its place `me`.
+pub(super) enum Spelling<'a> {
+    Stored,
+    Framed {
+        me: u32,
+        own: u32,
+        members: &'a Members,
+        /// The index each of this member's own writers is held under, and its tie.
+        writers: &'a [(u32, Tie)],
+    },
+}
+
+/// `ops` as `spelling` names them, how many names they take, and the place and tie of each name
+/// past 0 where a frame states them.
+fn spelled(ops: &[Op], spelling: &Spelling<'_>) -> (Vec<Op>, u32, Vec<Member>) {
     let mut out = ops.to_vec();
     let mut places = 1;
+    let mut table: Vec<Member> = Vec::new();
     for op in &mut out {
         rename(op, &mut |who| {
-            let who = match place(who) {
-                Some(at) if at == me => Who::OWN,
-                Some(at) => Who::Named(at.saturating_add(1)),
-                None => who,
+            let who = match spelling {
+                Spelling::Stored => who,
+                Spelling::Framed {
+                    me,
+                    own,
+                    members,
+                    writers,
+                } => {
+                    let Who::Index(index) = who else {
+                        return who;
+                    };
+                    if index == *own {
+                        return Who::OWN;
+                    }
+                    let named = match slot(who).and_then(|at| members.of(at)) {
+                        Some(member) => Some(member),
+                        None => writers
+                            .iter()
+                            .find(|(held, _)| *held == index)
+                            .map(|(_, tie)| (*me, *tie)),
+                    };
+                    let Some(member) = named else {
+                        return who;
+                    };
+                    let at = table
+                        .iter()
+                        .position(|held| *held == member)
+                        .unwrap_or_else(|| {
+                            table.push(member);
+                            table.len() - 1
+                        });
+                    Who::Named(u32::try_from(at).unwrap_or(u32::MAX).saturating_add(1))
+                }
             };
             if let Who::Named(at) = who {
                 places = places.max(at.saturating_add(1));
@@ -62,18 +176,43 @@ fn spelled(ops: &[Op], me: u32) -> (Vec<Op>, u32) {
             who
         });
     }
-    (out, places)
+    (out, places, table)
 }
 
-/// The ops of a frame `author` sent, held, renamed where they stand: its place 0 as the author's
-/// member index, or as this device's own writer for none, and place `1 + m` as member `m`'s.
-pub(super) fn unspell(ops: &mut [Op], author: Option<u32>) -> Result<(), StorageError> {
-    let mut bad = false;
+/// The ops of a stored row, held: name 0 this device's own writer, every index as it stands.
+pub(super) fn unspell(ops: &mut [Op]) {
     for op in ops {
         rename(op, &mut |who| match who {
-            Who::Named(0) => author.map_or(Who::OWN, member),
-            Who::Named(at) => member(at - 1),
-            Who::Index(_) if place(who).is_some() => {
+            Who::Named(_) => Who::OWN,
+            Who::Index(_) => who,
+        });
+    }
+}
+
+/// The ops of a frame, held: name 0 as `author`, the writer its record pushes under, and each
+/// name past it as the writer its row's `table` states, through `held`, the index this member
+/// holds it under.
+pub(super) fn unframe(
+    ops: &mut [Op],
+    author: u32,
+    table: &[Member],
+    held: &mut dyn FnMut(Member) -> u32,
+) -> Result<(), StorageError> {
+    let mut bad = false;
+    let indexes: Vec<u32> = table.iter().map(|member| held(*member)).collect();
+    for op in ops {
+        rename(op, &mut |who| match who {
+            Who::Named(0) => Who::Index(author),
+            Who::Named(at) => indexes
+                .get(usize::try_from(at - 1).unwrap_or(usize::MAX))
+                .map_or_else(
+                    || {
+                        bad = true;
+                        who
+                    },
+                    |index| Who::Index(*index),
+                ),
+            Who::Index(_) if slot(who).is_some() => {
                 bad = true;
                 who
             }
@@ -86,13 +225,13 @@ pub(super) fn unspell(ops: &mut [Op], author: Option<u32>) -> Result<(), Storage
     Ok(())
 }
 
-/// `edits` as a frame of member `me` carries them, and as a held record keeps them, `me` the
-/// record's author: `uv(edits) (uv(address) str* u32(places) lp(row))*`, each row spelling its
-/// writers against a table of `places` names, its author's places under its writer's tie `own`
-/// in a frame and every tie spelled where a store keeps it (none).
+/// `edits` as `spelling` writes them: `uv(edits) (uv(address) str* u32(places) table lp(row))*`,
+/// a frame's `table` each name past 0 as `u32(place) u64(tie)` and a store's none, each row
+/// spelling its writers against its `places` names, its record writer's places under its tie
+/// `own` in a frame and every tie spelled where a store keeps it (none).
 pub(super) fn written(
     edits: &[Edited],
-    me: u32,
+    spelling: &Spelling<'_>,
     own: Option<Tie>,
 ) -> Result<Vec<u8>, StorageError> {
     let mut out = Bytes::new();
@@ -102,8 +241,14 @@ pub(super) fn written(
         for key in &edited.address {
             out.str(key);
         }
-        let (ops, places) = spelled(&edited.ops, me);
+        let (ops, places, table) = spelled(&edited.ops, spelling);
         out.u32(places);
+        if matches!(spelling, Spelling::Framed { .. }) {
+            for (place, tie) in &table {
+                out.u32(*place);
+                out.u64(*tie);
+            }
+        }
         let row = Row { ops };
         let row = match own {
             Some(own) => row.frame(places, own),
@@ -114,23 +259,53 @@ pub(super) fn written(
     Ok(out.finish())
 }
 
-/// The edits [`written`] wrote under `own`, still spelled, each row read against `names`.
-pub(super) fn read(
-    bytes: &[u8],
-    own: Option<Tie>,
-    names: &mut Names,
-) -> Result<Vec<Edited>, Refusal> {
+/// The edits [`written`] wrote for a store, still spelled, each row read against `names`.
+pub(super) fn read(bytes: &[u8], names: &mut Names) -> Result<Vec<Edited>, Refusal> {
     let mut reader = Reader::new(bytes);
-    let edits = read_from(&mut reader, own, names)?;
+    let edits = read_from(&mut reader, names)?;
     reader.finish()?;
     Ok(edits)
+}
+
+/// The edits [`written`] wrote for a frame under its record writer's tie `own`, still spelled,
+/// each with its row's table.
+pub(super) fn framed(
+    bytes: &[u8],
+    own: Tie,
+    names: &mut Names,
+) -> Result<Vec<(Edited, Vec<Member>)>, Refusal> {
+    let mut reader = Reader::new(bytes);
+    let n = reader.count()?;
+    let mut edits = Vec::with_capacity(n.min(reader.rest().len()));
+    for _ in 0..n {
+        let address = read_address(&mut reader)?;
+        let places = reader.u32()?;
+        let stated = usize::try_from(places.saturating_sub(1)).unwrap_or(usize::MAX);
+        let mut table = Vec::with_capacity(stated.min(reader.rest().len()));
+        for _ in 0..stated {
+            table.push((reader.u32()?, reader.u64()?));
+        }
+        names.reset(places, Some(own));
+        let ops = Row::read(reader.slice()?, names)?.ops;
+        edits.push((Edited { address, ops }, table));
+    }
+    reader.finish()?;
+    Ok(edits)
+}
+
+fn read_address(reader: &mut Reader<'_>) -> Result<Vec<String>, Refusal> {
+    let keys = reader.count()?;
+    let mut address = Vec::with_capacity(keys.min(reader.rest().len()));
+    for _ in 0..keys {
+        address.push(reader.str()?);
+    }
+    Ok(address)
 }
 
 /// [`read`] from `reader`: `names` is reset for each row's table, so a reader that keeps one
 /// allocates its ties and runs once.
 pub(super) fn read_from(
     reader: &mut Reader<'_>,
-    own: Option<Tie>,
     names: &mut Names,
 ) -> Result<Vec<Edited>, Refusal> {
     let n = reader.count()?;
@@ -142,16 +317,12 @@ pub(super) fn read_from(
     for _ in 0..n {
         #[cfg(feature = "counters")]
         let addressing = crate::Phase::enter("rows: address");
-        let keys = reader.count()?;
-        let mut address = Vec::with_capacity(keys.min(reader.rest().len()));
-        for _ in 0..keys {
-            address.push(reader.str()?);
-        }
+        let address = read_address(reader)?;
         #[cfg(feature = "counters")]
         drop(addressing);
         #[cfg(feature = "counters")]
         let resetting = crate::Phase::enter("rows: names");
-        names.reset(reader.u32()?, own);
+        names.reset(reader.u32()?, None);
         #[cfg(feature = "counters")]
         drop(resetting);
         let ops = Row::read(reader.slice()?, names)?.ops;
@@ -160,9 +331,9 @@ pub(super) fn read_from(
     Ok(edits)
 }
 
-/// `ops` with member `place`'s index put as the dictionary's `index`, and whether any named it.
-pub(super) fn indexed(ops: &mut [Op], place: u32, to: u32) -> bool {
-    moved(ops, index(place), to)
+/// `ops` with slot `slot`'s index put as the dictionary's `index`, and whether any named it.
+pub(super) fn indexed(ops: &mut [Op], slot: u32, to: u32) -> bool {
+    moved(ops, index(slot), to)
 }
 
 /// `ops` with the writer held under index `from` put under `index`, and whether any named it.
@@ -182,11 +353,11 @@ pub(super) fn moved(ops: &mut [Op], from: u32, index: u32) -> bool {
     renamed
 }
 
-/// `edits` with member `place`'s index put as the dictionary's `index`, as its author pushes them
+/// `edits` with slot `slot`'s index put as the dictionary's `index`, as its author pushes them
 /// once a status named it (docs/spec/sync/peers.yaml, Indexed).
-pub fn reindexed(edits: &mut [Edited], place: u32, index: u32) {
+pub fn reindexed(edits: &mut [Edited], slot: u32, index: u32) {
     for edited in edits {
-        indexed(&mut edited.ops, place, index);
+        indexed(&mut edited.ops, slot, index);
     }
 }
 

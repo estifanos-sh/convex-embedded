@@ -53,7 +53,7 @@ pub use record::{
 };
 pub use records::Records;
 pub use saved::{Kept, Landing, Saved};
-pub use session::reindexed;
+pub use session::{Member, Members, reindexed};
 pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
 
 use crate::error::StorageError;

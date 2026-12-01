@@ -2,7 +2,7 @@
 
 use crate::error::StorageError;
 use crate::held::record::{Dot, Mutation, Place};
-use crate::held::session;
+use crate::held::session::{self, Member};
 use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{Content, Doc as Read, Edited};
@@ -89,8 +89,10 @@ impl Containers {
         self.session = session;
         self.unkeep();
         self.stale |= self.own.is_none();
-        if let (Some(me), Some(own)) = (session, self.own) {
-            self.index(me, own);
+        if let Some(slot) = self.own_slot()
+            && let Some(own) = self.own
+        {
+            self.slotted(slot, own);
         }
         let ranks: BTreeMap<Rank, Dot> = self
             .records
@@ -192,40 +194,59 @@ impl Containers {
         })
     }
 
-    /// The own record `counter`'s rows as a frame of member `me` carries them.
+    /// The own record `counter`'s rows as a frame of member `me` carries them: name 0 the writer
+    /// it pushes under, each other writer by its place and tie, this device's own retired ones
+    /// under `me` (docs/spec/sync/peers.yaml, Indexed).
     pub fn framed(&self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
-        self.records
-            .get(&counter)
-            .map(|record| {
-                session::written(&record.edits, me, Some(self.author_of(record.counter).1))
-            })
-            .transpose()
+        let Some(record) = self.records.get(&counter) else {
+            return Ok(None);
+        };
+        let writers: Vec<(u32, Tie)> = std::iter::once((self.own_index(), self.tie))
+            .chain(
+                self.owners
+                    .retired
+                    .iter()
+                    .map(|retired| (retired.holds(), retired.writer.tie())),
+            )
+            .collect();
+        let spelling = session::Spelling::Framed {
+            me,
+            own: self.held_of(counter),
+            members: &self.members,
+            writers: &writers,
+        };
+        session::written(&record.edits, &spelling, Some(self.author_of(counter).1)).map(Some)
     }
 
-    /// The edits a frame's `rows` carry, as [`Self::framed`] wrote them under its author's tie
-    /// `own`, still spelled.
-    pub fn unframed(&mut self, rows: &[u8], own: Tie) -> Result<Vec<Edited>, Refusal> {
-        session::read(rows, Some(own), &mut self.rows)
+    /// The edits a frame's `rows` carry, as [`Self::framed`] wrote them under its record writer's
+    /// tie `own`, still spelled, each with its row's table of writers.
+    pub fn unframed(
+        &mut self,
+        rows: &[u8],
+        own: Tie,
+    ) -> Result<Vec<(Edited, Vec<Member>)>, Refusal> {
+        session::framed(rows, own, &mut self.rows)
     }
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, pushed under
-    /// `writer` as `push`, sent with `stamp` in its frame `frame` chained `chain`, its `edits` as that frame
-    /// spells them,
-    /// renamed where they stand and folded over the view as it arrives ([`Containers::enter`]).
-    /// A record placed already, or one its author's pushes are decided through, places
-    /// nothing, and answers false; one whose author no status has answered here is held out of
-    /// the view until one does (docs/spec/sync/peers.yaml, Released). A record is its writer and
-    /// stamp: another at a counter of its author this member holds, its author's after a power cut
-    /// took the first back or its re-mint's under a fresh writer, stands there only above the one
-    /// held, by stamp then writer, which leaves pending as a released one does, so every member
-    /// holds one record there whatever order the two reach it in (docs/spec/sync/reclaim.yaml,
-    /// Peered).
+    /// `writer` as `push`, sent with `stamp` in its frame `frame` chained `chain`, its `edits` as
+    /// that frame spells them, renamed where they stand and folded over the view as it arrives
+    /// ([`Containers::enter`]). A placed record is its author's writer and counter: each writer
+    /// of an author is held under its own index and decided through its own pushes, so a fresh
+    /// writer at its author's open stands apart from the one it succeeds
+    /// (docs/spec/sync/reclaim.yaml, Fresh). A record placed already, or one its writer's pushes
+    /// are decided through, places nothing, and answers false; one whose writer no status has
+    /// answered here is held out of the view until one does (docs/spec/sync/peers.yaml,
+    /// Released). Another record at a counter of its author this member holds, a restored
+    /// copy's, stands there only above the one held, by stamp then writer, which leaves pending
+    /// as a released one does, so every member holds one record there whatever order the two
+    /// reach it in (docs/spec/sync/reclaim.yaml, Peered).
     pub fn place(
         &mut self,
         (author, writer): (u32, Writer),
         counter: i64,
         (stamp, frame, push, chain): (u64, u64, u64, [u8; CHAIN]),
-        edits: Vec<Edited>,
+        edits: Vec<(Edited, Vec<Member>)>,
         principal: [u8; PRINCIPAL],
     ) -> Result<bool, StorageError> {
         self.frames.principal = Some(principal);
@@ -233,9 +254,10 @@ impl Containers {
             place: Place::Member(author),
             counter,
         };
+        let slot = self.slot_of((author, writer.tie()));
         let decided = self
             .decided
-            .get(&author)
+            .get(&slot)
             .copied()
             .flatten()
             .is_some_and(|through| frame <= through.saturating_add(1));
@@ -251,12 +273,13 @@ impl Containers {
         }
         #[cfg(feature = "counters")]
         let unspelt = crate::Phase::enter("place: unspell");
-        let mut read = edits;
-        for edited in &mut read {
-            session::unspell(&mut edited.ops, Some(author))?;
-            for (place, index) in &self.indexes {
-                session::indexed(&mut edited.ops, *place, *index);
-            }
+        let named = self.member_index((author, writer.tie()));
+        let mut read = Vec::with_capacity(edits.len());
+        for (mut edited, table) in edits {
+            session::unframe(&mut edited.ops, named, &table, &mut |member| {
+                self.member_index(member)
+            })?;
+            read.push(edited);
         }
         #[cfg(feature = "counters")]
         drop(unspelt);
@@ -273,7 +296,7 @@ impl Containers {
         record.push = push;
         record.chain = chain;
         record.writer = Some(writer);
-        if !self.decided.contains_key(&author) {
+        if !self.decided.contains_key(&slot) {
             record.hidden = true;
             self.unkeep();
             self.foreign.insert(dot, record);
@@ -281,6 +304,14 @@ impl Containers {
             return Ok(true);
         }
         self.enter(dot, record)
+    }
+
+    /// The slot session writer `member` is held under, taken where the field holds none.
+    fn slot_of(&mut self, member: Member) -> u32 {
+        let before = self.members.find(member);
+        let slot = self.members.slot(member);
+        self.unsaved_owners |= before.is_none();
+        slot
     }
 
     /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record
@@ -414,15 +445,22 @@ impl Containers {
         Ok(resets)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: member `author`'s pushes are decided through record
-    /// `through`, none where none is, so a frame of one at or below it places no more, and each
-    /// record of it held out past it enters the view, for no chunks this device holds can carry
-    /// it. One at or below it stays out until its status releases it. Held out, it entered no
-    /// fold of the records ranked above it, and those that read what it reads folded without it:
-    /// a delete of a char it inserts struck nothing there. They fold again with it from the head,
-    /// in rank order, so the view is the fold of every pending record in rank order (Placed).
-    pub fn decide(&mut self, author: u32, through: Option<u64>) -> Result<(), StorageError> {
-        let at = self.decided.entry(author).or_insert(through);
+    /// docs/spec/sync/peers.yaml, Released: member `author`'s writer of tie `tie` is decided
+    /// through frame `through`, none where none is, so a frame of it at or below it places no
+    /// more, and each record of it held out past it enters the view, for no chunks this device
+    /// holds can carry it. One at or below it stays out until its status releases it. Held out,
+    /// it entered no fold of the records ranked above it, and those that read what it reads
+    /// folded without it: a delete of a char it inserts struck nothing there. They fold again with
+    /// it from the head, in rank order, so the view is the fold of every pending record in rank
+    /// order (Placed). Another writer of the same author is decided through its own pushes.
+    pub fn decide(
+        &mut self,
+        author: u32,
+        tie: Tie,
+        through: Option<u64>,
+    ) -> Result<(), StorageError> {
+        let slot = self.slot_of((author, tie));
+        let at = self.decided.entry(slot).or_insert(through);
         *at = (*at).max(through);
         let through = *at;
         let mut shown: Vec<Dot> = self
@@ -431,6 +469,7 @@ impl Containers {
             .filter(|(_, record)| {
                 record.hidden
                     && record.author == Some(author)
+                    && record.writer.map(|writer| writer.tie()) == Some(tie)
                     && through.is_none_or(|through| record.frame > through.saturating_add(1))
             })
             .map(|(dot, _)| *dot)

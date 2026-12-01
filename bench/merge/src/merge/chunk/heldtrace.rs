@@ -587,7 +587,9 @@ impl Session {
         }
         *answered = true;
         let place = u32::try_from(author).map_err(|_| "member")?;
-        member.field.decide(place, None).map_err(held)
+        let writer = self.writer(author)?;
+        let member = self.members.get_mut(me).ok_or("a member")?;
+        member.field.decide(place, writer, None).map_err(held)
     }
 
     fn land(

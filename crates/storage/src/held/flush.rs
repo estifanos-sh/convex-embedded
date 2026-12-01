@@ -19,6 +19,7 @@ use super::Chars;
 use super::owners::Owners;
 use super::record::Dot;
 use super::saved::{Kept, Landing, Saved};
+use super::session::Members;
 use super::view::{State, lost};
 use crate::error::StorageError;
 
@@ -82,6 +83,9 @@ pub struct Writing {
     /// The writer `own` is, and each it succeeded whose records the field holds
     /// (docs/spec/sync/reclaim.yaml, Owners).
     pub owners: Owners,
+    /// The session writers the field holds items of, by slot (docs/spec/sync/peers.yaml,
+    /// Indexed).
+    pub members: Members,
     pub counter: i64,
     pub offs: i64,
     pub seeded: bool,
@@ -97,6 +101,7 @@ impl Writing {
         out.byte(u8::from(self.containers));
         out.option(self.own.as_ref(), &mut |out, own| out.u32(*own));
         self.owners.encode(&mut out);
+        self.members.encode(&mut out);
         out.i64(self.counter);
         out.i64(self.offs);
         out.byte(u8::from(self.seeded));
@@ -114,6 +119,7 @@ impl Writing {
             let containers = reader.bool()?;
             let own = reader.option(&mut |reader| reader.u32())?;
             let owners = Owners::decode(reader)?;
+            let members = Members::decode(reader)?;
             let counter = reader.i64()?;
             let offs = reader.i64()?;
             let seeded = reader.bool()?;
@@ -125,6 +131,7 @@ impl Writing {
                 containers,
                 own,
                 owners,
+                members,
                 counter,
                 offs,
                 seeded,
@@ -350,6 +357,7 @@ impl Chars {
             containers: false,
             own: self.own,
             owners: self.owners.clone(),
+            members: Members::default(),
             counter: self.counter,
             offs: self.offs,
             seeded: false,

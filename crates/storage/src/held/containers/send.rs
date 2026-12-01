@@ -11,49 +11,64 @@ use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{self, Edited};
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, Who};
+use sequence::chunk::key::{Author, Tie, Who};
 use sequence::chunk::op::Op;
 use value::Value;
 
 use super::{Containers, UNINDEXED};
 
 impl Containers {
-    /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer holds `index` in the field's
-    /// dictionary, so every record naming it by its member index names it by `index` instead,
-    /// as the deployment's chunks do, and the view is renamed where it stands.
-    pub fn index(&mut self, place: u32, index: u32) {
-        if self.indexes.insert(place, index) == Some(index) {
+    /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer of tie `tie` holds `index` in
+    /// the field's dictionary, so every record naming it by its slot's index names it by `index`
+    /// instead, as the deployment's chunks do, and the view is renamed where it stands. Another
+    /// writer of the same place keeps its own slot.
+    pub fn index(&mut self, place: u32, tie: Tie, index: u32) {
+        if self.session == Some(place) && tie == self.tie {
+            if self.own.is_none() {
+                self.owned(index);
+            }
+            return;
+        }
+        let before = self.members.find((place, tie));
+        let slot = self.members.slot((place, tie));
+        self.unsaved_owners |= before.is_none();
+        self.slotted(slot, index);
+    }
+
+    /// Slot `slot`'s writer holds `index`: every record and the view name it so.
+    pub(super) fn slotted(&mut self, slot: u32, index: u32) {
+        if self.indexes.insert(slot, index) == Some(index) {
             return;
         }
         let ready = self.ready();
-        self.reindex(place, index);
-        self.rename(ready, session::index(place), index);
+        self.reindex(slot, index);
+        self.rename(ready, session::index(slot), index);
     }
 
     /// This writer holds `own` in the field's dictionary, given by its first landing: the index
-    /// the view held its keys and ids under, its member index in a session or `UNINDEXED` with
-    /// none, is renamed where the view holds it (Indexed).
+    /// the view held its keys and ids under, its slot's in a session or `UNINDEXED` with none, is
+    /// renamed where the view holds it (Indexed).
     pub(super) fn owned(&mut self, own: u32) {
         let ready = self.ready();
         self.own = Some(own);
-        let from = match self.session {
-            Some(me) => {
-                self.indexes.insert(me, own);
-                self.reindex(me, own);
-                session::index(me)
+        let from = match self.own_slot() {
+            Some(slot) => {
+                self.indexes.insert(slot, own);
+                self.reindex(slot, own);
+                session::index(slot)
             }
             None => UNINDEXED,
         };
         self.rename(ready, from, own);
     }
 
-    /// Every record naming member `place` by its member index names it by `index`.
-    pub(super) fn reindex(&mut self, place: u32, index: u32) {
+    /// Every record naming slot `slot` by its index names it by `index`.
+    pub(super) fn reindex(&mut self, slot: u32, index: u32) {
         self.unkeep();
         for record in self.records.values_mut().chain(self.foreign.values_mut()) {
             let mut renamed = false;
             for edited in &mut record.edits {
-                renamed |= session::indexed(&mut edited.ops, place, index);
+                renamed |= session::indexed(&mut edited.ops, slot, index);
             }
             if renamed {
                 self.unsaved_records.push(record.dot());
@@ -77,11 +92,13 @@ impl Containers {
         }
     }
 
-    /// Whether member `place`'s writer holds an index in the field's dictionary here
+    /// Whether member `place`'s writer of tie `tie` holds an index in the field's dictionary here
     /// (docs/spec/sync/peers.yaml, Indexed).
     #[must_use]
-    pub fn indexed(&self, place: u32) -> bool {
-        self.indexes.contains_key(&place)
+    pub fn indexed(&self, place: u32, tie: Tie) -> bool {
+        self.members
+            .find((place, tie))
+            .is_some_and(|slot| self.indexes.contains_key(&slot))
     }
 
     /// C2 for a field whose records are keyed when written: the first `limit` unsent records,
@@ -233,6 +250,7 @@ impl Containers {
             }
         }
         self.tie = writer.tie();
+        self.own_slot();
     }
 
     /// The records pending now were folded over another log than the one landing: one born from

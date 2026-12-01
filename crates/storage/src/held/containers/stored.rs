@@ -310,6 +310,7 @@ impl Containers {
                 containers: true,
                 own: self.own,
                 owners: self.owners.clone(),
+                members: self.members.clone(),
                 counter: self.counter,
                 offs: self.offs,
                 seeded: self.seed == Seed::Own,
@@ -436,7 +437,7 @@ impl Containers {
         let writing = Writing::decode(&stored.head)?;
         let mut field = Self::empty(kind)?;
         field.own = writing.own;
-        field.writes(&writing.owners);
+        field.writes(&writing.owners, writing.members);
         field.counter = writing.counter;
         field.offs = writing.offs;
         field.sequence = writing.sequence;

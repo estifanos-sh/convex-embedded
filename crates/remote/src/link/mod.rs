@@ -862,6 +862,8 @@ impl Links {
         if !store.session().stamped(counter, false)? {
             return Ok(false);
         }
+        // docs/spec/storage/durability.md, Marker
+        store.replica().arm()?;
         let seed = &self.seed;
         let Some(frame) = store
             .session()
@@ -1927,6 +1929,7 @@ impl Links {
             let asked = take.iter().any(|(of, _)| of == author);
             for (mut frame, chain) in store.session().frames(*author, held)? {
                 if *author == self.me && chain.is_none() {
+                    store.replica().arm()?;
                     let seed = &self.seed;
                     match store
                         .session()

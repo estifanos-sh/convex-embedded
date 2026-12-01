@@ -488,7 +488,10 @@ fn deliver(
                 {
                     counts.held_out += 1;
                     if drain || random.below(3) == 0 {
-                        member.field.decide(author_place, None).map_err(held)?;
+                        member
+                            .field
+                            .decide(author_place, writer(author), None)
+                            .map_err(held)?;
                         *answered = true;
                     }
                 }
@@ -617,7 +620,11 @@ pub(super) fn land(
         containers.freshen().map_err(held)?;
         let before = containers.folds.records;
         for place in indexed.iter().filter(|place| **place != me) {
-            containers.index(*place, *place);
+            containers.index(
+                *place,
+                writer(usize::try_from(*place).map_err(|_| "member")?).tie(),
+                *place,
+            );
         }
         containers
             .jump(
@@ -768,7 +775,10 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             if author != me && !*answered {
                 *answered = true;
                 let place = u32::try_from(author).map_err(|_| "member")?;
-                member.field.decide(place, None).map_err(held)?;
+                member
+                    .field
+                    .decide(place, writer(author), None)
+                    .map_err(held)?;
             }
         }
     }
@@ -1131,7 +1141,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
     };
     let mut scratch = Field::seed(&kind, None, "").map_err(held)?;
     scratch.name(Some(1));
-    scratch.decide(0, None).map_err(held)?;
+    scratch.decide(0, framed, None).map_err(held)?;
     scratch
         .place(
             (0, framed),
@@ -1193,8 +1203,8 @@ fn release(name: &str, case: Case) -> Out<Json> {
             .map_err(|e| e.to_string())?;
         if case == Case::FoldedBeforeFrame {
             let field = fields.get_mut(NAME).ok_or("a field")?;
-            field.index(0, pusher_index);
-            field.decide(0, Some(pushed_record)).map_err(held)?;
+            field.index(0, framed, pusher_index);
+            field.decide(0, framed, Some(pushed_record)).map_err(held)?;
         }
         shown.push(read(&mut fields)?);
     }
@@ -1433,7 +1443,7 @@ fn pushed(indexed: bool) -> Out<Json> {
         .ok_or("a framed record")?;
     let mut scratch = Field::seed(&kind, None, "").map_err(held)?;
     scratch.name(Some(1));
-    scratch.decide(0, None).map_err(held)?;
+    scratch.decide(0, writer(0), None).map_err(held)?;
     scratch
         .place(
             (0, writer(0)),
@@ -1872,7 +1882,7 @@ fn dangling(name: &str) -> Out<Json> {
         .map_err(held)?;
     let mut field = Field::seed(&kind, None, "").map_err(held)?;
     field.name(Some(1));
-    field.decide(0, None).map_err(held)?;
+    field.decide(0, writer(0), None).map_err(held)?;
     field
         .place(
             (0, writer(0)),
@@ -2038,7 +2048,7 @@ fn written(name: &str, left: Left) -> Out<Json> {
             .map_err(held)?
             .ok_or("a framed record")?;
         by.chained(&[counter], chained(0, counter)).map_err(held)?;
-        field.decide(0, None).map_err(held)?;
+        field.decide(0, writer(0), None).map_err(held)?;
         field
             .place(
                 (0, writer(0)),
@@ -2058,7 +2068,7 @@ fn written(name: &str, left: Left) -> Out<Json> {
         Left::PlacedRefused => field.forget(dot).map_err(held)?,
         Left::PlacedFolded => {
             // The seed's adopter holds the dictionary's first index (`Containers::seed`).
-            field.index(0, 1);
+            field.index(0, writer(0), 1);
             let containers = field.containers_mut().ok_or("a kind")?;
             let edits = containers
                 .foreign
@@ -2234,7 +2244,7 @@ fn late_row(name: &str) -> Out<Json> {
                 PRINCIPAL,
             )
             .map_err(held)?;
-        member.field.decide(at, None).map_err(held)?;
+        member.field.decide(at, writer(who), None).map_err(held)?;
         Ok(())
     };
     place(&mut peers, 0)?;
@@ -2481,7 +2491,7 @@ fn offline_row(name: &str) -> Out<Json> {
             PRINCIPAL,
         )
         .map_err(held)?;
-    member.field.decide(0, None).map_err(held)?;
+    member.field.decide(0, writer(0), None).map_err(held)?;
     let sender = peers.get_mut(2).ok_or("a member")?;
     sender
         .field
@@ -2659,7 +2669,7 @@ fn collided(name: &str) -> Out<Json> {
                 PRINCIPAL,
             )
             .map_err(held)?;
-        witness.field.decide(at, None).map_err(held)?;
+        witness.field.decide(at, writer(*who), None).map_err(held)?;
     }
     let indexed: BTreeSet<u32> = BTreeSet::from([0, 2]);
     let batch: Vec<&Pushed> = pushed.iter().collect();

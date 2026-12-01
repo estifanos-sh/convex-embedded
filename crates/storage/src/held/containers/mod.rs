@@ -466,7 +466,7 @@ impl Landed {
                 })
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
-        out.bytes(&session::written(&edits, UNINDEXED, None)?);
+        out.bytes(&session::written(&edits, &session::Spelling::Stored, None)?);
         out.count(self.folded.len());
         for record in &self.folded {
             out.bytes(&record.encode()?);
@@ -490,12 +490,11 @@ impl Landed {
         }
         let edits = session::read(
             reader.slice().map_err(unread)?,
-            None,
             &mut codec::Names::named(0, None),
         )
         .map_err(unread)?;
         for mut edited in edits {
-            session::unspell(&mut edited.ops, None)?;
+            session::unspell(&mut edited.ops);
             let at = addresses
                 .iter()
                 .position(|address| *address == edited.address)
@@ -917,12 +916,15 @@ pub struct Containers {
     pub foreign: FxHashMap<Dot, Draft>,
     /// This member's place while a session is open, whose index its unindexed writer folds as.
     pub session: Option<u32>,
-    /// The index of the field's dictionary each member's writer holds, by its place, once a
+    /// The session writers the field holds items of, each under its slot
+    /// (docs/spec/sync/peers.yaml, Indexed).
+    pub members: session::Members,
+    /// The index of the field's dictionary each session writer holds, by its slot, once a
     /// status answer named it (docs/spec/sync/peers.yaml, Indexed).
     indexes: BTreeMap<u32, u32>,
-    /// The record through which each member's pushes are decided, by its place, as the latest
-    /// status answered here, none where it answered none decided (docs/spec/sync/peers.yaml,
-    /// Released).
+    /// The frame through which each session writer's pushes are decided, by its slot, as the
+    /// latest status answered here, none where it answered none decided
+    /// (docs/spec/sync/peers.yaml, Released).
     decided: BTreeMap<u32, Option<u64>>,
     frames: Box<Frames>,
     /// Whether a fold wrote the view, or put a document of it back to the head's, since the
@@ -1083,6 +1085,7 @@ impl Containers {
             records: BTreeMap::new(),
             foreign: FxHashMap::default(),
             session: None,
+            members: session::Members::default(),
             indexes: BTreeMap::new(),
             decided: BTreeMap::new(),
             frames: Box::default(),
@@ -1125,13 +1128,53 @@ impl Containers {
     }
 
     pub(super) fn own_index(&self) -> u32 {
-        self.own
-            .unwrap_or_else(|| self.session.map_or(UNINDEXED, session::index))
+        self.own.unwrap_or_else(|| {
+            self.session
+                .and_then(|me| self.members.find((me, self.tie)))
+                .map_or(UNINDEXED, session::index)
+        })
     }
 
-    /// The writers `owners` names, the tie its current one mints under this field's.
-    pub(crate) fn writes(&mut self, owners: &Owners) {
+    /// The slot this device's current writer holds while a session is open, taken where the
+    /// field holds none (docs/spec/sync/peers.yaml, Indexed).
+    pub(super) fn own_slot(&mut self) -> Option<u32> {
+        let me = self.session?;
+        let before = self.members.find((me, self.tie));
+        let slot = self.members.slot((me, self.tie));
+        self.unsaved_owners |= before.is_none();
+        Some(slot)
+    }
+
+    /// The index this member holds session writer `member` under: this device's own writers'
+    /// where `member` is one of them, else its slot's dictionary index or its slot's own.
+    pub(super) fn member_index(&mut self, member: (u32, Tie)) -> u32 {
+        if self.session == Some(member.0) {
+            if member.1 == self.tie {
+                return self.own_index();
+            }
+            if let Some(retired) = self
+                .owners
+                .retired
+                .iter()
+                .find(|retired| retired.writer.tie() == member.1)
+            {
+                return retired.holds();
+            }
+        }
+        let before = self.members.find(member);
+        let slot = self.members.slot(member);
+        self.unsaved_owners |= before.is_none();
+        self.indexes
+            .get(&slot)
+            .copied()
+            .unwrap_or_else(|| session::index(slot))
+    }
+
+    /// The writers `owners` names, the tie its current one mints under this field's, and the
+    /// session writers `members` holds by slot.
+    pub(crate) fn writes(&mut self, owners: &Owners, members: session::Members) {
         self.owners.clone_from(owners);
+        self.members = members;
         self.tie = owners.writer.map_or_default(|writer| writer.tie());
     }
 
@@ -1593,7 +1636,7 @@ impl Draft {
         out.raw(&self.chain);
         out.raw(&session::written(
             &self.edits,
-            self.author.unwrap_or(UNINDEXED),
+            &session::Spelling::Stored,
             None,
         )?);
         if self.phase == Phase::Local {
@@ -1635,10 +1678,9 @@ impl Draft {
         let frame = reader.u64()?;
         let sequence = reader.u64()?;
         let chain = reader.array::<CHAIN>()?;
-        let mut edits = session::read_from(&mut reader, None, &mut codec::Names::named(0, None))?;
+        let mut edits = session::read_from(&mut reader, &mut codec::Names::named(0, None))?;
         for edited in &mut edits {
-            session::unspell(&mut edited.ops, author)
-                .map_err(|_| reader.refusal_at(0, "a held record's writers"))?;
+            session::unspell(&mut edited.ops);
         }
         let mut record = Self::new(counter, mutation, 0, sequence, edits);
         record.removed = removed;

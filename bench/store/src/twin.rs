@@ -79,6 +79,10 @@ use values::{By, Intent, Tokens, hosted, observe, shown};
 
 type Out<T> = Result<T, String>;
 
+/// The status each writer of a placed record answers, and the writers read, by their authors'
+/// places.
+type Statuses = (Vec<(Writer, remote::held::Admission)>, Vec<(u32, Writer)>);
+
 const NAME: &str = "body";
 
 /// The dictionary index of a device's first fresh writer, past every device's and outside
@@ -330,10 +334,11 @@ struct Device {
     flight: Option<Flight>,
     /// Its place in a peer session, none outside one.
     session: Option<u32>,
-    /// The records other members' frames placed here, and the places of the authors whose
-    /// status it read since its store opened.
+    /// The records other members' frames placed here, and the writers, by their authors'
+    /// places, whose status it read since its store opened: each writer of an author is decided
+    /// through its own status (docs/spec/sync/peers.yaml, Indexed, Released).
     placed: Vec<Placed>,
-    statused: BTreeSet<u32>,
+    statused: BTreeSet<(u32, Writer)>,
     /// The frames of the wire, by index, it took: a power cut takes back those its fence did not
     /// keep.
     delivered: BTreeSet<usize>,
@@ -384,7 +389,7 @@ struct Flight {
     /// The call held the field bare (docs/spec/fields/log.yaml, Born).
     bare: bool,
     /// The places of the authors whose status its chunks answered.
-    heard: Vec<u32>,
+    heard: Vec<(u32, Writer)>,
 }
 
 /// The counters of `records` answered replaced.
@@ -484,12 +489,17 @@ impl Device {
         Ok(device)
     }
 
-    /// It read the status of the authors at `places` at `version`: their placed records enter
+    /// It read the status of the writers at `places` at `version`: their placed records enter
     /// the view, and those committed by then leave pending (docs/spec/sync/peers.yaml,
     /// Released).
-    fn heard(&mut self, places: &[u32], version: u32, committed: &BTreeMap<(usize, i64), u32>) {
+    fn heard(
+        &mut self,
+        places: &[(u32, Writer)],
+        version: u32,
+        committed: &BTreeMap<(usize, i64), u32>,
+    ) {
         for placed in &mut self.placed {
-            if !places.contains(&placed.place) {
+            if !places.contains(&(placed.place, placed.writer)) {
                 continue;
             }
             placed.shown = true;
@@ -1598,7 +1608,7 @@ impl<'a> System<'a> {
     /// The status each author of a record placed on device `d` and still pending answers at
     /// the deployment's version: every pushed row folded, decided through its last admitted
     /// push, under its dictionary index (docs/spec/sync/peers.yaml, Indexed, Released).
-    fn statuses(&self, d: usize) -> (Vec<(Writer, remote::held::Admission)>, Vec<u32>) {
+    fn statuses(&self, d: usize) -> Statuses {
         let Some(device) = self.devices.get(d) else {
             return (Vec::new(), Vec::new());
         };
@@ -1623,8 +1633,8 @@ impl<'a> System<'a> {
                     next: None,
                 },
             ));
-            if !places.contains(&place) {
-                places.push(place);
+            if !places.contains(&(place, writer)) {
+                places.push((place, writer));
             }
         }
         if let Some(field) = device.fields.get(NAME) {
@@ -1851,7 +1861,7 @@ impl<'a> System<'a> {
             }
         } else if placed {
             self.frames[1] += 1;
-            let shown = device.statused.contains(&place);
+            let shown = device.statused.contains(&(place, writer));
             // docs/spec/sync/reclaim.yaml, Peered: a record above the one held at its counter takes
             // its place.
             device
@@ -1876,7 +1886,7 @@ impl<'a> System<'a> {
                 frame,
             }]);
         } else {
-            let decided = device.statused.contains(&place)
+            let decided = device.statused.contains(&(place, writer))
                 && committed.is_some_and(|committed| committed <= device.at);
             let above = device.placed.iter().any(|held| {
                 held.place == place

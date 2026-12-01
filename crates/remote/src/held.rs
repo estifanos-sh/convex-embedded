@@ -336,6 +336,9 @@ impl Default for Lines {
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     writer: Writer,
+    /// The writer its frame named, which a move re-keys `writer` from but never this: what this
+    /// member holds the placed record's items under (docs/spec/sync/peers.yaml, Indexed).
+    framed: Writer,
     /// The commit an own record's push answered at; none for another member's placed record,
     /// which no answer of this device's names.
     ts: Option<u64>,
@@ -353,6 +356,7 @@ impl Pending {
     const fn own(writer: Writer, ts: u64, folded: Option<u64>) -> Self {
         Self {
             writer,
+            framed: writer,
             ts: Some(ts),
             folded,
             record: 0,
@@ -474,18 +478,19 @@ fn placed_folds(status: Option<&Status>, decided: bool, counter: i64) -> bool {
 }
 
 impl Holding {
-    /// A status of `writer` answered `admission`: each member whose placed records it pushes, as
-    /// their frames named it, holds its index (docs/spec/sync/peers.yaml, Indexed) and is decided
-    /// through its push (docs/spec/sync/peers.yaml, Released), counted as its frames count it: a
+    /// A status of `writer` answered `admission`: the writer, of each member whose placed records
+    /// it pushes as their frames named it, holds its index (docs/spec/sync/peers.yaml, Indexed)
+    /// and is decided through its push (docs/spec/sync/peers.yaml, Released), apart from any
+    /// other writer of the same member, counted as its frames count it: a
     /// record a rotation moved by `moved` is its frame's push less `moved`, and a writer a
     /// successor took over from `from` decides none of its pushes from there (Moved).
     fn placed(&self, held: &mut Field, writer: Writer, admission: Admission) -> Out<()> {
-        let places: BTreeMap<u32, u64> = self
+        let places: BTreeMap<(u32, Writer), u64> = self
             .pending
             .iter()
             .filter(|(_, pending)| pending.writer == writer)
             .filter_map(|(dot, pending)| match dot.place {
-                Place::Member(place) => Some((place, pending.moved)),
+                Place::Member(place) => Some(((place, pending.framed), pending.moved)),
                 Place::Own => None,
             })
             .collect();
@@ -496,11 +501,11 @@ impl Holding {
                 .map(|(ready, last)| ready.min(last)),
             None => admission.ready,
         };
-        for (place, moved) in places {
+        for ((place, framed), moved) in places {
             if let Some(index) = admission.index {
-                held.index(place, index);
+                held.index(place, framed, index);
             }
-            held.decide(place, ready.map(|ready| ready + moved))?;
+            held.decide(place, framed, ready.map(|ready| ready + moved))?;
         }
         Ok(())
     }
@@ -935,6 +940,7 @@ impl Held {
                     .entry(Dot::member(placed.author, placed.counter))
                     .or_insert(Pending {
                         writer: placed.writer,
+                        framed: placed.writer,
                         ts: None,
                         folded: None,
                         record: placed.record,

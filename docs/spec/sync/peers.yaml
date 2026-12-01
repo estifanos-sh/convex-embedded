@@ -92,8 +92,11 @@ Placed:
     minted id places nothing and holds no cell, the deployment's answers to the author's records
     carrying it.
     A held field's record (a set, count, map, keyed list or tree) goes in the frame as the rows it
-    was keyed into when written, its writers spelled as names (fields/ids.yaml, Named): place 0 its
-    author, place `1 + m` member `m`. A placed record folds over the view as it arrives, its framed
+    was keyed into when written, its writers spelled as names (fields/ids.yaml, Named): name 0 the
+    writer its record pushes under, and each name past it a writer the row's table states by its
+    author's place and its tie, the author's own retired writers under the author's place, so a
+    member reads each name as the writer it is whichever index it holds that writer under
+    (Indexed). A placed record folds over the view as it arrives, its framed
     ops and the member's own, each at its stamp, standing against the floors the view carries
     (fields/conflicts.yaml, Framed), as the deployment's fold will, so no record folded is taken
     back: members are one principal, and framed ops of one principal land in rank order whatever
@@ -669,10 +672,16 @@ Carried:
 
 Indexed:
   rule: >-
-    A member's writer the field's dictionary has not indexed is held under one index past every
-    index the dictionary gives, `2^31 + m` for member `m`, on every member alike, its own
-    included, and with no session open the device's own writer under `2^32 - 1`, past every
-    member's. The status a member reads for a placed record names its author's writer's index
+    A session writer the field's dictionary has not indexed is held under an index of its own past
+    every index the dictionary gives: a writer is its author's place and its tie, and member `m`'s
+    first writer the field holds takes `2^31 + m`, on every member alike, its own included, while
+    each later writer of the same place, a fresh writer its author took at an open, takes a slot from the top of those indexes down, which no place
+    reaches, kept with the field's head; with no session open the device's own writer is held
+    under `2^32 - 1`, past every member's. Two writers of one author are never held under one
+    index, which a chunk could not spell (`lean/Embedded/Cut.lean`, `place_two_ties`), and each is
+    indexed and decided through its own pushes alone. Which index a member holds a writer under
+    changes no order, for a place orders by its writer's tie before its name (below). The status
+    a member reads for a placed record names its author's writer's index
     once the deployment folded a record of it in the field, and the member's own chunks name its
     own; from then on every record the member holds names that writer by that index, as the
     deployment's chunks do, and its view is renamed where it stands, every key and id it holds

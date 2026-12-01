@@ -271,29 +271,39 @@ Resent:
 
 Peered:
   rule: >-
-    Between members of a session, a placed record is its writer and its frame's stamp, which its
-    frame takes once, at its first send (sync/peers.Stamp). A rotation's fresh writer counts from 0
-    again, and a power cut that took back a framed record lets the author's next record take its
-    counter again: either hands a member a second record at a counter of that author it holds a
-    placed record at. The arriving record stands there only above the held one, by stamp, then
-    writer; the held one then leaves pending as a released record does (sync/peers.Released), and
-    one arriving below it places nothing. Placement stays a join, so every member holds one record
-    at the counter whatever order and however often the frames reach it
-    (`lean/Embedded/PeerRemint.lean`, `place_comm`, `place_idem`, `orders`). A member runs no
-    record: the author learns its record was taken from the deployment's answer (Taken), adopts the
-    deployment's record and re-mints its own, each running once, and a placed record leaves pending
-    once its author's status decides its counter, the landing's head showing what ran there
-    (`released`). A second frame at a frame counter of the author's the member holds, which a power
-    cut's next frame takes as a restored copy's does, is refused before placement as an
-    equivocation (sync/peers.Signed), the held record taken back, and the landing shows what ran.
+    Between members of a session a placed record is its author's writer and its counter
+    (sync/peers.Placed). A store's fresh writer (Fresh) is another writer of the same author: a
+    member holds it under its own index and decides it through its own pushes, apart from the
+    writer it succeeds, whose frames, the records a power cut took back among them, stay keyed by
+    that writer and are decided by its status, a row at their counter or the writer sealed
+    (Sealed). Keyed by author and frame number alone, a cut that took back a framed record numbers
+    the fresh writer's first frame as the lost one, an equivocation, and an author with a fresh
+    writer puts two writers' items under one held index, which a crash with the marker set does
+    with no cut (`lean/Embedded/Cut.lean`, `place_equivocates`, `place_two_ties`); keyed by writer
+    and counter no two frames meet at one key, each index holds one writer and every member ends
+    on the log with nothing placed and no writer held unindexed (`writer_unequivocal`,
+    `peers_end`). A cut takes the author's Lamport clock back, so a lost frame and the fresh
+    writer's first can carry one stamp: a rank breaks a stamp tie by the writer before the
+    counter, and under one writer stamps follow counters (`stamps_tie`, `ranks_distinct`). A
+    restored copy's record at a counter of the author's writer a member holds a placed record at
+    stands there only above the held one, by stamp, then writer; the held one then leaves pending
+    as a released record does (sync/peers.Released), and one arriving below it places nothing.
+    Placement stays a join, so every member holds one record at the counter whatever order and
+    however often the frames reach it (`lean/Embedded/PeerRemint.lean`, `place_comm`,
+    `place_idem`, `orders`). A member runs no record: the author learns its record was taken from
+    the deployment's answer (Taken), and a placed record leaves pending once its writer's status
+    decides its counter, the landing's head showing what ran there (`released`).
   from:
     [
+      Fresh,
+      Sealed,
       Taken,
       Rotate,
       sync/peers.Placed,
       sync/peers.Released,
       sync/peers.Stamp,
       sync/peers.Signed,
+      sync/peers.Indexed,
       principles.NoLoss,
     ]
 

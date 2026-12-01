@@ -803,28 +803,35 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: member `place`'s pushes are decided through
-    /// `through`, none where none is, and each record of it held out past that enters the view.
-    pub fn decide(&mut self, place: u32, through: Option<u64>) -> Result<(), StorageError> {
+    /// docs/spec/sync/peers.yaml, Released: member `place`'s writer `writer` is decided through
+    /// frame `through`, none where none is, and each record of it held out past that enters the
+    /// view.
+    pub fn decide(
+        &mut self,
+        place: u32,
+        writer: Writer,
+        through: Option<u64>,
+    ) -> Result<(), StorageError> {
         match self {
             Self::Text(_) => Ok(()),
-            Self::Kinds(containers) => containers.decide(place, through),
+            Self::Kinds(containers) => containers.decide(place, writer.tie(), through),
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Indexed
-    pub fn index(&mut self, place: u32, index: u32) {
+    /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer `writer` holds `index`.
+    pub fn index(&mut self, place: u32, writer: Writer, index: u32) {
         if let Self::Kinds(containers) = self {
-            containers.index(place, index);
+            containers.index(place, writer.tie(), index);
         }
     }
 
-    /// Whether member `place`'s writer holds an index here; a text field holds no placed record.
+    /// Whether member `place`'s writer `writer` holds an index here; a text field holds no placed
+    /// record.
     #[must_use]
-    pub fn indexed(&self, place: u32) -> bool {
+    pub fn indexed(&self, place: u32, writer: Writer) -> bool {
         match self {
             Self::Text(_) => true,
-            Self::Kinds(containers) => containers.indexed(place),
+            Self::Kinds(containers) => containers.indexed(place, writer.tie()),
         }
     }
 
