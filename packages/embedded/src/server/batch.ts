@@ -4,6 +4,7 @@ import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
 import { Minted } from "../lib/minted";
 import { Packed } from "./packed";
+import { Paged, pagedValidator } from "./paged";
 import {
   admissionRowValidator,
   answeredEffectsValidator,
@@ -195,8 +196,8 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * A record as its device sends it ({@link Sent}), each key one letter: `n` its function, `a` its
  * arguments, `c` its counter, `k` its clock, `m` the ids it minted (absent for none), `s` its seed,
  * `t` its time, `p` its logical fingerprint's eight bytes then each row's print, `i` the id it
- * minted for each row it inserted, which names the row's table, `w` its fields' rows, `h` its held
- * fields, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
+ * minted for each row it inserted, which names the row's table, joined by `,`, `w` its fields' rows
+ * and `h` its held fields, each {@link Paged}, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
  * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `r` its
  * revision checkpoints, `g` its author's chain, and `o` and `x` a
  * stub's size and failure. A list it holds nothing in is absent.
@@ -212,9 +213,9 @@ export const sentValidator = () => {
     s: pushed.randomSeed,
     t: pushed.mutationTime,
     p: v.bytes(),
-    i: v.optional(v.array(v.string())),
-    w: v.optional(pushed.fields),
-    h: pushed.held,
+    i: v.optional(v.string()),
+    w: v.optional(pagedValidator(pushedFieldValidator())),
+    h: v.optional(pagedValidator(heldFieldValidator())),
     d: pushed.idPaths,
     e: v.optional(v.number()),
     u: v.optional(v.number()),
@@ -238,7 +239,7 @@ export function decodeSent(sent: SentRecord): Pushed {
       "EMBEDDED_INVALID_ARGUMENT",
       "A record's prints are its fingerprint's eight bytes and eight bytes a row.",
     );
-  const inserts = (sent.i ?? []).map((localId, ordinal) => {
+  const inserts = (sent.i === undefined ? [] : sent.i.split(",")).map((localId, ordinal) => {
     const table = Minted.owner(localId);
     if (table === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's insert names no minted id.");
@@ -255,8 +256,8 @@ export function decodeSent(sent: SentRecord): Pushed {
     logicalFingerprint: Hex.encode(prints.subarray(0, 8)),
     ...(prints.length > 8 ? { rows: prints.slice(8).buffer } : {}),
     inserts,
-    fields: sent.w ?? [],
-    ...(sent.h === undefined ? {} : { held: sent.h }),
+    fields: sent.w === undefined ? [] : Paged.decode(sent.w),
+    ...(sent.h === undefined ? {} : { held: Paged.decode(sent.h) }),
     ...(sent.d === undefined ? {} : { idPaths: sent.d }),
     schedules: ordinals(sent.e),
     uploads: ordinals(sent.u),
@@ -335,29 +336,34 @@ export type RecordAnswer = Infer<ReturnType<typeof recordAnswerValidator>>;
 
 /**
  * A record's answer as its device reads it ({@link Answered}): `readyThrough` absent where it is
- * the record's own counter, `rows` absent where it names none, and its inserts the hosted id each
- * of the record's inserts took, by its place, `null` for one the run made no row for.
+ * the record's own counter, and `rows`, `fields`, `held` and its inserts, the hosted id each of
+ * the record's inserts took by its place, `null` for one the run made no row for, each
+ * {@link Paged} and absent where it names none.
  */
 export const sentAnswerValidator = () =>
   v.object({
-    ...answerValidator().omit("readyThrough", "effects").fields,
+    ...answerValidator().omit("readyThrough", "effects", "fields", "held").fields,
     readyThrough: v.optional(v.number()),
     effects: v.optional(
       v.object({
         ...answeredEffectsValidator().omit("inserts").fields,
-        inserts: v.optional(v.array(v.union(v.string(), v.null()))),
+        inserts: v.optional(pagedValidator(v.union(v.string(), v.null()))),
       }),
     ),
-    rows: v.optional(recordAnswerValidator().fields.rows),
+    fields: v.optional(pagedValidator(answerValidator().fields.fields.element)),
+    held: v.optional(pagedValidator(answerValidator().fields.held.element)),
+    rows: v.optional(pagedValidator(changeValidator())),
   });
 export type SentAnswer = Infer<ReturnType<typeof sentAnswerValidator>>;
 
 /** {@link Answered}: `answer` as the device reads it, the answer of the record of `counter`. */
 export function encodeAnswer(answer: RecordAnswer, counter: number | undefined): SentAnswer {
-  const { readyThrough, rows, effects, ...rest } = answer;
+  const { readyThrough, rows, effects, fields, held, ...rest } = answer;
   const sent: SentAnswer = rest;
   if (readyThrough !== counter) sent.readyThrough = readyThrough;
-  if (rows.length > 0) sent.rows = rows;
+  if (rows.length > 0) sent.rows = Paged.encode(rows);
+  if (fields !== undefined && fields.length > 0) sent.fields = Paged.encode(fields);
+  if (held !== undefined && held.length > 0) sent.held = Paged.encode(held);
   if (effects !== undefined) {
     const { inserts, ...made } = effects;
     sent.effects = made;
@@ -367,7 +373,7 @@ export function encodeAnswer(answer: RecordAnswer, counter: number | undefined):
         while (ids.length < ordinal) ids.push(null);
         ids[ordinal] = id;
       }
-      sent.effects.inserts = ids;
+      sent.effects.inserts = Paged.encode(ids);
     }
   }
   return sent;
@@ -480,7 +486,8 @@ export const batchAnswerValidator = () =>
   v.object({
     answers: v.array(sentAnswerValidator()),
     room: v.number(),
-    chunks: v.optional(v.array(landedValidator())),
+    /** {@link Paged} */
+    chunks: v.optional(pagedValidator(landedValidator())),
   });
 export type BatchAnswer = Infer<ReturnType<typeof batchAnswerValidator>>;
 
@@ -554,7 +561,7 @@ const usageValidator = () =>
   });
 
 /** {@link Runs}; `first`, a run that begins its call, runs its first record past the room ({@link Room}). */
-const runValidator = () =>
+export const runValidator = () =>
   v.object({
     ...replayValidator().omit("seq", "pushed", "run", "heads", "stood", "need").fields,
     first: v.optional(v.literal(true)),
@@ -577,7 +584,7 @@ const runValidator = () =>
   });
 export type RunRequest = Infer<ReturnType<typeof runValidator>>;
 
-const ranValidator = () =>
+export const ranValidator = () =>
   v.object({
     answers: v.array(replayedValidator()),
     contexts: v.number(),
@@ -683,7 +690,7 @@ export const effectValidator = () =>
  * holds, the value each held before the first of them seated it, their effects and the checkpoints
  * they took, its handler's value, and the refusal of that value by the call's return validator.
  */
-const joinedValidator = () =>
+export const joinedValidator = () =>
   v.object({
     embeddedJoined: countersValidator(),
     named: v.array(namedValidator()),
@@ -712,6 +719,11 @@ export const forwardValidator = () => v.object({});
 
 export const forwardedValidator = () => v.object({ value: v.any() });
 export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
+
+/** What a replicated mutation's transport answers: a record's replay, deferred or not, a nested
+ * call's, or a forwarded call's value. */
+export const transportedValidator = () =>
+  v.union(replayedValidator(), deferredValidator(), joinedValidator(), forwardedValidator());
 
 /** {@link ForwardLaw} */
 export const mutationTransportValidator = () =>

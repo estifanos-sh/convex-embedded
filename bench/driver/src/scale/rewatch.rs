@@ -796,7 +796,7 @@ fn untaken(dir: &Path) -> Result<Untaken, String> {
     deployment.answered.clear();
     deployment.reruns = 0;
     deployment.commit(&format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"table":"notes","rowId":"{one}"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":0,"rows":[[{{"table":"notes","rowId":"{one}"}}]],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     ));
     let query = deployment.watch("pg0").ok_or("the page is not watched")?;
     for answer in [
@@ -903,7 +903,7 @@ fn carry(dir: &Path, name: &str, deleted: usize, both: bool) -> Result<Deploymen
     }
     deployment.reruns = 0;
     deployment.commit(&format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"table":"notes","rowId":"{one}"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":0,"rows":[[{{"table":"notes","rowId":"{one}"}}]],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     ));
     let (Some(query), Some(sibling)) = (
         deployment.watch(&format!("pg{deleted}")),
@@ -1562,7 +1562,7 @@ fn reasked(dir: &Path, n: usize) -> Result<(u64, usize, bool, usize, usize), Str
     deployment.drain()?;
     let hosted = super::store::convex_id(900_000);
     deployment.commit(&format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}],"effects":{{"inserts":["{hosted}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":0,"rows":[[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}]],"effects":{{"inserts":[["{hosted}"]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     ));
     deployment.drain()?;
     let unchanged = deployment
@@ -1669,7 +1669,7 @@ fn reopened_refused(dir: &Path, n: usize) -> Result<bool, String> {
     deployment.drain()?;
     let hosted = super::store::convex_id(900_000);
     deployment.commit(&format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}],"effects":{{"inserts":["{hosted}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":0,"rows":[[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}]],"effects":{{"inserts":[["{hosted}"]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     ));
     deployment.drain()?;
     deployment.transition(deployment.version.0, &unchanged);

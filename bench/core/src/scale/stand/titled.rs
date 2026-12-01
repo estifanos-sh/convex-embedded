@@ -281,7 +281,7 @@ impl Titled {
                 continue;
             }
             let inserts = match record["n"].as_str() {
-                Some("titles:seed") => format!(r#"["{id}"]"#),
+                Some("titles:seed") => format!(r#"[["{id}"]]"#),
                 Some("titles:edit") if record["a"]["id"].as_str() == Some(id.as_str()) => {
                     let mut title = self
                         .edited
@@ -296,7 +296,7 @@ impl Titled {
             };
             let title = self.edited.get(&at).map_or("s", String::as_str);
             answers.push(format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"titles","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"title":"{title}"}}}}],"effects":{{"inserts":{inserts},"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[[{{"table":"titles","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"title":"{title}"}}}}]],"effects":{{"inserts":{inserts},"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));
         }
         if edited && self.withholding {

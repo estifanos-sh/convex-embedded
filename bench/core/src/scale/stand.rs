@@ -493,11 +493,11 @@ impl Deployment {
                             );
                         };
                         let id = Self::id(at);
-                        if let Some(minted) = record["i"][0].as_str() {
+                        if let Some(minted) = record["i"].as_str().and_then(|ids| ids.split(',').next()) {
                             self.mints.insert(minted.to_owned(), id.clone());
                         }
                         format!(
-                            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:"}}}}],"effects":{{"inserts":["{id}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                            r#"{{"outcome":"none","readyThrough":{counter},"rows":[[{{"table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:"}}}}]],"effects":{{"inserts":[["{id}"]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
                         )
                     })
                     .collect();
@@ -538,7 +538,7 @@ impl Deployment {
         let (at, body) = self.patches.remove(at)?;
         let (id, n) = (Self::id(at), self.n(at));
         Some(format!(
-            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}}}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            r#"{{"outcome":"none","readyThrough":{counter},"rows":[[{{"table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}}}}]],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
         ))
     }
 

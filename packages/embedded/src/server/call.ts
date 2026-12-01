@@ -27,12 +27,18 @@ import {
   type HeldCall,
   encodeAnswer,
   Envelopes,
+  mutationTransportValidator,
   type Ran,
+  ranValidator,
   type RecordAnswer,
   type Replayed,
   type RunRequest,
+  runValidator,
   type Stood,
+  transportedValidator,
 } from "./batch";
+import { Crossed } from "./crossed";
+import { Paged } from "./paged";
 import { Chain } from "./chain";
 import { Heads, type Preparing } from "./heads";
 import type { Place } from "./folds";
@@ -395,7 +401,7 @@ export class Call {
           Transport.reference<"mutation">(pushed.functionName),
           {
             ...authored,
-            [Transport.FIELD]: {
+            [Transport.FIELD]: Crossed.encode(mutationTransportValidator(), {
               replay: {
                 ...this.#marked,
                 replicaId: request.replicaId,
@@ -432,7 +438,7 @@ export class Call {
                   : { need: { tables: withheld, rows: Packed.encode(need.values()) } }),
                 ...(this.#admission === undefined ? {} : { admission: this.#admission }),
               },
-            },
+            }),
           },
           { transactionLimits: limits },
         ),
@@ -576,7 +582,7 @@ export class Call {
       ...run.tails.map((tail) => [tail.field, DocumentSize.value(tail)] as const),
     ]);
     let over =
-      DocumentSize.value([{ [Transport.FIELD]: run }]) +
+      DocumentSize.value([{ [Transport.FIELD]: Crossed.encode(runValidator(), run) }]) +
       held.reduce((sum, { bytes }) => sum + bytes, 0) -
       LIMITS.functionArgumentBytes;
     while (over > 0 && records.length > 1) {
@@ -601,10 +607,13 @@ export class Call {
     run.chain = carrying();
     this.#formed += 1;
     const running = this.#marks.now();
-    const done: Ran = await ctx.runMutation(
-      reference,
-      { [Transport.FIELD]: run },
-      { transactionLimits: first.limits },
+    const done: Ran = Crossed.decode(
+      ranValidator(),
+      await ctx.runMutation(
+        reference,
+        { [Transport.FIELD]: Crossed.encode(runValidator(), run) },
+        { transactionLimits: first.limits },
+      ),
     );
     this.#marks.add("run", running);
     const after = Meter.usage(await this.#meter.metrics());
@@ -794,7 +803,7 @@ export class Call {
     return {
       answers: this.#answers.map((answer, at) => encodeAnswer(answer, counters[at])),
       room,
-      ...(landed.length === 0 ? {} : { chunks: landed }),
+      ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
     };
   }
 
@@ -1217,8 +1226,8 @@ export class Call {
   }
 
   /** A record's answer as its replicated mutation returned it. */
-  static #replayed(this: void, value: unknown): Replayed {
-    const answered = recordOf(value);
+  static #replayed(this: void, crossed: unknown): Replayed {
+    const answered = recordOf(Crossed.decode(transportedValidator(), crossed));
     if (typeof answered?.outcome !== "string" || !Array.isArray(answered.rows))
       throw hostedError(
         "EMBEDDED_INVARIANT",

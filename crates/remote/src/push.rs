@@ -227,19 +227,14 @@ impl PushEnvelope {
                 .collect(),
         );
         self.signed(&mut entry);
-        listed(
+        paged(
             &mut entry,
             "h",
             self.held.iter().map(HeldEntry::json).collect(),
         );
-        listed(
-            &mut entry,
-            "i",
-            self.inserts
-                .iter()
-                .map(|insert| Json::Text(&insert.local_id))
-                .collect(),
-        );
+        if let Some(inserts) = self.inserted() {
+            entry.push(("i", inserts));
+        }
         self.named(&mut entry, true);
         if let Some(read) = self.read() {
             entry.push(("q", read));
@@ -255,12 +250,31 @@ impl PushEnvelope {
         entry.push((SENT_SEED, Json::Text(&self.mutation_id)));
         entry.push(("t", Json::Owned(Value::Float64(self.mutation_time_hlc))));
         counted(&mut entry, "u", self.uploads);
-        listed(
+        paged(
             &mut entry,
             "w",
             self.fields.iter().map(FieldRow::json).collect(),
         );
         Json::Object(entry)
+    }
+
+    /// The id it minted for each row it inserted, in order, joined by `,` (docs/spec/sync/push.yaml,
+    /// Sent): a minted id holds no `,`, and one string bounds no count of inserts by Convex's
+    /// 8,192 items an array.
+    fn inserted(&self) -> Option<Json<'_>> {
+        let (first, rest) = self.inserts.split_first()?;
+        let mut text = String::with_capacity(
+            self.inserts
+                .iter()
+                .map(|insert| insert.local_id.len() + 1)
+                .sum(),
+        );
+        text.push_str(&first.local_id);
+        for insert in rest {
+            text.push(',');
+            text.push_str(&insert.local_id);
+        }
+        Some(Json::Owned(Value::String(text)))
     }
 
     /// docs/spec/fields/log.yaml, Reads: the rows its run read as one string, each table's run of
@@ -361,6 +375,30 @@ fn listed<'a>(entry: &mut Vec<(&'static str, Json<'a>)>, key: &'static str, item
     if !items.is_empty() {
         entry.push((key, Json::List(items)));
     }
+}
+
+/// `items` as the entry's `key` in pages of at most Convex's 8,192 items an array, absent when it
+/// holds none (docs/spec/sync/push.yaml, Sent).
+fn paged<'a>(entry: &mut Vec<(&'static str, Json<'a>)>, key: &'static str, items: Vec<Json<'a>>) {
+    if !items.is_empty() {
+        entry.push((key, pages(items)));
+    }
+}
+
+/// `items` in pages of at most Convex's 8,192 items an array.
+fn pages(items: Vec<Json<'_>>) -> Json<'_> {
+    let mut pages = Vec::with_capacity(items.len().div_ceil(value::Limits::ARRAY_ITEMS));
+    let mut page = Vec::new();
+    for item in items {
+        if page.len() == value::Limits::ARRAY_ITEMS {
+            pages.push(Json::List(std::mem::take(&mut page)));
+        }
+        page.push(item);
+    }
+    if !page.is_empty() {
+        pages.push(Json::List(page));
+    }
+    Json::List(pages)
 }
 
 /// `count` as the entry's `key`, absent when it is none (docs/spec/sync/push.yaml, Sent).
@@ -949,7 +987,7 @@ impl RecordAnswer {
             .collect::<RemoteResult<_>>()?;
         let mut landed = Vec::new();
         if batch.peek("chunks").is_some() {
-            for each in batch.array("chunks")? {
+            for each in batch.pages("chunks")? {
                 let mut each = Fields::exact(each, "landed chunks", &["field", "chunks"])?;
                 landed.push((each.string("field")?, each.required("chunks")?));
             }
@@ -1009,14 +1047,10 @@ impl RecordAnswer {
             })
             .transpose()?;
         let effects = wire.present("effects");
-        let authoritative = each(wire.listed("rows")?, AuthoritativeChange::decode)?;
+        let authoritative = each(wire.pages("rows")?, AuthoritativeChange::decode)?;
         let stamp = wire.optional_count("stamp")?;
-        let named = Self::named(wire.present("fields"))?;
-        let held = match wire.present("held") {
-            None => Vec::new(),
-            Some(Value::Array(items)) => each(items, held_verdict)?,
-            Some(_) => return Err(wire.invalid("held", "array")),
-        };
+        let named = Self::named(wire.pages("fields")?)?;
+        let held = each(wire.pages("held")?, held_verdict)?;
         let mut answer = Self {
             outcome: Answer::Applied(Verdict::None),
             ready_through,
@@ -1057,53 +1091,47 @@ impl RecordAnswer {
         Ok(answer)
     }
 
-    fn named(wire: Option<Value>) -> RemoteResult<Vec<storage::FieldAnswer>> {
-        match wire {
-            None => Ok(Vec::new()),
-            Some(Value::Array(items)) => each(items, |answered| {
-                let mut answered = Fields::exact(
-                    answered,
-                    "answered field",
-                    &["field", "row", "carried", "spent"],
-                )?;
-                let field = answered.string("field")?;
-                let row = match answered.present("row") {
-                    None | Some(Value::Boolean(false)) => None,
-                    Some(Value::Bytes(row)) => Some(row),
-                    Some(_) => return Err(answered.invalid("row", "bytes or false")),
-                };
-                let carried = match answered.present("carried") {
-                    None => Vec::new(),
-                    Some(Value::Array(rows)) => each(rows, |row| match row {
-                        Value::Bytes(row) => Ok(row),
-                        _ => Err(RemoteError::protocol(
-                            "embedded:push answered field's carried row is not bytes",
-                        )),
-                    })?,
-                    Some(_) => return Err(answered.invalid("carried", "array")),
-                };
-                let spent = match answered.present("spent") {
-                    None => Vec::new(),
-                    Some(Value::Array(rows)) => each(rows, |entry| {
-                        let mut entry = Fields::exact(entry, "spent row", &["writer", "counter"])?;
-                        let Some(Value::Bytes(writer)) = entry.present("writer") else {
-                            return Err(entry.invalid("writer", "bytes"));
-                        };
-                        Ok((writer, entry.count("counter")?))
-                    })?,
-                    Some(_) => return Err(answered.invalid("spent", "array")),
-                };
-                Ok(storage::FieldAnswer {
-                    field,
-                    row,
-                    carried,
-                    spent,
-                })
-            }),
-            Some(_) => Err(RemoteError::protocol(
-                "embedded:push record answer's fields is not an array",
-            )),
-        }
+    fn named(items: Vec<Value>) -> RemoteResult<Vec<storage::FieldAnswer>> {
+        each(items, |answered| {
+            let mut answered = Fields::exact(
+                answered,
+                "answered field",
+                &["field", "row", "carried", "spent"],
+            )?;
+            let field = answered.string("field")?;
+            let row = match answered.present("row") {
+                None | Some(Value::Boolean(false)) => None,
+                Some(Value::Bytes(row)) => Some(row),
+                Some(_) => return Err(answered.invalid("row", "bytes or false")),
+            };
+            let carried = match answered.present("carried") {
+                None => Vec::new(),
+                Some(Value::Array(rows)) => each(rows, |row| match row {
+                    Value::Bytes(row) => Ok(row),
+                    _ => Err(RemoteError::protocol(
+                        "embedded:push answered field's carried row is not bytes",
+                    )),
+                })?,
+                Some(_) => return Err(answered.invalid("carried", "array")),
+            };
+            let spent = match answered.present("spent") {
+                None => Vec::new(),
+                Some(Value::Array(rows)) => each(rows, |entry| {
+                    let mut entry = Fields::exact(entry, "spent row", &["writer", "counter"])?;
+                    let Some(Value::Bytes(writer)) = entry.present("writer") else {
+                        return Err(entry.invalid("writer", "bytes"));
+                    };
+                    Ok((writer, entry.count("counter")?))
+                })?,
+                Some(_) => return Err(answered.invalid("spent", "array")),
+            };
+            Ok(storage::FieldAnswer {
+                field,
+                row,
+                carried,
+                spent,
+            })
+        })
     }
 
     /// A refused record's code: a handler's rejection keeps the `ConvexError` data it threw,
@@ -1147,7 +1175,7 @@ impl RecordAnswer {
             "record effects",
             &["inserts", "schedules", "uploads", "revisions"],
         )?;
-        let inserts = effects.listed("inserts")?;
+        let inserts = effects.pages("inserts")?;
         if inserts.len() > record.inserts.len() {
             return Err(RemoteError::protocol(
                 "applied push inserts name more rows than the record inserted",

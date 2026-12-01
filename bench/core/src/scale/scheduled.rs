@@ -241,12 +241,13 @@ impl Played {
         }
         let mut inserts = Vec::new();
         let mut rows = Vec::new();
-        for insert in record["i"].as_array().map_or(&[][..], Vec::as_slice) {
+        for insert in record["i"]
+            .as_str()
+            .into_iter()
+            .flat_map(|ids| ids.split(','))
+        {
             let id = self.mint();
-            let table = insert
-                .as_str()
-                .and_then(|minted| minted.split_once('|'))
-                .map_or("", |(table, _)| table);
+            let table = insert.split_once('|').map_or("", |(table, _)| table);
             inserts.push(format!(r#""{id}""#));
             let mut fields = serde_json::Map::new();
             fields.insert("run".to_owned(), args["run"].clone());
@@ -264,7 +265,7 @@ impl Played {
             .map(|(ordinal, id)| format!(r#"{{"ordinal":{ordinal},"id":"{id}"}}"#))
             .collect::<Vec<_>>();
         format!(
-            r#"{{"outcome":"none","readyThrough":0,"rows":[{}],"effects":{{"inserts":[{}],"schedules":[{}],"uploads":[],"revisions":[]}}}}"#,
+            r#"{{"outcome":"none","readyThrough":0,"rows":[[{}]],"effects":{{"inserts":[[{}]],"schedules":[{}],"uploads":[],"revisions":[]}}}}"#,
             rows.join(","),
             inserts.join(","),
             schedules.join(",")

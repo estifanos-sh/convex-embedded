@@ -21,7 +21,15 @@ import { Chain } from "./chain";
 import { Marks } from "./marks";
 import { Lineage } from "../component/sequenced/lineage";
 import { Lineages } from "./lineage";
-import { type Pending, type Ran, type Replayed, type RunRequest } from "./batch";
+import {
+  type Pending,
+  type Ran,
+  ranValidator,
+  type Replayed,
+  type RunRequest,
+  runValidator,
+} from "./batch";
+import { Crossed } from "./crossed";
 import { Mutation } from "./mutation";
 import { type Logging, type Logs, Replays } from "./replays";
 import { Stands } from "./stands";
@@ -66,8 +74,11 @@ export class Runs {
       get args() {
         return { [Transport.FIELD]: v.any() };
       },
-      handler: async (ctx: Ctx, { [Transport.FIELD]: run }: { [Transport.FIELD]: RunRequest }) =>
-        await new Runs(ctx, replaying).run(run),
+      handler: async (ctx: Ctx, { [Transport.FIELD]: run }: Record<string, unknown>) =>
+        Crossed.encode(
+          ranValidator(),
+          await new Runs(ctx, replaying).run(Crossed.decode(runValidator(), run)),
+        ),
     });
   }
 

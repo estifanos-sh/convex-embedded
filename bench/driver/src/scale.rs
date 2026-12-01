@@ -56,6 +56,8 @@ pub mod standing;
 pub mod stranded;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod turns;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod written;
 
 pub use bench_store::scale::{refs, store};
 pub use bench_trace::{flat, gate, linear, none, one};

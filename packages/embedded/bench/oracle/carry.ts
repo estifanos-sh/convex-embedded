@@ -14,7 +14,7 @@
  * weighed for a record replayed alone hands against one run (`lean/Embedded/Reads.lean`,
  * `needed`, `startsTotal`): the product's, handed by need (docs/spec/fields/log.yaml, Reads).
  */
-import type { Value } from "convex/values";
+import { convexToJson, type Value } from "convex/values";
 
 import { Meter } from "../../src/component/meter";
 import { LIMITS_DECLARATION } from "../../src/contract/limits";
@@ -24,7 +24,21 @@ import { digest } from "../../src/component/chunked/version";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
-import type { HeldCall, HeldField, Pushed } from "../../src/server/batch";
+import {
+  decodeSent,
+  encodeAnswer,
+  type HeldCall,
+  type HeldField,
+  mutationTransportValidator,
+  type Pushed,
+  type RecordAnswer,
+  type Replayed,
+  type SentRecord,
+  transportedValidator,
+} from "../../src/server/batch";
+import { Crossed } from "../../src/server/crossed";
+import { Paged } from "../../src/server/paged";
+import { Minted } from "../../src/lib/minted";
 import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
 import { Stands } from "../../src/server/stands";
@@ -186,6 +200,25 @@ export interface Wide {
    * `_id`; of `member` rows, the fields not held Raw, none where the check refused the record
    * over the Raw field it started (docs/spec/fields/log.yaml, Raw); none elsewhere. */
   readonly moved: number;
+  /** What the call held past Convex's 8,192 items an array, which fails it untyped there. */
+  readonly past: ReadonlyMap<string, number>;
+}
+
+/** Of one record writing every row of a call, each inserted with a held field: the most items an
+ * array of what crosses a function call holds, as the call before this rotation spelled it
+ * (`flat`) and as it goes (`sent`), and whether each decodes to what was encoded. */
+export interface Lists {
+  readonly rows: number;
+  /** The record as its device sends it, `i`, `h`. */
+  readonly record: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
+  /** Its answer, `rows`, `held`, `effects.inserts`. */
+  readonly answer: { readonly flat: number; readonly sent: number };
+  /** Its replay's transport, `pushed`, `written`, `heads`. */
+  readonly replay: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
+  /** Its replay's answer, `rows`, `written`, `effects.inserts`. */
+  readonly replayed: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
+  /** The bytes of the record, the answer, the transport and its answer as they go. */
+  readonly bytes: number;
 }
 
 export class Carry {
@@ -434,6 +467,7 @@ export class Carry {
         | "predicted"
         | "scheduled"
         | "moved"
+        | "past"
       >
     > =>
       await store.write(async (ctx) => {
@@ -582,6 +616,7 @@ export class Carry {
           : stand === "member" && !refused
             ? this.fields * this.rows - raw
             : 0,
+      past: store.past,
     };
   }
 
@@ -661,6 +696,114 @@ export class Carry {
       second: { reads: second.reads.length, writes: second.writes.length },
       after: tables(store.overlap(second.reads, first.writes)),
       before: tables(store.overlap(first.reads, second.writes)),
+    };
+  }
+
+  /** {@link Lists}: one record writing each of the call's rows, each an insert holding one held
+   * field, through the deployment's own decode of what its device sends and encode of what it
+   * answers and hands its transport. */
+  lists(): Lists {
+    const rows = this.rows;
+    const same = (left: Value, right: Value): boolean =>
+      JSON.stringify(convexToJson(left)) === JSON.stringify(convexToJson(right));
+    const ids = Array.from({ length: rows }, (_, at) => {
+      const bits = new Uint8Array(16);
+      new DataView(bits.buffer).setUint32(12, at + 1);
+      return Minted.text(TABLE, bits);
+    });
+    const held: HeldField[] = ids.map((rowId) => ({
+      table: TABLE,
+      rowId,
+      name: "f0",
+      field: Lineage.ref(TABLE, rowId, "f0"),
+      counter: 1,
+      rows: [],
+      pair: { seed: digest([]) },
+    }));
+    const record = {
+      n: "notes:add",
+      a: {},
+      c: 1,
+      k: 1,
+      s: "seed",
+      t: 0,
+      p: new Uint8Array(8).buffer,
+    };
+    const sent: SentRecord = { ...record, i: ids.join(","), h: Paged.encode(held) };
+    const decoded = decodeSent(sent);
+    const pushed = Carry.#pushed(held[0] ?? Carry.#none());
+    const inserted = decoded.inserts.map(({ ordinal, table }, at) => ({
+      ordinal,
+      table,
+      id: `${TABLE}:${at + 1}`,
+    }));
+    const changes = inserted.map(({ id }) => ({ table: TABLE, rowId: id, fields: {} }));
+    const answer: RecordAnswer = {
+      outcome: "none",
+      readyThrough: 1,
+      rows: changes,
+      effects: { inserts: inserted },
+      held: held.map(() => ({ verdict: "applied" as const })),
+    };
+    const answered = encodeAnswer(answer, 1);
+    const written = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
+    const transport = {
+      replay: {
+        replicaId: WRITER,
+        replicaRoot: WRITER,
+        contractId: CURRENT_WIRE_CONTRACT_ID,
+        epoch: null,
+        acked: 0,
+        seq: 1,
+        pushed: { ...pushed, inserts: decoded.inserts, held: decoded.held ?? [] },
+        written,
+        tails: [],
+        woken: [],
+        named: [],
+        numbers: [],
+        unmetered: { databaseQueries: 0, documentsRead: 0, bytesRead: 0 },
+        heads: held.map(({ table, rowId, name }) => ({ table, rowId, name, digest: "d" })),
+      },
+    };
+    const crossed = Crossed.encode(mutationTransportValidator(), transport);
+    const replayed: Replayed = {
+      ...answer,
+      written,
+      tails: [],
+      woken: [],
+      born: [],
+      named: [],
+      numbers: [],
+      unmetered: { databaseQueries: 0, documentsRead: 0, bytesRead: 0 },
+      contexts: 1,
+      admission: null,
+    };
+    const returned = Crossed.encode(transportedValidator(), replayed);
+    return {
+      rows,
+      record: {
+        flat: Versions.most({ ...record, i: ids, h: held }),
+        sent: Versions.most(sent),
+        decoded:
+          decoded.inserts.length === rows &&
+          decoded.inserts.every(({ localId }, at) => localId === ids[at]) &&
+          same(decoded.held ?? [], held),
+      },
+      answer: {
+        flat: Versions.most({ ...answer, effects: { inserts: ids } }),
+        sent: Versions.most(answered),
+      },
+      replay: {
+        flat: Versions.most(transport),
+        sent: Versions.most(crossed),
+        decoded: same(Crossed.decode(mutationTransportValidator(), crossed), transport),
+      },
+      replayed: {
+        flat: Versions.most(replayed),
+        sent: Versions.most(returned),
+        decoded: same(Crossed.decode(transportedValidator(), returned), replayed),
+      },
+      bytes: DocumentSize.value([sent, answered, crossed, returned]),
     };
   }
 

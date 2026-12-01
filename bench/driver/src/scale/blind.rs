@@ -15,7 +15,7 @@ const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
 
 fn answer(rows: &str, inserts: &str) -> String {
     format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{rows}],"effects":{{"inserts":[{inserts}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":0,"rows":[[{rows}]],"effects":{{"inserts":[[{inserts}]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     )
 }
 

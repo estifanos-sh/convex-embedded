@@ -84,7 +84,10 @@ export class Deployment {
     return async (ctx, args) => {
       const before = { ...this.store.counted };
       try {
-        return await found(ctx, args);
+        this.store.bounded(`${name}'s arguments`, args);
+        const value = await found(ctx, args);
+        this.store.bounded(`${name}'s value`, value);
+        return value;
       } finally {
         const held = this.spent.get(name) ?? { ranges: 0, gets: 0 };
         held.ranges += this.store.counted.ranges - before.ranges;

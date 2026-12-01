@@ -209,7 +209,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{}],"effects":{{"inserts":[{}],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+            r#"{{"outcome":"none","readyThrough":{counter},"rows":[[{}]],"effects":{{"inserts":[[{}]],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
             rows.join(","),
             inserts.join(",")
         )

@@ -96,6 +96,19 @@ impl Fields {
         }
     }
 
+    /// A list the result may omit, sent as pages of at most Convex's 8,192 items an array
+    /// (docs/spec/sync/push.yaml, Answered): its items in order.
+    pub(crate) fn pages(&mut self, name: &str) -> RemoteResult<Vec<Value>> {
+        let mut items = Vec::new();
+        for page in self.listed(name)? {
+            match page {
+                Value::Array(page) => items.extend(page),
+                _ => return Err(self.invalid(name, "an array of pages")),
+            }
+        }
+        Ok(items)
+    }
+
     /// An integral number, a double with no fraction or an `Int64`, that is nonnegative.
     pub(crate) fn index(&mut self, name: &str) -> RemoteResult<usize> {
         let integer = match self.required(name)? {

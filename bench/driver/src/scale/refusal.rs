@@ -32,7 +32,7 @@ fn released(dir: &Path, n: usize) -> Result<(bool, usize), String> {
     }
     let hosted = super::store::convex_id(HOSTED);
     deployment.commit(&format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}],"effects":{{"inserts":["{hosted}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":0,"rows":[[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}]],"effects":{{"inserts":[["{hosted}"]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     ));
     deployment.drain()?;
     let holds = |deployment: &Deployment| {

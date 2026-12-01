@@ -282,16 +282,18 @@ export class PreparedCost {
         t: 0,
         p: new ArrayBuffer(8),
         w: [
-          {
-            table: "notes",
-            rowId: TableNumber.encode(NUMBER, PreparedCost.bits(row(at))),
-            field: "body",
-            row: new Row(writer, at + 1, at + 1, new Frontier([[writer, at]]), [
-              PreparedCost.op(writer, at),
-            ])
-              .encode()
-              .slice().buffer,
-          },
+          [
+            {
+              table: "notes",
+              rowId: TableNumber.encode(NUMBER, PreparedCost.bits(row(at))),
+              field: "body",
+              row: new Row(writer, at + 1, at + 1, new Frontier([[writer, at]]), [
+                PreparedCost.op(writer, at),
+              ])
+                .encode()
+                .slice().buffer,
+            },
+          ],
         ],
       })),
     };

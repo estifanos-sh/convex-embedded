@@ -152,7 +152,13 @@ pub(super) fn carried_fields(request: &serde_json::Value) -> std::collections::B
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|record| record["h"].as_array().into_iter().flatten())
+        .flat_map(|record| {
+            record["h"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|page| page.as_array().into_iter().flatten())
+        })
         .filter_map(|held| held["field"].as_str().map(str::to_owned))
         .collect()
 }
@@ -189,7 +195,7 @@ fn folded(deployment: &mut Deployment, at: &mut u64, n: usize) -> Result<(), Str
         *at += 1;
         for id in ids {
             deployment.feed(&format!(
-                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[{}]}},"ts":"{}"}}"#,
+                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[[{}]]}},"ts":"{}"}}"#,
                 chunks.join(","),
                 timestamp(*at)
             ));

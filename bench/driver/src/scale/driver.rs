@@ -738,7 +738,7 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                         r#"{"at":1,"fields":{"body":"b"}}"#.to_owned()
                     };
                     format!(
-                        r#"{{"outcome":"none",{through}"rows":[{{"at":0,"fields":{{"body":"b"}}}},{second}],"effects":{{"inserts":[{},{}]}}}}"#,
+                        r#"{{"outcome":"none",{through}"rows":[[{{"at":0,"fields":{{"body":"b"}}}},{second}]],"effects":{{"inserts":[[{},{}]]}}}}"#,
                         insert(0, &hosted),
                         insert(1, &child)
                     )
@@ -754,7 +754,7 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                         r#"{"at":0,"fields":{"body":"b"}}"#.to_owned()
                     };
                     format!(
-                        r#"{{"outcome":"none",{through}"rows":[{row}],"effects":{{"inserts":[{}]}}}}"#,
+                        r#"{{"outcome":"none",{through}"rows":[[{row}]],"effects":{{"inserts":[[{}]]}}}}"#,
                         insert(0, &hosted)
                     )
                 }
@@ -774,7 +774,7 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                         ""
                     };
                     format!(
-                        r#"{{"outcome":"none",{through}"rows":[{row}],"effects":{{"inserts":[{}]{empty}}}}}"#,
+                        r#"{{"outcome":"none",{through}"rows":[[{row}]],"effects":{{"inserts":[[{}]]{empty}}}}}"#,
                         insert(0, &hosted)
                     )
                 }
@@ -3218,7 +3218,7 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
     let text = response(
         request,
         &format!(
-            r#"{{"outcome":"none","readyThrough":0,"rows":[{rows}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            r#"{{"outcome":"none","readyThrough":0,"rows":[[{rows}]],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
         ),
     );
     let (usage, ()) = HEAP.measure(|| {

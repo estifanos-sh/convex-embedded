@@ -237,10 +237,14 @@ impl Deployment {
                 continue;
             }
             self.admitted += 1;
-            let row = record["i"][0].as_str().unwrap_or_default().to_owned();
+            let row = record["i"]
+                .as_str()
+                .and_then(|ids| ids.split(',').next())
+                .unwrap_or_default()
+                .to_owned();
 
             answers.push(format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}}}}],"effects":{{"inserts":["{row}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[[{{"table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}}}}]],"effects":{{"inserts":[["{row}"]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));
         }
         self.responses.push(format!(

@@ -11,7 +11,17 @@ import { Value } from "../client/value";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
 import type { Bases } from "./bases";
-import type { Counters, Filed, Join, Joined, JoinReplay, Replaying } from "./batch";
+import {
+  type Counters,
+  type Filed,
+  type Join,
+  type Joined,
+  joinedValidator,
+  type JoinReplay,
+  mutationTransportValidator,
+  type Replaying,
+} from "./batch";
+import { Crossed } from "./crossed";
 import { Capture } from "./capture";
 import { Views } from "./views";
 import { applicationName, componentPath } from "./hosted";
@@ -390,7 +400,7 @@ export class Run {
     const replay = this.#snapshot(key);
     const carried = {
       ...args,
-      [Transport.FIELD]: {
+      [Transport.FIELD]: Crossed.encode(mutationTransportValidator(), {
         join: {
           counters: { ...this.counters, contexts: this.opened.count + 1 },
           ...(replay === undefined ? {} : { replay }),
@@ -401,14 +411,14 @@ export class Run {
           numbers: this.capture.lineages.numbers,
           ...(this.#carried ? { carried: true as const } : {}),
         },
-      },
+      }),
     };
     const size = DocumentSize.value([carried]);
     if (size > LIMITS.functionArgumentBytes)
       throw (this.#late ??= inadmissible("limitExceeded", Limit.arguments(name, size)));
     let joined: Joined;
     try {
-      joined = await this.ctx.runMutation(transport, carried);
+      joined = Crossed.decode(joinedValidator(), await this.ctx.runMutation(transport, carried));
     } catch (error) {
       this.capture.clearMaterialized();
       this.opened.past ??= Meter.past(error);

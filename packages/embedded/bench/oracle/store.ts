@@ -6,6 +6,7 @@
  * over a few hundred documents stays a few milliseconds.
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { LIMITS } from "../../src/lib/limits";
 import schema from "../../src/component/schema";
 
 export type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
@@ -220,6 +221,7 @@ class Txn {
       const created = this.versions.create();
       const _id = typeof value._id === "string" ? value._id : `${table}:${created}`;
       const doc: Doc = { ...value, _id, _creationTime: created };
+      this.versions.bounded(`a ${table} document`, doc);
       this.#mutable(table).set(_id, doc);
       this.written.add(doc);
       this.writes.push({ table, id: _id, before: undefined, after: doc });
@@ -233,6 +235,7 @@ class Txn {
       for (const [key, next] of Object.entries(value))
         if (next === undefined) Reflect.deleteProperty(doc, key);
         else doc[key] = next;
+      this.versions.bounded(`a ${table} document`, doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
@@ -242,6 +245,7 @@ class Txn {
       const held = tableOf.get(id);
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
+      this.versions.bounded(`a ${table} document`, doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
@@ -282,6 +286,30 @@ export class Versions {
   ) {}
   readonly #indexed = new Map<string, string[]>();
   #created = 0;
+
+  /** The most items any array of `value` holds, at any depth: past Convex's 8,192 an array, a
+   * function's arguments, its value or a document fails untyped (`MAX_ARRAY_LEN`). */
+  static most(this: void, value: unknown): number {
+    if (Array.isArray(value))
+      return value.reduce<number>(
+        (most, item) => Math.max(most, Versions.most(item)),
+        value.length,
+      );
+    if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return 0;
+    return Object.values(value).reduce<number>(
+      (most, item) => Math.max(most, Versions.most(item)),
+      0,
+    );
+  }
+
+  /** Each value past Convex's 8,192 items an array that a call would fail on untyped, by what
+   * held it, the most items it held: counted, never thrown, so every row still counts. */
+  readonly past = new Map<string, number>();
+
+  bounded(what: string, value: unknown): void {
+    const most = Versions.most(value);
+    if (most > LIMITS.arrayItems) this.past.set(what, Math.max(most, this.past.get(what) ?? 0));
+  }
 
   /** The fields `index` of `table` orders by, as the component's schema declares them. */
   fields(table: string, index: string): string[] {

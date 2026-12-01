@@ -301,11 +301,10 @@ impl Played {
             self.past += 1;
         }
         *self.applied.entry(seed).or_default() += 1;
-        let empty = Vec::new();
         let inserts = record["i"]
-            .as_array()
-            .unwrap_or(&empty)
-            .iter()
+            .as_str()
+            .into_iter()
+            .flat_map(|ids| ids.split(','))
             .map(|_| {
                 let id = self.hosted();
                 format!(r#""{id}""#)
@@ -313,7 +312,7 @@ impl Played {
             .collect::<Vec<_>>()
             .join(",");
         let answer = format!(
-            r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[{inserts}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[[{inserts}]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
         );
         if let Some(row) = self.replicas.get_mut(name) {
             row.receipts.insert(counter, answer.clone());
@@ -321,7 +320,7 @@ impl Played {
         if spoiled {
             self.spoil_past = None;
             return format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[0],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[[0]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
             );
         }
         answer
@@ -682,7 +681,7 @@ fn through(dir: &Path, n: usize) -> Result<(u64, u64, u64, u64), String> {
     row.receipts.insert(
         settled,
         format!(
-            r#"{{"outcome":"none","readyThrough":{settled},"rows":[],"effects":{{"inserts":["{}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+            r#"{{"outcome":"none","readyThrough":{settled},"rows":[],"effects":{{"inserts":[["{}"]],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
             played.hosted()
         ),
     );

@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use bench_driver::scale::{
     behind, counter, driver, edge, fielded, fold, lagged, listed, peered, printed, read, stranded,
-    turns,
+    turns, written,
 };
 use bench_driver::{pages, trace};
 use bench_trace::{stores, verdict};
@@ -21,7 +21,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | read | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | read | written | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -58,6 +58,12 @@ fn scale(args: &[String]) -> ExitCode {
                 "a record's read rows did not fit its call",
             )
         }),
+        Some("written") => stores(args, &|dir| {
+            verdict(
+                written::run(dir).map_err(storage::StorageError::Invariant),
+                "a record's inserted rows did not fit its call",
+            )
+        }),
         Some("behind") => stores(args, &|dir| {
             verdict(
                 behind::run(dir).map_err(storage::StorageError::Invariant),
@@ -84,7 +90,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | read | stranded | behind | turns"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | read | written | stranded | behind | turns"
             );
             ExitCode::FAILURE
         }

@@ -877,7 +877,12 @@ impl Played {
     /// Logs a pushed record's rows at `stamp`, counting the frontier entries that name no row.
     fn logs(&mut self, record: &serde_json::Value, stamp: u64) -> Result<usize, String> {
         let mut unstated = 0;
-        for field in record["w"].as_array().into_iter().flatten() {
+        for field in record["w"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|page| page.as_array().into_iter().flatten())
+        {
             let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
             let mut row = Row::decode(&super::driver::unbase64(bytes))
                 .map_err(|_| "a pushed row does not decode")?;
@@ -1053,6 +1058,7 @@ impl Played {
             .as_array()
             .into_iter()
             .flatten()
+            .flat_map(|page| page.as_array().into_iter().flatten())
             .filter_map(|field| {
                 let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
                 Row::decode(&super::driver::unbase64(bytes)).ok()
@@ -1074,6 +1080,7 @@ impl Played {
             .as_array()
             .into_iter()
             .flatten()
+            .flat_map(|page| page.as_array().into_iter().flatten())
             .filter_map(|field| {
                 let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
                 Row::decode(&super::driver::unbase64(bytes)).ok()
@@ -1179,7 +1186,12 @@ impl Played {
     fn merge(&mut self, request: &serde_json::Value) -> Result<String, String> {
         let mut answers = Vec::new();
         for record in request["records"].as_array().into_iter().flatten() {
-            for field in record["w"].as_array().into_iter().flatten() {
+            for field in record["w"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|page| page.as_array().into_iter().flatten())
+            {
                 self.fielded += 1;
                 let bytes = super::driver::unbase64(field["row"]["$bytes"].as_str().unwrap_or(""));
                 let mut row = Row::decode(&bytes).map_err(|error| error.to_string())?;
@@ -1196,7 +1208,7 @@ impl Played {
                 format!(r#"{{"table":"notes","rowId":"{id}"}}"#)
             });
             answers.push(format!(
-                r#"{{"outcome":"merge","readyThrough":0,"stamp":2,"rows":[{rows}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"merge","readyThrough":0,"stamp":2,"rows":[[{rows}]],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));
         }
         Ok(format!(

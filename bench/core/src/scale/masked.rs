@@ -159,12 +159,15 @@ impl Deployment {
                     let run = record["a"]["run"].as_str().unwrap_or(RUN).to_owned();
                     let from = record["a"]["from"].as_f64().unwrap_or(1.0);
                     let (mut rows, mut inserts) = (Vec::new(), Vec::new());
-                    for (ordinal, insert) in
-                        record["i"].as_array().into_iter().flatten().enumerate()
+                    for (ordinal, insert) in record["i"]
+                        .as_str()
+                        .into_iter()
+                        .flat_map(|ids| ids.split(','))
+                        .enumerate()
                     {
                         self.minted += 1;
                         let id = super::store::convex_id(self.minted);
-                        let minted = insert.as_str().unwrap_or_default();
+                        let minted = insert;
                         self.mints.insert(minted.to_owned(), id.clone());
                         let table = minted.split_once('|').map_or("watch", |(table, _)| table);
                         let n = from + f64::from(u32::try_from(ordinal).unwrap_or(u32::MAX));
@@ -177,7 +180,7 @@ impl Deployment {
                         }
                     }
                     answers.push(format!(
-                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{}],"effects":{{"inserts":[{}],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[[{}]],"effects":{{"inserts":[[{}]],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
                         rows.join(","),
                         inserts.join(",")
                     ));

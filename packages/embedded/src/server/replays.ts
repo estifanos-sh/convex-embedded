@@ -29,13 +29,15 @@ import {
   type Forwarded,
   type Join,
   type Joined,
-  type mutationTransportValidator,
+  mutationTransportValidator,
   type Pending,
   type Pushed,
   type PushedField,
   type Replayed,
   type Replaying,
+  transportedValidator,
 } from "./batch";
+import { Crossed } from "./crossed";
 import { Lineage } from "../component/sequenced/lineage";
 import { Stands } from "./stands";
 import { Missed } from "./missed";
@@ -94,8 +96,6 @@ export interface Logs {
   readonly logged?: Logged;
   readonly handed: ReadonlyMap<string, Handed>;
 }
-type MutationTransport = Infer<ReturnType<typeof mutationTransportValidator>>;
-
 /**
  * A replicated mutation's transport: the internal mutation that runs the same handler for a
  * device's record or a nested call inside another replicated mutation's run
@@ -116,64 +116,71 @@ export class Replays {
   }
 
   registered(): RegisteredMutation<"internal", Record<string, unknown>, unknown> {
-    const { installation, declaration: declared } = this.mutation;
+    const declared = this.mutation.declaration;
     return internalMutationGeneric({
       get args() {
         return declared.transport;
       },
       handler: async (
         ctx: Ctx,
-        {
-          [Transport.FIELD]: transport,
-          ...authored
-        }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
-      ): Promise<Replayed | Pending | Joined | Forwarded> => {
-        declared.sealed.ensure(authored);
-        const room =
-          "replay" in transport
-            ? transport.replay.room
-            : "join" in transport
-              ? transport.join.room
-              : undefined;
-        const opened: Opened = {
-          count: "replay" in transport ? 1 : 0,
-          ...(room === undefined ? {} : { room }),
-        };
-        const guarded = Transport.ctx(
-          Meter.guard(
-            ctx,
-            opened,
-            "replay" in transport && transport.replay.admission !== undefined
-              ? [installation.component.fields.admit]
-              : [],
-          ),
-          this.replayable ? "public" : "internal",
-        );
-        if ("join" in transport)
-          return await this.joined(guarded, authored, transport.join, opened);
-        const { name } = await guarded.meta.getFunctionMetadata();
-        // A device calls only public functions, so its record names no internal one.
-        if (!this.replayable)
-          throw hostedError(
-            "EMBEDDED_UNSUPPORTED",
-            `Embedded mutation replication cannot invoke internal mutation ${name}.`,
-          );
-        if ("forward" in transport) return await this.forwarded(guarded, authored);
-        const { replay } = transport;
-        return await this.replay(
-          guarded,
-          name,
-          authored,
-          {
-            ...replay,
-            written: new Set(replay.written.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
-            woken: new Map(replay.woken.map(({ field, job }) => [field, job])),
-            stood: new Stands(replay.stood),
-          },
-          opened,
-        );
-      },
+        { [Transport.FIELD]: crossed, ...authored }: Record<string, unknown>,
+      ): Promise<unknown> =>
+        Crossed.encode(
+          transportedValidator(),
+          await this.#handle(ctx, Crossed.decode(mutationTransportValidator(), crossed), authored),
+        ),
     });
+  }
+
+  async #handle(
+    ctx: Ctx,
+    transport: Infer<ReturnType<typeof mutationTransportValidator>>,
+    authored: Record<string, unknown>,
+  ): Promise<Replayed | Pending | Joined | Forwarded> {
+    const { installation, declaration: declared } = this.mutation;
+    declared.sealed.ensure(authored);
+    const room =
+      "replay" in transport
+        ? transport.replay.room
+        : "join" in transport
+          ? transport.join.room
+          : undefined;
+    const opened: Opened = {
+      count: "replay" in transport ? 1 : 0,
+      ...(room === undefined ? {} : { room }),
+    };
+    const guarded = Transport.ctx(
+      Meter.guard(
+        ctx,
+        opened,
+        "replay" in transport && transport.replay.admission !== undefined
+          ? [installation.component.fields.admit]
+          : [],
+      ),
+      this.replayable ? "public" : "internal",
+    );
+    if ("join" in transport) return await this.joined(guarded, authored, transport.join, opened);
+    const { name } = await guarded.meta.getFunctionMetadata();
+    // A device calls only public functions, so its record names no internal one.
+    if (!this.replayable)
+      throw hostedError(
+        "EMBEDDED_UNSUPPORTED",
+        `Embedded mutation replication cannot invoke internal mutation ${name}.`,
+      );
+    if ("forward" in transport) return await this.forwarded(guarded, authored);
+    const { replay } = transport;
+    return await this.replay(
+      guarded,
+      name,
+      authored,
+      {
+        ...replay,
+        written: new Set(replay.written.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
+        woken: new Map(replay.woken.map(({ field, job }) => [field, job])),
+        stood: new Stands(replay.stood),
+      },
+      opened,
+    );
   }
 
   /** {@link ForwardLaw}, {@link Added} */

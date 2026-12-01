@@ -89,7 +89,12 @@ fn flipped(deployment: &Deployment) -> Vec<(u64, String)> {
     let request = deployment.requests.last().cloned().unwrap_or_default();
     let mut markers = Vec::new();
     for record in request["records"].as_array().into_iter().flatten() {
-        for held in record["h"].as_array().into_iter().flatten() {
+        for held in record["h"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|page| page.as_array().into_iter().flatten())
+        {
             let (Some(field), Some(counter)) = (held["field"].as_str(), held["counter"].as_f64())
             else {
                 continue;
@@ -157,7 +162,7 @@ fn unfolded(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
     *at += 1;
     for id in ids {
         deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[{}]}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[[{}]]}},"ts":"{}"}}"#,
             chunks.join(","),
             timestamp(*at)
         ));
