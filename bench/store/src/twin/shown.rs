@@ -1,0 +1,797 @@
+//! A drawn history's field-log case (docs/spec/mutations/revisions.yaml, Shown): the drawn
+//! histories hold their fields in `storage::held`, which no history's answer takes to the store's
+//! field log (`crates/storage/src/store/fields.rs`), so none kept an after-image there. Each seed
+//! also draws this case from a stream of its own: a note's rich text, object of plain keys or list
+//! of objects (each held by the field log, not the held store), its own record answered replaced (its run wrote at head) or refused while a later
+//! own record of the same field is pending, and
+//! half the time a power cut between them, the later record its retired writer's and a write of
+//! the fresh writer over it pending too (docs/spec/sync/reclaim.yaml, Fresh); half the time
+//! another writer's row lands first. Every later record is then refused, and its archive must be
+//! what its write showed; the note then lands the head and must read as the deployment's.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use sequence::fold::{Bases, Fold, Row};
+use sequence::{Kind, Writer};
+use storage::{
+    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, FieldAnswer, IndexDef, Membership,
+    MergeFieldDef, MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite,
+    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish,
+    RunPush, RunRoom, RunStart, RunWrite, SettledRows, StoreSchema, TableDef, TablePlacement, Tail,
+    TailRow,
+};
+use value::{Domain, Hasher, Hex, Minted, Object, Value};
+
+use super::Out;
+use super::deployment::held;
+use super::history::Random;
+
+const NOTES: &str = "notes";
+const REVISIONS: &str = "__e_revisions";
+const ROOM: RunRoom = RunRoom {
+    read: usize::MAX,
+    written: usize::MAX,
+};
+/// A power cut between the answered record and the later one this often, and another writer's
+/// row landing before the answer this often.
+const CUT: f64 = 0.5;
+const LANDED: f64 = 0.5;
+/// The answered record is answered replaced, not refused, this often.
+const REPLACED: f64 = 0.5;
+/// The mint the deployment's run at head writes from, past any the device's rows use.
+const MINT: u64 = 50_000;
+
+fn schema() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![
+            Arc::new(TableDef {
+                name: NOTES.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: Shape::ALL.iter().map(|shape| shape.def()).collect(),
+                document: None,
+                indexes: Vec::new(),
+                search_indexes: Vec::new(),
+            }),
+            Arc::new(TableDef {
+                name: REVISIONS.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: vec![ColumnDef {
+                    name: "revId".to_owned(),
+                    field: Some("revId".to_owned()),
+                }],
+                merge_fields: Vec::new(),
+                document: None,
+                indexes: vec![IndexDef {
+                    name: "by_revid".to_owned(),
+                    fields: vec!["revId".to_owned()],
+                    columns: None,
+                }],
+                search_indexes: Vec::new(),
+            }),
+        ],
+    }
+}
+
+fn rich(text: &str) -> Value {
+    Value::Object(Object::from([
+        ("text".to_owned(), Value::String(text.to_owned())),
+        ("marks".to_owned(), Value::Array(Vec::new())),
+    ]))
+}
+
+/// The note's field a case writes, each a kind the store's field log holds rather than its held
+/// store (`store/held.rs`, `holds`): a rich text, an object of plain keys (cells) beside a rich
+/// `note`, or a list of objects each a `text` beside plain keys (docs/spec/fields/kinds.yaml).
+#[derive(Clone, Copy)]
+enum Shape {
+    Rich,
+    Object,
+    Items,
+}
+
+/// A shape's JSON-free value, `{ kind, ...fields }`.
+fn shaped(kind: &str, fields: Vec<(&str, Value)>) -> Value {
+    let mut shape = Object::from([("kind".to_owned(), Value::String(kind.to_owned()))]);
+    for (name, value) in fields {
+        shape.insert(name.to_owned(), value);
+    }
+    Value::Object(shape)
+}
+
+fn keyed(key: &str, kind: &str) -> Value {
+    Value::Object(Object::from([(key.to_owned(), shaped(kind, Vec::new()))]))
+}
+
+impl Shape {
+    const ALL: [Self; 3] = [Self::Rich, Self::Object, Self::Items];
+    const KEYS: [&str; 3] = ["a", "b", "c"];
+    /// The object's rich key, and a list item's text key.
+    const NOTE: &str = "note";
+    const TEXT: &str = "text";
+
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Rich => "body",
+            Self::Object => "card",
+            Self::Items => "items",
+        }
+    }
+
+    fn def(self) -> MergeFieldDef {
+        let (kind, shape) = match self {
+            Self::Rich => (MergeFieldKind::Rich, None),
+            Self::Object => (
+                MergeFieldKind::Object,
+                Some(shaped("map", vec![("keys", keyed(Self::NOTE, "rich"))])),
+            ),
+            Self::Items => (
+                MergeFieldKind::List,
+                Some(shaped(
+                    "list",
+                    vec![(
+                        "item",
+                        shaped("map", vec![("keys", keyed(Self::TEXT, "text"))]),
+                    )],
+                )),
+            ),
+        };
+        MergeFieldDef {
+            field: self.field().to_owned(),
+            kind,
+            optional: true,
+            validator: None,
+            shape: shape.map(|shape| value::Encoded::from(&shape)),
+            member: None,
+        }
+    }
+
+    fn kind(self) -> Kind {
+        match self {
+            Self::Rich => Kind::Rich,
+            Self::Object => Kind::Map(vec![(Self::NOTE.to_owned(), Kind::Rich)]),
+            Self::Items => Kind::List(Box::new(Kind::Map(vec![(
+                Self::TEXT.to_owned(),
+                Kind::Text,
+            )]))),
+        }
+    }
+
+    fn empty(self) -> Value {
+        match self {
+            Self::Rich => rich(""),
+            Self::Object => Value::Object(Object::new()),
+            Self::Items => Value::Array(Vec::new()),
+        }
+    }
+
+    /// `value` with one drawn edit: a char, a key or an item put in, taken out or changed.
+    fn edited(self, random: &mut Random, value: &Value) -> Value {
+        match (self, value) {
+            (Self::Rich, _) => rich(&edited(random, &texted(value))),
+            (Self::Object, Value::Object(keys)) => {
+                let mut keys = keys.clone();
+                if random.next() < 0.5 {
+                    let note = keys.get(Self::NOTE).map_or_else(String::new, texted);
+                    keys.insert(Self::NOTE.to_owned(), rich(&edited(random, &note)));
+                    return Value::Object(keys);
+                }
+                let key = Self::KEYS[random.below(Self::KEYS.len()) % Self::KEYS.len()];
+                if keys.contains_key(key) && random.next() < 0.3 {
+                    keys.remove(key);
+                } else {
+                    keys.insert(key.to_owned(), number(random));
+                }
+                Value::Object(keys)
+            }
+            (Self::Items, Value::Array(items)) => {
+                let mut items = items.clone();
+                let roll = random.next();
+                if !items.is_empty() && roll < 0.25 {
+                    items.remove(random.below(items.len()));
+                } else if !items.is_empty() && roll < 0.6 {
+                    let at = random.below(items.len());
+                    if let Some(Value::Object(item)) = items.get_mut(at) {
+                        let text = match item.get(Self::TEXT) {
+                            Some(Value::String(text)) => text.clone(),
+                            _ => String::new(),
+                        };
+                        item.insert(Self::TEXT.to_owned(), Value::String(edited(random, &text)));
+                    }
+                } else {
+                    let at = random.below(items.len() + 1);
+                    let text = edited(random, "");
+                    let item = Object::from([
+                        (Self::TEXT.to_owned(), Value::String(text)),
+                        ("n".to_owned(), number(random)),
+                    ]);
+                    items.insert(at, Value::Object(item));
+                }
+                Value::Array(items)
+            }
+            _ => self.edited(random, &self.empty()),
+        }
+    }
+
+    /// `value` with a mark no drawn edit writes: what the deployment's run or another writer
+    /// wrote over it.
+    fn marked(self, value: &Value, mark: &str) -> Value {
+        match (self, value) {
+            (Self::Rich, _) => rich(&format!("{}{mark}", texted(value))),
+            (Self::Object, Value::Object(keys)) => {
+                let mut keys = keys.clone();
+                keys.insert(mark.to_owned(), Value::String(mark.to_owned()));
+                Value::Object(keys)
+            }
+            (Self::Items, Value::Array(items)) => {
+                let mut items = items.clone();
+                items.push(Value::Object(Object::from([(
+                    Self::TEXT.to_owned(),
+                    Value::String(mark.to_owned()),
+                )])));
+                Value::Array(items)
+            }
+            _ => self.marked(&self.empty(), mark),
+        }
+    }
+
+    /// `value` as two views of it compare: a list's item `_id`s aside, which a writer's
+    /// dictionary renames (docs/spec/sync/peers.yaml, Indexed).
+    fn compared(self, value: &Value) -> Value {
+        match (self, value) {
+            (Self::Items, Value::Array(items)) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| match item {
+                        Value::Object(item) => {
+                            let mut item = item.clone();
+                            item.remove("_id");
+                            Value::Object(item)
+                        }
+                        item => item.clone(),
+                    })
+                    .collect(),
+            ),
+            _ => value.clone(),
+        }
+    }
+}
+
+fn number(random: &mut Random) -> Value {
+    #[expect(clippy::cast_precision_loss, reason = "a draw below 100")]
+    let drawn = random.below(100) as f64;
+    Value::Float64(drawn)
+}
+
+/// What the case drew and counted.
+#[derive(Default)]
+pub(super) struct Shown {
+    pub cases: u64,
+    /// Cases by [`Shape`]: rich, object, list of objects.
+    pub shapes: [u64; 3],
+    pub replaced: u64,
+    pub cut: u64,
+    pub landed: u64,
+    pub archives: u64,
+}
+
+impl Shown {
+    pub(super) fn add(&mut self, other: &Self) {
+        self.cases += other.cases;
+        for (held, more) in self.shapes.iter_mut().zip(other.shapes) {
+            *held += more;
+        }
+        self.replaced += other.replaced;
+        self.cut += other.cut;
+        self.landed += other.landed;
+        self.archives += other.archives;
+    }
+
+    pub(super) fn line(&self) -> String {
+        format!(
+            "{} field-log cases ({} rich, {} object, {} list of objects; {} answered replaced, the rest refused; {} across a power cut; {} beside a landing), {} later records' archives checked against what they showed",
+            self.cases,
+            self.shapes[0],
+            self.shapes[1],
+            self.shapes[2],
+            self.replaced,
+            self.cut,
+            self.landed,
+            self.archives
+        )
+    }
+}
+
+/// One queued record: its mutation, commit sequence, the dot its row is written at, and what
+/// its write showed.
+struct Sent {
+    mutation: String,
+    seq: i64,
+    dot: u64,
+    row: Option<Row>,
+    shown: Value,
+}
+
+struct Note {
+    store: EmbeddedStore,
+    shape: Shape,
+    db: String,
+    opens: u8,
+    id: String,
+    made: usize,
+    previous: Option<(i64, String)>,
+    bases: Bases,
+    cursor: i64,
+}
+
+impl Note {
+    fn opened(db: &str, opens: u8) -> Out<EmbeddedStore> {
+        let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+        let store = EmbeddedStore::open(db, "", "identity", [opens; 32], bench_trace::KEY, now)
+            .map_err(held)?;
+        store.migration().prepare(&schema()).map_err(held)?;
+        Ok(store)
+    }
+
+    fn new(dir: &Path, seed: u32, shape: Shape) -> Out<Self> {
+        let db = dir
+            .join(format!("shown-{seed}.db"))
+            .to_string_lossy()
+            .into_owned();
+        let store = Self::opened(&db, 0)?;
+        let id = bench_trace::fixture::minted(NOTES, 0);
+        let mut row = Object::new();
+        row.insert("_creationTime", Value::Float64(1.0));
+        store
+            .remote()
+            .page()
+            .write(RemotePageWrite {
+                withheld: Vec::new(),
+                subscription: "s".to_owned(),
+                members: Membership::Whole(vec![RemoteMember {
+                    table: NOTES.to_owned(),
+                    server_document_id: id.clone(),
+                }]),
+                projections: vec![AuthoritativeRow {
+                    table: NOTES.to_owned(),
+                    local_document_id: None,
+                    server_document_id: id.clone(),
+                    plain_hash: "0".repeat(64),
+                    row: Some(value::Shared::from(&Value::Object(row))),
+                    logical_clock: Some(1),
+                    received_time: 1,
+                }],
+                holdings: Vec::new(),
+                files: Vec::new(),
+                received_time: 1,
+                results: Vec::new(),
+                kept: false,
+                stands: false,
+                observed: None,
+                read_at: None,
+                tails: Vec::new(),
+            })
+            .map_err(held)?;
+        Ok(Self {
+            store,
+            shape,
+            db,
+            opens: 0,
+            id,
+            made: 0,
+            previous: None,
+            bases: Bases::default(),
+            cursor: 0,
+        })
+    }
+
+    /// The store loses power after an arm and opens again under a fresh writer.
+    fn cut(self) -> Out<Self> {
+        let before = self.store.replica().id().map_err(held)?;
+        self.store.replica().arm().map_err(held)?;
+        let Self { store, opens, .. } = self;
+        drop(store);
+        let opens = opens.wrapping_add(1);
+        let store = Self::opened(&self.db, opens)?;
+        if store.replica().id().map_err(held)? == before {
+            return Err("shown: the open after the cut drew no fresh writer".to_owned());
+        }
+        Ok(Self {
+            store,
+            opens,
+            ..self
+        })
+    }
+
+    fn place(&self) -> (String, String, String) {
+        (
+            NOTES.to_owned(),
+            self.id.clone(),
+            self.shape.field().to_owned(),
+        )
+    }
+
+    fn value(&self) -> Out<Value> {
+        match self.store.doc().image(NOTES, &self.id).map_err(held)? {
+            Some(Value::Object(row)) => {
+                Ok(row.get(self.shape.field()).cloned().unwrap_or(Value::Null))
+            }
+            _ => Err("shown: the note is gone".to_owned()),
+        }
+    }
+
+    fn writer(&self) -> Out<Writer> {
+        self.store
+            .fields()
+            .writer()
+            .map_err(held)?
+            .ok_or_else(|| "shown: the device authored no writer".to_owned())
+    }
+
+    /// A record writing the note's field `value`, its row queued.
+    fn put(&mut self, value: Value) -> Out<Sent> {
+        self.made += 1;
+        let mutation = format!("m{}", self.made);
+        self.store
+            .run()
+            .start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: mutation.clone(),
+                    function: "notes:put".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                    handed: None,
+                    declared: Vec::new(),
+                }),
+            })
+            .map_err(held)?;
+        let patch = Object::from([(self.shape.field().to_owned(), value)]);
+        self.store
+            .run()
+            .write(
+                &RunWrite::Patch {
+                    table: NOTES.to_owned(),
+                    id: self.id.clone(),
+                    unset: Vec::new(),
+                    time: None,
+                    root: true,
+                },
+                ROOM,
+                &Value::Object(patch).encode(),
+            )
+            .map_err(held)?;
+        self.store
+            .run()
+            .finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })
+            .map_err(held)?;
+        let previous = self
+            .previous
+            .as_ref()
+            .map(|(seq, mutation)| (*seq, mutation.as_str()));
+        let queued = self
+            .store
+            .remote()
+            .envelope()
+            .after(previous)
+            .map_err(held)?
+            .ok_or_else(|| format!("shown: {mutation} is not queued"))?;
+        let push = queued.push;
+        self.previous = Some((push.commit_seq, push.mutation_id.clone()));
+        let row = push
+            .fields
+            .iter()
+            .find(|field| field.field == self.shape.field())
+            .map(|field| Row::decode(&field.row))
+            .transpose()
+            .map_err(|_| format!("shown: {mutation}'s row does not decode"))?;
+        Ok(Sent {
+            mutation,
+            seq: push.commit_seq,
+            dot: push.counter + 1,
+            row,
+            shown: self.value()?,
+        })
+    }
+
+    fn settle(&self, sent: &Sent, outcome: RemoteSettlementOutcome, rows: SettledRows) -> Out<()> {
+        self.store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: sent.mutation.clone(),
+                expected_commit_seq: sent.seq,
+                now_ms: 1,
+                outcome,
+                rows: Some(rows),
+                observed: None,
+            })
+            .map_err(held)?;
+        Ok(())
+    }
+
+    fn applied() -> RemoteSettlementOutcome {
+        RemoteSettlementOutcome::Applied {
+            ids: Vec::new(),
+            dropped: Vec::new(),
+            schedules: Vec::new(),
+            projections: Vec::new(),
+            revisions: Arc::from(Vec::new()),
+            committed_at: Some(1),
+        }
+    }
+
+    /// The deployment ran `sent` as the device did.
+    fn merged(&self, sent: &Sent) -> Out<()> {
+        self.settle(
+            sent,
+            Self::applied(),
+            SettledRows::Stamped {
+                stamp: 1,
+                named: Vec::new(),
+                archives: false,
+            },
+        )
+    }
+
+    /// The deployment's run of `sent` wrote `head` at head, not the device's row.
+    fn replaced(&self, sent: &Sent, head: &Row) -> Out<()> {
+        self.settle(
+            sent,
+            Self::applied(),
+            SettledRows::Stamped {
+                stamp: 1,
+                named: vec![FieldAnswer {
+                    field: storage::reference(NOTES, &self.id, self.shape.field()),
+                    row: Some(head.encode()),
+                    carried: Vec::new(),
+                    spent: Vec::new(),
+                }],
+                archives: true,
+            },
+        )
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Origin
+    fn rejected(&self, sent: &Sent) -> Out<()> {
+        self.settle(
+            sent,
+            RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Inadmissible(Refusal::LimitExceeded),
+                schedules: Vec::new(),
+                targets: vec![RemoteRowTarget {
+                    table: NOTES.to_owned(),
+                    local_document_id: self.id.clone(),
+                    retain: true,
+                }],
+                projections: Vec::new(),
+            },
+            SettledRows::Refused {
+                data: None,
+                reclaimed: false,
+            },
+        )
+    }
+
+    fn feed(&mut self, rows: &[&Row]) -> Out<()> {
+        self.cursor += 1;
+        let tail = Tail {
+            rows: rows
+                .iter()
+                .map(|row| TailRow {
+                    row: self.bases.log(row),
+                    refused: false,
+                })
+                .collect(),
+            prefix: usize::MAX,
+            cursor: Some(Cursor {
+                ts: self.cursor,
+                seq: 0,
+            }),
+            more: false,
+        };
+        self.store
+            .fields()
+            .feed(&self.place(), &tail, None)
+            .map_err(held)?;
+        Ok(())
+    }
+
+    /// The body the revision a refusal of `sent` kept holds (`snapshot.rs`, `refused_rev_id`;
+    /// `revision.rs`, `rev_local_id`).
+    fn archive(&self, sent: &Sent) -> Out<Option<Value>> {
+        let mut hasher = Hasher::new(Domain::REFUSED);
+        hasher
+            .bytes(sent.mutation.as_bytes())
+            .bytes(NOTES.as_bytes())
+            .bytes(self.id.as_bytes());
+        let digest = hasher.finish();
+        let mut rev_id = "archive:".to_owned();
+        for &byte in &digest[..16] {
+            Hex::push(&mut rev_id, byte);
+        }
+        let mut bits = [0; 16];
+        bits.copy_from_slice(&Domain::REVISION_ROW.hash(rev_id.as_bytes())[..16]);
+        let id = Minted {
+            table: REVISIONS,
+            bits,
+        }
+        .text();
+        let Some(Value::Object(revision)) = self.store.doc().image(REVISIONS, &id).map_err(held)?
+        else {
+            return Ok(None);
+        };
+        let Some(Value::Bytes(bytes)) = revision.get("value") else {
+            return Ok(None);
+        };
+        match Value::decode(bytes) {
+            Ok(Value::Object(row)) => Ok(row.get(self.shape.field()).cloned()),
+            _ => Err(format!(
+                "shown: {}'s revision decodes as no row",
+                sent.mutation
+            )),
+        }
+    }
+}
+
+/// `text` with the char drawn at `pick` taken out, or one drawn from `chars` put in at `at`.
+fn edited(random: &mut Random, text: &str) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    if !chars.is_empty() && random.next() < 0.3 {
+        let at = random.below(chars.len());
+        chars.remove(at);
+    } else {
+        let at = random.below(chars.len() + 1);
+        let put = char::from(b'a' + u8::try_from(random.below(26)).unwrap_or_default());
+        chars.insert(at, put);
+    }
+    chars.into_iter().collect()
+}
+
+/// A rich body's text.
+fn texted(body: &Value) -> String {
+    match body {
+        Value::Object(body) => match body.get("text") {
+            Some(Value::String(text)) => text.clone(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+fn engine(error: &sequence::Error) -> String {
+    format!("shown: the model: {error}")
+}
+
+/// A row `model` commits at `stamp`: `writer`'s `counter`, writing `value`.
+fn committed(
+    model: &mut Fold,
+    (writer, counter): (&Writer, u64),
+    mint: u64,
+    value: &Value,
+    stamp: u64,
+) -> Out<Row> {
+    let frontier = model.frontier();
+    let ops = model
+        .write(None, (writer, counter), (writer, mint), value)
+        .map_err(|error| engine(&error))?;
+    model
+        .settle(writer, counter, stamp)
+        .map_err(|error| engine(&error))?;
+    Ok(Row {
+        writer: *writer,
+        counter,
+        stamp,
+        frontier,
+        ops,
+    })
+}
+
+fn case(dir: &Path, seed: u32, counted: &mut Shown) -> Out<()> {
+    let mut random = Random::new(seed ^ 0x7368_6f77);
+    let shape = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
+    let cut = random.next() < CUT;
+    let landed = random.next() < LANDED;
+    let replaced = random.next() < REPLACED;
+    let mut note = Note::new(dir, seed, shape)?;
+    let mut model = Fold::new(shape.kind(), Fold::TOP);
+    let mut value = shape.empty();
+    for _ in 0..=random.below(6) {
+        value = shape.edited(&mut random, &value);
+    }
+    let first = note.put(value)?;
+    note.merged(&first)?;
+    let writer = note.writer()?;
+    let Some(row) = &first.row else {
+        return Err("shown: the first write carried no row".to_owned());
+    };
+    let base = Row {
+        stamp: 1,
+        ..row.clone()
+    };
+    model.apply(&base).map_err(|error| engine(&error))?;
+    note.feed(&[&base])?;
+    let answered = note.put(shape.edited(&mut random, &first.shown))?;
+    let mut later = Vec::with_capacity(2);
+    later.push(note.put(shape.edited(&mut random, &answered.shown))?);
+    if cut {
+        note = note.cut()?;
+        counted.cut += 1;
+        let shown = later[0].shown.clone();
+        later.push(note.put(shape.edited(&mut random, &shown))?);
+    }
+    let mut stamp = 2;
+    let mut fed = Vec::with_capacity(2);
+    if landed {
+        let other = Writer([7; sequence::WRITER]);
+        let head = model.value(None).map_err(|error| engine(&error))?;
+        let theirs = committed(&mut model, (&other, 1), 1, &shape.marked(&head, "o"), stamp)?;
+        stamp += 1;
+        note.feed(&[&theirs])?;
+        counted.landed += 1;
+    }
+    if replaced {
+        let at = model.value(None).map_err(|error| engine(&error))?;
+        let wrote = shape.marked(&at, "z");
+        let head = committed(&mut model, (&writer, answered.dot), MINT, &wrote, stamp)?;
+        note.replaced(&answered, &head)?;
+        fed.push(head);
+        counted.replaced += 1;
+    } else {
+        note.rejected(&answered)?;
+    }
+    for sent in &later {
+        note.rejected(sent)?;
+        let archive = note.archive(sent)?;
+        counted.archives += 1;
+        if archive.as_ref().map(|archive| shape.compared(archive))
+            != Some(shape.compared(&sent.shown))
+        {
+            return Err(format!(
+                "shown: {}'s archive: kept {archive:?}, its write showed {:?}",
+                sent.mutation, sent.shown
+            ));
+        }
+    }
+    let rows: Vec<&Row> = fed.iter().collect();
+    if !rows.is_empty() {
+        note.feed(&rows)?;
+    }
+    let want = model.value(None).map_err(|error| engine(&error))?;
+    let read = note.value()?;
+    if shape.compared(&read) != shape.compared(&want) {
+        return Err(format!(
+            "shown: the note's head: read {read:?}, the deployment's {want:?}"
+        ));
+    }
+    counted.cases += 1;
+    if let Some(held) = counted.shapes.get_mut(shape as usize) {
+        *held += 1;
+    }
+    Ok(())
+}
+
+/// Seed `seed`'s field-log case: what it counted, and its failure.
+pub(super) fn shown(seed: u32) -> (Shown, Option<String>) {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("twin-shown-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut counted = Shown::default();
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return (counted, Some(format!("shown: threw {error}")));
+    }
+    let failed = case(&dir, seed, &mut counted).err();
+    std::fs::remove_dir_all(&dir).ok();
+    (counted, failed)
+}

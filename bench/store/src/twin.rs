@@ -3,7 +3,8 @@
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
 //! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin sealed`: a retired writer sealed
 //! while a field log owes its row, `twin/sealed.rs`; `twin archived`: a refused
-//! held record's archive, `twin/archived.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
+//! held record's archive, `twin/archived.rs`; `twin shown [from] [count]`: each seed's drawn
+//! field-log case alone, `twin/shown.rs`, which every history also runs; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
@@ -55,6 +56,7 @@ mod pairs;
 mod read;
 mod removed;
 mod sealed;
+mod shown;
 mod spread;
 mod values;
 
@@ -2762,6 +2764,31 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("shown") {
+        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let (from, count) = (number(1, 1), number(2, 1));
+        let mut logged = shown::Shown::default();
+        let mut failed = 0;
+        for seed in from..from.saturating_add(count) {
+            let (counted, failure) = shown::shown(seed);
+            logged.add(&counted);
+            if let Some(failure) = failure {
+                failed += 1;
+                println!("seed {seed}: {failure}");
+            }
+        }
+        println!(
+            "shown: {}; {failed} failed; {} after-images kept, {} beside a retired writer's pending row",
+            logged.line(),
+            storage::WAS_KEPT[0].load(std::sync::atomic::Ordering::Relaxed),
+            storage::WAS_KEPT[1].load(std::sync::atomic::Ordering::Relaxed)
+        );
+        return if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("removed") {
         return if removed::removed() {
             ExitCode::SUCCESS
@@ -2883,6 +2910,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut phased = Phased::default();
     let mut first = None;
     let mut frames = [0u64; 13];
+    let mut logged = shown::Shown::default();
     let Some(listed) = Classes::decode(growth::REDS) else {
         println!("twin: RED bench/oracle/reds.json does not decode");
         return ExitCode::FAILURE;
@@ -2914,7 +2942,14 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[6] += ran.marks;
         aligned.add(ran.aligned);
         phased.merge(&ran.phased);
-        let Some(failure) = ran.failure else {
+        let (counted, failed) = shown::shown(seed);
+        logged.add(&counted);
+        let failed = failed.map(|message| Failure {
+            step: 0,
+            check: "shown",
+            message,
+        });
+        let Some(failure) = ran.failure.or(failed) else {
             continue;
         };
         let key = failure.shape(history.unstarted);
@@ -2991,6 +3026,7 @@ pub fn run(args: &[String]) -> ExitCode {
         storage::WAS_KEPT[0].load(std::sync::atomic::Ordering::Relaxed),
         storage::WAS_KEPT[1].load(std::sync::atomic::Ordering::Relaxed)
     );
+    println!("twin: {}", logged.line());
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
     println!(
