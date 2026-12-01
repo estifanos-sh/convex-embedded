@@ -9,7 +9,7 @@ use crate::store::{
 };
 use crate::types::{
     HeldWritten, Holding, IdMapping, IdMappingContent, Membership, Origin, OriginKind,
-    RemoteHeldWrite,
+    RemoteHeldUnits, RemoteHeldWrite,
 };
 
 /// What a write that moves no row answers.
@@ -115,79 +115,54 @@ impl Subscription<'_> {
 }
 
 impl HeldPage<'_> {
-    /// docs/spec/sync/pages.yaml, Untaken: the last page carries every part.
-    pub fn write(&self, mut pages: Vec<RemoteHeldWrite>) -> Result<HeldWritten, StorageError> {
+    /// docs/spec/sync/pages.yaml, Untaken: the entries a turn takes up, `units`, land in one
+    /// commit, each entry's pages whole or not at all, the last page of each carrying every part;
+    /// each unit is answered what its write came to.
+    pub fn write(&self, units: &mut dyn RemoteHeldUnits) -> Result<(), StorageError> {
         self.store.read(|txn| {
-            // docs/spec/sync/pages.yaml, Attempt: the landing clears an attempt in its own commit,
-            // so one is recorded only for a write the store does not take.
-            for (at, held) in pages.iter().enumerate() {
-                match txn.page_attempt(&held.page.subscription, &held.receipt.page_id) {
-                    Ok(_) => {}
-                    Err(error) if error.refuses() => {
-                        txn.held_untaken(&pages[..at])?;
-                        return Ok(HeldWritten::Refused { at, error });
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
             let mut clock = None;
-            let mut at = 0;
             let written = txn.whole(|| {
-                for (place, held) in pages.iter().enumerate() {
-                    at = place;
-                    if held.record.subscription != held.page.subscription {
-                        return Err(StorageError::Invariant(
-                            "a held page's record names another subscription".to_owned(),
-                        ));
-                    }
-                    if held.page.subscription.is_empty() {
-                        return Err(StorageError::Unsatisfiable(
-                            "remote pull subscription must not be empty".to_owned(),
-                        ));
-                    }
-                    held.receipt.decode()?;
-                    txn.validate_remote_pull(&held.page)?;
+                let mut at = 0;
+                while let Some(unit) = units.unit(at) {
+                    unit.written = Some(txn.held_unit(&mut unit.pages, &mut clock)?);
+                    at += 1;
                 }
-                let mut written = Vec::with_capacity(pages.len());
-                for (place, held) in pages.iter_mut().enumerate() {
-                    at = place;
-                    let results = std::mem::take(&mut held.page.results);
-                    let projections = std::mem::take(&mut held.page.projections);
-                    clock = clock.max(EmbeddedStore::authoritative_clock(&projections));
-                    let result = txn.remote_page_write(&held.page, projections, &results, false)?;
-                    if result.stale {
-                        return Ok(None);
-                    }
-                    let identity = txn.identity_key.read();
-                    let over = match &held.page.members {
-                        Membership::Changed { over, .. } => Some(&**over),
-                        Membership::Whole(_) => None,
-                    };
-                    txn.driver.keys(&mut |keys| {
-                        keys.held_page_land(&identity, &held.record, &held.receipt.page_id, over)
-                    })?;
-                    written.push(result);
-                }
-                Ok(Some(written))
+                Ok(())
             });
-            let written = match written {
-                Ok(written) => written,
+            match written {
+                Ok(()) => {}
+                // A refused commit took nothing of any entry: the first reports why, and every
+                // one is untaken.
                 Err(error) if error.refuses() => {
-                    txn.held_untaken(&pages)?;
-                    return Ok(HeldWritten::Refused { at, error });
+                    let mut error = Some(error);
+                    let mut at = 0;
+                    while let Some(unit) = units.unit(at) {
+                        txn.held_untaken(&unit.pages)?;
+                        unit.written = Some(match error.take() {
+                            Some(error) => HeldWritten::Refused {
+                                at: unit.pages.len().saturating_sub(1),
+                                error,
+                            },
+                            None => HeldWritten::Stale,
+                        });
+                        at += 1;
+                    }
+                    return Ok(());
                 }
                 Err(error) => return Err(error),
-            };
-            let Some(written) = written else {
-                txn.held_untaken(&pages)?;
-                return Ok(HeldWritten::Stale);
-            };
-            for result in &written {
-                txn.store()
-                    .observe_commit_results(&result.projection.committed);
+            }
+            let mut at = 0;
+            while let Some(unit) = units.unit(at) {
+                if let Some(HeldWritten::Landed(written)) = &unit.written {
+                    for result in written {
+                        txn.store()
+                            .observe_commit_results(&result.projection.committed);
+                    }
+                }
+                at += 1;
             }
             txn.store().observe_clock(clock);
-            Ok(HeldWritten::Landed(written))
+            Ok(())
         })
     }
 
@@ -476,6 +451,80 @@ impl Txn<'_> {
         };
         attempt.decode()?;
         Ok((attempt, held))
+    }
+
+    /// docs/spec/sync/pages.yaml, Untaken: one entry's pages, landed under a savepoint of the
+    /// turn's transaction, or taken back alone and recorded as attempts. A page write whose
+    /// receipt names a page other than the one the store holds clears its attempt in the same
+    /// commit (docs/spec/sync/pages.yaml, Attempt).
+    fn held_unit(
+        &self,
+        pages: &mut [RemoteHeldWrite],
+        clock: &mut Option<i64>,
+    ) -> Result<HeldWritten, StorageError> {
+        let mut checked = 0;
+        let mut at = 0;
+        let mut reached = None;
+        let landed = self.unit(|| {
+            for held in pages.iter() {
+                self.page_attempt(&held.page.subscription, &held.receipt.page_id)?;
+                checked += 1;
+            }
+            for (place, held) in pages.iter().enumerate() {
+                at = place;
+                if held.record.subscription != held.page.subscription {
+                    return Err(StorageError::Invariant(
+                        "a held page's record names another subscription".to_owned(),
+                    ));
+                }
+                if held.page.subscription.is_empty() {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote pull subscription must not be empty".to_owned(),
+                    ));
+                }
+                held.receipt.decode()?;
+                self.validate_remote_pull(&held.page)?;
+            }
+            let mut written = Vec::with_capacity(pages.len());
+            for (place, held) in pages.iter_mut().enumerate() {
+                at = place;
+                let results = std::mem::take(&mut held.page.results);
+                let projections = std::mem::take(&mut held.page.projections);
+                reached = reached.max(EmbeddedStore::authoritative_clock(&projections));
+                let result = self.remote_page_write(&held.page, projections, &results, false)?;
+                if result.stale {
+                    return Ok(None);
+                }
+                let identity = self.identity_key.read();
+                let over = match &held.page.members {
+                    Membership::Changed { over, .. } => Some(&**over),
+                    Membership::Whole(_) => None,
+                };
+                self.driver.keys(&mut |keys| {
+                    keys.held_page_land(&identity, &held.record, &held.receipt.page_id, over)
+                })?;
+                written.push(result);
+            }
+            Ok(Some(written))
+        });
+        match landed {
+            Ok(Some(written)) => {
+                *clock = (*clock).max(reached);
+                Ok(HeldWritten::Landed(written))
+            }
+            Ok(None) => {
+                self.held_untaken(pages)?;
+                Ok(HeldWritten::Stale)
+            }
+            Err(error) if error.refuses() => {
+                if checked < pages.len() {
+                    at = checked;
+                }
+                self.held_untaken(&pages[..checked])?;
+                Ok(HeldWritten::Refused { at, error })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// docs/spec/sync/pages.yaml, Attempt

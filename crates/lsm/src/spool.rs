@@ -92,16 +92,17 @@ impl Journal for Spool {
         store: &[u8; 16],
         sequence: u64,
         synced: u64,
-        payload: &[u8],
+        size: usize,
+        encode: &mut dyn FnMut(&mut Vec<u8>),
     ) -> Result<(), Error> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let length = u32::try_from(ROOM - 8 + payload.len()).map_err(|_| Error::Withdrawn)?;
-        let mut frame = Vec::with_capacity(ROOM + payload.len());
+        let length = u32::try_from(ROOM - 8 + size).map_err(|_| Error::Withdrawn)?;
+        let mut frame = Vec::with_capacity(ROOM + size);
         frame.extend_from_slice(&length.to_be_bytes());
         frame.extend_from_slice(store);
         frame.extend_from_slice(&sequence.to_be_bytes());
         frame.extend_from_slice(&synced.to_be_bytes());
-        frame.extend_from_slice(payload);
+        encode(&mut frame);
         let sum = crate::checksum(&frame[4..]);
         frame.extend_from_slice(&sum.to_be_bytes());
         if self.file.write(held.end, &frame).is_err() {

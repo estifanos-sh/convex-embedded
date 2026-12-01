@@ -23,6 +23,13 @@ fn not_run() -> StorageError {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
+fn unopened() -> StorageError {
+    StorageError::Invariant("a savepoint names no open transaction".to_owned())
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
 fn unset() -> StorageError {
     StorageError::Invariant("a write reached a store its setup has not laid out".to_owned())
 }
@@ -134,9 +141,10 @@ impl lsm::Journal for Journal {
         store: &[u8; 16],
         sequence: u64,
         synced: u64,
-        payload: &[u8],
+        size: usize,
+        encode: &mut dyn FnMut(&mut Vec<u8>),
     ) -> Result<(), lsm::Error> {
-        self.0.lock().batch(store, sequence, synced, payload)
+        self.0.lock().batch(store, sequence, synced, size, encode)
     }
 
     fn sync(&self) -> Result<(), lsm::Error> {
@@ -176,6 +184,15 @@ struct Open {
     /// raises the store's marks to. A refused begin leaves them as the open transaction has them.
     creation_time: f64,
     commit_seq: i64,
+}
+
+/// A point in the open transaction a unit of its work is taken back to alone: its staged keys,
+/// outbox frames and names (docs/spec/storage/durability.md, Savepoint).
+pub(crate) struct Savepoint {
+    staged: lsm::Savepoint,
+    frames: usize,
+    joined: usize,
+    names: crate::keyspace::names::Mark,
 }
 
 impl Driver {
@@ -808,6 +825,52 @@ impl Driver {
         }
         self.names.lock().rollback();
         self.set_up(false);
+        Ok(())
+    }
+
+    /// Opens a savepoint in the open transaction (docs/spec/storage/durability.md, Savepoint).
+    pub(crate) fn savepoint(&self) -> Result<Savepoint, StorageError> {
+        self.live()?;
+        let mut open = self.open.lock();
+        let open = &mut *open;
+        let Some(txn) = open.txn.as_mut() else {
+            return Err(unopened());
+        };
+        Ok(Savepoint {
+            staged: txn.savepoint(),
+            frames: open.frames.len(),
+            joined: open.frames.last().map_or_default(Frame::joined),
+            names: self.names.lock().mark(),
+        })
+    }
+
+    /// Takes back what the open transaction staged since `savepoint`, and closes it.
+    pub(crate) fn rollback_to(&self, savepoint: &Savepoint) -> Result<(), StorageError> {
+        self.live()?;
+        let mut open = self.open.lock();
+        let open = &mut *open;
+        let Some(txn) = open.txn.as_mut() else {
+            return Err(unopened());
+        };
+        txn.rollback_to(savepoint.staged);
+        open.frames.truncate(savepoint.frames);
+        if open.frames.len() == savepoint.frames
+            && let Some(last) = open.frames.last_mut()
+        {
+            last.unjoin(savepoint.joined);
+        }
+        self.names.lock().rollback_to(&savepoint.names);
+        Ok(())
+    }
+
+    /// Keeps what the open transaction staged since `savepoint`, and closes it.
+    pub(crate) fn release(&self, savepoint: &Savepoint) -> Result<(), StorageError> {
+        self.live()?;
+        let mut open = self.open.lock();
+        let Some(txn) = open.txn.as_mut() else {
+            return Err(unopened());
+        };
+        txn.release(savepoint.staged);
         Ok(())
     }
 

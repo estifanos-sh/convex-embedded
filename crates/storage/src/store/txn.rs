@@ -7,6 +7,7 @@ use crate::keyspace::Keys;
 
 use super::Guarded;
 use super::{Driver, EmbeddedStore};
+use crate::driver::Savepoint;
 
 /// The store's operation lock, held. Everything that reads or writes the driver is a method on
 /// this guard, so a caller without the lock cannot reach it. The guard exposes only what the
@@ -69,6 +70,52 @@ impl<'a> Txn<'a> {
     pub(super) fn unnamed(&self) -> Vec<String> {
         self.unnamed.take()
     }
+
+    /// Runs `write` under a savepoint of the open transaction (docs/spec/storage/durability.md,
+    /// Savepoint): a write answering `None`, or refused, is taken back alone, and what the
+    /// transaction staged before it stands.
+    pub(super) fn unit<T>(
+        &self,
+        write: impl FnOnce() -> Result<Option<T>, StorageError>,
+    ) -> Result<Option<T>, StorageError> {
+        let savepoint = self.unit_begin()?;
+        let written = write();
+        let kept = match &written {
+            Ok(written) => written.is_some(),
+            Err(error) if error.refuses() => false,
+            Err(_) => return written,
+        };
+        self.unit_end(&savepoint, kept)?;
+        written
+    }
+
+    fn unit_begin(&self) -> Result<(Savepoint, usize), StorageError> {
+        if self.depth.get() == 0 || self.pinned() {
+            return Err(outside());
+        }
+        Ok((self.driver.savepoint()?, self.unnamed.borrow().len()))
+    }
+
+    fn unit_end(
+        &self,
+        (savepoint, unnamed): &(Savepoint, usize),
+        kept: bool,
+    ) -> Result<(), StorageError> {
+        if kept {
+            return self.driver.release(savepoint);
+        }
+        self.driver.rollback_to(savepoint)?;
+        self.unnamed.borrow_mut().truncate(*unnamed);
+        self.rolled_back();
+        Ok(())
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn outside() -> StorageError {
+    StorageError::Invariant("a savepoint ran outside a transaction".to_owned())
 }
 
 impl EmbeddedStore {

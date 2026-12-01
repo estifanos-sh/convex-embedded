@@ -60,3 +60,4 @@ pub use log::Journal;
 pub use maintenance::{Load, Maintenance, Next, Phase, Pressure, Wake};
 pub use memory::MemoryIo;
 pub use pool::PoolIo;
+pub use range::Savepoint;

@@ -1,7 +1,7 @@
 //! A transaction's snapshot, commit and append.
 
 use crate::Error;
-use crate::frame::{self, Op};
+use crate::frame;
 use crate::log::Log;
 use crate::maintenance::Phase;
 use crate::range::Layer;
@@ -69,7 +69,7 @@ impl Engine {
     /// remaining), so the work owed is accrued by the time the log reaches its backlog and no
     /// commit owes the late rest at once. Answers the budget the commit pays at once, if any.
     pub(super) fn append(&self, batch: Batch, durable: bool) -> Result<Option<usize>, Error> {
-        let size = frame::size(&batch.ops)?;
+        let size = frame::size(batch.ops.ops())?;
         let mut state = self.state()?;
         if state.phase != Phase::Open {
             return Err(Error::Closing);
@@ -85,14 +85,15 @@ impl Engine {
             self.publish(&mut state);
             return Err(error);
         }
-        for op in batch.ops {
+        for (lower, upper) in batch.ops.ranges.into_inner() {
             state.stamp += 1;
             let stamp = state.stamp;
-            match op {
-                Op::Write(key, value) => state.live.write(&key, Some(value), stamp),
-                Op::Delete(key) => state.live.write(&key, None, stamp),
-                Op::Range(lower, upper) => state.live.delete_range(&lower, &upper, stamp),
-            }
+            state.live.delete_range(&lower, &upper, stamp);
+        }
+        for (key, value) in batch.ops.points {
+            state.stamp += 1;
+            let stamp = state.stamp;
+            state.live.write(&key, value, stamp);
         }
         let appended = state.log.size().saturating_sub(before);
         let owed = Self::owed(&state);

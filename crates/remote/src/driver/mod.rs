@@ -74,7 +74,7 @@ use owed::Owed;
 use rows::RowsLane;
 pub use session::AcceptedIdentity;
 use session::{Received, Session};
-use subscription::{Applied, PullLane, Written};
+use subscription::{PullLane, Written};
 use unlogged::Unlogged;
 use uploads::Uploads;
 
@@ -1804,10 +1804,10 @@ impl RemoteDriver {
             }
             self.rows_fence_release();
             let echo = self.pushes.echo(self.fenced);
-            let Some(applied) = self.pulls.write_next(&mut self.session, echo)? else {
+            let Some(written) = self.pulls.write_next(&mut self.session, echo)? else {
                 return Ok(tick);
             };
-            tick.merge(self.complete_write(applied)?);
+            tick.merge(self.complete_write(written)?);
         }
     }
 
@@ -1994,27 +1994,52 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/pages.yaml, Untaken
-    fn complete_write(&mut self, applied: Applied) -> RemoteResult<RemoteTick> {
-        let generation = applied.generation;
-        if matches!(
-            &applied.written,
-            Written::Other(Err(storage::StorageError::CommitIndeterminate(_)))
-                | Written::Held {
-                    result: Err(storage::StorageError::CommitIndeterminate(_)),
-                    ..
-                }
-        ) {
+    fn complete_write(&mut self, written: Written) -> RemoteResult<RemoteTick> {
+        let indeterminate = match &written {
+            Written::Other(result) => {
+                matches!(result, Err(storage::StorageError::CommitIndeterminate(_)))
+            }
+            Written::Held { result, .. } => {
+                matches!(result, Err(storage::StorageError::CommitIndeterminate(_)))
+            }
+        };
+        if indeterminate {
             self.attempts_checked = false;
         }
-        let (pages, written) = match applied.written {
-            Written::Other(Ok(written)) => {
+        let units = match written {
+            Written::Other(result) => {
+                let written = match result {
+                    Ok(written) => written,
+                    Err(error) => return PullLane::refused(error),
+                };
                 let tick = self.written(written, 0)?.0;
                 self.rows_fence_release();
                 return Ok(tick);
             }
-            Written::Other(Err(error)) => return PullLane::refused(error),
-            Written::Held { pages, result } => (pages, result?),
+            Written::Held { units, result } => {
+                result?;
+                units
+            }
         };
+        let mut tick = RemoteTick::default();
+        for unit in units {
+            let Some(written) = unit.held.written else {
+                return Err(RemoteError::protocol(
+                    "the store answered no outcome of a held write",
+                ));
+            };
+            tick.merge(self.complete_unit(unit.generation, unit.pages, written)?);
+        }
+        Ok(tick)
+    }
+
+    /// docs/spec/sync/pages.yaml, Untaken: what one entry's write came to.
+    fn complete_unit(
+        &mut self,
+        generation: u64,
+        pages: Vec<subscription::Settling>,
+        written: storage::HeldWritten,
+    ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         match written {
             storage::HeldWritten::Landed(results) => {

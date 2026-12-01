@@ -83,18 +83,64 @@ pub(crate) struct Settling {
     pub kept: bool,
 }
 
+/// A staged write the store applied.
 pub(crate) enum Written {
+    /// docs/spec/sync/pages.yaml, Untaken: the held writes one commit took up, each answered what
+    /// it came to.
     Held {
-        pages: Vec<Settling>,
-        result: Result<storage::HeldWritten, storage::StorageError>,
+        units: Units,
+        result: Result<(), storage::StorageError>,
     },
     Other(Result<storage::RemotePageWriteResult, storage::StorageError>),
 }
 
-/// A staged write the store applied, and the generation it was staged as.
-pub(crate) struct Applied {
-    pub written: Written,
+/// The held writes one commit takes up: the first queued, and those folded in behind it, so a turn
+/// of one entry builds no list of them.
+pub(crate) struct Units {
+    first: Unit,
+    rest: Vec<Unit>,
+}
+
+/// One entry's held write: the generation it was staged as, its pages, and the store's unit.
+pub(crate) struct Unit {
     pub generation: u64,
+    pub pages: Vec<Settling>,
+    pub held: storage::RemoteHeldUnit,
+}
+
+impl storage::RemoteHeldUnits for Units {
+    fn unit(&mut self, at: usize) -> Option<&mut storage::RemoteHeldUnit> {
+        match at.checked_sub(1) {
+            None => Some(&mut self.first.held),
+            Some(at) => self.rest.get_mut(at).map(|unit| &mut unit.held),
+        }
+    }
+}
+
+impl IntoIterator for Units {
+    type Item = Unit;
+    type IntoIter = std::iter::Chain<std::iter::Once<Unit>, std::vec::IntoIter<Unit>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        std::iter::once(self.first).chain(self.rest)
+    }
+}
+
+impl Unit {
+    const fn new(
+        generation: u64,
+        pages: Vec<Settling>,
+        writes: Vec<storage::RemoteHeldWrite>,
+    ) -> Self {
+        Self {
+            generation,
+            pages,
+            held: storage::RemoteHeldUnit {
+                pages: writes,
+                written: None,
+            },
+        }
+    }
 }
 
 /// The page writes a turn owes the store, queued per subscription and applied one at a time.
@@ -522,12 +568,14 @@ impl PullLane {
         Ok(())
     }
 
-    /// Applies the next staged page write (docs/spec/sync/pages.yaml, Echo).
+    /// Applies the next staged page write (docs/spec/sync/pages.yaml, Echo), and every held write
+    /// queued behind it that names no row the deployment must name first, in one commit
+    /// (docs/spec/sync/pages.yaml, Untaken).
     pub(crate) fn write_next(
         &mut self,
         session: &mut Session,
         echo: Echo<'_>,
-    ) -> RemoteResult<Option<Applied>> {
+    ) -> RemoteResult<Option<Written>> {
         if self.resolve.asked.is_some() {
             return Ok(None);
         }
@@ -551,10 +599,27 @@ impl PullLane {
         let subscription = pending.subscription;
         let written = match pending.write {
             RemoteWrite::Held { writes, pages } => {
+                let mut units = Units {
+                    first: Unit::new(generation, pages, writes),
+                    rest: Vec::new(),
+                };
+                while let Some((_, next)) = self.writes.front()
+                    && matches!(next.write, RemoteWrite::Held { .. })
+                    && Self::unknown(&mut self.resolve, session, &next.write, echo)?.is_empty()
+                    && let Some((
+                        generation,
+                        PendingRemoteWrite {
+                            write: RemoteWrite::Held { writes, pages },
+                            ..
+                        },
+                    )) = self.writes.next()
+                {
+                    units.rest.push(Unit::new(generation, pages, writes));
+                }
                 let result = session
                     .store
-                    .apply(move |store| store.remote().held().write(writes));
-                Written::Held { pages, result }
+                    .apply(|store| store.remote().held().write(&mut units));
+                Written::Held { units, result }
             }
             RemoteWrite::Result(page) => Written::Other(
                 session
@@ -572,10 +637,7 @@ impl PullLane {
                     .apply(move |store| store.remote().held().supersede(&subscription)),
             ),
         };
-        Ok(Some(Applied {
-            written,
-            generation,
-        }))
+        Ok(Some(written))
     }
 
     /// The tick of a write, no held page's, that failed: one the store refused rolled back and is

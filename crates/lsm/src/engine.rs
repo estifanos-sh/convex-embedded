@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
 use crate::cipher::{Cipher, Key};
-use crate::frame::{Framed, Op};
+use crate::frame::Framed;
 use crate::log::{Journal, Log};
 use crate::maintenance::Phase;
 use crate::manifest::{Manifest, Slots};
-use crate::range::{Layer, Ranges};
+use crate::range::{Layer, Ranges, Savepoint};
 use crate::segment::{self, Builder, Lane, Segment};
 use crate::version::{Mem, Version};
 use crate::{Error, Io};
@@ -81,7 +81,7 @@ pub type Visit<'v> = dyn FnMut(&[u8], &[u8]) -> ControlFlow<()> + 'v;
 /// The writes of one commit, applied together or not at all.
 #[derive(Default)]
 pub struct Batch {
-    ops: Vec<Op>,
+    ops: Layer,
 }
 
 #[cfg(feature = "counters")]
@@ -92,10 +92,10 @@ impl Batch {
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.ops.push(Op::Write(
+        self.ops.write(
             key.into().into_boxed_slice(),
             value.into().into_boxed_slice(),
-        ));
+        );
     }
 }
 
@@ -888,6 +888,22 @@ impl Transaction {
         );
     }
 
+    /// Opens a savepoint over what the transaction stages next (docs/spec/storage/durability.md,
+    /// Savepoint).
+    pub fn savepoint(&mut self) -> Savepoint {
+        self.overlay.savepoint()
+    }
+
+    /// Takes back what the transaction staged since `savepoint`, and closes it.
+    pub fn rollback_to(&mut self, savepoint: Savepoint) {
+        self.overlay.rollback_to(savepoint);
+    }
+
+    /// Keeps what the transaction staged since `savepoint`, and closes it.
+    pub fn release(&mut self, savepoint: Savepoint) {
+        self.overlay.release(savepoint);
+    }
+
     /// Whether it staged a write.
     #[must_use]
     pub fn staged(&self) -> bool {
@@ -903,11 +919,6 @@ impl Transaction {
                 Ok(())
             };
         }
-        self.engine.commit(
-            Batch {
-                ops: self.overlay.into_ops(),
-            },
-            durable,
-        )
+        self.engine.commit(Batch { ops: self.overlay }, durable)
     }
 }

@@ -32,13 +32,13 @@ const VALUE: Field = Field {
     bound: "2^31 bytes",
 };
 
-/// One operation of a commit, applied in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Op {
-    Write(Box<[u8]>, Box<[u8]>),
-    Delete(Box<[u8]>),
+/// One operation of a commit, applied in order, borrowed from the transaction's layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Op<'a> {
+    Write(&'a [u8], &'a [u8]),
+    Delete(&'a [u8]),
     /// Deletes every key in `[lower, upper)`.
-    Range(Box<[u8]>, Box<[u8]>),
+    Range(&'a [u8], &'a [u8]),
 }
 
 /// One operation as its frame holds it, borrowed from the frame's bytes.
@@ -138,7 +138,7 @@ impl<'a> Iterator for Overlay<'a> {
 
 /// The payload bytes `ops` encode to, or the refusal of the first length past its bound
 /// (docs/spec/storage/segments.md, Lengths).
-pub(crate) fn size(ops: &[Op]) -> Result<usize, Error> {
+pub(crate) fn size<'a>(ops: impl Iterator<Item = Op<'a>>) -> Result<usize, Error> {
     let mut size = 0usize;
     for op in ops {
         size = size.saturating_add(match op {
@@ -165,7 +165,7 @@ impl Field {
 
 /// Appends `op` to `out` up to its second field (a write's value, a range's upper bound), and
 /// answers that field: the caller writes it next.
-pub(crate) fn head<'a>(out: &mut Vec<u8>, op: &'a Op) -> Option<&'a [u8]> {
+pub(crate) fn head<'a>(out: &mut Vec<u8>, op: Op<'a>) -> Option<&'a [u8]> {
     let (kind, key, second) = match op {
         Op::Write(key, value) => (WRITE, key, Some(value)),
         Op::Delete(key) => (DELETE, key, None),

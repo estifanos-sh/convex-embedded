@@ -40,6 +40,13 @@ pub(crate) enum Kind {
 
 const KINDS: usize = 4;
 
+/// Where the transaction in flight stood at a savepoint: how many ordinals it had assigned, and
+/// the next of each kind (docs/spec/storage/durability.md, Savepoint).
+pub(crate) struct Mark {
+    staged: usize,
+    next: [Option<u64>; KINDS],
+}
+
 /// The ordinals the store holds in memory, by kind.
 #[derive(Debug, Default)]
 pub(crate) struct Names {
@@ -63,6 +70,24 @@ impl Names {
     pub(crate) fn commit(&mut self) {
         self.staged.clear();
         self.next = [None; KINDS];
+    }
+
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            staged: self.staged.len(),
+            next: self.next,
+        }
+    }
+
+    /// Lets go of the ordinals the transaction in flight assigned since `mark`: a savepoint took
+    /// their entries back.
+    pub(crate) fn rollback_to(&mut self, mark: &Mark) {
+        for (kind, name, ordinal) in self.staged.drain(mark.staged.min(self.staged.len())..) {
+            self.held[kind as usize].remove(&name);
+            self.named[kind as usize].remove(&ordinal);
+        }
+        self.unwritten.clear();
+        self.next = mark.next;
     }
 
     /// The transaction that assigned the staged ordinals is gone.

@@ -32,6 +32,25 @@ impl Packer {
         out.truncate(packed);
         Ok(())
     }
+
+    /// The room [`Self::pack_behind`] packs `entries` bytes in.
+    #[must_use]
+    pub fn room(entries: usize) -> usize {
+        entries + lz4_flex::block::get_maximum_output_size(entries)
+    }
+
+    /// The entries `out` holds packed in place of them, behind them in the same buffer, so a
+    /// buffer made with [`Self::room`] for them packs them with no allocation of its own.
+    pub fn pack_behind(&mut self, out: &mut Vec<u8>) -> Result<(), Error> {
+        let entries = out.len();
+        out.resize(Self::room(entries), 0);
+        let (input, output) = out.split_at_mut(entries);
+        let packed = lz4_flex::block::compress_into_with_table(input, output, &mut self.table)
+            .map_err(|_| refused("a block larger than its bound"))?;
+        out.copy_within(entries..entries + packed, 0);
+        out.truncate(packed);
+        Ok(())
+    }
 }
 
 /// The `size` bytes of entries `packed` holds.

@@ -2,22 +2,26 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::cipher::TAG;
-use crate::frame::{self, HEADER, Op};
+use crate::frame::{self, HEADER};
+use crate::range::Layer;
 
 /// Where an engine's commits lie when a file the engine does not own holds them: the store's
 /// outbox, whose frames each carry one commit's batch beside the calls it committed
 /// (docs/spec/storage/outbox.md, Batch). The engine names each batch by its sequence and the
 /// first sequence no completed sync covered, and the journal seals it.
 pub trait Journal: Send + Sync {
-    /// Appends the batch `sequence` of store `store`, recording `synced`, its payload `payload`:
-    /// one frame, with whatever the journal staged for the same commit. A failed write answers
-    /// `Withdrawn` once what it laid is cut, and a failed cut `Indeterminate`.
+    /// Appends the batch `sequence` of store `store`, recording `synced`, its payload the `size`
+    /// bytes `encode` appends to the buffer it is handed, so the batch is encoded once, into the
+    /// journal's own frame: one frame, with whatever the journal staged for the same commit. A
+    /// failed write answers `Withdrawn` once what it laid is cut, and a failed cut
+    /// `Indeterminate`.
     fn append(
         &self,
         store: &[u8; 16],
         sequence: u64,
         synced: u64,
-        payload: &[u8],
+        size: usize,
+        encode: &mut dyn FnMut(&mut Vec<u8>),
     ) -> Result<(), Error>;
     /// Makes every batch appended so far durable.
     fn sync(&self) -> Result<(), Error>;
@@ -52,8 +56,6 @@ pub(crate) struct Log {
     synced: Option<u64>,
     /// The sequence of the first frame no completed sync covered, which every frame records.
     durable: u64,
-    /// The buffer every batch is encoded in, kept from one commit to the next.
-    window: Vec<u8>,
 }
 
 impl Log {
@@ -71,7 +73,6 @@ impl Log {
             next,
             synced: Some(0),
             durable,
-            window: Vec::new(),
         }
     }
 
@@ -95,21 +96,19 @@ impl Log {
     }
 
     /// Appends `ops`, whose payload is `size` bytes, as one batch. A failed write answers
-    /// `Withdrawn` once its frame is cut, and a failed sync or cut `Indeterminate`.
-    pub(crate) fn append(&mut self, ops: &[Op], size: usize, durable: bool) -> Result<(), Error> {
-        let mut out = std::mem::take(&mut self.window);
-        out.clear();
-        out.reserve(size);
-        for op in ops {
-            if let Some(second) = frame::head(&mut out, op) {
-                out.extend_from_slice(second);
+    /// `Withdrawn` once its frame is cut, and a failed sync or cut `Indeterminate`. The log keeps
+    /// no buffer of its own: one kept from one commit to the next would hold the largest commit's
+    /// bytes resident.
+    pub(crate) fn append(&mut self, ops: &Layer, size: usize, durable: bool) -> Result<(), Error> {
+        let mut encode = |out: &mut Vec<u8>| {
+            for op in ops.ops() {
+                if let Some(second) = frame::head(out, op) {
+                    out.extend_from_slice(second);
+                }
             }
-        }
-        let appended = self
-            .journal
-            .append(&self.store, self.next, self.durable, &out);
-        self.window = out;
-        appended?;
+        };
+        self.journal
+            .append(&self.store, self.next, self.durable, size, &mut encode)?;
         self.end += Self::spanned(size) as u64;
         self.next += 1;
         if durable {

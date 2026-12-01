@@ -627,6 +627,25 @@ pub struct RemoteHeldWrite {
     pub record: RemoteHeldPage,
 }
 
+/// docs/spec/sync/pages.yaml, Untaken: one entry's pages a turn takes up, and what they came to
+/// once written.
+#[derive(Debug)]
+pub struct RemoteHeldUnit {
+    pub pages: Vec<RemoteHeldWrite>,
+    pub written: Option<HeldWritten>,
+}
+
+/// The entries a turn takes up, in order, each reached by its place.
+pub trait RemoteHeldUnits {
+    fn unit(&mut self, at: usize) -> Option<&mut RemoteHeldUnit>;
+}
+
+impl RemoteHeldUnits for Vec<RemoteHeldUnit> {
+    fn unit(&mut self, at: usize) -> Option<&mut RemoteHeldUnit> {
+        self.get_mut(at)
+    }
+}
+
 /// docs/spec/sync/pages.yaml, Untaken
 #[derive(Debug)]
 pub enum HeldWritten {

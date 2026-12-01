@@ -253,7 +253,9 @@ Untaken:
   rule: >-
     The pages of one entry answered together (the watches' answers one turn takes up, an open's
     pages, a re-run's page and the pieces its split left) are one write: each page's rows, record
-    and part land in one store transaction, or the store takes nothing of any of them. A write the
+    and part land, or the store takes nothing of any of them. The writes queued together land in
+    one store transaction, each under a savepoint of its own (storage/durability.md, Savepoint),
+    so a write the store refuses is taken back alone and the others land beside it in one commit. A write the
     store takes nothing of, an answer of it read before a delete this replica has settled since,
     leaves each of its pages as the store holds it: the page the answer replaced is held again
     whole, a page the answer opened is let go of, an entry left with no page opening again, and

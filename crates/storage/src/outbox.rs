@@ -325,6 +325,24 @@ pub(crate) struct Patch {
 }
 
 impl Frame {
+    /// How many items a frame staged after it joins it (`Driver::outbox_stage`).
+    pub(crate) const fn joined(&self) -> usize {
+        match self {
+            Self::Settled(ids) => ids.len(),
+            Self::Bound { pairs, .. } => pairs.len(),
+            Self::Call { .. } | Self::Framed { .. } | Self::Based(_) => 0,
+        }
+    }
+
+    /// Takes back the items joined after the first `joined`.
+    pub(crate) fn unjoin(&mut self, joined: usize) {
+        match self {
+            Self::Settled(ids) => ids.truncate(joined),
+            Self::Bound { pairs, .. } => pairs.truncate(joined),
+            Self::Call { .. } | Self::Framed { .. } | Self::Based(_) => {}
+        }
+    }
+
     /// A replicated write the store committed: its mutation id, the identity partition it was
     /// written in, the function's path, its arguments, the ids of the rows its run inserted, by
     /// table, in order, the plain values its run left in each row it wrote, whole, and the
@@ -3386,16 +3404,20 @@ impl Outbox {
         store: &[u8; 16],
         sequence: u64,
         synced: u64,
-        ops: &[u8],
+        size: usize,
+        encode: &mut dyn FnMut(&mut Vec<u8>),
     ) -> Result<(), lsm::Error> {
         let frames = std::mem::take(&mut self.carried);
-        let batch = Batched {
-            store: *store,
-            sequence,
-            synced,
-            ops,
-        };
-        match self.lay_frames(&frames, Some(batch)) {
+        let laid = self.packed(size, encode).and_then(|packed| {
+            let batch = Batched {
+                store: *store,
+                sequence,
+                synced,
+                packed,
+            };
+            self.lay_frames(&frames, Some(batch))
+        });
+        match laid {
             Ok(_) => Ok(()),
             Err(error) => {
                 let failed = if error.code() == "EMBEDDED_COMMIT_INDETERMINATE" {
@@ -3407,6 +3429,21 @@ impl Outbox {
                 Err(failed)
             }
         }
+    }
+
+    /// The `size` bytes `encode` appends, packed behind themselves in one buffer, their size after
+    /// them (docs/spec/storage/outbox.md, Batch).
+    fn packed(
+        &mut self,
+        size: usize,
+        encode: &mut dyn FnMut(&mut Vec<u8>),
+    ) -> Result<Vec<u8>, StorageError> {
+        let length = u32::try_from(size).map_err(|_| oversized())?;
+        let mut packed = Vec::with_capacity(lsm::Packer::room(size) + 4);
+        encode(&mut packed);
+        self.packer.pack_behind(&mut packed).map_err(io)?;
+        packed.extend_from_slice(&length.to_be_bytes());
+        Ok(packed)
     }
 
     /// The frames the open transaction's commit carries, written with its batch.
@@ -3492,7 +3529,7 @@ impl Outbox {
     fn lay_frames(
         &mut self,
         frames: &[Frame],
-        batch: Option<Batched<'_>>,
+        batch: Option<Batched>,
     ) -> Result<u64, StorageError> {
         let empty = frames.is_empty() && batch.is_none();
         if empty && self.naming.is_none() {
@@ -3513,7 +3550,7 @@ impl Outbox {
         #[cfg(feature = "counters")]
         let stage = crate::Phase::enter("outbox stage");
         let mut staged = Self::staging(frames)?;
-        if let Some(batch) = &batch {
+        if let Some(batch) = batch {
             if self.index.store != Some(batch.store) {
                 staged.begin(STORE)?;
                 staged.piece(Piece::Fixed(batch.store));
@@ -3522,13 +3559,9 @@ impl Outbox {
             let mut marks = [0; 16];
             marks[..8].copy_from_slice(&batch.sequence.to_be_bytes());
             marks[8..].copy_from_slice(&batch.synced.to_be_bytes());
-            let size = u32::try_from(batch.ops.len()).map_err(|_| oversized())?;
-            let mut packed = Vec::new();
-            self.packer.pack(batch.ops, &mut packed).map_err(io)?;
-            packed.extend_from_slice(&size.to_be_bytes());
             staged.begin(BATCH)?;
             staged.piece(Piece::Fixed(marks));
-            staged.piece(Piece::Owned(packed));
+            staged.piece(Piece::Owned(batch.packed));
             staged.taken.push(Taken::Batch(batch.sequence));
         }
         #[cfg(feature = "counters")]
@@ -4932,13 +4965,12 @@ fn subtract(run: Run, restored: &[(u64, u64)], out: &mut Vec<Run>) {
 /// The frames an append writes, as text: where each begins, the arguments written from where they
 /// lie, what each takes into the index once written, and the bases it writes, by row.
 /// Where each frame an append laid lies and its length, and what each takes into the index.
-/// A batch the engine hands its journal: its store, sequence, synced mark and operations.
-#[derive(Clone, Copy)]
-struct Batched<'a> {
+/// A batch the engine hands its journal: its store, sequence, synced mark and operations packed.
+struct Batched {
     store: [u8; 16],
     sequence: u64,
     synced: u64,
-    ops: &'a [u8],
+    packed: Vec<u8>,
 }
 
 /// What a staged record's body takes beside its JSON text.

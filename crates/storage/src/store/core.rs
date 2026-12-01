@@ -731,15 +731,16 @@ impl Txn<'_> {
         self.transact(write, |_| true)
     }
 
-    /// docs/spec/sync/pages.yaml, Untaken: a write answering `None` is rolled back.
+    /// docs/spec/sync/pages.yaml, Untaken: one transaction of its own, each entry's pages a
+    /// [`Self::unit`] of it.
     pub(super) fn whole<T>(
         &self,
-        write: impl FnOnce() -> Result<Option<T>, StorageError>,
-    ) -> Result<Option<T>, StorageError> {
+        write: impl FnOnce() -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
         if self.depth.get() > 0 || self.pinned() {
             return Err(nested());
         }
-        self.transact(write, Option::is_some)
+        self.transact(write, |_| true)
     }
 
     fn transact<T>(

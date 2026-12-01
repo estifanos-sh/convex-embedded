@@ -35,6 +35,17 @@ only in-browser peers read it, and a power cut ends them, so it syncs nothing.
 
 Every image holds a prefix of committed transactions, each whole, and takes later work.
 
+## Savepoint
+
+A savepoint marks a point in an open transaction that a unit of its work is taken back to alone:
+what the unit staged (its writes, deletions and range deletions, and the outbox frames and name
+ordinals beside them) is undone, the work staged before it stands, and the transaction goes on; a
+savepoint released keeps the unit's work, for the transaction's one commit. Opening one costs
+nothing; one opened over an empty transaction takes back by emptying it, so the writes staged under
+it note nothing; under any other, a write notes its key in an undo log the transaction keeps until
+its commit. Taking a savepoint back costs what its unit staged, so a unit refused costs only its
+own work and no other unit's.
+
 ## Order
 
 A log precedes the manifest naming the next, a segment (synced when finished) the manifest naming it,

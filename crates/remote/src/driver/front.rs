@@ -33,9 +33,11 @@ impl Front {
         self.waiting.contains_key(key)
     }
 
+    /// Whether an entry waits; a queue none waits in is let go of whole, so a burst of opens
+    /// leaves no capacity resident.
     pub(crate) fn waits(&mut self) -> bool {
         if self.waiting.is_empty() {
-            self.queue.clear();
+            self.queue = VecDeque::new();
             return false;
         }
         true
@@ -46,9 +48,13 @@ impl Front {
         while let Some((key, arrival)) = self.queue.pop_front() {
             if self.waiting.get(&key) == Some(&arrival) {
                 self.waiting.remove(&key);
+                if self.queue.is_empty() {
+                    self.queue = VecDeque::new();
+                }
                 return Some(key);
             }
         }
+        self.queue = VecDeque::new();
         None
     }
 }

@@ -62,13 +62,18 @@ fn held(
     let receipt = RemotePageReceipt {
         page_id: page_id.to_owned(),
     };
-    match store.remote().held().write(vec![storage::RemoteHeldWrite {
-        page,
-        receipt,
-        record,
-    }])? {
-        storage::HeldWritten::Landed(_) => Ok(()),
-        storage::HeldWritten::Stale | storage::HeldWritten::Refused { .. } => Err(
+    let mut units = vec![storage::RemoteHeldUnit {
+        pages: vec![storage::RemoteHeldWrite {
+            page,
+            receipt,
+            record,
+        }],
+        written: None,
+    }];
+    store.remote().held().write(&mut units)?;
+    match units.pop().and_then(|unit| unit.written) {
+        Some(storage::HeldWritten::Landed(_)) => Ok(()),
+        Some(storage::HeldWritten::Stale | storage::HeldWritten::Refused { .. }) | None => Err(
             storage::StorageError::Invariant("the store took nothing of a held page".to_owned()),
         ),
     }

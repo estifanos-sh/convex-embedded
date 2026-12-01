@@ -105,7 +105,7 @@ struct PageWatch {
     prints: Arc<[storage::RemotePrint]>,
     taken: Option<u64>,
     /// The console output its answers last printed.
-    printed: Option<Vec<String>>,
+    printed: Option<Box<[String]>>,
     first: First,
 }
 
@@ -176,7 +176,7 @@ pub(crate) struct HeldPage {
     /// Where it sits among the entry's pages, in byte order: segments of four hex digits, empty
     /// for the page the entry opened. A split's pieces extend the position of the page they split
     /// from, so they sort after it and before whatever followed it.
-    pub position: String,
+    pub position: Box<str>,
     /// Whether the page holds a result of its own; the entry's result is every page's, in
     /// position order.
     answered: bool,
@@ -184,7 +184,7 @@ pub(crate) struct HeldPage {
     /// docs/spec/sync/pages.yaml, Fingerprint: each row the store holds of the page, or will once
     /// the writes staged for it land, by fingerprint; and the digest of its part.
     prints: Arc<[storage::RemotePrint]>,
-    part: Option<String>,
+    part: Option<Box<str>>,
     /// docs/spec/sync/pages.yaml, Owed
     owed: bool,
     again: Option<Box<Again>>,
@@ -198,6 +198,15 @@ pub(crate) struct HeldPage {
     /// docs/spec/fields/feeds.yaml, Tail: its watch has named the fields it follows, none or
     /// some. Kept by the page the lane holds, whatever page `hold` is handed.
     followed: bool,
+    /// Its rows are in the store: restored, or written since. Kept by the page the lane holds,
+    /// whatever page `hold` is handed.
+    landed: bool,
+    /// docs/spec/sync/pages.yaml, Applied: its watch's latest answer is the one the store holds.
+    /// Kept by the page the lane holds, whatever page `hold` is handed.
+    current: bool,
+    /// The deployment time its landed answer was read at. Kept by the page the lane holds,
+    /// whatever page `hold` is handed.
+    read: Option<Timestamp>,
     seam: Option<Value>,
 }
 
@@ -290,7 +299,7 @@ impl HeldPage {
             }),
             own_args: None,
             scope: Arc::from(page.scope),
-            position: page.position,
+            position: page.position.into_boxed_str(),
             answered: page.answered,
             end: page.cursor.map(|cursor| {
                 Box::new(End {
@@ -299,13 +308,16 @@ impl HeldPage {
                 })
             }),
             prints: page.prints,
-            part: page.part,
+            part: page.part.map(String::into_boxed_str),
             owed: page.owed,
             again: None,
             staged: None,
             retail: false,
             lived: false,
             followed: false,
+            landed: false,
+            current: false,
+            read: None,
             seam: page.seam,
         }
     }
@@ -357,6 +369,9 @@ impl HeldPage {
             retail: false,
             lived: false,
             followed: false,
+            landed: false,
+            current: false,
+            read: None,
             seam: self.seam.clone(),
         }
     }
@@ -376,7 +391,9 @@ impl HeldPage {
         self.staging();
         self.answered = result.is_some();
         self.end = result.and_then(End::of).map(Box::new);
-        self.part = result.and_then(|result| result.hash.clone());
+        self.part = result
+            .and_then(|result| result.hash.as_deref())
+            .map(Box::from);
     }
 
     fn staging(&mut self) {
@@ -597,7 +614,7 @@ struct Opening {
 
 /// A page an open reads: the page it holds once answered, the open as the request names it, and
 /// the pin its entry is opened at.
-type Opened = (HeldPage, ::value::Object, String);
+type Opened = (HeldPage, ::value::Object, Box<str>);
 
 /// docs/spec/sync/pages.yaml, Standing
 struct Failing {
@@ -695,8 +712,8 @@ pub(crate) struct RowsLane {
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
     entries: BTreeMap<(Arc<str>, String), Arc<str>>,
     restored: bool,
-    /// The pages whose rows the store holds: restored, or written since.
-    landed: BTreeSet<Arc<str>>,
+    /// How many held pages are `landed`.
+    landed: usize,
     /// Where each scope entry stands, by key: exactly the scope's keys.
     standings: BTreeMap<Arc<str>, Standing>,
     /// The entries of `standings` waiting on their first page, and those held back.
@@ -766,14 +783,12 @@ pub(crate) struct RowsLane {
     /// docs/spec/queries/watches.yaml, `StoreRefused`: `rows` answers naming a row the device
     /// does not hold.
     desynced: Vec<(Arc<str>, RemoteError)>,
-    /// The deployment time each held page's landed answer was read at, by page, and the same
-    /// pages ordered by it: the earliest is the time every held page has answered at or after.
-    answered: BTreeMap<Arc<str>, Timestamp>,
+    /// How many held pages were `read` at a deployment time, and those not `current` ordered by
+    /// it: the earliest is the time every held page has answered at or after. A `current` page
+    /// stands at every transition since, however long ago it last changed, since Convex sends a
+    /// query's result only when it changes.
+    answered: usize,
     answered_order: BTreeSet<(Timestamp, Arc<str>)>,
-    /// Held pages whose watch's latest answer the store holds, which `answered_order` leaves out:
-    /// each stands at every transition since, however long ago it last changed, since Convex
-    /// sends a query's result only when it changes.
-    current: BTreeSet<Arc<str>>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
     /// The commit of the newest push the deployment answered, which an open's or re-run's read
@@ -823,7 +838,7 @@ pub(crate) struct RowsLane {
     begun: bool,
     /// The pin each entry's pages were opened at, by entry, as `pin` renders it. An entry restored
     /// from the store is absent until its pages are checked against its pin.
-    pins: BTreeMap<Arc<str>, String>,
+    pins: BTreeMap<Arc<str>, Box<str>>,
     /// Entries whose pin moved, or whose restored pages are not yet checked against it.
     repinning: BTreeSet<Arc<str>>,
     /// The entries whose page an application waits on, opened ahead of the lane's own reads.
@@ -854,7 +869,7 @@ impl RowsLane {
             return true;
         };
         if watch.open {
-            watch.printed = Some(lines.to_vec());
+            watch.printed = Some(lines.into());
             return true;
         }
         let first = std::mem::replace(&mut watch.first, First::Taken);
@@ -862,7 +877,7 @@ impl RowsLane {
             return false;
         }
         if let Some(lines) = self.reprinted.remove(page_id) {
-            watch.printed = Some(lines);
+            watch.printed = Some(lines.into_boxed_slice());
         }
         let stands = match (base.latest_results().get(&watch.subscriber_id), held) {
             (Some(FunctionResult::Value(value)), Some(held)) if watch.names(held) => {
@@ -877,7 +892,7 @@ impl RowsLane {
         };
         let same = watch.printed.as_deref() == Some(lines);
         if !same {
-            watch.printed = Some(lines.to_vec());
+            watch.printed = Some(lines.into());
         }
         let opened = first == First::Run && watch.taken.is_none();
         !(stands && (same || opened))
@@ -941,8 +956,15 @@ impl RowsLane {
         let before = self.pages.remove(&page_id);
         page.followed = before.as_ref().is_some_and(|held| held.followed);
         if let Some(held) = &before {
+            page.landed = held.landed;
+            page.current = held.current;
+            page.read = held.read;
             self.unmark(&page_id, held);
             self.unfile(held.result_key());
+        } else {
+            page.current = false;
+            page.read = None;
+            self.landed += usize::from(page.landed);
         }
         *self
             .filed
@@ -954,11 +976,10 @@ impl RowsLane {
         self.mark(&page.scope, Mark::Withheld, false);
         self.mark(&page.scope, Mark::Reasked, false);
         if page.primary() {
-            let landed = self.landed.contains(&page_id);
-            self.mark(&page.scope, Mark::Landed, landed);
+            self.mark(&page.scope, Mark::Landed, page.landed);
         }
         self.entries.insert(
-            (Arc::clone(&page.scope), page.position.clone()),
+            (Arc::clone(&page.scope), String::from(&*page.position)),
             Arc::clone(&page_id),
         );
         let dormant =
@@ -1062,16 +1083,17 @@ impl RowsLane {
         self.lingering.remove(page_id);
         self.unsettled.remove(page_id);
         self.unprinted.remove(page_id);
-        self.landed.remove(page_id);
         self.resetting.remove(page_id);
-        if let Some((page_id, at)) = self.answered.remove_entry(page_id) {
-            self.answered_order.remove(&(at, page_id));
-        }
-        self.current.remove(page_id);
         self.lapse(page_id);
         self.printed.remove(page_id);
-        let (page_id, held) = self.pages.remove_entry(page_id)?;
+        let (page_id, mut held) = self.pages.remove_entry(page_id)?;
         let page_id = &page_id;
+        self.landed -= usize::from(std::mem::take(&mut held.landed));
+        held.current = false;
+        if let Some(at) = held.read.take() {
+            self.answered -= 1;
+            self.answered_order.remove(&(at, Arc::clone(page_id)));
+        }
         self.tails.left(page_id);
         self.unfile(held.result_key());
         self.unwatched.remove(page_id);
@@ -1119,10 +1141,23 @@ impl RowsLane {
         Ok(())
     }
 
+    /// Marks the page held as `page_id` landed, or not.
+    fn land(&mut self, page_id: &str, on: bool) {
+        if let Some(page) = self.pages.get_mut(page_id)
+            && std::mem::replace(&mut page.landed, on) != on
+        {
+            if on {
+                self.landed += 1;
+            } else {
+                self.landed -= 1;
+            }
+        }
+    }
+
     fn sleep(&mut self, page_id: &Arc<str>) {
-        if let Some(page) = self.forget(page_id) {
+        if let Some(mut page) = self.forget(page_id) {
             let orphans = std::mem::take(&mut self.orphans);
-            self.landed.insert(Arc::clone(page_id));
+            page.landed = true;
             self.hold(Arc::clone(page_id), page);
             self.orphans = orphans;
             self.tails.relist(page_id);
@@ -1280,7 +1315,8 @@ impl RowsLane {
                 landed: self
                     .entries
                     .get(&(Arc::clone(key), String::new()))
-                    .is_some_and(|page_id| self.landed.contains(page_id)),
+                    .and_then(|page_id| self.pages.get(page_id))
+                    .is_some_and(|page| page.landed),
                 pending: self
                     .entry_pages(key)
                     .filter(|(_, page_id)| {
@@ -1350,7 +1386,7 @@ impl RowsLane {
                     page.prints = Self::stored_prints(session, &page_id)?;
                     self.unprinted.remove(&page_id);
                 }
-                self.landed.remove(&page_id);
+                self.land(&page_id, false);
                 self.hold(page_id, page);
             }
         }
@@ -1368,7 +1404,7 @@ impl RowsLane {
     }
 
     fn unmark(&mut self, page_id: &Arc<str>, held: &HeldPage) {
-        let entry = (Arc::clone(&held.scope), held.position.clone());
+        let entry = (Arc::clone(&held.scope), String::from(&*held.position));
         if self
             .entries
             .get(&entry)
@@ -1556,7 +1592,7 @@ impl RowsLane {
                 self.superseded.push(page.subscription);
                 continue;
             }
-            self.landed.insert(Arc::clone(&page_id));
+            self.land(&page_id, true);
             if lingers {
                 if page.closing {
                     self.dropping.insert(Arc::clone(&page_id));
@@ -1568,7 +1604,9 @@ impl RowsLane {
             } else {
                 self.unprinted.insert(Arc::clone(&page_id));
             }
-            self.hold(page_id, HeldPage::stored(page));
+            let mut page = HeldPage::stored(page);
+            page.landed = true;
+            self.hold(page_id, page);
         }
         let superseded = self
             .superseded
@@ -1679,13 +1717,13 @@ impl RowsLane {
         if !self.refusing.contains_key(page_id)
             && self
                 .rereading
-                .insert((Arc::clone(&scope), held.position.clone()))
+                .insert((Arc::clone(&scope), String::from(&*held.position)))
         {
             return self.discarded(pulls, page_id);
         }
         self.refusing
             .entry(Arc::clone(page_id))
-            .or_insert_with(|| (held.printed(), held.part.clone()));
+            .or_insert_with(|| (held.printed(), held.part.as_deref().map(str::to_owned)));
         let mut held = held.asked();
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals
@@ -1775,22 +1813,17 @@ impl RowsLane {
         let Some(page) = self.pages.get(page_id) else {
             return;
         };
-        if let Some(at) = read_at.filter(|_| !self.dormant.contains(page_id)) {
-            let id = self.page_key(page_id);
-            if let Some(before) = self.answered.insert(Arc::clone(&id), at) {
-                self.answered_order.remove(&(before, Arc::clone(&id)));
-            }
-            if !self.current.contains(page_id) {
-                self.answered_order.insert((at, id));
-            }
-        }
         let entry = Arc::clone(&page.scope);
         let scope = page.primary().then(|| Arc::clone(&page.scope));
+        let answered = page.answered;
+        if let Some(at) = read_at.filter(|_| !self.dormant.contains(page_id)) {
+            self.answered_at(page_id, at);
+        }
         // A refused page's cleared part landing is not its rows landing.
         if !self.refusing.contains_key(page_id) {
-            if page.answered {
+            if answered && let Some(page) = self.pages.get(page_id) {
                 self.rereading
-                    .remove(&(Arc::clone(&entry), page.position.clone()));
+                    .remove(&(Arc::clone(&entry), String::from(&*page.position)));
             }
             if self.failed(&entry)
                 && !self
@@ -1800,9 +1833,26 @@ impl RowsLane {
                 self.mark(&entry, Mark::Failed, false);
             }
         }
-        self.landed.insert(self.page_key(page_id));
+        self.land(page_id, true);
         if let Some(scope) = scope {
             self.mark(&scope, Mark::Landed, true);
+        }
+    }
+
+    /// `page_id` answered at the deployment time `at`.
+    fn answered_at(&mut self, page_id: &str, at: Timestamp) {
+        let id = self.page_key(page_id);
+        let Some(page) = self.pages.get_mut(page_id) else {
+            return;
+        };
+        match page.read.replace(at) {
+            Some(before) => {
+                self.answered_order.remove(&(before, Arc::clone(&id)));
+            }
+            None => self.answered += 1,
+        }
+        if !page.current {
+            self.answered_order.insert((at, id));
         }
     }
 
@@ -1889,17 +1939,21 @@ impl RowsLane {
         for failing in std::mem::take(&mut self.failing).into_values() {
             session.base.unsubscribe(failing.subscriber);
         }
-        for page_id in std::mem::take(&mut self.current) {
-            if let Some(at) = self.answered.get(&page_id) {
-                self.answered_order.insert((*at, page_id));
+        for (page_id, held) in &mut self.pages {
+            if std::mem::take(&mut held.current)
+                && let Some(at) = held.read
+            {
+                self.answered_order.insert((at, Arc::clone(page_id)));
             }
         }
         let valid = self.valid.map_or(i64::MIN, i64::from);
         if self.lived > 0 {
             for held in self.pages.values_mut().filter(|held| held.lived) {
                 held.lived = false;
-                self.parted
-                    .push(((held.result_key().to_owned(), held.position.clone()), valid));
+                self.parted.push((
+                    (held.result_key().to_owned(), String::from(&*held.position)),
+                    valid,
+                ));
             }
             self.lived = 0;
         }
@@ -1956,7 +2010,7 @@ impl RowsLane {
             .map(|(page_id, page)| {
                 (
                     Arc::clone(&page.scope),
-                    page.position.clone(),
+                    String::from(&*page.position),
                     Arc::clone(page_id),
                 )
             })
@@ -1985,7 +2039,7 @@ impl RowsLane {
         if self.pages.is_empty() {
             return Some(latest);
         }
-        if self.answered.len() + self.dormant.len() != self.pages.len() {
+        if self.answered + self.dormant.len() != self.pages.len() {
             return None;
         }
         Some(
@@ -2009,7 +2063,7 @@ impl RowsLane {
             && self.pendings.is_empty()
             && !self.reopening
             && self.repinning.is_empty()
-            && self.landed.len() == self.pages.len()
+            && self.landed == self.pages.len()
             && !self.unobserved(session)
     }
 
@@ -2317,7 +2371,7 @@ impl RowsLane {
             query: Arc::clone(subscription),
             own_args: own_args.map(Box::new),
             scope: Arc::clone(key),
-            position: String::new(),
+            position: Box::default(),
             answered: false,
             end: None,
             prints: Arc::from([]),
@@ -2328,6 +2382,9 @@ impl RowsLane {
             retail: false,
             lived: false,
             followed: false,
+            landed: false,
+            current: false,
+            read: None,
             seam: None,
         };
         let open = Open {
@@ -2772,9 +2829,9 @@ impl RowsLane {
         let mut owned = Vec::with_capacity(answers.len());
         for (index, answer) in answers.into_iter().enumerate() {
             let position = if index == 0 {
-                String::new()
+                Box::default()
             } else {
-                self.piece(&held.scope, "", index)
+                self.piece(&held.scope, "", index).into_boxed_str()
             };
             owned.push((
                 answer,
@@ -2804,7 +2861,7 @@ impl RowsLane {
         }
         let parent = held
             .as_ref()
-            .map_or_else(String::new, |page| page.position.clone());
+            .map_or_else(String::new, |page| String::from(&*page.position));
         let mut pieces = 0;
         let mut owned = Vec::with_capacity(answers.len());
         let mut answers = answers.into_iter().peekable();
@@ -2813,7 +2870,7 @@ impl RowsLane {
                 && let Some(page) = &mut held
             {
                 pieces += 1;
-                page.position = self.piece(&page.scope, &parent, pieces);
+                page.position = self.piece(&page.scope, &parent, pieces).into_boxed_str();
             }
             let more = answers.peek().is_some_and(|next| next.page_id() != page_id);
             let Some(page) = (if more { held.clone() } else { held.take() }) else {
@@ -2930,11 +2987,10 @@ impl RowsLane {
 
     /// The pin `subscription` carries, as the hex of its binary encoding: empty for none. Kept
     /// as text so the lane's map of pins is one the lane already compiles.
-    fn pin(subscription: &RemoteSubscription) -> String {
-        subscription
-            .end
-            .as_ref()
-            .map_or_else(String::new, |end| value::Hex::encode(&end.encode()))
+    fn pin(subscription: &RemoteSubscription) -> Box<str> {
+        subscription.end.as_ref().map_or_else(Box::default, |end| {
+            value::Hex::encode(&end.encode()).into_boxed_str()
+        })
     }
 
     /// Whether the entry's pages run to the end of the range, which a first page that pins
@@ -3331,10 +3387,11 @@ impl RowsLane {
         if self.lives(page_id) {
             self.stalled.insert(Arc::clone(page_id));
         }
-        if self.current.remove(page_id)
-            && let Some(at) = self.answered.get(page_id)
+        if let Some(held) = self.pages.get_mut(page_id)
+            && std::mem::take(&mut held.current)
+            && let Some(at) = held.read
         {
-            self.answered_order.insert((*at, Arc::clone(page_id)));
+            self.answered_order.insert((at, Arc::clone(page_id)));
         }
         Some(watch)
     }
@@ -3365,7 +3422,7 @@ impl RowsLane {
         session: &mut Session,
         page_id: Arc<str>,
         replaced: bool,
-        printed: Option<Vec<String>>,
+        printed: Option<Box<[String]>>,
     ) -> RemoteResult<()> {
         let Some(page) = self.pages.get_mut(&page_id) else {
             return Ok(());
@@ -3706,7 +3763,7 @@ impl RowsLane {
             if !watch.spans(held)
                 || self.refusing.contains_key(&*page_id)
                 || self.pushed.is_some_and(|at| ts < at)
-                || self.answered.get(&page_id).is_some_and(|at| ts <= *at)
+                || held.read.is_some_and(|at| ts <= at)
                 || session
                     .base
                     .latest_results()
@@ -3984,10 +4041,11 @@ impl RowsLane {
         if !self.stalled.remove(page_id) && !self.lives(page_id) {
             self.entering.insert(Arc::clone(page_id));
         }
-        if self.current.insert(Arc::clone(page_id))
-            && let Some(at) = self.answered.get(page_id)
+        if let Some(held) = self.pages.get_mut(page_id)
+            && !std::mem::replace(&mut held.current, true)
+            && let Some(at) = held.read
         {
-            self.answered_order.remove(&(*at, Arc::clone(page_id)));
+            self.answered_order.remove(&(at, Arc::clone(page_id)));
         }
     }
 
@@ -4015,7 +4073,7 @@ impl RowsLane {
             held.lived = false;
             self.lived -= 1;
             self.parted.push((
-                (held.result_key().to_owned(), held.position.clone()),
+                (held.result_key().to_owned(), String::from(&*held.position)),
                 self.valid.map_or(i64::MIN, i64::from),
             ));
         }
@@ -4036,7 +4094,8 @@ impl RowsLane {
         self.valid = Some(through);
         let mut live = BTreeSet::new();
         for page_id in std::mem::take(&mut self.entering) {
-            let current = self.current.contains(&page_id) && !self.dormant.contains(&page_id);
+            let current = self.pages.get(&page_id).is_some_and(|held| held.current)
+                && !self.dormant.contains(&page_id);
             let Some(held) = self
                 .pages
                 .get_mut(&page_id)
@@ -4044,7 +4103,7 @@ impl RowsLane {
             else {
                 continue;
             };
-            live.insert((held.result_key().to_owned(), held.position.clone()));
+            live.insert((held.result_key().to_owned(), String::from(&*held.position)));
             if !held.lived {
                 held.lived = true;
                 self.lived += 1;
@@ -4311,7 +4370,7 @@ impl RowsLane {
         // deployment answers it.
         Some(PullLane::result_part(
             descriptor,
-            held.position.clone(),
+            String::from(&*held.position),
             result.unwrap_or_else(Self::nothing),
             listed,
         ))
@@ -4415,13 +4474,13 @@ impl RowsLane {
             scope: held.scope.to_string(),
             function: held.function().to_owned(),
             args: held.args().to_owned(),
-            position: held.position.clone(),
+            position: String::from(&*held.position),
             answered: held.answered,
             cursor: held.end.as_ref().map(|end| end.cursor.clone()),
             last: held.end.as_ref().and_then(|end| end.last.clone()),
             result_key: held.result_key().to_owned(),
             prints: Arc::clone(&held.prints),
-            part: held.part.clone(),
+            part: held.part.as_deref().map(str::to_owned),
             owed: held.owed,
             seam: held.seam.clone(),
             closing: false,
