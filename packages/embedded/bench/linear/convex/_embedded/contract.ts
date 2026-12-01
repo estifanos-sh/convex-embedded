@@ -133,33 +133,10 @@ const entries = {
   },
   fieldlog: {
     below: { kind: "query", placement: "remote", visibility: "public" },
-    burn: { kind: "mutation", placement: "remote", visibility: "public" },
     busy: { kind: "query", placement: "remote", visibility: "public" },
-    collected: { kind: "query", placement: "remote", visibility: "public" },
     control: { kind: "query", placement: "remote", visibility: "public" },
-    digest: { kind: "query", placement: "remote", visibility: "public" },
-    grant: { kind: "mutation", placement: "remote", visibility: "public" },
-    hold: { kind: "mutation", placement: "remote", visibility: "public" },
-    jobs: { kind: "query", placement: "remote", visibility: "public" },
     kick: { kind: "mutation", placement: "remote", visibility: "public" },
-    kind: { kind: "query", placement: "remote", visibility: "public" },
-    lagging: { kind: "mutation", placement: "remote", visibility: "public" },
-    late: { kind: "mutation", placement: "remote", visibility: "public" },
-    outside: { kind: "mutation", placement: "remote", visibility: "public" },
-    outsideDelete: { kind: "mutation", placement: "remote", visibility: "public" },
-    outsideKind: { kind: "mutation", placement: "remote", visibility: "public" },
-    outsideUnset: { kind: "mutation", placement: "remote", visibility: "public" },
-    owner: { kind: "mutation", placement: "remote", visibility: "public" },
-    probe: { kind: "mutation", placement: "remote", visibility: "public" },
-    probed: { kind: "query", placement: "remote", visibility: "public" },
-    ran: { kind: "mutation", placement: "remote", visibility: "public" },
-    release: { kind: "mutation", placement: "remote", visibility: "public" },
-    row: { kind: "query", placement: "remote", visibility: "public" },
-    slow: { kind: "mutation", placement: "remote", visibility: "public" },
-    stamp: { kind: "mutation", placement: "remote", visibility: "public" },
-    step: { kind: "mutation", placement: "remote", visibility: "public" },
     tail: { kind: "query", placement: "remote", visibility: "public" },
-    view: { kind: "query", placement: "remote", visibility: "public" },
   },
   folders: {
     list: { kind: "query", placement: "replicated", visibility: "public" },
@@ -199,37 +176,17 @@ const entries = {
     unread: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   kinds: {
-    adopt: { kind: "mutation", placement: "replicated", visibility: "public" },
-    append: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    archive: { kind: "query", placement: "replicated", visibility: "public" },
-    bound: { kind: "mutation", placement: "replicated", visibility: "public" },
-    derive: { kind: "mutation", placement: "replicated", visibility: "public" },
-    drop: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
     fill: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
     grow: { kind: "mutation", placement: "replicated", visibility: "public" },
-    held: { kind: "mutation", placement: "replicated", visibility: "public" },
     listed: { kind: "query", placement: "replicated", visibility: "public" },
-    nested: { kind: "query", placement: "replicated", visibility: "public" },
-    nestedAppend: { kind: "mutation", placement: "replicated", visibility: "public" },
     notes: { kind: "query", placement: "replicated", visibility: "public" },
     own: { kind: "mutation", placement: "replicated", visibility: "public" },
-    paged: { kind: "query", placement: "replicated", visibility: "public" },
-    presence: { kind: "mutation", placement: "replicated", visibility: "public" },
-    put: { kind: "mutation", placement: "replicated", visibility: "public" },
-    row: { kind: "query", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
-    slots: { kind: "query", placement: "replicated", visibility: "public" },
     spoil: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    spread: { kind: "mutation", placement: "replicated", visibility: "public" },
     staff: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
-  },
-  later: {
-    edit: { kind: "mutation", placement: "replicated", visibility: "public" },
-    jobs: { kind: "query", placement: "replicated", visibility: "public" },
-    put: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   lates: {
     held: { kind: "query", placement: "replicated", visibility: "public" },
@@ -530,12 +487,7 @@ const entries = {
     window: { kind: "query", placement: "replicated", visibility: "public" },
   },
   unlanded: {
-    blind: { kind: "mutation", placement: "replicated", visibility: "public" },
     refuse: { kind: "mutation", placement: "replicated", visibility: "public" },
-    row: { kind: "query", placement: "replicated", visibility: "public" },
-    shown: { kind: "query", placement: "replicated", visibility: "public" },
-    stamp: { kind: "mutation", placement: "replicated", visibility: "public" },
-    touch: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   vaults: {
     add: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -581,7 +533,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "afa0b0a70d64aee6b1a48c2297367e130166d97f7fe3015e8931157a371c688d";
+export const moduleGraphHash = "ffaa125fc8f1739666fdc4c52b6e808b0bbf70680b66bcbd716d4031d30d1ced";
 
 export const schemaHash = "8499b70877115909802c2ac3eb216d8e5c495476ed559e6796946016173912ba";
 
