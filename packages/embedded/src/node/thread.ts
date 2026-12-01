@@ -114,7 +114,6 @@ export class Thread {
         return;
       case "keep":
       case "depart":
-      case "owner":
       case "program":
         return this.refuse(
           request.id,

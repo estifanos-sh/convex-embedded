@@ -29,6 +29,7 @@ import type {
   Stranded,
   Suspended,
   Tokens,
+  Failover,
 } from "../../../../docs/spec/runtime/tabs.yaml";
 import { randomId } from "../lib/random";
 import {
@@ -113,6 +114,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected error: Error | undefined;
   protected nextId = 1;
   protected ending = false;
+  /**
+   * The generation being ended hands every call it holds to the next, as a worker that follows
+   * hands its own to the term it attaches to next ({@link Failover}).
+   */
+  protected moving = false;
   /** A page's client, until a page that lost its lock while it lived takes another. */
   protected client = randomId("client");
   private nextWatchId = 1;
@@ -455,7 +461,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.release(link, error);
     const carries = !this.ending && this.carries(error);
     for (const pending of this.pending.values()) {
-      if (pending.link !== link || (carries && pending.kept)) continue;
+      if (
+        pending.link !== link ||
+        (carries && (pending.kept || (this.moving && pending.request.op === "call")))
+      )
+        continue;
       this.reject(pending, error);
     }
   }
@@ -497,7 +507,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       held.push({ request: install.request, sent: false });
     }
     for (const pending of this.pending.values()) {
-      if (pending.link !== link || !(pending.kept || pending.request.op === "reset")) continue;
+      const { op } = pending.request;
+      if (pending.link !== link || !(pending.kept || op === "reset" || op === "call")) continue;
       held.push({ request: pending.request, sent: pending.posted });
       pending.posted = true;
       if (pending.mutationId !== undefined) this.untaken.add(pending);
@@ -626,6 +637,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.installed?.source;
   }
 
+  /** A coordinator of this page heard a term fenced at `fence`. */
+  protected fenced(_fence: string): void {}
+
   /** The core asks this page to tell it once `client` ended, its frames carried. */
   protected attend(_client: string): void {}
 
@@ -683,6 +697,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         return this.attached();
       case "attend":
         return this.attend(message.client);
+      case "fence":
+        return this.fenced(message.fence);
       case "terminal":
         return this.fail(link, deserializeError(message.error));
     }

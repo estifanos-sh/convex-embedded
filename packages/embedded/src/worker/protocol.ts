@@ -76,6 +76,8 @@ export interface InitRequest {
   storageOwner?: boolean;
   /** The owner page compiles the artifact's module and posts it in a `program` frame after this. */
   compiling?: boolean;
+  /** The newest fence the page's coordinators heard, which a promotion's fence rises above. */
+  floor?: string;
 }
 
 /** The artifact's module an owner page compiled, handed over once it is ready. */
@@ -118,8 +120,6 @@ type Asked =
    * of the term or worker before.
    */
   | { fresh: boolean; id: number; op: "install"; source: boolean }
-  /** `compiling`: the page compiles the artifact's module and posts it in a `program` frame. */
-  | { compiling?: true; id: number; op: "owner" }
   /** Unanswered; without `program` the page's compile failed and the worker compiles its own. */
   | { id: number; op: "program"; program?: ProgramImage }
   | { id: number; op: "close" }
@@ -172,6 +172,8 @@ export type WorkerResponse =
   /** The worker holds its own lock from now until it dies; the page watches it for that death. */
   | { op: "leased" }
   | { op: "attached" }
+  /** The newest fence the coordinator heard, which its page's next store worker rises above. */
+  | { fence: string; op: "fence" }
   /** The leader asks its page to carry `client`'s frames once it ended, and then tell it `lost`. */
   | { client: string; op: "attend" }
   | { error: SerializedError; op: "terminal" };

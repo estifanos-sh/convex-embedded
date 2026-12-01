@@ -12,6 +12,7 @@ import { randomId } from "../lib/random";
 import {
   channelName,
   clientName,
+  compareFence,
   storageOwnerLockName,
   workerName,
   type BroadcastChannelLike,
@@ -33,11 +34,14 @@ import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
 import { Carrier } from "./carrier";
+import { Inline } from "./inline";
 import { Stage, type Left, type Stamp } from "./stage";
 import type { AuthSource } from "../storage/types";
 import type { Again, Written } from "../../../../docs/spec/storage/opfs.md";
 import type {
   Carried,
+  Failover,
+  Leader,
   Leave,
   Receipt,
   Stranded,
@@ -87,11 +91,12 @@ export interface BrowserGlobal {
 }
 
 /**
- * One worker generation: the dedicated worker, the page's claim on its storage-owner lock, and
- * the init it answered. `claim` answers whether the page owned storage when it first asked; a
- * follower keeps `queued` requesting the lock and holds it, once it arrives, until `released`.
- * `posted` settles once the init is on its way, which is all an ownership grant waits for: a
- * follower's init answers only once some leader serves it, and that leader may be this page.
+ * One generation: the page's claim on its storage-owner lock, the coordinator it opened once the
+ * claim answered, and the init it answered. `claim` answers whether the page owned storage when it
+ * first asked: an owner's coordinator runs in the dedicated worker that holds the store, a
+ * follower's in the page ({@link Leader}); a follower keeps `queued` requesting the lock, and the
+ * grant moves its calls to an owner's generation ({@link Failover}), which holds the lock until
+ * `released`. `posted` settles once the init is on its way.
  */
 interface Link extends PortLink {
   owner: boolean;
@@ -103,8 +108,9 @@ interface Link extends PortLink {
   readonly released: PromiseWithResolvers<void>;
   /** The worker's own lock, which it holds from its `leased` frame until it dies. */
   readonly lock: string;
-  readonly stop: () => void;
-  readonly worker: EmbeddedWorker;
+  /** The coordinator's port: none until the claim answered, which frames before it never reach. */
+  port: Pick<EmbeddedWorker, "close" | "postMessage" | "terminate">;
+  stop: () => void;
 }
 
 declare const Worker:
@@ -132,8 +138,8 @@ export class WorkerRunner extends PortRunner<Link> {
   /** The runner whose page's provider holds the session of the term this page last heard from. */
   private owner: string | undefined;
   private readonly listeners = new Map<BrowserEvent, () => void>();
-  /** The worker started at construction, until the first generation takes it. */
-  private started: EmbeddedWorker | undefined;
+  /** The newest fence this page's coordinators heard, which its store's next worker rises above. */
+  private floor: string | undefined;
   /**
    * The artifact, compiled once this page first holds storage: a follower's page never uses one,
    * and no browser can hand a module to another tab. Resolves `undefined` once a compile failed.
@@ -169,11 +175,6 @@ export class WorkerRunner extends PortRunner<Link> {
 
   constructor(private readonly init: WorkerRunnerInit) {
     super();
-    // The worker starts with the client, so an open finds its script loaded; it touches no origin
-    // storage. A worker that cannot start is reported by `open`.
-    try {
-      this.started = WorkerRunner.source();
-    } catch {}
     const suspend = () => this.suspend();
     const resume = () => {
       void this.resume();
@@ -368,7 +369,7 @@ export class WorkerRunner extends PortRunner<Link> {
         remote: this.remote(runtime),
         stage,
         staged,
-        start: () => WorkerRunner.source(),
+        start: () => new Inline(this.init.bundle),
         storagePath: browserStoragePath(runtime.storageId),
       });
       const answers = carrier.carry(this.leaving.signal);
@@ -610,8 +611,6 @@ export class WorkerRunner extends PortRunner<Link> {
   private async end(): Promise<void> {
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
-    this.started?.terminate?.();
-    this.started = undefined;
     const link = this.link;
     if (!link) return;
     // The worker learns its runtime from the init frame, which the close must follow.
@@ -634,53 +633,36 @@ export class WorkerRunner extends PortRunner<Link> {
     this.dispose(link, new EmbeddedClosedError());
   }
 
-  private spawn(): Link {
+  /** Opens a generation, as the storage owner when the page already holds the lock. */
+  private spawn(owner = false): Link {
     this.unhear();
     const { runtime: identity } = this;
     if (identity === undefined)
       throw new EmbeddedInvariantError("ConvexEmbeddedClient has not been opened.");
-    const worker = this.started ?? WorkerRunner.source();
-    this.started = undefined;
     const runnerId = randomId("runner");
     const lock = workerName(runtimeScope(identity), runnerId);
     const held = this.owner !== undefined && this.mine.has(this.owner);
     this.mine.add(runnerId);
-    const onMessage = (event: { data: WorkerResponse }) => {
-      if (this.link === link) this.receive(link, event.data);
-    };
-    const onError = (event: unknown) => {
-      if (this.link !== link) return;
-      const error = workerEventError(event);
-      this.connection.write(failed(error));
-      this.fail(link, error);
-    };
-    worker.addEventListener("message", onMessage);
-    worker.addEventListener("error", onError);
-    worker.addEventListener("messageerror", onError);
     const link: Link = {
       claim: Promise.withResolvers<boolean>(),
       departed: false,
       lock,
       owner: false,
-      port: worker,
+      port: { postMessage: () => undefined },
       posted: Promise.withResolvers<void>(),
       queued: new AbortController(),
       ready: Promise.resolve(),
       released: Promise.withResolvers<void>(),
       runnerId,
-      stop: () => {
-        worker.removeEventListener("message", onMessage);
-        worker.removeEventListener("error", onError);
-        worker.removeEventListener("messageerror", onError);
-      },
-      worker,
+      stop: () => undefined,
     };
-    worker.start?.();
     this.adopt(link);
     link.posted.promise.catch(() => undefined);
     const generation = ++this.generation;
     link.ready = Promise.all([link.claim.promise, this.hold(identity)]).then(
       async ([storageOwner]) => {
+        if (link.ended !== undefined) throw link.ended;
+        this.connect(link, storageOwner ? WorkerRunner.source() : new Inline(this.init.bundle));
         link.owner = storageOwner;
         const compiling = storageOwner ? this.program() : undefined;
         const answered = this.request(link, {
@@ -694,6 +676,7 @@ export class WorkerRunner extends PortRunner<Link> {
           storagePath: browserStoragePath(identity.storageId),
           storageOwner,
           ...(compiling === undefined ? {} : { compiling: true }),
+          ...(this.floor === undefined ? {} : { floor: this.floor }),
         });
         this.sent(link);
         link.posted.resolve();
@@ -704,8 +687,32 @@ export class WorkerRunner extends PortRunner<Link> {
       },
     );
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
-    this.claim(link, identity);
+    if (owner) link.claim.resolve(true);
+    else this.claim(link, identity);
     return link;
+  }
+
+  /** Hands `link` its coordinator's port, whose frames reach the page while it is current. */
+  private connect(link: Link, port: EmbeddedWorker): void {
+    const onMessage = (event: { data: WorkerResponse }) => {
+      if (this.link === link) this.receive(link, event.data);
+    };
+    const onError = (event: unknown) => {
+      if (this.link !== link) return;
+      const error = workerEventError(event);
+      this.connection.write(failed(error));
+      this.fail(link, error);
+    };
+    port.addEventListener("message", onMessage);
+    port.addEventListener("error", onError);
+    port.addEventListener("messageerror", onError);
+    link.port = port;
+    link.stop = () => {
+      port.removeEventListener("message", onMessage);
+      port.removeEventListener("error", onError);
+      port.removeEventListener("messageerror", onError);
+    };
+    port.start?.();
   }
 
   /**
@@ -765,8 +772,9 @@ export class WorkerRunner extends PortRunner<Link> {
     const hold = async (): Promise<void> => {
       if (link.ended) return;
       link.claim.resolve(true);
+      let holder: Link;
       try {
-        await this.own(link);
+        holder = await this.own(link);
       } catch (error) {
         if (this.link === link) {
           this.connection.write(failed(error));
@@ -774,7 +782,7 @@ export class WorkerRunner extends PortRunner<Link> {
         }
         return;
       }
-      await link.released.promise;
+      await holder.released.promise;
     };
     void locks
       .request(name, { ifAvailable: true }, async (lock) => {
@@ -800,12 +808,12 @@ export class WorkerRunner extends PortRunner<Link> {
     return this.compiled;
   }
 
-  // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
   /** {@link Leave} */
   private static listening(type: BrowserEvent): Listening {
     return { capture: type === "freeze" || type === "resume" };
   }
 
+  // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
   private static source(): EmbeddedWorker {
     if (typeof Worker === "undefined") {
       throw new EmbeddedError(
@@ -822,26 +830,40 @@ export class WorkerRunner extends PortRunner<Link> {
   /** Posts the compiled module, or none when the compile failed; the worker answers nothing. */
   private hand(link: Link, module: WebAssembly.Module | undefined): void {
     if (link.ended) return;
-    link.worker.postMessage({
+    link.port.postMessage({
       id: this.nextId++,
       op: "program",
       ...(module === undefined ? {} : { program: { module } }),
     });
   }
 
-  /** Tells the worker once that this page now owns storage. */
-  private async own(link: Link): Promise<void> {
+  /**
+   * {@link Failover}: the page came to hold storage, so its follower generation ends and the
+   * worker that holds the store starts, taking every call, watch and token source the follower
+   * held; the returned generation holds the lock from now. One that already owns it keeps it.
+   */
+  private async own(link: Link): Promise<Link> {
     await link.posted.promise;
-    if (link.owner) return;
-    link.owner = true;
-    const compiling = this.program();
-    if (compiling === undefined) {
-      await this.send(link, { op: "owner" });
-      return;
+    if (link.owner || this.link !== link || this.state !== "active") return link;
+    link.departed = true;
+    this.deliver(link, { id: this.nextId++, op: "depart" });
+    for (const watch of this.watches.values()) watch.started = false;
+    this.moving = true;
+    try {
+      this.terminate(new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient was promoted."));
+    } finally {
+      this.moving = false;
     }
-    const promoted = this.send(link, { compiling: true, op: "owner" });
-    void compiling.then((program) => this.hand(link, program));
-    await promoted;
+    const next = this.spawn(true);
+    this.link = next;
+    for (const [watchId, watch] of this.watches) this.startWatch(next, watchId, watch);
+    if (this.networkOnline !== undefined) this.hint(this.networkOnline);
+    return next;
+  }
+
+  /** {@link Failover} */
+  protected override fenced(fence: string): void {
+    if (this.floor === undefined || compareFence(fence, this.floor) > 0) this.floor = fence;
   }
 
   /**
@@ -871,8 +893,8 @@ export class WorkerRunner extends PortRunner<Link> {
     link.released.resolve();
     if (StoreHeldError.decode(error) !== undefined) this.hear();
     if (link.departed) return;
-    link.worker.close?.();
-    link.worker.terminate?.();
+    link.port.close?.();
+    link.port.terminate?.();
   }
 
   protected override owned(runner: string | undefined): void {
@@ -881,7 +903,7 @@ export class WorkerRunner extends PortRunner<Link> {
 
   /** {@link Suspended} */
   protected override carries(error: Error | undefined): boolean {
-    return this.state === "suspended" || StoreHeldError.decode(error) !== undefined;
+    return this.moving || this.state === "suspended" || StoreHeldError.decode(error) !== undefined;
   }
 
   protected override get acknowledges(): boolean {

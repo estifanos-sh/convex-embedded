@@ -312,7 +312,6 @@ export class Leader {
         case "keep":
         case "depart":
         case "init":
-        case "owner":
         case "program":
         case "reset":
           throw new EmbeddedInvariantError(`The leader's runner never answers ${request.op}.`);

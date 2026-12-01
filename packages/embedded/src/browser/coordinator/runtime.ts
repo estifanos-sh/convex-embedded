@@ -18,9 +18,7 @@ import {
   type WorkerResponse,
 } from "../../worker/protocol";
 import type { Worker } from "../../worker/runtime";
-import { Opfs } from "../opfs";
-import { Program } from "../program";
-import { Leader, type RunnerState } from "../../worker/leader";
+import type { Leader, RunnerState } from "../../worker/leader";
 import { Peer } from "./peer";
 import {
   compareFence,
@@ -34,7 +32,7 @@ import {
   type Message,
 } from "./protocol";
 import { Once } from "../../lib/once";
-import type { Leave, Receipt } from "../../../../../docs/spec/runtime/tabs.yaml";
+import type { Failover, Leave, Receipt } from "../../../../../docs/spec/runtime/tabs.yaml";
 
 export interface WorkerGlobalLike {
   close?: () => void;
@@ -92,8 +90,8 @@ export class Coordinator {
   private readonly lease = Promise.withResolvers<void>();
   /** The module the owner page compiled, once its `program` frame arrives. */
   private readonly program = Promise.withResolvers<ProgramImage | undefined>();
-  /** Whether the page compiles the module: it said so in its init, or once it came to own storage. */
-  private compiling: boolean;
+  /** Whether the page compiles the module and posts it after its init. */
+  private readonly compiling: boolean;
   /** Settles once this worker holds its own lock, which its followers watch for its death. */
   private leased: Promise<void> | undefined;
   /** Settles once this worker holds its scope's store lock, which it keeps until it ends. */
@@ -114,44 +112,78 @@ export class Coordinator {
   private parting: { term: Term; done: PromiseWithResolvers<void> } | undefined;
   private closeRequestId: number | undefined;
 
-  /** The worker's entry: the page's `init` frame opens the coordinator, every later one reaches it. */
-  static open(bundle: BundleIdentity): void {
+  /**
+   * The store's worker entry, which a page starts only once it holds storage ({@link Failover}):
+   * the page's `init` frame opens the coordinator, every later one reaches it.
+   */
+  static open(
+    bundle: BundleIdentity,
+    runtime: OpenRuntime,
+    remove: (path: string) => Promise<void>,
+  ): void {
     const global: WorkerGlobalLike = typeof self === "undefined" ? {} : self;
     // A shared chunk imports back into the worker entry, so a dev server that serves the entry
     // under a worker query evaluates it twice; the handler that opened first keeps the realm.
     if (global.onmessage) return;
-    let runtime: Coordinator | undefined;
+    let coordinator: Coordinator | undefined;
+    global.onmessage = ({ data: request }) => {
+      coordinator = Coordinator.receive(coordinator, request, global, (init) => {
+        assertRuntimeCapabilities();
+        return new Coordinator(
+          init,
+          bundle,
+          global,
+          requiredLockManager(),
+          requiredChannels(),
+          runtime,
+          remove,
+        );
+      });
+    };
+  }
+
+  /**
+   * One frame of a page to the coordinator its `init` opened, answering the coordinator that
+   * serves the page from now: a follower page's own runs in the page, a store's in its worker.
+   */
+  static receive(
+    coordinator: Coordinator | undefined,
+    request: WorkerRequest,
+    global: WorkerGlobalLike,
+    open: (request: InitRequest) => Coordinator,
+  ): Coordinator | undefined {
     const answer = (id: number, error: Error) =>
       global.postMessage?.({ error: serializeError(error), id, op: "result" });
-    global.onmessage = ({ data: request }) => {
-      if (request.op === "init") {
-        if (runtime)
-          return answer(
-            request.id,
-            new EmbeddedInvariantError("Convex embedded worker is already initialized."),
-          );
-        try {
-          assertRuntimeCapabilities();
-          runtime = new Coordinator(request, bundle, global, requiredLockManager(), {
-            open: (name) => new BroadcastChannel(name),
-          });
-          void runtime.start();
-        } catch (error) {
-          answer(request.id, toError(error));
-        }
-        return;
+    if (request.op === "init") {
+      if (coordinator) {
+        answer(
+          request.id,
+          new EmbeddedInvariantError("Convex embedded worker is already initialized."),
+        );
+        return coordinator;
       }
-      if (!runtime) {
-        if (request.op === "depart") return global.close?.();
-        return answer(
+      try {
+        const opened = open(request);
+        void opened.start();
+        return opened;
+      } catch (error) {
+        answer(request.id, toError(error));
+        return undefined;
+      }
+    }
+    if (!coordinator) {
+      if (request.op === "depart") global.close?.();
+      else
+        answer(
           request.id,
           new EmbeddedInvariantError(
             `Convex embedded worker has not been initialized for ${request.op}.`,
           ),
         );
-      }
-      runtime.handle(request);
-    };
+      return undefined;
+    }
+    coordinator.handle(request);
+    return coordinator;
   }
 
   constructor(
@@ -160,9 +192,9 @@ export class Coordinator {
     private readonly global: WorkerGlobalLike,
     private readonly locks: LockManagerLike,
     private readonly channels: Channels,
-    private readonly runtime: OpenRuntime = openBundledRuntime,
+    private readonly runtime: OpenRuntime,
     /** Deletes the scope's store once no worker holds it: its OPFS files in a browser. */
-    private readonly remove: (path: string) => Promise<void> = (path) => new Opfs().delete(path),
+    private readonly remove: (path: string) => Promise<void>,
   ) {
     if (!init.identity)
       throw new EmbeddedInvariantError("ConvexEmbeddedClient did not send runtime identity.");
@@ -171,6 +203,7 @@ export class Coordinator {
     this.scope = runtimeScope(init.identity);
     this.workerId = init.runnerId;
     this.compiling = init.compiling === true;
+    this.floor = init.floor;
     this.runner = {
       client: init.client,
       generation: init.generation,
@@ -215,17 +248,6 @@ export class Coordinator {
         // worker in one task, so a close handled here is always one it has yet to answer.
         this.closeRequestId = request.id;
         void this.shutdown();
-        return;
-      case "owner":
-        this.acknowledge(request.acknowledged);
-        if (request.compiling === true) this.compiling = true;
-        void this.promote().then(
-          () => this.post({ id: request.id, op: "result" }),
-          (error) => {
-            this.post({ error: serializeError(error), id: request.id, op: "result" });
-            this.fail(error);
-          },
-        );
         return;
       case "init":
         return this.refuse(
@@ -318,6 +340,17 @@ export class Coordinator {
   private depart(): void {
     if (this.state.kind === "leader") this.state.leader.runtime.drop();
     void this.shutdown();
+  }
+
+  /**
+   * The page let go of this coordinator as a worker's end does: it leaves its term as a close
+   * does, and its own lock goes once that is told, or at once after a close it answered.
+   */
+  stop(): void {
+    void this.shutdown().finally(() => {
+      this.lease.resolve();
+      this.global.close?.();
+    });
   }
 
   private post(response: WorkerResponse): void {
@@ -508,8 +541,10 @@ export class Coordinator {
 
   /** A term this worker heard: its fence is a floor, and a leader's core judges it. */
   private heard(term: Term): void {
-    if (this.floor === undefined || compareFence(term.fence, this.floor) > 0)
+    if (this.floor === undefined || compareFence(term.fence, this.floor) > 0) {
       this.floor = term.fence;
+      this.post({ fence: term.fence, op: "fence" });
+    }
     if (this.state.kind === "leader") this.state.leader.heard(term);
   }
 
@@ -665,6 +700,8 @@ export class Coordinator {
       // only once they have, so a module that fails to load still fails the open.
       await runtime.runner.local.ready;
       const term: Term = { fence, leaderId: this.workerId };
+      // Imported here, so a following page's coordinator never loads the leader's code.
+      const { Leader } = await import("../../worker/leader");
       const current = new Leader(
         runtime,
         term,
@@ -837,32 +874,7 @@ export class Coordinator {
   }
 }
 
-/**
- * The storage runtime over the bundled application. Everything it needs starts at once: the
- * runtime and application chunks, the module (the page's, or one compiled here), and the store's
- * files.
- */
-async function openBundledRuntime(
-  request: InitRequest,
-  post: (response: WorkerResponse) => void,
-  handed: Promise<ProgramImage | undefined>,
-): Promise<Worker> {
-  const program = Program.open(
-    request.compiling === true ? handed.then((image) => image?.module) : undefined,
-  );
-  program.catch(() => undefined);
-  const opfs = new Opfs();
-  const acquired = opfs.database(request.storagePath);
-  acquired.catch(() => undefined);
-  // Convex refuses to run functions on a page unless this flag is set on its window.
-  Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
-  const embedded = import("virtual:convex-embedded");
-  embedded.catch(() => undefined);
-  const { BrowserWorker } = await import("../runtime");
-  return BrowserWorker.init(request, post, { embedded, program, cell: { opfs, acquired } });
-}
-
-function requiredLockManager(): LockManagerLike {
+export function requiredLockManager(): LockManagerLike {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   if (!locks || typeof locks.request !== "function") {
     throw new EmbeddedError(
@@ -886,12 +898,16 @@ function assertRuntimeCapabilities(): void {
       "ConvexEmbeddedClient browser runtime requires Dedicated Worker support.",
     );
   }
+}
+
+export function requiredChannels(): Channels {
   if (typeof globalValue("BroadcastChannel") !== "function") {
     throw new EmbeddedError(
       "EMBEDDED_RUNTIME",
       "ConvexEmbeddedClient browser runtime requires BroadcastChannel support.",
     );
   }
+  return { open: (name) => new BroadcastChannel(name) };
 }
 
 function globalValue(name: string): unknown {
