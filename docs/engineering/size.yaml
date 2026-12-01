@@ -21,6 +21,24 @@ Profiles:
     included.
   from: [principles.Cost]
 
+Split:
+  rule: >-
+    The browser module is split by use: `tools/build.ts wasm` moves every function
+    `tools/cold.txt` names, those no trained session ran, into a cold module of its own with
+    binaryen's `wasm-split` (pinned by digest as a build tool, never shipped), and the engine
+    reaches each through a table slot that a placeholder module it carries fills until the first
+    cold call loads them all (docs/spec/runtime/code.yaml, Cold). The placeholders are
+    WebAssembly, not JavaScript: a JavaScript function per import costs V8 a wrapper and a closure
+    each in the worker's heap. V8 keeps a module's wire bytes and per-function metadata
+    resident from its compile on, about 2 MiB a megabyte of module, so code no session runs costs
+    memory in every tab that holds a store. `node packages/embedded/bench/floor.ts train` writes the
+    list from an instrumented build's sessions, keyed by function name; a function it does not name
+    stays in the engine, and so does every function of the paths an online session reaches past
+    its socket (the replication driver, the core's client and supervisor, the JSON sync edge:
+    `tools/cold.ts`), which no offline session trains. Native hosts map their library from a file and pay only for the pages they
+    touch, so only the browser module is split.
+  from: [principles.Cost, principles.OnePath]
+
 Interpreter:
   rule: >-
     QuickJS-ng's C is never compiled for size: under a profile built for size (`release-wasm`) the

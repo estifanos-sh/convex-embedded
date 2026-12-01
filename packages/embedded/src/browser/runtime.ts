@@ -20,6 +20,7 @@ import type { InitRequest, RemoteInit, WorkerResponse } from "../worker/protocol
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
 import type { DownAtStart } from "../../../../docs/spec/sync/driver.yaml";
 import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
+import type { Cold } from "../../../../docs/spec/runtime/code.yaml";
 import { record, text } from "../lib/record";
 
 /** Where the runtime's store lives, what it runs on, and the page it reports to. */
@@ -72,7 +73,8 @@ const STARTING: ConnectionFrame = { local: { status: "starting" } };
 export class BrowserWorker {
   /**
    * The worker the page's init request asks for, over the bundle the adapter compiled in. The
-   * store opens while the bundle loads; only its setup waits for the bundle.
+   * module instantiates while the bundle loads; the store opens once the bundle's pack and the
+   * engine's own files are placed, so the first cold call finds its module ({@link Cold}).
    */
   static init(
     request: InitRequest,
@@ -182,16 +184,17 @@ export class BrowserWorker {
       phase("worker:wasm:load:start");
       const placed = await program;
       const wasm = await WasmArtifact.open({ debug: phase, opfs, program: placed });
+      installing = loading.then((bundle) =>
+        opfs.install(options.storagePath, [...bundle.pack, placed.icu, placed.cold], wasm.instance),
+      );
+      installing.catch(() => undefined);
+      await installing;
       const dialed =
         remote === undefined || remote.offline === true
           ? undefined
           : wasm.artifact.dial(remote.url, remote.convexClientHeader);
       if (dialed !== undefined)
         performers.dialer.prime(dialed.url, { "Convex-Client": dialed.header });
-      installing = loading.then((bundle) =>
-        opfs.install(options.storagePath, [...bundle.pack, placed.icu], wasm.instance),
-      );
-      installing.catch(() => undefined);
       phase("worker:store:open:start");
       const opened = await NativeStore.open(
         wasm.artifact.module.Store,
@@ -206,7 +209,6 @@ export class BrowserWorker {
       wasm.instance.watch((error) => opened.fail(error));
       progress({ name: "store-setup" });
       const bundle = await loading;
-      await installing;
       const runner = await Worker.runner(opened, bundle, trace, remote !== undefined, () =>
         progress({ name: "store-setup" }),
       );

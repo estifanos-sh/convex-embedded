@@ -1,0 +1,15 @@
+# Code: the browser engine's own code, held as its sessions run it.
+
+Cold:
+  rule: >-
+    The browser module holds only the functions a trained session runs (opening, creating and
+    reopening a store, queries, writes, watches and page landings, keystrokes into a watched field,
+    `Intl`); every other function is in a cold module of its own that shares the engine's memory,
+    table and globals, placed with the pack under its digest, which the engine calls through a
+    table slot per function that a WebAssembly placeholder fills until the cold module does. The
+    first call into any cold function reads the cold module from its
+    placed file and compiles and instantiates it synchronously on the store's worker, so that call
+    ends when the compile does; every later call reaches the function directly. No engine call but
+    the placing's own runs before the cold module is placed, so a cold call always finds its file,
+    and a module no cold call reaches is never read: its bytes are not resident.
+  from: [principles.Cost, principles.Events, runtime/intl.Untouched]

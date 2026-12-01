@@ -154,3 +154,32 @@ export const rowsNested = local.action({
     return Array.isArray(found) ? found.length : 0;
   },
 });
+
+/**
+ * Locale-sensitive answers through `Intl`, which a device answers with ICU
+ * (docs/spec/runtime/intl.yaml, Data): what `floor.ts train` runs so the engine's `Intl` paths are
+ * trained.
+ */
+export const formatted = local.query({
+  args: { at: v.number() },
+  handler: async (_ctx, { at }) => [
+    new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(at / 7),
+    new Intl.NumberFormat("en-IN", { maximumSignificantDigits: 3 }).format(at),
+    new Intl.DateTimeFormat("en-US", {
+      dateStyle: "full",
+      timeStyle: "long",
+      timeZone: "UTC",
+    }).format(at),
+    new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo" }).format(at),
+    new Date(at).toLocaleString("fr-FR", { timeZone: "Europe/Paris" }),
+    new Date(at).toLocaleDateString(),
+    at.toLocaleString(),
+    ["zebra", "Äpfel", "apple", "Zoo"].sort(new Intl.Collator("de").compare).join(","),
+    "résumé".localeCompare("resume", "fr"),
+    new Intl.PluralRules("en-US").select(at % 3),
+    new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-1, "day"),
+    new Intl.ListFormat("en", { type: "conjunction" }).format(["a", "b", "c"]),
+    "İstanbul".toLocaleLowerCase("tr"),
+    new Intl.DateTimeFormat().resolvedOptions().timeZone,
+  ],
+});

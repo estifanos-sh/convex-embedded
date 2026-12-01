@@ -26,5 +26,5 @@ names) is `docs/engineering`.
 | [files](files)         | `ctx.storage` on the device: storing, reading, uploads, transfers and hosted files                                              |
 | [sync](sync)           | replication: pages held, pushes, the driver, frames, status, auth, contracts, reset, reclaim and collection                     |
 | [storage](storage)     | the device's store and the component's tables: layout, durability, maintenance, the outbox, closing and ending                  |
-| [runtime](runtime)     | how device functions run: handlers, modules, globals, `Intl`, `ctx.meta`, limits, packs, tabs, threads, the shell               |
+| [runtime](runtime)     | how device functions run: handlers, modules, globals, `Intl`, `ctx.meta`, limits, packs, tabs, threads, the shell, cold code    |
 | [errors](errors)       | typed codes, refusals, redaction, error names and the Convex surface a device refuses                                           |

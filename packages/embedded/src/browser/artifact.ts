@@ -4,6 +4,7 @@ import { EmbeddedError } from "../lib/error";
 import { WasmAddon } from "./addon";
 import { Endpoints } from "./endpoints";
 import { WasmInstance } from "./instance";
+import { Cold } from "./cold";
 import { Icu } from "./icu";
 import { Program } from "./program";
 import { Wasi } from "./wasi";
@@ -59,6 +60,7 @@ export class WasmArtifact {
     const memory = linearMemory(initial);
     const wasi = new Wasi(memory, (_fd, line) => stderr(line));
     const icu = new Icu(program, opfs, memory, wasi);
+    const cold = new Cold(program, opfs);
     const raw = await WebAssembly.instantiate(compiled, {
       env: {
         ...opfs.imports(memory),
@@ -68,6 +70,7 @@ export class WasmArtifact {
       wasi_snapshot_preview1: wasi.imports(),
     });
     icu.attach(raw.exports);
+    cold.attach(raw.exports);
     const initialize = raw.exports._initialize;
     if (typeof initialize === "function") Reflect.apply(initialize, undefined, []);
     const loaded = WasmInstance.decode(raw, memory, () => lines.join("\n"));

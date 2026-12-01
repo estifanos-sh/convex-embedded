@@ -28,6 +28,7 @@ import { cpus, homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { ColdList } from "./cold.ts";
 import { Dataset } from "./icu.ts";
 import { Failure, SOURCES, source } from "./sources.ts";
 
@@ -61,6 +62,13 @@ const rustflags = (...flags: string[]): string[] => [
 ];
 const MEMORY_SECTION = "convex-embedded.memory";
 const ICU_SECTION = "convex-embedded.icu";
+const COLD_SECTION = "convex-embedded.cold";
+// The browser module's functions no trained session runs, which `split` moves to the cold module.
+const COLD = join(ROOT, "tools/cold.txt");
+const PLACEHOLDERS_SECTION = "convex-embedded.placeholders";
+// A module with no sections: the cold module of an instrumented build, which has no cold code,
+// and its placeholder module.
+const EMPTY_MODULE = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
 const PAGE = 65536;
 // Every engine with OPFS sync access handles runs SIMD (Chrome 91, Firefox 89, Safari 16.4), and
 // LLVM lowers memcpy and memset to v128 loads and stores: 2% smaller in brotli at no cost in speed.
@@ -518,6 +526,13 @@ const native = (heap: boolean): string => {
   return destination;
 };
 
+const BINARYEN_FEATURES = [
+  "--enable-bulk-memory",
+  "--enable-bulk-memory-opt",
+  "--enable-nontrapping-float-to-int",
+  "--enable-simd",
+];
+
 const wasmOpt = (artifact: string, names = false): void => {
   if (process.env.CONVEX_EMBEDDED_SKIP_WASM_OPT === "1") {
     console.log("Skipping wasm-opt -Oz: CONVEX_EMBEDDED_SKIP_WASM_OPT=1.");
@@ -540,10 +555,7 @@ const wasmOpt = (artifact: string, names = false): void => {
     "0",
     ...(names ? ["-g", "--strip-dwarf"] : ["--strip-debug", "--strip-dwarf"]),
     "--strip-producers",
-    "--enable-bulk-memory",
-    "--enable-bulk-memory-opt",
-    "--enable-nontrapping-float-to-int",
-    "--enable-simd",
+    ...BINARYEN_FEATURES,
     artifact,
     "-o",
     artifact,
@@ -607,6 +619,283 @@ const memory = (data: Uint8Array): number => {
     break;
   }
   return fail("no memory import in the WASM artifact");
+};
+
+/** Every name the name section of a WASM module gives a function. */
+const functionNames = (data: Uint8Array): string[] => {
+  let offset = 8;
+  const unsigned = (): number => {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      if (offset >= data.length || shift > 28) fail("a WASM unsigned LEB past 5 bytes");
+      const byte = data[offset++];
+      value += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) return value;
+    }
+  };
+  const text = (): string => {
+    const length = unsigned();
+    offset += length;
+    return Buffer.from(data.subarray(offset - length, offset)).toString("utf8");
+  };
+  const names: string[] = [];
+  while (offset < data.length) {
+    const section = data[offset++];
+    const end = unsigned() + offset;
+    if (section === 0 && text() === "name") {
+      while (offset < end) {
+        const sub = data[offset++];
+        const subEnd = unsigned() + offset;
+        if (sub === 1) {
+          for (let count = unsigned(); count > 0; count--) {
+            unsigned();
+            names.push(text());
+          }
+        }
+        offset = subEnd;
+      }
+    }
+    offset = end;
+  }
+  return names;
+};
+
+const wasmSplit = async (): Promise<string> => join(await source("binaryen"), "bin/wasm-split");
+
+/**
+ * Splits the browser module at `artifact` in place into the functions trained sessions run and,
+ * at `cold`, every function `tools/cold.txt` names, which the engine calls through a table whose
+ * slots the cold module's element segment fills (`packages/embedded/src/browser/cold.ts`). A
+ * function the list does not name, one added since its training, stays in the engine. The cold
+ * module imports the engine's exports from `primary`.
+ */
+const split = async (artifact: string, cold: string, names: boolean): Promise<void> => {
+  const trained = ColdList.decode(readFileSync(COLD, "utf8"));
+  const all = functionNames(readFileSync(artifact));
+  if (all.length === 0) fail(`${artifact} names no function: the split needs its name section`);
+  const moved = all.filter((name) => trained.has(name));
+  const list = join(TARGET, "build", "cold-functions.txt");
+  mkdirSync(dirname(list), { recursive: true });
+  writeFileSync(list, moved.join("\n"));
+  run(await wasmSplit(), [
+    "--split",
+    artifact,
+    `--split-funcs=@${list}`,
+    "--primary-output",
+    artifact,
+    "--secondary-output",
+    cold,
+    "--import-namespace=primary",
+    "--no-placeholders",
+    ...(names ? ["-g"] : ["--strip-debug"]),
+    ...BINARYEN_FEATURES,
+  ]);
+  checkCold(artifact, cold);
+  console.log(
+    `split: ${moved.length} of ${all.length} functions cold (${statSync(artifact).size} bytes engine, ${statSync(cold).size} cold)`,
+  );
+};
+
+/** The engine imports nothing new, and the cold module nothing but the engine's exports. */
+const checkCold = (artifact: string, cold: string): void => {
+  const engine = new WebAssembly.Module(readFileSync(artifact));
+  const modules = new Set(["env", "icu", "wasi_snapshot_preview1"]);
+  for (const { module, name } of WebAssembly.Module.imports(engine))
+    if (!modules.has(module)) fail(`the engine imports ${module}.${name}`);
+  const exported = new Set(WebAssembly.Module.exports(engine).map(({ name }) => name));
+  for (const { module, name } of WebAssembly.Module.imports(
+    new WebAssembly.Module(readFileSync(cold)),
+  )) {
+    if (module !== "primary" || !exported.has(name))
+      fail(`the cold module imports ${module}.${name}, which the engine does not export`);
+  }
+};
+
+/** The slots the cold module fills: the engine's export of their table, where they start, and each one's type. */
+interface Slots {
+  readonly table: string;
+  readonly offset: number;
+  /** Each slot's function type as its type section encodes it, from `0x60` on. */
+  readonly types: Buffer[];
+}
+
+/** The cold module's one element segment, active, read with the types of the functions it places. */
+const slots = (cold: Buffer): Slots => {
+  let offset = 8;
+  const unsigned = (): number => {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      if (offset >= cold.length || shift > 28) fail("a WASM unsigned LEB past 5 bytes");
+      const byte = cold[offset++];
+      value += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) return value;
+    }
+  };
+  const text = (): string => {
+    const length = unsigned();
+    offset += length;
+    return cold.subarray(offset - length, offset).toString("utf8");
+  };
+  const limits = (): void => {
+    const flags = unsigned();
+    unsigned();
+    if (flags & 1) unsigned();
+  };
+  const types: Buffer[] = [];
+  const functions: number[] = [];
+  const tables: string[] = [];
+  while (offset < cold.length) {
+    const section = cold[offset++];
+    const end = unsigned() + offset;
+    if (section === 1) {
+      for (let count = unsigned(); count > 0; count--) {
+        const start = offset;
+        if (cold[offset++] !== 0x60)
+          fail("the cold module declares a type that is not a function's");
+        for (const _ of [0, 1]) {
+          const count = unsigned();
+          offset += count;
+        }
+        types.push(cold.subarray(start, offset));
+      }
+    } else if (section === 2) {
+      for (let count = unsigned(); count > 0; count--) {
+        text();
+        const name = text();
+        const kind = cold[offset++];
+        if (kind === 0) functions.push(unsigned());
+        else if (kind === 1) {
+          offset += 1;
+          limits();
+          tables.push(name);
+        } else if (kind === 2) limits();
+        else if (kind === 3) offset += 2;
+        else fail(`a WASM import of kind ${kind}`);
+      }
+    } else if (section === 3) {
+      for (let count = unsigned(); count > 0; count--) functions.push(unsigned());
+    } else if (section === 9) {
+      if (unsigned() !== 1) fail("the cold module has more than one element segment");
+      const flags = unsigned();
+      if (flags !== 0 && flags !== 2) fail(`the cold module's element segment has flags ${flags}`);
+      const table = tables[flags === 2 ? unsigned() : 0];
+      if (table === undefined) fail("the cold module fills a table it defines");
+      if (cold[offset++] !== 0x41) fail("the cold module's element segment has no constant offset");
+      let start = 0;
+      for (let shift = 0; ; shift += 7) {
+        const byte = cold[offset++];
+        start += (byte & 0x7f) * 2 ** shift;
+        if ((byte & 0x80) === 0) break;
+      }
+      if (cold[offset++] !== 0x0b) fail("the cold module's element segment offset is not constant");
+      if (flags === 2 && cold[offset++] !== 0)
+        fail("the cold module's element segment is not of functions");
+      const placed: Buffer[] = [];
+      for (let count = unsigned(); count > 0; count--) {
+        const type = types[functions[unsigned()] ?? -1];
+        placed.push(type ?? fail("the cold module places a function of no type"));
+      }
+      return { table: table ?? "", offset: start, types: placed };
+    }
+    offset = end;
+  }
+  return fail("the cold module has no element segment");
+};
+
+/**
+ * The module whose functions first fill the engine's cold slots: each slot's function, of the cold
+ * function's own type, calls `cold.load`, which instantiates the cold module (its element segment
+ * replacing every slot), and then calls through its slot again. It imports the engine's table, so
+ * no function of it is a JavaScript value: an engine call to a cold function never leaves
+ * WebAssembly but for the one `load`.
+ */
+const placeholders = ({ offset, types }: Slots): Buffer => {
+  const leb = (value: number): number[] => {
+    const bytes: number[] = [];
+    for (let rest = value; ; rest = Math.floor(rest / 128)) {
+      if (rest < 128) return [...bytes, rest];
+      bytes.push((rest % 128) | 0x80);
+    }
+  };
+  const sleb = (value: number): number[] => {
+    const bytes: number[] = [];
+    for (let rest = value; ; rest >>= 7) {
+      const byte = rest & 0x7f;
+      if ((rest >> 7 === 0 && (byte & 0x40) === 0) || (rest >> 7 === -1 && (byte & 0x40) !== 0))
+        return [...bytes, byte];
+      bytes.push(byte | 0x80);
+    }
+  };
+  const name = (text: string): number[] => [...leb(text.length), ...Buffer.from(text)];
+  const section = (id: number, count: number, body: number[]): Buffer =>
+    Buffer.from([id, ...leb(leb(count).length + body.length), ...leb(count), ...body]);
+  const distinct = new Map<string, number>([["60 00 00", 0]]);
+  const indices = types.map((type) => {
+    const key = [...type].map((byte) => byte.toString(16).padStart(2, "0")).join(" ");
+    if (!distinct.has(key)) distinct.set(key, distinct.size);
+    return distinct.get(key) ?? 0;
+  });
+  const declared = [...distinct.keys()].flatMap((key) =>
+    key.split(" ").map((hex) => parseInt(hex, 16)),
+  );
+  const bodies = types.flatMap((type, at) => {
+    const params = type[1] ?? 0;
+    if (params >= 0x80) fail("a cold function of more than 127 parameters");
+    const body = [
+      0,
+      0x10,
+      0,
+      ...Array.from({ length: params }, (_, param) => [0x20, ...leb(param)]).flat(),
+      0x41,
+      ...sleb(offset + at),
+      0x11,
+      ...leb(indices[at] ?? 0),
+      0,
+      0x0b,
+    ];
+    return [...leb(body.length), ...body];
+  });
+  const functions = Array.from({ length: types.length }, (_, at) => at + 1);
+  return Buffer.concat([
+    EMPTY_MODULE,
+    section(1, distinct.size, declared),
+    section(2, 2, [
+      ...name("cold"),
+      ...name("load"),
+      0,
+      0,
+      ...name("cold"),
+      ...name("table"),
+      1,
+      0x70,
+      0,
+      ...leb(offset + types.length),
+    ]),
+    section(
+      3,
+      types.length,
+      indices.flatMap((index) => leb(index)),
+    ),
+    section(9, 1, [
+      0,
+      0x41,
+      ...sleb(offset),
+      0x0b,
+      ...leb(functions.length),
+      ...functions.flatMap((index) => leb(index)),
+    ]),
+    section(10, types.length, bodies),
+  ]);
+};
+
+/**
+ * The browser module at `artifact` instrumented to record which functions run, for
+ * `node packages/embedded/bench/floor.ts train`, which writes `tools/cold.txt` from what its
+ * sessions ran; its cold module is empty.
+ */
+const instrument = async (artifact: string, cold: string): Promise<void> => {
+  run(await wasmSplit(), ["--instrument", artifact, "-o", artifact, "-g", ...BINARYEN_FEATURES]);
+  writeFileSync(cold, EMPTY_MODULE);
 };
 
 const rustc = (): string => read("rustup", ["which", "rustc"]).trim();
@@ -744,12 +1033,14 @@ const checkIcu = (path: string): void => {
   if (imports.join() !== expected.join()) fail(`the ICU module imports ${imports.join(", ")}`);
 };
 
-const wasm = async (names: boolean, heap: boolean): Promise<string> => {
+const wasm = async (names: boolean, heap: boolean, train = false): Promise<string> => {
   const [output, name] = heap
     ? [join(TARGET, "heap/wasm"), "release-wasm-heap"]
     : names
       ? [join(TARGET, "names/wasm"), "release-wasm-names"]
-      : [join(PACKAGE, "dist/wasm"), "release-wasm"];
+      : train
+        ? [join(TARGET, "train/wasm"), "release-wasm"]
+        : [join(PACKAGE, "dist/wasm"), "release-wasm"];
   // A target directory per profile, so the shipped, names and heap builds can run at once.
   const target = join(TARGET, name);
   const log = cargo(
@@ -775,7 +1066,14 @@ const wasm = async (names: boolean, heap: boolean): Promise<string> => {
   verify(log, "node", "node", profile(name), "optimize_for_size", WASM_FEATURES, !heap);
   const artifact = join(output, "index.wasm");
   place(join(target, `wasm32-wasip1/${name}/node.wasm`), artifact);
-  wasmOpt(artifact, names);
+  // The names stay until the split, which keys its list by them.
+  wasmOpt(artifact, true);
+  const cold = join(output, "cold.wasm");
+  if (train) {
+    // The trainer reads its sessions' profiles against the module as it was before instrumenting.
+    copyFileSync(artifact, join(output, "original.wasm"));
+    await instrument(artifact, cold);
+  } else await split(artifact, cold, names);
   const module = new WebAssembly.Module(readFileSync(artifact));
   const bench = WebAssembly.Module.exports(module).filter(({ name }) => name.startsWith("lsm_"));
   if (bench.length > 0) fail("the shipped browser module exports the LSM benchmark ABI");
@@ -797,6 +1095,19 @@ const wasm = async (names: boolean, heap: boolean): Promise<string> => {
   image.writeUInt32LE(icuBytes.length, 32);
   image.writeUInt32LE(memory(icuBytes), 36);
   appendFileSync(artifact, custom(ICU_SECTION, image));
+  // The cold module as the worker places it (`Program`): its digest names its placed file.
+  // The cold slots' table follows its digest and size; an instrumented engine has none, and its
+  // placeholder module is empty.
+  const coldBytes = readFileSync(cold);
+  const coldImage = Buffer.alloc(36);
+  createHash("sha256").update(coldBytes).digest().copy(coldImage, 0);
+  coldImage.writeUInt32LE(coldBytes.length, 32);
+  const filled = train ? undefined : slots(coldBytes);
+  const table = Buffer.from(filled?.table ?? "-");
+  appendFileSync(artifact, custom(COLD_SECTION, Buffer.concat([coldImage, table])));
+  const placeholder = filled === undefined ? EMPTY_MODULE : placeholders(filled);
+  new WebAssembly.Module(placeholder);
+  appendFileSync(artifact, custom(PLACEHOLDERS_SECTION, placeholder));
   return artifact;
 };
 
@@ -1777,7 +2088,10 @@ const lockstep = (): string => {
 };
 
 const USAGE = `usage: node tools/build.ts <artifact>
-  wasm [--names|--heap]  the browser module into dist/wasm (--names, --heap: target/names, target/heap; never packed)
+  wasm [--names|--heap|--train]
+                         the browser module and its cold module into dist/wasm (--names, --heap:
+                         target/names, target/heap; --train: unsplit and instrumented for
+                         bench/floor.ts train, target/train; never packed)
   native [--heap]        the Node addon into packages/platforms/<target> (--heap: target/heap/native)
   hosts                  type-check the Swift and Kotlin libraries (swiftc, gradle compileDebugKotlin)
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
@@ -1802,7 +2116,8 @@ const USAGE = `usage: node tools/build.ts <artifact>
                          the platform package and dist/icu, comparing values and failures; --smoke: only
                          open the gate pack in the engine and run its first query and mutation)
   clippy                 clippy over the crates the browser module compiles, for wasm32-wasip1
-  sources                fetch the external source trees into target/sources (wasi-sdk, ICU4C, QuickJS-ng)
+  sources                fetch the external source trees into target/sources (wasi-sdk, ICU4C,
+                         QuickJS-ng, binaryen's wasm-split)
   all                    everything npm pack ships in the four packages, and the root README.md
                          beside the main package's`;
 
@@ -1815,8 +2130,9 @@ try {
     for (const name of ["icu4c", "quickjs-ng"]) await source(name);
   if (artifact === "sources") console.log(`target/sources`);
   else if (artifact === "wasm") {
-    if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
-    built(await wasm(flag("--names"), flag("--heap")));
+    if ([flag("--names"), flag("--heap"), flag("--train")].filter(Boolean).length > 1)
+      fail("--names, --heap and --train: one of them");
+    built(await wasm(flag("--names"), flag("--heap"), flag("--train")));
   } else if (artifact === "clippy") await clippyWasm();
   else if (artifact === "hosts") hosts();
   else if (artifact === "native") built(native(flag("--heap")));

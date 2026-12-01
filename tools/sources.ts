@@ -20,8 +20,9 @@ import { fileURLToPath } from "node:url";
 type Source = {
   name: string;
   version: string;
-  /** `{platform}` is `<arm64|x86_64>-<macos|linux>`. */
+  /** `{platform}` is `<arm64|x86_64>-<macos|linux>`, or the release's own name for it in `platforms`. */
   url: string;
+  platforms?: Record<string, string>;
   /** One digest, or one per platform. */
   sha256: string | Record<string, string>;
   /** Leading path components the archive wraps its files in. */
@@ -72,6 +73,23 @@ export const SOURCES: Source[] = [
       "crates/runtime/quickjs/json.patch",
     ],
   },
+  {
+    // `wasm-split`, which splits the browser module into the code its sessions run and the code
+    // they do not (`tools/build.ts`, `split`); a build tool, never shipped. The npm package
+    // carries `wasm-opt` alone.
+    name: "binaryen",
+    version: "132",
+    url: "https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-{platform}.tar.gz",
+    platforms: { "arm64-linux": "aarch64-linux" },
+    sha256: {
+      "arm64-macos": "98aad827847af7ef990ed7098d885725c8e5b5aae75073403635617ae4e259aa",
+      "x86_64-macos": "40c3de90bb3766bd0282a895e139a6f50253dba49b4f5bb89e66faca162d832e",
+      "arm64-linux": "c58562417836c5d0493d89bdefc434933bdc097db641b483df86bcfa557a107f",
+      "x86_64-linux": "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572",
+    },
+    strip: 1,
+    patches: [],
+  },
 ];
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -97,7 +115,7 @@ const fetchSource = async (source: Source): Promise<string> => {
   const stamp = `${digest} ${patches.join(" ")}`;
   if (existsSync(join(home, ".stamp")) && readFileSync(join(home, ".stamp"), "utf8") === stamp)
     return home;
-  const url = source.url.replace("{platform}", platform);
+  const url = source.url.replace("{platform}", source.platforms?.[platform] ?? platform);
   const archive = join(HOME, `${digest}${url.endsWith(".zip") ? ".zip" : ".tar.gz"}`);
   // A kept archive is trusted only by its bytes: a truncated or damaged one is fetched again.
   if (existsSync(archive) && sha256(readFileSync(archive)) !== digest)

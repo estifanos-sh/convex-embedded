@@ -1,5 +1,6 @@
 import { WasmAddon } from "../../src/browser/addon";
 import { Endpoint, type Heard } from "../../src/browser/endpoint";
+import { Cold } from "../../src/browser/cold";
 import { Icu } from "../../src/browser/icu";
 import { WasmInstance } from "../../src/browser/instance";
 import { Opfs } from "../../src/browser/opfs";
@@ -49,6 +50,7 @@ class Device {
     const program = new Program(
       await Program.compile(new URL("/module/index.wasm", location.origin)),
       new URL("/module/icu.wasm", location.origin),
+      new URL("/module/cold.wasm", location.origin),
     );
     const memory = new WebAssembly.Memory({
       initial: Math.min(program.icu.pages, Program.MAX_MEMORY_PAGES),
@@ -57,12 +59,14 @@ class Device {
     const wasi = new Wasi(memory, (_fd, line) => console.error(line));
     const opfs = new Opfs();
     const icu = new Icu(program, opfs, memory, wasi);
+    const cold = new Cold(program, opfs);
     const raw = await WebAssembly.instantiate(program.module, {
       env: { ...opfs.imports(memory), memory },
       icu: icu.imports(program.module),
       wasi_snapshot_preview1: wasi.imports(),
     });
     icu.attach(raw.exports);
+    cold.attach(raw.exports);
     const initialize = raw.exports._initialize;
     if (typeof initialize === "function") Reflect.apply(initialize, undefined, []);
     const instance = WasmInstance.decode(raw, memory);
@@ -82,6 +86,7 @@ class Device {
         : undefined;
     const path = `relayed-${crypto.randomUUID().slice(0, 8)}`;
     await opfs.database(path);
+    await opfs.install(path, [program.cold], instance);
     const slot = new BrowserSlot(path);
     const key = await NativeStore.key(slot, path);
     const store = WasmAddon.open(

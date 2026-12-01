@@ -273,6 +273,9 @@ lto = "fat"
 inherits = "release"
 lto = "fat"
 opt-level = "z"
+# The function names reach `tools/build.ts`, whose split keys the cold functions by them and drops
+# them from both modules it writes.
+strip = "none"
 
 [profile.release-wasm.package.lsm]
 opt-level = 3
