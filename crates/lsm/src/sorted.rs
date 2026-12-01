@@ -20,9 +20,10 @@ use crate::segment::{RESTART, View, common, rebuild};
 
 /// Bytes of entries a block holds before it closes: a segment's block.
 const BLOCK: usize = 4 * 1024;
-/// Bytes a slab is made with, unless one block needs more: four 64 KiB spans less the 64 bytes a
-/// page allocator keeps before a block that size (`value::region`'s `HEAD`). The block that does
-/// not fit a slab's rest starts the next, so a slab leaves less than a block unused.
+/// The most bytes a slab is made with, unless one block needs more: four 64 KiB spans less the 64
+/// bytes a page allocator keeps before a block that size (`value::region`'s `HEAD`). A slab is made
+/// at what the sort may still write, up to this, and the block that does not fit a slab's rest
+/// starts the next, so a slab leaves less than a block unused.
 const SLAB: usize = 4 * 64 * 1024 - 64;
 
 pub(crate) struct Sorted {
@@ -54,6 +55,8 @@ struct Writer {
     slabs: Vec<Vec<u8>>,
     blocks: Vec<(u32, u32)>,
     index: Vec<Restart>,
+    /// The most the sort still writes: what it may write less the blocks laid.
+    left: usize,
     /// The open block.
     block: Vec<u8>,
     /// The open block's restarts.
@@ -69,13 +72,20 @@ struct Writer {
 }
 
 impl Writer {
-    /// A writer whose first slab is made with `room` bytes, at most a slab's, for at most
-    /// `entries` entries in at most `room` bytes: its restarts are made once at what those need.
-    fn new(room: usize, entries: usize) -> Self {
+    /// A writer for at most `entries` entries whose keys, values and nine bytes each come to at
+    /// most `work`, nine bytes being three varints of up to 21 bits. Each block adds its restarts
+    /// and their count, so it writes at most `room` bytes: its first slab is made at that, at most
+    /// a slab's, and its restarts once at what those need.
+    fn new(work: u64, entries: usize) -> Self {
+        let work = usize::try_from(work).unwrap_or(usize::MAX);
+        let blocks = work.div_ceil(BLOCK) + 1;
+        let restarts = entries.div_ceil(RESTART) + blocks;
+        let room = work.saturating_add(4 * restarts).saturating_add(4 * blocks);
         Self {
             slabs: vec![Vec::with_capacity(room.min(SLAB))],
             blocks: Vec::new(),
-            index: Vec::with_capacity(entries.div_ceil(RESTART) + room.div_ceil(BLOCK)),
+            index: Vec::with_capacity(restarts),
+            left: room,
             block: Vec::with_capacity(2 * BLOCK),
             restarts: Vec::with_capacity(BLOCK / RESTART),
             last: Vec::new(),
@@ -137,7 +147,7 @@ impl Writer {
             .last()
             .is_some_and(|slab| slab.capacity() - slab.len() >= self.block.len());
         if !fits {
-            let made = Vec::with_capacity(SLAB.max(self.block.len()));
+            let made = Vec::with_capacity(self.left.min(SLAB).max(self.block.len()));
             match self.slabs.last_mut() {
                 Some(slab) if slab.is_empty() => *slab = made,
                 _ => self.slabs.push(made),
@@ -148,6 +158,7 @@ impl Writer {
             self.blocks.push((length(slab), length(laid.len())));
             laid.extend_from_slice(&self.block);
         }
+        self.left = self.left.saturating_sub(self.block.len());
         self.block.clear();
         self.restarts.clear();
         self.entries = 0;
@@ -183,7 +194,7 @@ impl Sorted {
         stamp: u64,
     ) -> Result<Self, Error> {
         let mut writer = Writer::new(
-            older.map_or_default(Self::held) + memtable.held(),
+            older.map_or_default(Self::work) + memtable.work(),
             older.map_or_default(Self::len) + memtable.len(),
         );
         let mut walk = Walk::default();

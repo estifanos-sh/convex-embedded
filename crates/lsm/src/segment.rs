@@ -710,33 +710,47 @@ impl<'a> View<'a> {
     pub(crate) fn walk(
         self,
         key: &[u8],
-        (mut at, stop): (usize, usize),
+        (at, stop): (usize, usize),
         visit: &mut dyn FnMut(Option<&'a [u8]>),
     ) -> Result<bool, Error> {
+        // The block's tag held when it was read, so its varints are read lax, by one cursor over
+        // the run rather than one an entry.
+        let run = self.entries().get(at..stop).unwrap_or_default();
+        let mut cursor = value::Lax::new(run);
         // The bytes the key before shares with `key`, and that key's length: a key sharing more
         // with the key before than that key shares with `key` orders as that key did, below.
         let (mut matched, mut previous) = (0, 0);
-        while at < stop {
-            let (entry, next) = self.entry(at)?;
-            if entry.shared > previous {
+        while cursor.at() < run.len() {
+            let parsed = (|| {
+                let shared = cursor.usize()?;
+                let suffix = cursor.usize()?;
+                let suffix = cursor.take(suffix)?;
+                let value = match cursor.usize()? {
+                    0 => None,
+                    present => Some(cursor.take(present - 1)?),
+                };
+                Some((shared, suffix, value))
+            })();
+            let (shared, suffix, value) =
+                parsed.ok_or_else(|| malformed("entry overruns the block"))?;
+            if shared > previous {
                 return Err(malformed("a prefix longer than the key before it"));
             }
-            previous = entry.shared + entry.suffix.len();
-            if entry.shared <= matched {
+            previous = shared + suffix.len();
+            if shared <= matched {
                 // One scan finds both the bytes the entry shares with `key` past its prefix and
                 // the first byte they differ at, which orders them.
-                let rest = key.get(entry.shared..).unwrap_or_default();
-                let same = common(entry.suffix, rest);
-                match entry.suffix.get(same).cmp(&rest.get(same)) {
+                let rest = key.get(shared..).unwrap_or_default();
+                let same = common(suffix, rest);
+                match suffix.get(same).cmp(&rest.get(same)) {
                     Ordering::Equal => {
-                        visit(entry.value.map(|value| &self.entries()[value]));
+                        visit(value);
                         return Ok(true);
                     }
                     Ordering::Greater => return Ok(false),
-                    Ordering::Less => matched = entry.shared + same,
+                    Ordering::Less => matched = shared + same,
                 }
             }
-            at = next;
         }
         Ok(false)
     }
