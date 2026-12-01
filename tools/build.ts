@@ -83,6 +83,26 @@ const fail = (message: string): never => {
   throw new Failure(message);
 };
 
+/** `value` as a WASM unsigned LEB128. */
+const leb = (value: number): number[] => {
+  const bytes: number[] = [];
+  for (let rest = value; ; rest = Math.floor(rest / 128)) {
+    if (rest < 128) return [...bytes, rest];
+    bytes.push((rest % 128) | 0x80);
+  }
+};
+
+/** `value` as a WASM signed LEB128. */
+const sleb = (value: number): number[] => {
+  const bytes: number[] = [];
+  for (let rest = value; ; rest >>= 7) {
+    const byte = rest & 0x7f;
+    if ((rest >> 7 === 0 && (byte & 0x40) === 0) || (rest >> 7 === -1 && (byte & 0x40) !== 0))
+      return [...bytes, byte];
+    bytes.push(byte | 0x80);
+  }
+};
+
 const run = (command: string, args: string[], options: { cwd?: string; env?: Env } = {}): void => {
   const result = spawnSync(command, args, {
     cwd: options.cwd ?? ROOT,
@@ -565,13 +585,6 @@ const wasmOpt = (artifact: string, names = false, skipped: readonly string[] = [
 
 /** A WASM custom section (id 0) named `name` holding `payload`. */
 const custom = (name: string, payload: Uint8Array): Buffer => {
-  const leb = (value: number): number[] => {
-    const bytes: number[] = [];
-    for (let rest = value; ; rest = Math.floor(rest / 128)) {
-      if (rest < 128) return [...bytes, rest];
-      bytes.push((rest % 128) | 0x80);
-    }
-  };
   const label = Buffer.from(name);
   const body = Buffer.concat([Buffer.from(leb(label.length)), label, payload]);
   return Buffer.concat([Buffer.from([0, ...leb(body.length)]), body]);
@@ -662,6 +675,319 @@ const functionNames = (data: Uint8Array): string[] => {
 
 const wasmSplit = async (): Promise<string> => join(await source("binaryen"), "bin/wasm-split");
 
+/** A cursor over a WASM module's bytes. */
+class Wasm {
+  readonly bytes: Buffer;
+  offset: number;
+
+  // Plain fields, not parameter properties: Node runs this file with its type stripping.
+  constructor(bytes: Buffer, offset = 8) {
+    this.bytes = bytes;
+    this.offset = offset;
+  }
+
+  get done(): boolean {
+    return this.offset >= this.bytes.length;
+  }
+
+  byte(): number {
+    const byte = this.bytes[this.offset++];
+    return byte ?? fail("a WASM module ends inside a section");
+  }
+
+  unsigned(): number {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      if (shift > 28) fail("a WASM unsigned LEB past 5 bytes");
+      const byte = this.byte();
+      value += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) return value;
+    }
+  }
+
+  name(): string {
+    const length = this.unsigned();
+    this.offset += length;
+    return this.bytes.subarray(this.offset - length, this.offset).toString("utf8");
+  }
+
+  /** A table's or memory's limits: its minimum and its maximum, if it has one. */
+  limits(): { readonly minimum: number; readonly maximum: number | undefined } {
+    const flags = this.unsigned();
+    if (flags > 1) fail(`WASM limits with flags ${flags}`);
+    const minimum = this.unsigned();
+    return { minimum, maximum: flags === 1 ? this.unsigned() : undefined };
+  }
+
+  /** The bytes from `start` to the cursor. */
+  since(start: number): Buffer {
+    return this.bytes.subarray(start, this.offset);
+  }
+
+  /** Every section of the module: its id and its body. */
+  sections(): { readonly id: number; readonly body: Buffer }[] {
+    const sections: { id: number; body: Buffer }[] = [];
+    while (!this.done) {
+      const id = this.byte();
+      const length = this.unsigned();
+      this.offset += length;
+      sections.push({ id, body: this.since(this.offset - length) });
+    }
+    return sections;
+  }
+}
+
+/** A module of `sections`, each its id and body. */
+const assemble = (
+  sections: readonly { readonly id: number; readonly body: Uint8Array }[],
+): Buffer =>
+  Buffer.concat([
+    EMPTY_MODULE,
+    ...sections.flatMap(({ id, body }) => [Buffer.from([id, ...leb(body.length)]), body]),
+  ]);
+
+/** Limits as a table type encodes them. */
+const limits = (minimum: number, maximum: number | undefined): number[] =>
+  maximum === undefined ? [0, ...leb(minimum)] : [1, ...leb(minimum), ...leb(maximum)];
+
+/**
+ * Rewrites the split engine at `artifact` and its capability modules at `paths` in place so that
+ * a module reaches every engine function it calls through a slot of the split's table, never an
+ * import: each function import becomes a function of the module, at the import's index, whose body
+ * is a `call_indirect` through its slot, and the engine gains an element segment that places those
+ * functions past the slots its capability modules fill, and exports none of them but those it
+ * exported before the split (`kept`). V8 builds a JavaScript wrapper for every function a module
+ * exports when it is instantiated, which the worker's heap holds for the engine's life
+ * (docs/engineering/size.yaml, Split).
+ */
+const throughTable = (
+  artifact: string,
+  paths: readonly string[],
+  kept: ReadonlySet<string>,
+): void => {
+  const engine = new Wasm(readFileSync(artifact)).sections();
+  const modules = paths.map((path) => new Wasm(readFileSync(path)).sections());
+  const table = slots(readFileSync(paths[0] ?? fail("the split wrote no capability module"))).table;
+  const exports = new Map<string, { kind: number; index: number }>();
+  let tables = 0;
+  for (const { id, body } of engine) {
+    const wasm = new Wasm(body, 0);
+    if (id === 2) {
+      for (let count = wasm.unsigned(); count > 0; count--) {
+        wasm.name();
+        wasm.name();
+        const kind = wasm.byte();
+        if (kind === 0) wasm.unsigned();
+        else if (kind === 1) {
+          wasm.byte();
+          wasm.limits();
+          tables++;
+        } else if (kind === 2) wasm.limits();
+        else if (kind === 3) wasm.offset += 2;
+        else fail(`a WASM import of kind ${kind}`);
+      }
+    } else if (id === 7) {
+      for (let count = wasm.unsigned(); count > 0; count--) {
+        const name = wasm.name();
+        exports.set(name, { kind: wasm.byte(), index: wasm.unsigned() });
+      }
+    }
+  }
+  const exported = exports.get(table);
+  if (exported?.kind !== 1) fail(`the engine exports no table ${table}`);
+  const index = exported?.index ?? 0;
+  if (index < tables) fail(`the engine imports the table ${table} its capability modules fill`);
+  const slot = new Map<string, number>();
+  const calls = modules.map((sections) =>
+    sections.flatMap(({ id, body }) => {
+      if (id !== 2) return [];
+      const wasm = new Wasm(body, 0);
+      const imported: { name: string; type: number }[] = [];
+      for (let count = wasm.unsigned(); count > 0; count--) {
+        wasm.name();
+        const name = wasm.name();
+        const kind = wasm.byte();
+        if (kind === 0) imported.push({ name, type: wasm.unsigned() });
+        else if (kind === 1) {
+          wasm.byte();
+          wasm.limits();
+        } else if (kind === 2) wasm.limits();
+        else if (kind === 3) wasm.offset += 2;
+        else fail(`a WASM import of kind ${kind}`);
+      }
+      for (const { name } of imported) if (!slot.has(name)) slot.set(name, slot.size);
+      return imported;
+    }),
+  );
+  let base = 0;
+  let maximum: number | undefined;
+  const rewritten = engine.map(({ id, body }) => {
+    const wasm = new Wasm(body, 0);
+    if (id === 4) {
+      const entries: number[] = [];
+      const count = wasm.unsigned();
+      for (let at = 0; at < count; at++) {
+        const type = wasm.byte();
+        const found = wasm.limits();
+        if (at + tables !== index) {
+          entries.push(type, ...limits(found.minimum, found.maximum));
+          continue;
+        }
+        base = found.minimum;
+        const minimum = base + slot.size;
+        maximum = found.maximum === undefined ? undefined : Math.max(found.maximum, minimum);
+        entries.push(type, ...limits(minimum, maximum));
+      }
+      return { id, body: Buffer.from([...leb(count), ...entries]) };
+    }
+    if (id === 7) {
+      const entries: Buffer[] = [];
+      const count = wasm.unsigned();
+      for (let at = 0; at < count; at++) {
+        const start = wasm.offset;
+        const name = wasm.name();
+        wasm.byte();
+        wasm.unsigned();
+        if (kept.has(name) || !slot.has(name)) entries.push(wasm.since(start));
+      }
+      return { id, body: Buffer.concat([Buffer.from(leb(entries.length)), ...entries]) };
+    }
+    if (id === 9) {
+      const count = wasm.unsigned();
+      const functions = [...slot.keys()].flatMap((name) => {
+        const found = exports.get(name);
+        if (found?.kind !== 0) fail(`a capability module imports ${name}, no engine function`);
+        return leb(found?.index ?? 0);
+      });
+      const segment = [
+        ...(index === 0 ? [0] : [2, ...leb(index)]),
+        0x41,
+        ...sleb(base),
+        0x0b,
+        ...(index === 0 ? [] : [0]),
+        ...leb(slot.size),
+        ...functions,
+      ];
+      return {
+        id,
+        body: Buffer.concat([
+          Buffer.from(leb(count + 1)),
+          body.subarray(wasm.offset),
+          Buffer.from(segment),
+        ]),
+      };
+    }
+    return { id, body };
+  });
+  if (!engine.some(({ id }) => id === 9)) fail("the engine has no element section");
+  writeFileSync(artifact, assemble(rewritten));
+  for (const [at, sections] of modules.entries()) {
+    const imported = calls[at] ?? [];
+    const params: number[] = [];
+    let held = 0;
+    let through = -1;
+    const module = sections.map(({ id, body }) => {
+      const wasm = new Wasm(body, 0);
+      if (id === 1) {
+        for (let count = wasm.unsigned(); count > 0; count--) {
+          if (wasm.byte() !== 0x60)
+            fail("a capability module declares a type that is not a function's");
+          const taken = wasm.unsigned();
+          params.push(taken);
+          wasm.offset += taken;
+          const results = wasm.unsigned();
+          wasm.offset += results;
+        }
+        return { id, body };
+      }
+      if (id === 2) {
+        const entries: Buffer[] = [];
+        for (let count = wasm.unsigned(); count > 0; count--) {
+          const start = wasm.offset;
+          const space = wasm.name();
+          const name = wasm.name();
+          const kind = wasm.byte();
+          if (kind === 0) {
+            wasm.unsigned();
+            continue;
+          }
+          if (kind === 1) {
+            const type = wasm.byte();
+            wasm.limits();
+            if (name === table) {
+              through = held;
+              const label = (text: string): number[] => [
+                ...leb(Buffer.byteLength(text)),
+                ...Buffer.from(text),
+              ];
+              entries.push(
+                Buffer.from([
+                  ...label(space),
+                  ...label(name),
+                  1,
+                  type,
+                  ...limits(base + slot.size, maximum),
+                ]),
+              );
+              held++;
+              continue;
+            }
+            held++;
+          } else if (kind === 2) wasm.limits();
+          else if (kind === 3) wasm.offset += 2;
+          entries.push(wasm.since(start));
+        }
+        return { id, body: Buffer.concat([Buffer.from(leb(entries.length)), ...entries]) };
+      }
+      if (id === 3) {
+        const count = wasm.unsigned();
+        return {
+          id,
+          body: Buffer.concat([
+            Buffer.from([
+              ...leb(count + imported.length),
+              ...imported.flatMap(({ type }) => leb(type)),
+            ]),
+            body.subarray(wasm.offset),
+          ]),
+        };
+      }
+      if (id === 10) {
+        const count = wasm.unsigned();
+        const bodies = imported.flatMap(({ name, type }) => {
+          const code = [
+            0,
+            ...Array.from({ length: params[type] ?? 0 }, (_, param) => [
+              0x20,
+              ...leb(param),
+            ]).flat(),
+            0x41,
+            ...sleb(base + (slot.get(name) ?? 0)),
+            0x11,
+            ...leb(type),
+            ...leb(through),
+            0x0b,
+          ];
+          return [...leb(code.length), ...code];
+        });
+        return {
+          id,
+          body: Buffer.concat([
+            Buffer.from([...leb(count + imported.length), ...bodies]),
+            body.subarray(wasm.offset),
+          ]),
+        };
+      }
+      return { id, body };
+    });
+    if (through < 0) fail(`${paths[at]} imports no table ${table}`);
+    writeFileSync(paths[at] ?? "", assemble(module));
+  }
+  console.log(
+    `split: capability modules call ${slot.size} engine functions through ${table}[${base}..${base + slot.size}), ${calls.reduce((sum, each) => sum + each.length, 0)} imports in all`,
+  );
+};
+
 /** One capability module as the split wrote it: its name, its bytes and the engine slots it fills. */
 interface Capability {
   readonly name: string;
@@ -675,7 +1001,8 @@ interface Capability {
  * list's order, into `cold`, which the worker places whole and reads one module of at a time
  * (`packages/embedded/src/browser/cold.ts`). The engine reaches every moved function through a
  * slot of one table that its module's element segment fills, and a module reaches another's
- * through the same table. Each module imports the engine's exports from `primary`.
+ * through the same table, as it does every engine function it calls (`throughTable`). Each module
+ * imports the engine's memory, tables and globals from `primary`, and no function.
  */
 const split = async (artifact: string, cold: string, names: boolean): Promise<Capability[]> => {
   const all = functionNames(readFileSync(artifact));
@@ -687,6 +1014,11 @@ const split = async (artifact: string, cold: string, names: boolean): Promise<Ca
     if (capability !== undefined) owned.get(capability)?.push(name);
   }
   const listed = [...owned].filter(([, functions]) => functions.length > 0);
+  const kept = new Set(
+    WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(artifact))).map(
+      ({ name }) => name,
+    ),
+  );
   const directory = join(TARGET, "build", "capabilities");
   rmSync(directory, { recursive: true, force: true });
   mkdirSync(directory, { recursive: true });
@@ -707,11 +1039,13 @@ const split = async (artifact: string, cold: string, names: boolean): Promise<Ca
     "-g",
     ...BINARYEN_FEATURES,
   ]);
+  const paths = listed.map(([name]) => join(directory, `${name}.wasm`));
+  throughTable(artifact, paths, kept);
   wasmOpt(artifact, names);
-  const modules = listed.map(([name]) => {
-    const path = join(directory, `${name}.wasm`);
+  const modules = listed.map(([name], at) => {
+    const path = paths[at] ?? "";
     wasmOpt(path, names);
-    checkCold(artifact, path);
+    checkCold(artifact, path, kept);
     const bytes = Buffer.concat([
       readFileSync(path),
       custom(CAPABILITY_SECTION, Buffer.from(name)),
@@ -726,18 +1060,24 @@ const split = async (artifact: string, cold: string, names: boolean): Promise<Ca
   return modules;
 };
 
-/** The engine imports nothing new, and a capability module nothing but the engine's exports. */
-const checkCold = (artifact: string, path: string): void => {
+/**
+ * The engine imports nothing new and exports no function it did not export before the split
+ * (`kept`), and a capability module imports no function and nothing but the engine's exports.
+ */
+const checkCold = (artifact: string, path: string, kept: ReadonlySet<string>): void => {
   const engine = new WebAssembly.Module(readFileSync(artifact));
   const modules = new Set(["env", "icu", "wasi_snapshot_preview1"]);
   for (const { module, name } of WebAssembly.Module.imports(engine))
     if (!modules.has(module)) fail(`the engine imports ${module}.${name}`);
-  const exported = new Set(WebAssembly.Module.exports(engine).map(({ name }) => name));
-  for (const { module, name } of WebAssembly.Module.imports(
+  const exports = WebAssembly.Module.exports(engine);
+  for (const { kind, name } of exports)
+    if (kind === "function" && !kept.has(name)) fail(`the engine exports the function ${name}`);
+  const exported = new Set(exports.map(({ name }) => name));
+  for (const { module, name, kind } of WebAssembly.Module.imports(
     new WebAssembly.Module(readFileSync(path)),
   )) {
-    if (module !== "primary" || !exported.has(name))
-      fail(`${path} imports ${module}.${name}, which the engine does not export`);
+    if (module !== "primary" || kind === "function" || !exported.has(name))
+      fail(`${path} imports the ${kind} ${module}.${name}, not an engine table, memory or global`);
   }
 };
 
@@ -856,22 +1196,6 @@ const slots = (module: Buffer): Slots => {
  * engine call into a capability never leaves WebAssembly but for the one `load`.
  */
 const placeholders = (modules: readonly Slots[]): Buffer => {
-  const leb = (value: number): number[] => {
-    const bytes: number[] = [];
-    for (let rest = value; ; rest = Math.floor(rest / 128)) {
-      if (rest < 128) return [...bytes, rest];
-      bytes.push((rest % 128) | 0x80);
-    }
-  };
-  const sleb = (value: number): number[] => {
-    const bytes: number[] = [];
-    for (let rest = value; ; rest >>= 7) {
-      const byte = rest & 0x7f;
-      if ((rest >> 7 === 0 && (byte & 0x40) === 0) || (rest >> 7 === -1 && (byte & 0x40) !== 0))
-        return [...bytes, byte];
-      bytes.push(byte | 0x80);
-    }
-  };
   const name = (text: string): number[] => [...leb(text.length), ...Buffer.from(text)];
   const section = (id: number, count: number, body: number[]): Buffer =>
     Buffer.from([id, ...leb(leb(count).length + body.length), ...leb(count), ...body]);

@@ -34,7 +34,11 @@ Split:
     and a path the list does not name is engine code. The kernel's and the store's per-turn glue
     around a capability is engine code, so a session that never uses one never loads it. The
     placeholders are WebAssembly, not JavaScript: a JavaScript function per import costs V8 a
-    wrapper and a closure each in the worker's heap. V8 keeps a module's wire bytes and
+    wrapper and a closure each in the worker's heap. For the same reason a capability module calls
+    the engine through the table too: after the split, `tools/build.ts` turns each of its function
+    imports into a function that makes a `call_indirect` through a slot the engine's own element
+    segment fills, and drops the engine's exports of those functions, which V8 would otherwise wrap
+    as JavaScript functions at the engine's instantiation. V8 keeps a module's wire bytes and
     per-function metadata resident from its compile on, about 2 MiB a megabyte of module, so code
     no session runs costs memory in every tab that holds a store. Native hosts map their library
     from a file and pay only for the pages they touch, so only the browser module is split.

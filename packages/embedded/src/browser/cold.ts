@@ -11,7 +11,9 @@ import type { Cold as Rule } from "../../../../docs/spec/runtime/code.yaml";
  * fills first: every placeholder calls back here once with its module's index, which reads that
  * module from its place in the placed file, compiles and instantiates it, so its element segment
  * writes its functions into their slots, and then calls its slot again. Every later call reaches
- * its slot directly, and none leaves WebAssembly ({@link Rule}).
+ * its slot directly, and none leaves WebAssembly. A module calls the engine's functions through
+ * slots of the same table, which the engine's own element segment fills, so it imports only the
+ * engine's memory, tables and globals, and the engine exports no function for it ({@link Rule}).
  */
 export class Cold {
   private readonly instances: (WebAssembly.Instance | undefined)[] = [];
@@ -22,7 +24,7 @@ export class Cold {
     private readonly opfs: Pick<Opfs, "bytes">,
   ) {}
 
-  /** The instantiated engine's exports, which are all a capability module imports, its slots filled with placeholders. */
+  /** The instantiated engine's exports, whose memory, tables and globals are all a capability module imports, its slots filled with placeholders. */
   attach(engine: WebAssembly.Exports): void {
     this.engine = engine;
     const { placeholders, table } = this.program.cold;

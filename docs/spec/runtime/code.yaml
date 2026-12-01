@@ -8,6 +8,9 @@ Cold:
     session ran. Each capability is a module of its own that shares the engine's memory, table and
     globals, all of them placed in one file with the pack under its digest, which the engine calls
     through a table slot per function that a WebAssembly placeholder fills until its module does.
+    A capability module calls the engine's functions through slots of the same table, which the
+    engine's own element segment fills, so it imports no function and the engine exports none for
+    it.
     The first call into a capability reads its module, and only its module, from its place in
     that file and compiles and instantiates it synchronously on the store's worker, so that call
     ends when the compile does; every later call reaches the function directly. A session that
