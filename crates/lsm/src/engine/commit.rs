@@ -104,10 +104,14 @@ impl Engine {
             let stamp = state.stamp;
             state.live.delete_range(&lower, &upper, stamp);
         }
+        let mut along = state
+            .live
+            .shelve(batch.ops.points.values().flatten().map(|value| &**value));
         for (key, value) in batch.ops.points {
             state.stamp += 1;
             let stamp = state.stamp;
-            state.live.write(&key, value, stamp);
+            let placed = value.map(|value| along.place(value.len()));
+            state.live.write(&key, placed, stamp);
         }
         let appended = state.log.size().saturating_sub(before);
         let owed = Self::owed(&state);

@@ -358,7 +358,12 @@ impl Frame {
         images: &[Image],
         receipt: Option<&Receipt>,
     ) -> Self {
-        Self::patched(id, identity, path, args, inserts, images, &[], receipt)
+        let images: Vec<Cow<'_, Image>> = images.iter().map(Cow::Borrowed).collect();
+        let inserts: Vec<(&str, &str)> = inserts
+            .iter()
+            .map(|(table, row)| (table.as_str(), row.as_str()))
+            .collect();
+        Self::patched(id, identity, path, args, &inserts, &images, &[], receipt)
     }
 
     /// A call, each image `patches` names at its place what its write changed against
@@ -372,8 +377,8 @@ impl Frame {
         identity: String,
         path: &str,
         args: &Value,
-        inserts: &[(String, String)],
-        images: &[Image],
+        inserts: &[(&str, &str)],
+        images: &[Cow<'_, Image>],
         patches: &[Option<Patch>],
         receipt: Option<&Receipt>,
     ) -> Self {
@@ -461,8 +466,8 @@ fn coded(
     identity: &str,
     path: &str,
     args: &Value,
-    inserts: &[(String, String)],
-    images: &[Image],
+    inserts: &[(&str, &str)],
+    images: &[Cow<'_, Image>],
     patches: &[Option<Patch>],
     receipt: Option<&Receipt>,
 ) -> Vec<u8> {
@@ -478,7 +483,7 @@ fn coded(
         }
         out.count(images.len());
         for (at, image) in images.iter().enumerate() {
-            match (image, patches.get(at).and_then(Option::as_ref)) {
+            match (&**image, patches.get(at).and_then(Option::as_ref)) {
                 (Image::Deleted { table, row_id }, _) => {
                     out.u64(0);
                     out.str(table);
@@ -658,13 +663,19 @@ impl Called {
     }
 
     fn body(&self) -> Vec<u8> {
+        let inserts: Vec<(&str, &str)> = self
+            .inserts
+            .iter()
+            .map(|(table, row)| (table.as_str(), row.as_str()))
+            .collect();
+        let images: Vec<Cow<'_, Image>> = self.images.iter().map(Cow::Borrowed).collect();
         coded(
             &self.id,
             &self.identity,
             &self.path,
             &self.args,
-            &self.inserts,
-            &self.images,
+            &inserts,
+            &images,
             &self.patches,
             self.receipt.as_ref(),
         )
@@ -5830,13 +5841,13 @@ pub fn typed(
             "notes:save",
             &Value::Object(Object::new()),
             &[],
-            &[Image::Value {
+            &[Cow::Owned(Image::Value {
                 table: "notes".to_owned(),
                 row_id: "k0".to_owned(),
                 value: Value::Object(set),
                 collaborative: Vec::new(),
                 creation_time: 1.0,
-            }],
+            })],
             &[Some(Patch {
                 key: "k0".to_owned(),
                 unset: Vec::new(),

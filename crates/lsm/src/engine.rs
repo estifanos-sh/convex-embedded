@@ -455,8 +455,12 @@ impl Engine {
                     &mut live
                 }
             };
+            let mut along = into.shelve(ops.iter().filter_map(|op| match op {
+                Framed::Write(_, value) => Some(*value),
+                Framed::Delete(_) | Framed::Range(..) => None,
+            }));
             for op in ops {
-                Self::replay(into, op, stamp);
+                Self::replay(into, op, &mut along, stamp);
             }
             next += 1;
             durable = durable.max(synced);
@@ -486,10 +490,10 @@ impl Engine {
     }
 
     /// Applies one replayed operation to `mem`, stamped next.
-    fn replay(mem: &mut Mem, op: Framed<'_>, stamp: &mut u64) {
+    fn replay(mem: &mut Mem, op: Framed<'_>, along: &mut crate::memtable::Along, stamp: &mut u64) {
         *stamp += 1;
         match op {
-            Framed::Write(key, value) => mem.write(key, Some(value.into()), *stamp),
+            Framed::Write(key, value) => mem.write(key, Some(along.place(value.len())), *stamp),
             Framed::Delete(key) => mem.write(key, None, *stamp),
             Framed::Range(lower, upper) => mem.delete_range(lower, upper, *stamp),
         }

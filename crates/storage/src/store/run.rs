@@ -368,14 +368,16 @@ fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
 
 /// The encoding of `fields` as an object, each top-level field `skip` names left out.
 fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
-    let kept: Vec<(&Arc<str>, &Value)> = fields
-        .entries()
-        .filter(|(name, _)| skip.binary_search(name).is_err())
-        .collect();
+    let kept = || {
+        fields
+            .entries()
+            .filter(|(name, _)| skip.binary_search(name).is_err())
+    };
+    let count = kept().count();
     let write = |out: &mut value::Writer<'_>| {
         out.byte(value::Tag::OBJECT);
-        out.count(kept.len());
-        for (name, value) in &kept {
+        out.count(count);
+        for (name, value) in kept() {
             out.str(name);
             value.write(out);
         }
@@ -543,6 +545,16 @@ impl Run {
                 held.insert(name, value);
             }
         }
+    }
+
+    /// Frees the run's lookups of its rows, once its rows moved into its batch: its commit
+    /// reads none of them, and they would stay held beside the batch until the commit ends.
+    fn spent(&mut self) {
+        self.at = FxHashMap::default();
+        self.mapped = FxHashSet::default();
+        self.saved = FxHashMap::default();
+        self.undo = None;
+        self.orders = Vec::new();
     }
 
     /// The row `table` and `id` name, made when the run first touches it.
@@ -1331,6 +1343,7 @@ impl Txn<'_> {
             images_pending,
         } = self.run_batch(&mut run, changes)?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
+        run.spent();
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
         if let Some(push) = push.as_mut() {
             push.reads = self.run_reads(&effects.read, &push.record.inserts);
@@ -1466,7 +1479,7 @@ impl Txn<'_> {
                 }
                 let edited = changes.then_some(&mut edited);
                 let set = (masks.get(index), bases.get_mut(index).map(std::mem::take));
-                self.run_staged(&row, (&write, set), &runtime, pushed, edited, &mut built)?;
+                self.run_staged(&row, (write, set), &runtime, pushed, edited, &mut built)?;
             }
         }
         if let Some(framed) = &mut built.framed {
@@ -1479,12 +1492,13 @@ impl Txn<'_> {
 
     /// What a row the run left written adds to its commit's batch, its push (when `pushed`) and,
     /// when the commit answers its changes, its answer: `edited` holds the collaborative fields
-    /// each row's patches wrote. An inserted row's collaborative values move into its field writes.
+    /// each row's patches wrote. An inserted row's collaborative values move into its field writes,
+    /// and its plain fields move into its image, or its change when no image is pushed.
     #[inline(never)]
     fn run_staged(
         &self,
         row: &Touched,
-        (write, (mask, bases)): (&Staged, (Option<&Set>, Option<Object>)),
+        (write, (mask, bases)): (Staged, (Option<&Set>, Option<Object>)),
         runtime: &TableRuntime,
         pushed: bool,
         edited: Option<&mut FxHashMap<String, Vec<String>>>,
@@ -1512,80 +1526,102 @@ impl Txn<'_> {
             creation_time: write.creation_time,
             insert: row.fresh,
         });
+        self.run_fields(row, &write, runtime, built)?;
         let imaged = row.root && pushed;
-        if imaged || edited.is_some() {
-            let mut plain = without(&write.data, &runtime.merged).into_owned();
-            if let Some(edited) = edited {
-                let mut after = if imaged {
-                    plain.clone()
-                } else {
-                    std::mem::take(&mut plain)
-                };
-                after.insert("_id", Value::String(row.id.clone()));
-                after.insert("_creationTime", Value::Float64(write.creation_time));
-                built.changed.push(RunChange {
-                    op: RowChangeOp::Write,
-                    table: row.table.clone(),
-                    id: row.id.clone(),
-                    row: Some(Value::Object(after)),
-                    fields: write
-                        .merge_only
-                        .then(|| edited.remove(&key(&row.table, &row.id)).unwrap_or_default()),
-                });
-            }
-            if imaged
-                && let Some(crate::types::Framed { frame, before }) = &mut built.framed
-                && let Some((value, unset)) =
-                    mask.and_then(|mask| mask.image(&write.data, &runtime.merged))
-            {
-                if !unset.is_empty() {
-                    frame.unset.push(crate::push::Unset {
-                        image: u32::try_from(frame.images.len()).unwrap_or(u32::MAX),
-                        fields: unset,
-                    });
-                }
-                if row.fresh {
-                    frame.inserts.push(crate::push::Insert {
-                        table: row.table.clone(),
-                        local_id: row.id.clone(),
-                    });
-                }
-                before.push((!row.fresh).then(|| bases.unwrap_or_default()));
-                frame.images.push(crate::push::Image::Value {
-                    table: row.table.clone(),
-                    row_id: row.id.clone(),
-                    value: Value::Object(value),
-                    collaborative: Vec::new(),
-                    creation_time: write.creation_time,
-                });
-            }
-            if imaged {
-                built.images.push(crate::push::Image::Value {
-                    table: row.table.clone(),
-                    row_id: row.id.clone(),
-                    value: Value::Object(plain),
-                    collaborative: Vec::new(),
-                    creation_time: write.creation_time,
-                });
-            }
+        if !imaged && edited.is_none() {
+            return Ok(());
         }
+        if imaged
+            && let Some(crate::types::Framed { frame, before }) = &mut built.framed
+            && let Some((value, unset)) =
+                mask.and_then(|mask| mask.image(&write.data, &runtime.merged))
         {
-            for field in &runtime.def.merge_fields {
-                let name = field.field.as_str();
-                let (written, cleared) = (
-                    write.written.iter().any(|held| &**held == name),
-                    write.cleared.iter().any(|held| &**held == name),
-                );
-                if !(written || cleared || (row.fresh && write.data.contains_key(name))) {
-                    continue;
-                }
-                let value = write.data.get(name).cloned().unwrap_or(Value::Null);
-                built.batch.field_writes.push(FieldWrite {
-                    row: at(),
-                    field: field.field.clone(),
-                    value: self.lineage(runtime, name, value)?,
+            if !unset.is_empty() {
+                frame.unset.push(crate::push::Unset {
+                    image: u32::try_from(frame.images.len()).unwrap_or(u32::MAX),
+                    fields: unset,
                 });
             }
+            if row.fresh {
+                frame.inserts.push(crate::push::Insert {
+                    table: row.table.clone(),
+                    local_id: row.id.clone(),
+                });
+            }
+            before.push((!row.fresh).then(|| bases.unwrap_or_default()));
+            frame.images.push(crate::push::Image::Value {
+                table: row.table.clone(),
+                row_id: row.id.clone(),
+                value: Value::Object(value),
+                collaborative: Vec::new(),
+                creation_time: write.creation_time,
+            });
+        }
+        let Staged {
+            data: mut plain,
+            creation_time,
+            merge_only,
+            ..
+        } = write;
+        for merged in &runtime.merged {
+            plain.remove(merged);
+        }
+        if let Some(edited) = edited {
+            let mut after = if imaged {
+                plain.clone()
+            } else {
+                std::mem::take(&mut plain)
+            };
+            after.insert("_id", Value::String(row.id.clone()));
+            after.insert("_creationTime", Value::Float64(creation_time));
+            built.changed.push(RunChange {
+                op: RowChangeOp::Write,
+                table: row.table.clone(),
+                id: row.id.clone(),
+                row: Some(Value::Object(after)),
+                fields: merge_only
+                    .then(|| edited.remove(&key(&row.table, &row.id)).unwrap_or_default()),
+            });
+        }
+        if imaged {
+            built.images.push(crate::push::Image::Value {
+                table: row.table.clone(),
+                row_id: row.id.clone(),
+                value: Value::Object(plain),
+                collaborative: Vec::new(),
+                creation_time,
+            });
+        }
+        Ok(())
+    }
+
+    /// The field writes a row's collaborative fields add to its commit's batch: each field its
+    /// patches wrote or cleared, and each an inserted row carries.
+    fn run_fields(
+        &self,
+        row: &Touched,
+        write: &Staged,
+        runtime: &TableRuntime,
+        built: &mut Built,
+    ) -> Result<(), StorageError> {
+        for field in &runtime.def.merge_fields {
+            let name = field.field.as_str();
+            let (written, cleared) = (
+                write.written.iter().any(|held| &**held == name),
+                write.cleared.iter().any(|held| &**held == name),
+            );
+            if !(written || cleared || (row.fresh && write.data.contains_key(name))) {
+                continue;
+            }
+            let value = write.data.get(name).cloned().unwrap_or(Value::Null);
+            built.batch.field_writes.push(FieldWrite {
+                row: RowKey {
+                    table: row.table.clone(),
+                    document_id: row.id.clone(),
+                },
+                field: field.field.clone(),
+                value: self.lineage(runtime, name, value)?,
+            });
         }
         Ok(())
     }

@@ -171,6 +171,12 @@ impl Txn<'_> {
                 self.id_read(table, row_id)?
                     .and_then(|mapping| mapping.convex_id().map(str::to_owned))
             };
+            let walked =
+                matches!(image, Image::Value { .. }) && self.store().runtime(table)?.walk.is_some();
+            if hosted.is_none() && !walked {
+                images.push(std::borrow::Cow::Borrowed(image));
+                continue;
+            }
             let mut image = image.clone();
             match &mut image {
                 Image::Value { row_id, value, .. } => {
@@ -185,12 +191,12 @@ impl Txn<'_> {
                     }
                 }
             }
-            images.push(image);
+            images.push(std::borrow::Cow::Owned(image));
         }
-        let inserts: Vec<(String, String)> = push
+        let inserts: Vec<(&str, &str)> = push
             .inserts
             .iter()
-            .map(|insert| (insert.table.clone(), insert.local_id.clone()))
+            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
             .collect();
         Ok(crate::outbox::Frame::patched(
             push.mutation_id.clone(),

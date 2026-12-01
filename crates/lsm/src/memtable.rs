@@ -13,11 +13,14 @@
 //! never move, every word an atomic and every address one word, as Pebble's `arenaskl` offsets
 //! are. The writer fills a record's words with relaxed stores and publishes it by a release store
 //! of the link or chain head that reaches it; a reader's acquire load of that word sees
-//! everything written before. A version's value is the commit's own buffer, moved into a slot set
-//! once before the version is published, so a write copies no value and a read borrows it for as
-//! long as it holds the memtable. So nothing here is `unsafe`, and a key costs its bytes rounded
-//! up to words and three words beside its links, about one and a third, and a version five words
-//! and its value's slot.
+//! everything written before. A commit's values are copied once into one shelf, a buffer set in
+//! its slot before any version naming it is published, and each version names its slot and its
+//! offset there, so a read borrows its value for as long as it holds the memtable. One buffer a
+//! commit, not one a value: the memtable's values are a few large blocks that live and die with
+//! it, never thousands of small ones scattered among the commit's transient allocations, which
+//! would pin the allocator's pages after the commit freed its own. So nothing here is `unsafe`,
+//! and a key costs its bytes rounded up to words and three words beside its links, about one and
+//! a third, and a version six words.
 //!
 //! Each node also links back to the node before it at the bottom level, so a descending walk
 //! steps by one link as an ascending one does. The writer sets a node's back link before linking
@@ -54,20 +57,63 @@ const NODE_BACK: usize = 2;
 const NODE_LINKS: usize = 3;
 /// A version's words: its stamp's high and low halves, its value's length
 /// (docs/spec/storage/segments.md, Lengths) and whether it writes, the next older version, then
-/// its value's slot, `NIL` for an empty value or a deletion.
+/// its value's shelf, `NIL` for an empty value or a deletion, and its offset in that shelf.
 const VERSION_STAMP: usize = 0;
 const VERSION_SHAPE: usize = 2;
 const VERSION_OLDER: usize = 3;
 const VERSION_VALUE: usize = 4;
-const VERSION_WORDS: usize = 5;
+const VERSION_AT: usize = 5;
+const VERSION_WORDS: usize = 6;
 /// Bits of a slot number that name a slot in its shelf; the rest name the shelf.
 const SHELF: u32 = 10;
 
 const WRITE: u32 = 1 << 31;
 
 type Directory<T> = Box<[OnceLock<Box<[T]>>]>;
-/// A value's slot, set once by the writer before the version naming it is published.
+/// A shelf's slot, set once by the writer before any version naming it is published.
 type Slot = OnceLock<Box<[u8]>>;
+
+/// Where a written value lies: its shelf, its offset there and its length. An empty value names
+/// no shelf.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub(crate) shelf: u32,
+    pub(crate) at: u32,
+    pub(crate) len: u32,
+}
+
+/// The values of one shelf in the order they lie there, each placed after the one before.
+pub(crate) struct Along {
+    shelf: u32,
+    at: u32,
+}
+
+impl Along {
+    pub(crate) const fn new(shelf: u32) -> Self {
+        Self { shelf, at: 0 }
+    }
+
+    /// Where the next value, `len` bytes, lies.
+    pub(crate) fn place(&mut self, len: usize) -> Placed {
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        let placed = Placed {
+            shelf: if len == 0 { NIL } else { self.shelf },
+            at: self.at,
+            len,
+        };
+        self.at = self.at.saturating_add(len);
+        placed
+    }
+}
+
+/// `values` copied one after another into one buffer, a shelf.
+pub(crate) fn packed<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Box<[u8]> {
+    let mut packed = Vec::with_capacity(values.clone().map(<[u8]>::len).sum());
+    for value in values {
+        packed.extend_from_slice(value);
+    }
+    packed.into_boxed_slice()
+}
 
 /// What the writer alone keeps: the chunk being filled and its free words, the chunks made, the
 /// generator that draws heights, and its finger: at each level, the last node before or at the key
@@ -87,7 +133,7 @@ struct Cursor {
 
 pub(crate) struct Memtable {
     chunks: Box<[OnceLock<Directory<AtomicU32>>]>,
-    /// Shelves of value slots, `SPAN` directories of `SPAN` shelves of `1 << SHELF` slots.
+    /// Slots of value shelves, `SPAN` directories of `SPAN` racks of `1 << SHELF` slots.
     values: Box<[OnceLock<Directory<Slot>>]>,
     /// Levels some node reaches: a search starts at the highest.
     top: AtomicUsize,
@@ -168,7 +214,7 @@ impl Memtable {
             .map_or_default(|word| word.load(Ordering::Relaxed))
     }
 
-    /// The value slot numbered `slot`.
+    /// The shelf slot numbered `slot`.
     fn slot(&self, slot: u32) -> Option<&Slot> {
         let slot = usize::try_from(slot).ok()?;
         let rack = slot >> SHELF;
@@ -180,8 +226,17 @@ impl Memtable {
             .get(slot & ((1 << SHELF) - 1))
     }
 
-    /// Sets the next slot to `value`; answers its number.
-    fn shelve(&self, cursor: &mut Cursor, value: Box<[u8]>) -> u32 {
+    /// Sets the next slot to `values`, one commit's values one after another, which the versions
+    /// written from them name by their offsets; answers its number, `NIL` for no bytes.
+    pub(crate) fn shelve(&self, values: Box<[u8]>) -> u32 {
+        if values.is_empty() {
+            return NIL;
+        }
+        let mut cursor = self.writer();
+        self.shelved(&mut cursor, values)
+    }
+
+    fn shelved(&self, cursor: &mut Cursor, value: Box<[u8]>) -> u32 {
         let taken = cursor.slots;
         let rack = taken >> SHELF;
         if let Some(directory) = self.values.get(rack / SPAN) {
@@ -260,29 +315,20 @@ impl Memtable {
         address
     }
 
-    /// A version stamped `stamp` writing `value`, or deleting, before `older`.
-    fn version(
-        &self,
-        cursor: &mut Cursor,
-        value: Option<Box<[u8]>>,
-        stamp: u64,
-        older: u32,
-    ) -> u32 {
+    /// A version stamped `stamp` writing the value `value` places, or deleting, before `older`.
+    fn version(&self, cursor: &mut Cursor, value: Option<Placed>, stamp: u64, older: u32) -> u32 {
         let address = self.take(cursor, VERSION_WORDS);
         let record = self.record(address);
-        let len = value.as_ref().map_or_default(|value| value.len());
-        let shape = u32::try_from(len).unwrap_or(u32::MAX) & !WRITE
-            | if value.is_some() { WRITE } else { 0 };
-        let slot = match value {
-            Some(value) if !value.is_empty() => self.shelve(cursor, value),
-            _ => NIL,
+        let (written, slot, at) = match value {
+            Some(Placed { shelf, at, len }) => (len & !WRITE | WRITE, shelf, at),
+            None => (0, NIL, 0),
         };
         let high = u32::try_from(stamp >> 32).unwrap_or(u32::MAX);
         let low = u32::try_from(stamp & u64::from(u32::MAX)).unwrap_or(0);
         Self::fill(
             record,
             VERSION_STAMP,
-            [high, low, shape, older, slot].into_iter(),
+            [high, low, written, older, slot, at].into_iter(),
         );
         address
     }
@@ -443,11 +489,11 @@ impl Memtable {
 
     /// Writes `key`'s newest version, stamped `stamp`, which is later than every stamp it holds:
     /// `None` deletes the key. Only the one writer calls it.
-    pub(crate) fn write(&self, key: &[u8], value: Option<Box<[u8]>>, stamp: u64) {
+    pub(crate) fn write(&self, key: &[u8], value: Option<Placed>, stamp: u64) {
         let mut cursor = self.writer();
         let mut preds = cursor.finger;
         let after = self.seek(key, &mut preds);
-        let written = value.as_ref().map_or_default(|value| value.len()) as u64;
+        let written = value.map_or_default(|value| u64::from(value.len));
         let writes = value.is_some();
         if after != NIL && self.compare(after, key) == Order::Equal {
             let older = self.load(after, NODE_CHAIN);
@@ -538,11 +584,13 @@ impl Memtable {
             | u64::from(self.load(version, VERSION_STAMP + 1))
     }
 
-    /// The value at `spot`, borrowed from its slot; a deletion's is empty.
+    /// The value at `spot`, borrowed from its shelf; a deletion's is empty.
     pub(crate) fn value(&self, spot: Spot) -> &[u8] {
+        let at = usize::try_from(self.load(spot.0, VERSION_AT)).unwrap_or(usize::MAX);
         self.slot(self.load(spot.0, VERSION_VALUE))
             .and_then(OnceLock::get)
-            .map_or_default(|value| &**value)
+            .and_then(|shelf| shelf.get(at..at.saturating_add(self.value_len(spot))))
+            .unwrap_or_default()
     }
 
     /// The bytes of the value at `spot`.

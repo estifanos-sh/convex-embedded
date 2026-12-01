@@ -66,8 +66,16 @@ enum Found<'a> {
 }
 
 impl Mem {
-    pub(crate) fn write(&self, key: &[u8], value: Option<Box<[u8]>>, stamp: u64) {
+    pub(crate) fn write(&self, key: &[u8], value: Option<crate::memtable::Placed>, stamp: u64) {
         self.memtable.write(key, value, stamp);
+    }
+
+    /// Shelves one commit's `values`, in the order its writes follow; answers where they lie.
+    pub(crate) fn shelve<'a>(
+        &self,
+        values: impl Iterator<Item = &'a [u8]> + Clone,
+    ) -> crate::memtable::Along {
+        crate::memtable::Along::new(self.memtable.shelve(crate::memtable::packed(values)))
     }
 
     /// Deletes every key in `[lower, upper)` from the operation stamped `stamp` on.
