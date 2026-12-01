@@ -142,6 +142,18 @@ impl Identity<'_> {
             };
             let kept = deferred.is_some();
             let replica_id = replica.id;
+            let mut numbered = txn
+                .driver
+                .keys(&mut |keys| keys.field_replica_read(&identity_key))?;
+            numbered.redraw();
+            // docs/spec/sync/peers.yaml, Stamp: the directory keeps the author's index across a
+            // clear, so its fresh writer frames under a draw no frame of it went under before.
+            let numbered = crate::fields::Replica {
+                base: numbered.base,
+                draw: numbered.draw,
+                drawn: numbered.drawn,
+                ..crate::fields::Replica::default()
+            };
             txn.atomic(|| {
                 let tables: Vec<_> = txn.store().tables.lock().defs().collect();
                 for table in tables {
@@ -154,10 +166,12 @@ impl Identity<'_> {
                 })?;
                 txn.holds_release_identity(&identity_key)?;
                 txn.write_replica_for_identity(&identity_key, &replica)?;
-                match deferred {
-                    Some(deferred) => txn.replica_defer(&identity_key, deferred),
-                    None => txn.commit_seq_high_delete(),
+                if let Some(deferred) = deferred {
+                    return txn.replica_defer(&identity_key, deferred);
                 }
+                txn.driver
+                    .keys(&mut |keys| keys.field_replica_write(&identity_key, &numbered))?;
+                txn.commit_seq_high_delete()
             })?;
             *txn.store().replica_id.lock() = Some(replica_id);
             txn.store().partition_forget();

@@ -187,7 +187,9 @@ storage/maintenance.md, Recycle).
 
 The commit that marks a call's frame first sent on a peer link (sync/peers.yaml, Stamp) writes its
 framing record: the member that signed it, the frame's counter in its draw (sync/peers.yaml, Link), its stamp `L`, the line and root of
-the replica it was written as, and its chain through the frame (sync/peers.yaml, Chain). It lives
+the replica it was written as, and its chain through the frame (sync/peers.yaml, Chain). The line is the frame's own writer's,
+a retired one's where its record was queued before a fresh writer was drawn (sync/reclaim.yaml, Fresh), never the writer
+current at the send: a writer frames under one draw, so the line names the frame's draw and a line with its frame names one frame. It lives
 while its call does, a compaction laying it after the call, and a carry reads it with the call
 (Reconcile). A call first sent by no session holds none.
 

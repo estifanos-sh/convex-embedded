@@ -1124,7 +1124,11 @@ fn p13(dir: &Path) -> Result<bool, Failed> {
         let push = queued.push;
         cursor = Some((push.commit_seq, push.mutation_id.clone()));
         let kept = world.author.store.outbox().chain(&push.mutation_id)?;
-        let frame = world.author.store.session().framed(push.counter)?;
+        let frame = world
+            .author
+            .store
+            .session()
+            .framed(push.commit_seq, push.counter)?;
         let member = world.others[0].store.session();
         records += 1;
         whole += usize::from(kept.is_some() && member.chain(1, frame)? == kept);

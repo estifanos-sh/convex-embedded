@@ -82,14 +82,14 @@ impl Containers {
 
     /// This member's place while a session is open: its unindexed writer folds under the
     /// place's index, which a fold of every record again takes up.
-    pub fn name(&mut self, session: Option<u32>) {
+    pub fn name(&mut self, session: Option<u32>) -> Result<(), StorageError> {
         if self.session == session {
-            return;
+            return Ok(());
         }
         self.session = session;
         self.unkeep();
         self.stale |= self.own.is_none();
-        if let Some(slot) = self.own_slot()
+        if let Some(slot) = self.own_slot()?
             && let Some(own) = self.own
         {
             self.slotted(slot, own);
@@ -106,6 +106,7 @@ impl Containers {
                 self.refile(dot, rank);
             }
         }
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: the principal and writer this device's own framed
@@ -252,7 +253,7 @@ impl Containers {
         principal: [u8; PRINCIPAL],
     ) -> Result<Option<Dot>, StorageError> {
         self.frames.principal = Some(principal);
-        let slot = self.slot_of((author, writer.tie()));
+        let slot = self.slot_of((author, writer.tie()))?;
         let dot = Dot::member(slot, counter);
         let decided = self
             .decided
@@ -272,7 +273,7 @@ impl Containers {
         }
         #[cfg(feature = "counters")]
         let unspelt = crate::Phase::enter("place: unspell");
-        let named = self.member_index((author, writer.tie()));
+        let named = self.member_index((author, writer.tie()))?;
         let mut read = Vec::with_capacity(edits.len());
         for (mut edited, table) in edits {
             session::unframe(&mut edited.ops, named, &table, &mut |member| {
@@ -460,7 +461,7 @@ impl Containers {
         tie: Tie,
         through: Option<u64>,
     ) -> Result<(), StorageError> {
-        let slot = self.slot_of((author, tie));
+        let slot = self.slot_of((author, tie))?;
         let at = self.decided.entry(slot).or_insert(through);
         *at = (*at).max(through);
         let through = *at;

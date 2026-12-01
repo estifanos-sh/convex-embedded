@@ -163,11 +163,7 @@ impl Containers {
             && let Some(through) = answered
         {
             let ready = self.ready();
-            let members = &self.members;
-            if let Some(retired) = self
-                .owners
-                .retire(own, through, &|index| members.holds(index))
-            {
+            if let Some(retired) = self.owners.retire(own, through) {
                 if own.is_none() {
                     self.rename(ready, held, retired.held);
                 }
@@ -217,7 +213,7 @@ impl Containers {
         if self.own.is_none()
             && let Some(own) = own
         {
-            self.owned(own);
+            self.owned(own)?;
         }
         let records = unsent
             .iter()
@@ -650,7 +646,7 @@ impl Containers {
         if self.own.is_none()
             && let Some(own) = own
         {
-            self.owned(own);
+            self.owned(own)?;
         }
         self.sequence += 1;
         self.unkeep();

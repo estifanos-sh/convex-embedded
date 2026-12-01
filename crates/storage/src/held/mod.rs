@@ -19,6 +19,7 @@ pub(crate) mod paged;
 mod readers;
 mod record;
 mod records;
+mod runs;
 mod saved;
 mod session;
 mod undo;
@@ -52,6 +53,7 @@ pub use record::{
     Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Target, Version,
 };
 pub use records::Records;
+pub use runs::Runs;
 pub use saved::{Kept, Landing, Saved};
 pub use session::{Member, Members, reindexed};
 pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
@@ -398,7 +400,7 @@ impl Chars {
                     .next_back()
                     .is_some_and(|record| self.owners.of(record.counter).is_none())
                 {
-                    self.owners.retire(self.own, self.counter, &|_| false);
+                    self.owners.retire(self.own, self.counter);
                 }
                 self.owners.writer = Some(writer);
                 self.own = None;
@@ -425,7 +427,7 @@ impl Chars {
         if self.owners.writer != Some(fresh)
             && let Some(through) = sent
         {
-            self.owners.retire(self.own, through, &|_| false);
+            self.owners.retire(self.own, through);
         }
         self.owners.writer = Some(fresh);
         self.own = None;

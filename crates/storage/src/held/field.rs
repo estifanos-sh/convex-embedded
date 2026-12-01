@@ -201,9 +201,16 @@ impl Field {
     /// The writer this device writes under from now on, whose tie its keys take: another than
     /// the current one succeeds it, which retires with the records it wrote, none moved
     /// (docs/spec/sync/reclaim.yaml, Owners).
-    pub fn write_as(&mut self, writer: Writer) {
+    ///
+    /// # Errors
+    ///
+    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where no index is left to hold its writer under.
+    pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
         match self {
-            Self::Text(chars) => chars.write_as(writer),
+            Self::Text(chars) => {
+                chars.write_as(writer);
+                Ok(())
+            }
             Self::Kinds(containers) => containers.write_as(writer),
         }
     }
@@ -213,10 +220,7 @@ impl Field {
     pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
         match self {
             Self::Text(chars) => chars.named_as(writer, index),
-            Self::Kinds(containers) => {
-                containers.named_as(writer, index);
-                Ok(())
-            }
+            Self::Kinds(containers) => containers.named_as(writer, index),
         }
     }
 
@@ -709,9 +713,10 @@ impl Field {
     }
 
     /// This member's place while a session is open (docs/spec/sync/peers.yaml, Placed).
-    pub fn name(&mut self, session: Option<u32>) {
-        if let Self::Kinds(containers) = self {
-            containers.name(session);
+    pub fn name(&mut self, session: Option<u32>) -> Result<(), StorageError> {
+        match self {
+            Self::Kinds(containers) => containers.name(session),
+            Self::Text(_) => Ok(()),
         }
     }
 
@@ -823,9 +828,10 @@ impl Field {
     }
 
     /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer `writer` holds `index`.
-    pub fn index(&mut self, place: u32, writer: Writer, index: u32) {
-        if let Self::Kinds(containers) = self {
-            containers.index(place, writer.tie(), index);
+    pub fn index(&mut self, place: u32, writer: Writer, index: u32) -> Result<(), StorageError> {
+        match self {
+            Self::Kinds(containers) => containers.index(place, writer.tie(), index),
+            Self::Text(_) => Ok(()),
         }
     }
 

@@ -55,7 +55,12 @@ Stamp:
     (storage/durability.md, Marker), and that fence keeps the draw it goes under
     (`lean/Embedded/Cut.lean`, `writer_unequivocal`); the frame states the writer and the push its
     record goes in, and every path that names a record's frame reads it from the frame or from that
-    numbering, never by the record's counter alone. Every record below the front of the member's
+    numbering, never by the record's counter alone, nor a retired writer's queued record by the
+    draw the store frames under now: the replica keeps each retired writer's draw and the frame
+    before its push 0, and its records' frames are read from them (sync/reclaim.Fresh). The draw
+    only grows for an author: a partition cleared with nothing queued takes a new replica whose
+    frames go under the next draw, past every frame number its writers took, for the directory
+    keeps the author's index (sync/auth/partitions.Clear). Every record below the front of the member's
     queue is decided, its own floor whatever records it pushed before a session framed any. A held record's push
     states its frame's stamp, which ranks its keyed resets (fields/conflicts.yaml, Framed), and the
     clock absorbs the greatest stamp of the member's principal among the floors of the chunks it
@@ -156,7 +161,10 @@ Link:
     last turn it holds, and each stream carries an author's frames in turn order past the
     turn its take named, so every frame below it is held, was dropped as superseded, or was one a
     cut took back from its author that the end never held, which its writer's seal decides
-    (sync/reclaim.Peered); one that reaches the end late, over a reconnect, is still placed
+    (sync/reclaim.Peered): its author holds it no more, so no member is owed it, and a member that
+    placed it and one past it on the vector differ until the deployment decides it, by a run or
+    the seal, and then hold the same (`lean/Embedded/Cut.lean`, `lost_decided_by_seal`); members
+    converge on such a frame only through the deployment. One that reaches the end late, over a reconnect, is still placed
     (Placed), and none below the vector is asked for again. A frame is sent with no prior where it
     follows the last the stream carried of its author: the next counter in its draw, or a later
     draw's first.
@@ -695,7 +703,9 @@ Indexed:
     every index the dictionary gives: a writer is its author's place and its tie, and member `m`'s
     first writer the field holds takes `2^31 + m`, its own included, while each later writer of
     the same place, a fresh writer its author took at an open, takes the highest of those indexes
-    no writer holds, kept with the field's head; the device's own retired writers take theirs from
+    no writer holds, kept with the field's head, found in one lookup of the runs the held indexes
+    form, and a field holding a writer under every one refuses the next `EMBEDDED_INADMISSIBLE`
+    `limitExceeded`, writing nothing; the device's own retired writers take theirs from
     `2^32 - 2` down in the same space, the highest none holds, so however many writers retire or
     join no two are held under one index and no bound is set between the two; with no session
     open the device's own writer is held under `2^32 - 1`, past every other. Two writers of one

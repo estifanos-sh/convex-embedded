@@ -22,15 +22,16 @@ impl Containers {
     /// the field's dictionary, so every record naming it by its slot's index names it by `index`
     /// instead, as the deployment's chunks do, and the view is renamed where it stands. Another
     /// writer of the same place keeps its own slot.
-    pub fn index(&mut self, place: u32, tie: Tie, index: u32) {
+    pub fn index(&mut self, place: u32, tie: Tie, index: u32) -> Result<(), StorageError> {
         if self.session == Some(place) && tie == self.tie {
             if self.own.is_none() {
-                self.owned(index);
+                self.owned(index)?;
             }
-            return;
+            return Ok(());
         }
-        let slot = self.slot_of((place, tie));
+        let slot = self.slot_of((place, tie))?;
         self.slotted(slot, index);
+        Ok(())
     }
 
     /// Slot `slot`'s writer holds `index`: every record and the view name it so.
@@ -46,10 +47,10 @@ impl Containers {
     /// This writer holds `own` in the field's dictionary, given by its first landing: the index
     /// the view held its keys and ids under, its slot's in a session or `UNINDEXED` with none, is
     /// renamed where the view holds it (Indexed).
-    pub(super) fn owned(&mut self, own: u32) {
+    pub(super) fn owned(&mut self, own: u32) -> Result<(), StorageError> {
         let ready = self.ready();
         self.own = Some(own);
-        let from = match self.own_slot() {
+        let from = match self.own_slot()? {
             Some(slot) => {
                 self.indexes.insert(slot, own);
                 self.reindex(slot, own);
@@ -58,6 +59,7 @@ impl Containers {
             None => UNINDEXED,
         };
         self.rename(ready, from, own);
+        Ok(())
     }
 
     /// Every record naming slot `slot` by its index names it by `index`.
@@ -220,7 +222,7 @@ impl Containers {
     /// held index of their own until the dictionary names it, where they stand, and the head's
     /// documents naming its unnamed index are renamed to that held index (`rename_head`). No
     /// record moves.
-    pub fn write_as(&mut self, writer: Writer) {
+    pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
         match self.owners.writer {
             Some(current) if current == writer => {}
             Some(_) => {
@@ -231,10 +233,7 @@ impl Containers {
                     .is_some_and(|last| self.owners.of(*last).is_none());
                 if ours {
                     let held = self.own_index();
-                    let members = &self.members;
-                    if let Some(retired) = self
-                        .owners
-                        .retire(self.own, self.counter, &|index| members.holds(index))
+                    if let Some(retired) = self.owners.retire(self.own, self.counter)
                         && self.own.is_none()
                         && self.rename_head(held, retired.held).is_err()
                     {
@@ -251,7 +250,7 @@ impl Containers {
             }
         }
         self.tie = writer.tie();
-        self.own_slot();
+        self.own_slot().map(drop)
     }
 
     /// The records pending now were folded over another log than the one landing: one born from
@@ -268,18 +267,18 @@ impl Containers {
     /// dictionary, as a chunk answer asked as it or a status of it names: a retired one's items
     /// held under its held index take `index`, in every record naming them, those its retained
     /// landings folded among them, and in the head, the view folded again over it.
-    pub fn named_as(&mut self, writer: Writer, index: u32) {
+    pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
         if self.owners.writer == Some(writer) {
             if self.own.is_none() {
-                self.owned(index);
+                self.owned(index)?;
             }
-            return;
+            return Ok(());
         }
         let Some(retired) = self.owners.named(writer) else {
-            return;
+            return Ok(());
         };
         if retired.index.is_some() {
-            return;
+            return Ok(());
         }
         let held = retired.held;
         retired.index = Some(index);
@@ -308,6 +307,7 @@ impl Containers {
         if self.rename_head(held, index).is_err() {
             self.stale = true;
         }
+        Ok(())
     }
 
     /// The retired writers none of whose records the field holds leave it: a status of the

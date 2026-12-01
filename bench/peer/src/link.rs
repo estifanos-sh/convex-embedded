@@ -13,6 +13,14 @@
 //!   reaches member 2 after it, numbered as the lost one and naming the writer it succeeds
 //!   (docs/spec/sync/reclaim.yaml, Peered; `lean/Embedded/Cut.lean`, `place_equivocates`,
 //!   `writer_unequivocal`): the row holds when member 2 places both and counts no equivocation.
+//! - `fresh [dir]`: author 1 queues two records, opens again with its marker set, and queues two
+//!   more under its fresh writer (docs/spec/sync/reclaim.yaml, Fresh): the row holds when the
+//!   session's walk of the queue names each record by the frame its commit wrote, the retired
+//!   writer's under its own draw (docs/spec/sync/peers.yaml, Stamp).
+//! - `slots`: a held field's session writers and the device's own retired ones taking indexes
+//!   from the top of one space at 1,000 and 10,000 writers, one in three retired ones leaving
+//!   (docs/spec/sync/peers.yaml, Indexed): each takes the highest index none holds, found in one
+//!   run lookup where a top-down walk tests every index held above it.
 //! - `stream [dir]`: a message of 1 MB and of 10 MB arriving in 64 KB reads, and the endpoint's
 //!   relay owing them written 64 KB at a time: the bytes each buffer moved a message byte, held
 //!   within 2 at both sizes.
@@ -368,6 +376,157 @@ fn lost(dir: &Path) -> Result<bool, StorageError> {
     Ok(equivocated == 0 && held == 2 && successions == 1)
 }
 
+/// A store of one plain table, its session open as member 1, opened with `seed`.
+fn plain(path: &str, seed: u8) -> Result<EmbeddedStore, StorageError> {
+    let inputs = Inputs::open(path)?;
+    let store = EmbeddedStore::open(path, "selector", "identity", [seed; 32], KEY, inputs.now)?;
+    let mut schema = bench_trace::fixture::device::schema();
+    for table in &mut schema.tables {
+        let mut def = (**table).clone();
+        def.merge_fields.clear();
+        *table = std::sync::Arc::new(def);
+    }
+    store.migration().prepare(&schema)?;
+    store.session().open(1)?;
+    Ok(store)
+}
+
+/// Queues a record inserting row `at` of the one table.
+fn insert(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
+    store.run().start(storage::RunStart {
+        device: false,
+        args: Some(value::Value::Object(value::Object::new())),
+        call: None,
+        push: Some(storage::RunPush {
+            mutation_id: format!("insert{at}"),
+            function: "notes:add".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: None,
+            declared: Vec::new(),
+        }),
+    })?;
+    store.run().write(
+        &storage::RunWrite::Insert {
+            table: bench_trace::fixture::device::TABLE.to_owned(),
+            id: bench_trace::fixture::minted(bench_trace::fixture::device::TABLE, at),
+            root: true,
+        },
+        storage::RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        },
+        &value::Value::Object(value::Object::new()).encode(),
+    )?;
+    store.run().finish(storage::RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: storage::RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
+/// docs/spec/sync/reclaim.yaml, Fresh; docs/spec/sync/peers.yaml, Stamp: author 1 queues two
+/// records under its writer, its marker set, and opens again, taking a fresh writer, under which
+/// it queues two more; each queued record the walk of the queue names by a frame that is not the
+/// one its commit wrote.
+fn fresh(dir: &Path) -> Result<bool, StorageError> {
+    let path = dir.join("fresh");
+    std::fs::remove_dir_all(&path).ok();
+    std::fs::create_dir_all(dir).map_err(|error| failed(&error.to_string()))?;
+    let path = path.to_string_lossy().into_owned();
+    let store = plain(&path, 1)?;
+    for at in 0..2 {
+        insert(&store, at)?;
+    }
+    store.replica().arm()?;
+    drop(store);
+    let store = plain(&path, 2)?;
+    for at in 2..4 {
+        insert(&store, at)?;
+    }
+    let queue = store.remote().envelope();
+    let (mut walked, mut misframed, mut cursor) = (0, 0, None);
+    while let Some(queued) = queue.after(
+        cursor
+            .as_ref()
+            .map(|(seq, id): &(i64, String)| (*seq, id.as_str())),
+    )? {
+        let push = queued.push;
+        walked += 1;
+        let turn = store.session().framed(push.commit_seq, push.counter)?;
+        let own = store
+            .session()
+            .frame(1, turn)?
+            .is_some_and(|frame| frame.push == push.counter && frame.inserts == push.inserts);
+        misframed += usize::from(!own);
+        cursor = Some((push.commit_seq, push.mutation_id));
+    }
+    let frames = store.session().frames(1, Turn::default())?.len();
+    println!(
+        "link fresh: {walked} queued records walked, {misframed} named by another record's frame, {frames} frames held (4 walked, 0 named by another's, 4 held is the law)"
+    );
+    Ok(walked == 4 && misframed == 0 && frames == 4)
+}
+
+/// docs/spec/sync/peers.yaml, Indexed: `n` writers taking indexes, member 2's later writers and
+/// the device's retired ones in turn, every third retirement spending the oldest retired writer
+/// so its index comes free; whether each took the highest index none held, and the indexes a
+/// top-down walk would have tested.
+fn slot(n: u64) -> Result<(bool, u64, usize), StorageError> {
+    use storage::held::{Members, Owners};
+    const TOP: u32 = u32::MAX - 1;
+    let (mut members, mut owners) = (Members::default(), Owners::default());
+    let mut held = std::collections::BTreeSet::new();
+    let (mut highest, mut walked) = (true, 0_u64);
+    for at in 0..n {
+        let mut free = TOP;
+        for index in held.range(..=TOP).rev() {
+            if *index != free {
+                break;
+            }
+            free -= 1;
+            walked += 1;
+        }
+        let index = if at % 2 == 0 {
+            let slot = members.slot((2, at), &mut owners)?;
+            sequence::chunk::fold::DICTIONARY + slot
+        } else {
+            owners.writer = Some(sequence::Writer::replica(&format!("writer {at}")));
+            let through = i64::try_from(at).unwrap_or(i64::MAX);
+            let retired = owners
+                .retire(None, through)
+                .ok_or_else(|| failed("no index left"))?;
+            if at % 6 == 5
+                && let Some(oldest) = owners.retired.first().map(|retired| retired.held)
+            {
+                owners.spend(&|place, _| place != 0);
+                held.remove(&oldest);
+            }
+            retired.held
+        };
+        let own = sequence::chunk::fold::DICTIONARY + 2;
+        highest &= index == if at == 0 { own } else { free };
+        held.insert(index);
+    }
+    Ok((highest, walked, owners.taken().len()))
+}
+
+fn slots() -> Result<bool, StorageError> {
+    let mut held = true;
+    for n in [1_000, 10_000] {
+        let (highest, walked, runs) = slot(n)?;
+        println!(
+            "link slots {n} writers: each the highest free {highest}, 1 run lookup a writer ({runs} runs held); a top-down walk tests {walked} indexes ({:.1} a writer)",
+            walked as f64 / n as f64
+        );
+        held &= highest;
+    }
+    Ok(held)
+}
+
 fn waiting(dir: &Path) -> Result<bool, StorageError> {
     let mut held = true;
     for w in [100, 1000] {
@@ -447,9 +606,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("stream") => stream(&dir(1)),
         Some("waiting") => waiting(&dir(1)),
         Some("lost") => lost(&dir(1)),
+        Some("fresh") => fresh(&dir(1)),
+        Some("slots") => slots(),
         _ => {
             eprintln!(
-                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir]"
+                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | slots"
             );
             return ExitCode::FAILURE;
         }

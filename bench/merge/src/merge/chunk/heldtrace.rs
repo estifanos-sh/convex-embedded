@@ -294,7 +294,9 @@ impl Session {
         let mut peers = Vec::with_capacity(members);
         for me in 0..members {
             let mut field = opened(&kind, &field_kind)?;
-            field.name(Some(u32::try_from(me).map_err(|_| "member")?));
+            field
+                .name(Some(u32::try_from(me).map_err(|_| "member")?))
+                .map_err(held)?;
             peers.push(Member {
                 field,
                 stamp: 0,
@@ -498,7 +500,7 @@ impl Session {
         let member = self.members.get_mut(me).ok_or("a member")?;
         let stamp = member.stamp + 1;
         member.field.frame_as(PRINCIPAL, Some(writer), stamp);
-        member.field.write_as(writer);
+        member.field.write_as(writer).map_err(held)?;
         let version = member.field.sequence();
         bench_trace::phases::clear();
         let (usage, counter) = bench_trace::HEAP.measure(|| {

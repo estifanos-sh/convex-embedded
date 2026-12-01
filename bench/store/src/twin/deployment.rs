@@ -499,7 +499,7 @@ impl Deployment {
         let outside = Writer::replica(&format!("twin outside {index}"));
         self.ties.insert(index, outside.tie());
         let mut writer = Containers::empty(self.kind.clone()).map_err(held)?;
-        writer.write_as(outside);
+        writer.write_as(outside).map_err(held)?;
         writer.ack(0, 0);
         writer.jump(self.full()?, Some(index)).map_err(held)?;
         let read = writer.read().map_err(held)?;

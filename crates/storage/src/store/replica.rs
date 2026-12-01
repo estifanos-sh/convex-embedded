@@ -82,26 +82,22 @@ impl Txn<'_> {
         mut replica: ReplicaRecord,
     ) -> Result<ReplicaRecord, StorageError> {
         let id = self.store().entropy.lock().uuid();
-        let through = self
-            .driver
-            .keys(&mut |keys| keys.remote_seq_high(identity))?;
-        replica.retired.push(Retired {
-            id: replica.id,
-            through,
-            sealed: false,
-        });
-        replica.id = id;
-        replica.marker = false;
         self.store().custody.lock().clear();
         let fresh = Writer::replica(&Hex::encode(&id));
         self.driver.keys(&mut |keys| {
-            keys.replica_write(identity, &replica)?;
+            let through = keys.remote_seq_high(identity)?;
             let mut fields = keys.field_replica_read(identity)?;
-            if fields.writer.is_some() {
-                fields.base += fields.next;
-                fields.draw += 1;
-                fields.drawn = fields.base;
-            }
+            replica.retired.push(Retired {
+                id: replica.id,
+                through,
+                sealed: false,
+                draw: fields.draw,
+                from: fields.base - fields.drawn,
+            });
+            replica.id = id;
+            replica.marker = false;
+            keys.replica_write(identity, &replica)?;
+            fields.redraw();
             fields.writer = Some(fresh);
             fields.next = 0;
             fields.clock = 1;

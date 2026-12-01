@@ -15,6 +15,8 @@ pub mod behind;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blind;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod cleared;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod commits;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod counter;

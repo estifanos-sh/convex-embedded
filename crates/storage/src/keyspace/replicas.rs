@@ -1,6 +1,7 @@
 //! Each identity's replica: `[Replicas][identity]` → its id's bytes, its root's, its marker's
-//! byte, then each retired writer's id, the commit sequence of its last queued record and whether
-//! a call naming it sealed was answered.
+//! byte, then each retired writer's id, the commit sequence of its last queued record, whether
+//! a call naming it sealed was answered, the draw its frames went under and the frame its record
+//! 0 took less one.
 
 use super::Keys;
 use super::table::Table;
@@ -22,16 +23,20 @@ pub(crate) struct ReplicaRecord {
 /// A writer a fresh one succeeded at an open: every queued record at or below `through`, a commit
 /// sequence, that no earlier retired writer holds is its, for it retired before the fresh writer
 /// wrote anything. Once `sealed`, it stays only while a field holds a row of it
-/// (docs/spec/sync/reclaim.yaml, Sealed).
+/// (docs/spec/sync/reclaim.yaml, Sealed). Its record `counter` keeps the frame its commit took,
+/// `(draw, from + counter + 1)`, whatever draw the store frames under now
+/// (docs/spec/sync/peers.yaml, Stamp).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Retired {
     pub(crate) id: [u8; 16],
     pub(crate) through: i64,
     pub(crate) sealed: bool,
+    pub(crate) draw: u64,
+    pub(crate) from: u64,
 }
 
 const HEAD: usize = 33;
-const RETIRED: usize = 25;
+const RETIRED: usize = 41;
 
 impl ReplicaRecord {
     pub(crate) const fn new(id: [u8; 16], root: [u8; 16]) -> Self {
@@ -45,9 +50,28 @@ impl ReplicaRecord {
 
     /// The writer the queued record committed at `commit_seq` was written under.
     pub(crate) fn writer_of(&self, commit_seq: i64) -> [u8; 16] {
+        self.retired_of(commit_seq)
+            .map_or(self.id, |retired| retired.id)
+    }
+
+    /// The retired writer the queued record committed at `commit_seq` is, none for the current
+    /// writer's.
+    pub(crate) fn retired_of(&self, commit_seq: i64) -> Option<&Retired> {
         self.retired
             .iter()
             .find(|retired| commit_seq <= retired.through)
+    }
+
+    /// The writer whose frames went under `draw`, the current one's while it is `current`: each
+    /// fresh writer frames under a draw past its predecessor's (docs/spec/sync/peers.yaml, Stamp).
+    pub(crate) fn drew(&self, draw: u64, current: u64) -> [u8; 16] {
+        if draw == current {
+            return self.id;
+        }
+        self.retired
+            .iter()
+            .rev()
+            .find(|retired| retired.draw == draw)
             .map_or(self.id, |retired| retired.id)
     }
 
@@ -60,6 +84,8 @@ impl ReplicaRecord {
             out.extend_from_slice(&retired.id);
             out.extend_from_slice(&retired.through.to_be_bytes());
             out.push(u8::from(retired.sealed));
+            out.extend_from_slice(&retired.draw.to_be_bytes());
+            out.extend_from_slice(&retired.from.to_be_bytes());
         }
         out
     }
@@ -86,10 +112,12 @@ impl ReplicaRecord {
         };
         let mut retired = Vec::with_capacity(entries.len());
         for entry in entries {
-            let (Ok(id), Ok(through), Some(&sealed)) = (
+            let (Ok(id), Ok(through), Some(&sealed), Ok(draw), Ok(from)) = (
                 <[u8; 16]>::try_from(entry.get(..16).unwrap_or_default()),
                 <[u8; 8]>::try_from(entry.get(16..24).unwrap_or_default()),
                 entry.get(24),
+                <[u8; 8]>::try_from(entry.get(25..33).unwrap_or_default()),
+                <[u8; 8]>::try_from(entry.get(33..41).unwrap_or_default()),
             ) else {
                 return Err(Self::refused("names a retired writer of invalid width"));
             };
@@ -100,6 +128,8 @@ impl ReplicaRecord {
                 id,
                 through: i64::from_be_bytes(through),
                 sealed: sealed == 1,
+                draw: u64::from_be_bytes(draw),
+                from: u64::from_be_bytes(from),
             });
         }
         Ok(Self {

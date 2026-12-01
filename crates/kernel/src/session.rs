@@ -209,7 +209,7 @@ impl Session {
         let Some(first) = self.held.first() else {
             return Ok(None);
         };
-        let start = store.session().framed(0)?;
+        let start = store.session().first()?;
         Ok(Some(if first.draw == start.draw {
             first.counter.saturating_sub(start.counter)
         } else {
@@ -223,7 +223,7 @@ impl Session {
     /// (docs/spec/sync/peers.yaml, Stamp).
     pub(crate) fn asked(&self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
         let through = self.links.through(self.me);
-        let start = store.session().framed(0)?;
+        let start = store.session().first()?;
         if through.draw != start.draw {
             return Ok(None);
         }
@@ -426,7 +426,9 @@ impl Session {
         // front's is decided: the machine's own floor, which a record framed after earlier ones
         // the session never framed needs to be next.
         if let Some(front) = queue.after(None)? {
-            let front = store.session().framed(front.push.counter)?;
+            let front = store
+                .session()
+                .framed(front.push.commit_seq, front.push.counter)?;
             let floor = Turn::new(front.draw, front.counter - 1);
             self.links.admitted(self.me, floor);
         }
@@ -435,7 +437,7 @@ impl Session {
         {
             let push = queued.push;
             let cursor = (push.commit_seq, push.mutation_id.clone());
-            let counter = store.session().framed(push.counter)?;
+            let counter = store.session().framed(push.commit_seq, push.counter)?;
             let id = push.mutation_id.clone();
             if !self.links.queued(store, counter, push)? {
                 break;

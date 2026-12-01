@@ -519,7 +519,7 @@ impl Holding {
         };
         for ((place, framed), moved) in places {
             if let Some(index) = admission.index {
-                held.index(place, framed, index);
+                held.index(place, framed, index)?;
             }
             held.decide(
                 place,

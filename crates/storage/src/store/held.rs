@@ -388,10 +388,10 @@ impl Txn<'_> {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
-            held.name(session);
+            held.name(session)?;
             held.frame_as(principal, own, stamp);
             if let Some(replica) = replica {
-                held.write_as(replica);
+                held.write_as(replica)?;
             }
             let value = self.held_named(held, (&table, &document_id, &field), value)?;
             let counter = held.write(
@@ -704,7 +704,7 @@ impl Txn<'_> {
             let mut field = Field::open(&self.fields_kind(&table, &name)?, &stored)?;
             field.frame_as(principal, own, 0);
             if let Some(own) = own {
-                field.write_as(own);
+                field.write_as(own)?;
             }
             let reference = super::reference(&table, &row, &name);
             holds.fields.insert(reference.clone(), field);
@@ -783,7 +783,7 @@ impl Txn<'_> {
                 let Some(field) = holds.fields.get_mut(name) else {
                     continue;
                 };
-                field.name(Some(me));
+                field.name(Some(me))?;
                 field.frame_as(principal, own, 0);
                 if let Some(dot) = field.place(
                     (author, writer),

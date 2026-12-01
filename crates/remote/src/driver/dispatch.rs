@@ -194,7 +194,9 @@ impl Minting {
         held: &mut Held,
         envelope: &PushEnvelope,
     ) -> RemoteResult<bool> {
-        let framed = store.session().framed(envelope.counter)?;
+        let framed = store
+            .session()
+            .framed(envelope.commit_seq, envelope.counter)?;
         Ok(self.keys(store, held, envelope)? && store.session().stamped(framed, true)?)
     }
 

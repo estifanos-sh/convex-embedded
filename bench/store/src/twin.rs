@@ -508,7 +508,7 @@ impl Device {
     fn new(kind: &sequence::Kind, row: &Value, index: u32, dir: &std::path::Path) -> Out<Self> {
         let writer = Writer::replica(&format!("twin device {index}"));
         let mut field = Field::seed(kind, Some(row), NAME).map_err(held)?;
-        field.write_as(writer);
+        field.write_as(writer).map_err(held)?;
         let mut held = Held::new(writer);
         held.hold(NAME);
         let mut fields = Fields::new();
@@ -805,8 +805,8 @@ impl Device {
             .map_err(held)?
             .ok_or("no held field stored")?;
         let mut field = Field::open(kind, &stored).map_err(held)?;
-        field.name(self.session);
-        field.write_as(self.writer);
+        field.name(self.session).map_err(held)?;
+        field.write_as(self.writer).map_err(held)?;
         let mut resumed = Vec::new();
         let mut queue = Vec::new();
         for record in field.recorded() {
@@ -1224,12 +1224,12 @@ impl<'a> System<'a> {
             device.at = self.deployment.version;
             if d == 0 {
                 device.session = self.history.session;
-                device.field()?.name(self.history.session);
+                device.field()?.name(self.history.session).map_err(held)?;
             }
             if self.history.peered {
                 let place = u32::try_from(d).ok();
                 device.session = place;
-                device.field()?.name(place);
+                device.field()?.name(place).map_err(held)?;
                 let writer = device.writer;
                 device.field()?.frame_as(PRINCIPAL, Some(writer), 0);
             }
@@ -1274,7 +1274,9 @@ impl<'a> System<'a> {
             Step::Session { d, place } => {
                 let device = self.device(d)?;
                 device.session = place;
-                let named = device.field().map(|field| field.name(place));
+                let named = device
+                    .field()
+                    .and_then(|field| field.name(place).map_err(held));
                 self.guard(named)?;
                 self.hold(d, "view after its session moved")
             }
@@ -2000,8 +2002,8 @@ impl<'a> System<'a> {
             .map_err(held)?
             .ok_or("no held field stored")?;
         let mut shadow = Field::open(&kind, &stored).map_err(held)?;
-        shadow.write_as(device.writer);
-        shadow.name(device.session);
+        shadow.write_as(device.writer).map_err(held)?;
+        shadow.name(device.session).map_err(held)?;
         let opened = shadow.read().map_err(held)?;
         if opened != shows {
             return Err(format!(

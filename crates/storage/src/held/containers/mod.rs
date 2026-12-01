@@ -1144,44 +1144,50 @@ impl Containers {
 
     /// The slot this device's current writer holds while a session is open, taken where the
     /// field holds none (docs/spec/sync/peers.yaml, Indexed).
-    pub(super) fn own_slot(&mut self) -> Option<u32> {
-        let me = self.session?;
-        Some(self.slot_of((me, self.tie)))
+    pub(super) fn own_slot(&mut self) -> Result<Option<u32>, StorageError> {
+        let Some(me) = self.session else {
+            return Ok(None);
+        };
+        self.slot_of((me, self.tie)).map(Some)
     }
 
     /// The slot session writer `member` is held under, taken where the field holds none, past
     /// every held index a retired writer of this device's own holds.
-    pub(super) fn slot_of(&mut self, member: (u32, Tie)) -> u32 {
+    pub(super) fn slot_of(&mut self, member: (u32, Tie)) -> Result<u32, StorageError> {
         let before = self.members.find(member);
-        let owners = &self.owners;
-        let slot = self.members.slot(member, &|index| owners.holds(index));
+        let slot = self.members.slot(member, &mut self.owners)?;
         self.unsaved_owners |= before.is_none();
-        slot
+        Ok(slot)
     }
 
     /// The index this member holds session writer `member` under: this device's own writers'
     /// where `member` is one of them, current, retired or spent, else its slot's dictionary
     /// index or its slot's own.
-    pub(super) fn member_index(&mut self, member: (u32, Tie)) -> u32 {
+    pub(super) fn member_index(&mut self, member: (u32, Tie)) -> Result<u32, StorageError> {
         if self.session == Some(member.0) {
             if member.1 == self.tie {
-                return self.own_index();
+                return Ok(self.own_index());
             }
             if let Some(index) = self.owners.index_of(member.1) {
-                return index;
+                return Ok(index);
             }
         }
-        let slot = self.slot_of(member);
-        self.indexes
+        let slot = self.slot_of(member)?;
+        Ok(self
+            .indexes
             .get(&slot)
             .copied()
-            .unwrap_or_else(|| session::index(slot))
+            .unwrap_or_else(|| session::index(slot)))
     }
 
     /// The writers `owners` names, the tie its current one mints under this field's, and the
-    /// session writers `members` holds by slot.
+    /// session writers `members` holds by slot, whose indexes the owners' set holds beside the
+    /// retired writers'.
     pub(crate) fn writes(&mut self, owners: &Owners, members: session::Members) {
         self.owners.clone_from(owners);
+        for index in members.indexes() {
+            self.owners.taken.hold(index);
+        }
         self.members = members;
         self.tie = owners.writer.map_or_default(|writer| writer.tie());
     }

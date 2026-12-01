@@ -912,6 +912,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     id: [6; 16],
                     through: 5,
                     sealed: true,
+                    draw: 0,
+                    from: 0,
                 }],
             },
         )?,

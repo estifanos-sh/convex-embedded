@@ -7,8 +7,8 @@
 use std::process::ExitCode;
 
 use bench_driver::scale::{
-    behind, counter, driver, edge, fielded, fold, lagged, listed, peered, printed, read, stranded,
-    turns, written,
+    behind, cleared, counter, driver, edge, fielded, fold, lagged, listed, peered, printed, read,
+    stranded, turns, written,
 };
 use bench_driver::{pages, trace};
 use bench_trace::{stores, verdict};
@@ -82,6 +82,12 @@ fn scale(args: &[String]) -> ExitCode {
                 "a held list's write named its rows apart from its view",
             )
         }),
+        Some("cleared") => stores(args, &|dir| {
+            verdict(
+                cleared::run(dir).map_err(storage::StorageError::Invariant),
+                "a cleared member framed a record at a turn it framed before",
+            )
+        }),
         Some("stranded") => stores(args, &|dir| {
             verdict(
                 stranded::run(dir).map_err(storage::StorageError::Invariant),
@@ -90,7 +96,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | read | written | stranded | behind | turns"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | read | written | stranded | behind | turns | cleared"
             );
             ExitCode::FAILURE
         }

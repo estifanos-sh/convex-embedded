@@ -38,10 +38,16 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_stamped(counter, push))
     }
 
-    /// docs/spec/sync/peers.yaml, Stamp: the frame this store's record `counter` of its current
-    /// writer takes.
-    pub fn framed(&self, counter: u64) -> Result<Turn, StorageError> {
-        self.store.read(|txn| txn.session_framed(counter))
+    /// docs/spec/sync/peers.yaml, Stamp: the frame this store's queued record committed at
+    /// `commit_seq` as record `counter` of its writer took, the writer's draw kept.
+    pub fn framed(&self, commit_seq: i64, counter: u64) -> Result<Turn, StorageError> {
+        self.store
+            .read(|txn| txn.session_framed(commit_seq, counter))
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: the frame this store's current writer's record 0 takes.
+    pub fn first(&self) -> Result<Turn, StorageError> {
+        self.store.read(|txn| txn.session_turn(0))
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: this member's last own frame that holds its stamp, as
@@ -121,7 +127,7 @@ impl Session<'_> {
             .remote()
             .envelope()
             .after(None)?
-            .map(|front| self.framed(front.push.counter))
+            .map(|front| self.framed(front.push.commit_seq, front.push.counter))
             .transpose()?
             .unwrap_or(Turn::MAX);
         let mut custody = self.store.custody.lock();

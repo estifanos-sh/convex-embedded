@@ -9,6 +9,8 @@
 //! past it a writer by its place and tie, which the frame's row states, so a member reads each
 //! name as the writer it is whatever slot it holds that writer under.
 
+use std::collections::BTreeMap;
+
 use sequence::chunk::codec::Names;
 use sequence::chunk::fold::Edited;
 use sequence::chunk::items::ItemId;
@@ -17,6 +19,7 @@ use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use value::{Reader, Refusal, Writer as Bytes};
 
+use super::owners::Owners;
 use crate::error::StorageError;
 
 /// The first index a session's writer is held under. The dictionary indexes writers from 0 in
@@ -53,54 +56,58 @@ pub(super) const TOP: u32 = super::owners::RETIRED - MEMBER;
 /// highest slot no writer holds, from the top of the member indexes down, which no place reaches;
 /// a slot whose index a retired writer of this device's own holds is held.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Members(Vec<(u32, Member)>);
+pub struct Members {
+    slots: BTreeMap<u32, Member>,
+    held: BTreeMap<Member, u32>,
+}
 
 impl Members {
-    /// The slot `member` is held under, taken where the field holds none; `retired` answers
-    /// whether a retired writer of this device's own is held under an index.
-    pub(super) fn slot(&mut self, member: Member, retired: &dyn Fn(u32) -> bool) -> u32 {
+    /// The slot `member` is held under, taken where the field holds none, its index held in
+    /// the set of `owners`, which holds every index a writer is held under past the dictionary's.
+    ///
+    /// # Errors
+    ///
+    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where every index of the space is held.
+    pub fn slot(&mut self, member: Member, owners: &mut Owners) -> Result<u32, StorageError> {
         if let Some(at) = self.find(member) {
-            return at;
+            return Ok(at);
         }
-        let free =
-            |slot: u32| !self.0.iter().any(|(held, _)| *held == slot) && !retired(index(slot));
-        let slot = if member.0 <= TOP && free(member.0) {
+        let taken = &mut owners.taken;
+        let slot = if member.0 <= TOP && !taken.holds(index(member.0)) {
             member.0
         } else {
-            (0..=TOP).rev().find(|slot| free(*slot)).unwrap_or(TOP)
+            taken
+                .highest(super::owners::RETIRED, MEMBER)
+                .map(|free| free - MEMBER)
+                .ok_or_else(exhausted)?
         };
-        self.0.push((slot, member));
-        slot
-    }
-
-    /// Whether a session writer is held under `index`.
-    #[must_use]
-    pub(super) fn holds(&self, index: u32) -> bool {
-        slot(Who::Index(index)).is_some_and(|at| self.of(at).is_some())
+        taken.hold(index(slot));
+        self.slots.insert(slot, member);
+        self.held.insert(member, slot);
+        Ok(slot)
     }
 
     /// The slot `member` is held under, none where the field holds none.
     #[must_use]
     pub fn find(&self, member: Member) -> Option<u32> {
-        self.0
-            .iter()
-            .find(|(_, held)| *held == member)
-            .map(|(slot, _)| *slot)
+        self.held.get(&member).copied()
     }
 
     /// The writer slot `slot` holds.
     #[must_use]
     pub(super) fn of(&self, slot: u32) -> Option<Member> {
-        self.0
-            .iter()
-            .find(|(held, _)| *held == slot)
-            .map(|(_, member)| *member)
+        self.slots.get(&slot).copied()
+    }
+
+    /// The index each slot it holds is held under.
+    pub(super) fn indexes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.slots.keys().map(|slot| index(*slot))
     }
 
     /// `uv(members) (u32 u32 u64)*`
     pub fn encode(&self, out: &mut Bytes) {
-        out.count(self.0.len());
-        for (slot, (place, tie)) in &self.0 {
+        out.count(self.slots.len());
+        for (slot, (place, tie)) in &self.slots {
             out.u32(*slot);
             out.u32(*place);
             out.u64(*tie);
@@ -109,12 +116,24 @@ impl Members {
 
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let n = reader.count()?;
-        let mut members = Vec::with_capacity(n.min(reader.rest().len()));
+        let mut members = Self::default();
         for _ in 0..n {
-            members.push((reader.u32()?, (reader.u32()?, reader.u64()?)));
+            let (slot, member) = (reader.u32()?, (reader.u32()?, reader.u64()?));
+            members.slots.insert(slot, member);
+            members.held.insert(member, slot);
         }
-        Ok(Self(members))
+        Ok(members)
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn exhausted() -> StorageError {
+    StorageError::Inadmissible(
+        crate::types::Refusal::LimitExceeded,
+        "a field holds a writer under every index past its dictionary's".to_owned(),
+    )
 }
 
 /// How a row names its writers: as its store keeps it, by index and its own writer by name 0; or as a
@@ -199,10 +218,13 @@ pub(super) fn unframe(
     ops: &mut [Op],
     author: u32,
     table: &[Member],
-    held: &mut dyn FnMut(Member) -> u32,
+    held: &mut dyn FnMut(Member) -> Result<u32, StorageError>,
 ) -> Result<(), StorageError> {
     let mut bad = false;
-    let indexes: Vec<u32> = table.iter().map(|member| held(*member)).collect();
+    let indexes = table
+        .iter()
+        .map(|member| held(*member))
+        .collect::<Result<Vec<u32>, StorageError>>()?;
     for op in ops {
         rename(op, &mut |who| match who {
             Who::Named(0) => Who::Index(author),

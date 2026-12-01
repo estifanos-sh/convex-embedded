@@ -11,6 +11,8 @@ use sequence::Writer;
 use sequence::chunk::key::Tie;
 use value::{Reader, Refusal, Writer as Bytes};
 
+use super::runs::Runs;
+
 /// A writer a fresh one succeeded: its records run through `through`; `index` is the one the
 /// field's dictionary gives it once an answer named it, and `held` the index the view holds its
 /// items under until then, past every index the dictionary or a session gives
@@ -43,6 +45,10 @@ pub struct Owners {
     /// Indexed), which only that index holds here: keyed by tie, so a frame's name finds its index
     /// in a logarithmic walk however many writers retired.
     pub spent: BTreeMap<Tie, u32>,
+    /// Every index of the space past the dictionary's a writer is held under: each retired
+    /// writer's held index and, in a field a session holds writers of, each session writer's
+    /// (`session::Members`), one set, so the highest none holds is one walk.
+    pub(super) taken: Runs,
 }
 
 /// The highest held index a retired writer takes, below the current writer's unindexed
@@ -78,17 +84,11 @@ impl Owners {
 
     /// The current writer retires with its records through `through`, under the dictionary's
     /// `index` where it gave one: the held index it takes, the highest no retired writer holds and
-    /// no session member's writer is held under (`members`).
-    pub fn retire(
-        &mut self,
-        index: Option<u32>,
-        through: i64,
-        members: &dyn Fn(u32) -> bool,
-    ) -> Option<Retired> {
+    /// no session member's writer is held under (`taken`).
+    pub fn retire(&mut self, index: Option<u32>, through: i64) -> Option<Retired> {
         let writer = self.writer?;
-        let held = (0..=RETIRED)
-            .rev()
-            .find(|held| !self.holds(*held) && !members(*held))?;
+        let held = self.taken.highest(RETIRED, 0)?;
+        self.taken.hold(held);
         let retired = Retired {
             writer,
             index,
@@ -97,6 +97,12 @@ impl Owners {
         };
         self.retired.push(retired);
         Some(retired)
+    }
+
+    /// The held indexes taken, retired writers' and session writers' alike.
+    #[must_use]
+    pub const fn taken(&self) -> &Runs {
+        &self.taken
     }
 
     /// The index this device's own writer of tie `tie` is held under, a retired or a spent one's;
@@ -114,22 +120,19 @@ impl Owners {
     pub fn spend(&mut self, kept: &dyn Fn(usize, &Retired) -> bool) -> bool {
         let before = self.retired.len();
         let mut at = 0;
-        let spent = &mut self.spent;
+        let (spent, taken) = (&mut self.spent, &mut self.taken);
         self.retired.retain(|retired| {
             let keeps = kept(at, retired);
             at += 1;
-            if !keeps && let Some(index) = retired.index {
-                spent.insert(retired.writer.tie(), index);
+            if !keeps {
+                taken.free(retired.held);
+                if let Some(index) = retired.index {
+                    spent.insert(retired.writer.tie(), index);
+                }
             }
             keeps
         });
         self.retired.len() != before
-    }
-
-    /// Whether a retired writer is held under `held`.
-    #[must_use]
-    pub fn holds(&self, held: u32) -> bool {
-        self.retired.iter().any(|retired| retired.held == held)
     }
 
     /// Whether any retired writer's items the view holds under an index the dictionary did not
@@ -174,10 +177,15 @@ impl Owners {
         for _ in 0..n {
             spent.insert(reader.u64()?, reader.u32()?);
         }
+        let mut taken = Runs::default();
+        for each in &retired {
+            taken.hold(each.held);
+        }
         Ok(Self {
             writer,
             retired,
             spent,
+            taken,
         })
     }
 }

@@ -188,8 +188,9 @@ Fresh:
     under its root in the open, before any record is written, any answer lands or anything is
     sent, and writes every record from then on under it, counted from 0, its frames under the
     store's next draw (sync/peers.Stamp). The records it holds
-    queued keep the writer, counter, seed and bytes they were minted with, the replica naming
-    each retired writer with the commit sequence of its last queued record, and go first, as they
+    queued keep the writer, counter, seed, frame and bytes they were minted with, the replica naming
+    each retired writer with the commit sequence of its last queued record and the draw its frames
+    went under (sync/peers.Stamp), and go first, as they
     stand: the queue is each retired writer's records, then the current one's, and a call carries
     one writer's, the queue's first (Owners). The deployment answers each from its receipt or runs
     it at its counter (mutations/admission.yaml, Resend), for the store minted nothing at a

@@ -255,7 +255,7 @@ impl Txn<'_> {
         mutation_id: &str,
         push: &Push,
     ) -> Result<(), StorageError> {
-        let frame = self.session_framed(push.counter)?;
+        let frame = self.session_framed(push.commit_seq, push.counter)?;
         if self.store().custody.lock().contains(&frame) {
             return Err(handed());
         }

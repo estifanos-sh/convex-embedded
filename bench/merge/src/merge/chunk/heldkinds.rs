@@ -2527,7 +2527,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
             .map_err(|e| e.to_string())?;
     }
     let mut seeded = Field::seed(&kind, Some(&rendered), NAME).map_err(held)?;
-    seeded.write_as(own);
+    seeded.write_as(own).map_err(held)?;
     let version = seeded.sequence();
     let counter = seeded
         .write(
@@ -2987,7 +2987,7 @@ fn objects(tree: bool) -> Out<Value> {
     let mut fields = Fields::new();
     let mut device = Held::new(own);
     let mut seeded = Field::seed(&kind, Some(&rendered), NAME).map_err(held)?;
-    seeded.write_as(own);
+    seeded.write_as(own).map_err(held)?;
     let mut counters = Vec::new();
     for v in [3, 6] {
         let version = seeded.sequence();

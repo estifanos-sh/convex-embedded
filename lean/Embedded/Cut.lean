@@ -597,12 +597,13 @@ def hear (k : Keying) (s : S) : S :=
 /-- A status read: a writer the dictionary named (a row of it ran) or the deployment sealed leaves
 the held indexes, and a placed record leaves pending once a row stands at its counter or its
 writer is sealed. -/
-def read (s : S) : S :=
-  let m := s.member
+def settled (s : S) (m : Member) : Member :=
   let decided (w c : Nat) : Bool := s.ran.any (·.dot w c) || s.sealed.contains w
-  { s with member := { m with
+  { m with
       placed := m.placed.filter fun f => !decided f.record.writer f.record.counter,
-      held := m.held.filter fun w => !(s.ran.any (·.writer == w)) && !s.sealed.contains w } }
+      held := m.held.filter fun w => !(s.ran.any (·.writer == w)) && !s.sealed.contains w }
+
+def read (s : S) : S := { s with member := settled s s.member }
 
 def step (k : Keying) (s : S) : Event → S
   | .insert | .write => write s
@@ -682,6 +683,39 @@ set_option maxRecDepth 100000 in
 /-- Every member ends on the log: nothing queued, nothing placed, no writer held unindexed, no
 equivocation and no index under two writers. -/
 theorem peers_end : ∀ es ∈ histories session 4, ended .writer es = true := by
+  decide +kernel
+
+/-- A member's vector entry for the author: the last frame it placed, by writer (writers are
+drawn in order, as draws are) and then counter. -/
+def last (m : Member) : Option (Nat × Nat) :=
+  m.placed.foldl (fun held f =>
+    match held with
+    | none => some (f.record.writer, f.record.counter)
+    | some (w, c) =>
+      if f.record.writer > w || (f.record.writer == w && f.record.counter > c) then
+        some (f.record.writer, f.record.counter)
+      else held) none
+
+def Frame.past (f : Frame) : Option (Nat × Nat) → Bool
+  | none => true
+  | some (w, c) => f.record.writer > w || (f.record.writer == w && f.record.counter > c)
+
+/-- `near` takes the author's frames `far` holds past its vector (sync/peers.yaml, Link). -/
+def take (near far : Member) : Member :=
+  { near with placed := near.placed ++ far.placed.filter (·.past (last near)) }
+
+/-- A frame one member heard and a cut took back from its author, then the fresh writer's first
+frame, which a second member heard alone before taking from the first. -/
+def split : List Event := [.write, .hear, .cut, .write, .hear]
+
+/-- The second member's vector is past the lost frame, so no take carries it: the two hold
+different frames until the deployment decides the lost one, by the seal of its writer, and then
+hold the same, nothing (sync/peers.yaml, Link; sync/reclaim.yaml, Peered). -/
+theorem lost_decided_by_seal :
+    let s := run .writer split
+    let near := take { placed := s.air.drop 1 } s.member
+    let e := run .writer (split ++ drain)
+    near.placed ≠ s.member.placed ∧ (settled e near).placed = [] ∧ e.member.placed = [] := by
   decide +kernel
 
 end Peers

@@ -448,6 +448,17 @@ pub(crate) struct Replica {
 }
 
 impl Replica {
+    /// docs/spec/sync/peers.yaml, Stamp: the numbering a writer that succeeds this one frames
+    /// under: past every frame the store's writers took, under the next draw, where this one
+    /// wrote any; the draw only grows for the store's author.
+    pub(crate) fn redraw(&mut self) {
+        if self.writer.is_some() {
+            self.base += self.next;
+            self.draw += 1;
+            self.drawn = self.base;
+        }
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));

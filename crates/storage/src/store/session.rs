@@ -465,12 +465,29 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Stamp: the frame the current writer's record `counter` takes,
     /// under the writer's draw, past every draw the store's earlier writers took, so neither a
     /// rotation nor a cut numbers one twice (docs/spec/sync/reclaim.yaml, Peered).
-    pub(super) fn session_framed(&self, counter: u64) -> Result<Turn, StorageError> {
+    pub(super) fn session_turn(&self, counter: u64) -> Result<Turn, StorageError> {
         let replica = self.fields_replica()?;
         Ok(Turn::new(
             replica.draw,
             replica.base - replica.drawn + counter + 1,
         ))
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: the frame the queued record committed at `commit_seq`
+    /// as record `counter` of its writer took at its commit: a retired writer's under the draw it
+    /// framed in, never the current one's (docs/spec/sync/reclaim.yaml, Fresh).
+    pub(super) fn session_framed(
+        &self,
+        commit_seq: i64,
+        counter: u64,
+    ) -> Result<Turn, StorageError> {
+        let retired = self
+            .read_replica_for_identity(&self.identity_key.read())?
+            .and_then(|replica| replica.retired_of(commit_seq).copied());
+        match retired {
+            Some(retired) => Ok(Turn::new(retired.draw, retired.from + counter + 1)),
+            None => self.session_turn(counter),
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Effects: the queuing commit's frame, kept unsent, and a cell of
@@ -597,7 +614,7 @@ impl Txn<'_> {
             }
             let head = self.session_head()?.ok_or_else(closed)?;
             let identity = self.identity_key.read();
-            let (line, root) = (self.replica_id()?, self.replica_root()?);
+            let root = self.replica_root()?;
             let mut chained = None;
             let mut call = None;
             let sent = self.driver.keys(&mut |keys| {
@@ -632,6 +649,9 @@ impl Txn<'_> {
                 self.held_chained(&held_writes(frame), chain)?;
             }
             if let (Some(frame), Some(chain), Some(id)) = (sent.as_ref(), chained, call) {
+                let line = self
+                    .replica_record()?
+                    .drew(frame.draw, self.fields_replica()?.draw);
                 self.driver.outbox_stage(OutboxFrame::Framed {
                     id,
                     framing: Framing {

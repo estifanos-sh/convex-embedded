@@ -685,7 +685,7 @@ impl Txn<'_> {
         (stamp, gated): (u64, bool),
     ) -> Result<(), StorageError> {
         let crate::types::Framed { mut frame, before } = framed;
-        let turn = self.session_framed(record.counter)?;
+        let turn = self.session_turn(record.counter)?;
         (frame.draw, frame.counter) = (turn.draw, turn.counter);
         frame.push = record.counter;
         frame.stamp = stamp;
