@@ -31,14 +31,21 @@ A release, a discard or a deduped publish calls for a look, never time.
 
 ## Regions
 
-The core's memory lives in regions: spans it maps itself (`mmap` natively, the module's own
-allocator in the browser), each lending blocks of one size class, a block past the largest class a
-span of its own, mapped for it and unmapped as it is freed. QuickJS allocates from its engine's
-region alone, so dropping the engine returns the region whole. Each of the core's turns
-allocates from the turn's region, which hands every span nothing is lent from back to the system
-as the turn ends; a block that outlives its turn keeps its span until it is freed, so no turn's
-end frees a live block. Everything else the host's allocator lends. The iOS and Android libraries,
-the Node addon and the browser module install the regions as their global allocator.
+The core's memory lives in regions: spans of 64 KiB on a 64 KiB boundary it maps itself (`mmap`
+natively, the module's own allocator in the browser), each lending blocks of one size class while
+one is lent, a block past the largest class a mapping of its own, a whole number of spans, mapped
+for it and unmapped as it is freed. No other allocator's block ever lies in a region's span, so a
+block's span says which allocator lent it. A span nothing is lent from waits on its region's empty
+list until an allocation of any class takes it or a release returns it, so a release touches only
+the spans it returns. A block resized to a smaller class, or to fewer spans, moves to a smaller
+block. QuickJS allocates from its engine's region alone, and the engine drops its region after its
+runtime, which unmaps every span the region maps, lent or not. Each of the core's turns allocates
+from the turn's region, which hands every span nothing is lent from back to the system as the turn
+ends; a block that outlives its turn keeps its span until it is freed, so no turn's end frees a
+live block. A region's lock is held for list updates alone, never over a system call, and a
+waiter sleeps on the platform's lock (the unfair lock on Darwin, a futex on Linux and Android).
+Everything else the host's allocator lends. The iOS and Android libraries, the Node addon and the
+browser module install the regions as their global allocator.
 
 ## Returned
 
@@ -47,6 +54,6 @@ the system on the core's events alone, never on a timer or a threshold: the end 
 turn's region), the end of a maintenance pass (a unit that owed another followed by one that owes
 none), the store's close, the core's drop (after every other part of it), and a suspension, which
 first drops the engine's cached blocks. On those last four the engine's region returns its empty
-spans and the host allocator its free pages: `malloc_trim` on glibc, `mallopt(M_PURGE)` on bionic,
+spans (and the engine's drop all of them) and the host allocator its free pages: `malloc_trim` on glibc, `mallopt(M_PURGE)` on bionic,
 `malloc_zone_pressure_relief` on Darwin. The browser module's linear memory cannot shrink: a span
 it frees is the module allocator's to lend again.

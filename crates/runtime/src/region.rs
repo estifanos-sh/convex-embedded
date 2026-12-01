@@ -56,15 +56,15 @@ pub(crate) unsafe extern "C" fn realloc(
         return ptr::null_mut();
     }
     // SAFETY: `block` was lent by the region and is live.
-    let held = unsafe { Region::usable(block.cast()) };
-    if size <= held {
+    if unsafe { Region::fits(block.cast(), size, 16) } {
         return block;
     }
-    // SAFETY: the new block holds `size > held` bytes; the old one is freed once copied.
+    // SAFETY: as above; the new block holds `size` bytes and the old one is freed once copied.
     unsafe {
+        let held = Region::usable(block.cast());
         let moved = malloc(opaque, size);
         if !moved.is_null() {
-            ptr::copy_nonoverlapping(block.cast::<u8>(), moved.cast::<u8>(), held);
+            ptr::copy_nonoverlapping(block.cast::<u8>(), moved.cast::<u8>(), held.min(size));
             free(opaque, block);
         }
         moved

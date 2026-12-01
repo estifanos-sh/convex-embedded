@@ -3,10 +3,12 @@
 //! ending an owner returns its pages on every host, where a host allocator keeps them charged.
 //!
 //! A span is `SPAN` bytes on a `SPAN` boundary, its header at its start: a block's span, and so
-//! its size and region, is its address rounded down. A span serves one size class; a block larger
-//! than the largest class is a span of its own, mapped for it and unmapped when it is freed.
-//! Every span is marked in one address map, which tells the global allocator ([`Regions`]) a
-//! region's block from the system allocator's.
+//! its size and region, is its address rounded down. A span serves one size class while a block in
+//! it is lent; once none is, it waits on its region's empty list until an allocation of any class
+//! takes it or a release returns it. A block larger than the largest class is a mapping of its
+//! own, a whole number of spans, mapped for it and unmapped when it is freed. Every span is marked
+//! in one address map, which tells the global allocator ([`Regions`]) a region's block from the
+//! system allocator's.
 #![expect(
     clippy::cast_ptr_alignment,
     reason = "a span's header sits at its SPAN-aligned start and a free block on a 16-byte slot"
@@ -15,7 +17,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, UnsafeCell};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+#[cfg(not(target_vendor = "apple"))]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 const SPAN: usize = 1 << 16;
 /// A span's header and the slot alignment every class keeps.
@@ -26,6 +30,19 @@ const CLASSES: [u32; 32] = [
     1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096, 5120, 6144, 7168, 8192,
 ];
 const LARGE: u32 = u32::MAX;
+
+/// The one list of its region a span is on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    /// Its class's spans with a free slot and a block lent.
+    Room,
+    /// Spans nothing is lent from, of any class.
+    Empty,
+    /// Class spans with no free slot.
+    Full,
+    /// Large blocks' mappings.
+    Large,
+}
 
 #[repr(C)]
 struct Span {
@@ -39,10 +56,9 @@ struct Span {
     /// The index into `CLASSES`, or `LARGE`.
     class: u32,
     live: u32,
-    /// The offset of the first slot never lent.
+    /// The offset of the first slot never lent; a large block's offset.
     bump: u32,
-    /// In its class's list of spans with a free slot.
-    listed: bool,
+    list: List,
 }
 
 const _: () = assert!(size_of::<Span>() <= HEAD);
@@ -51,11 +67,239 @@ struct Free {
     next: *mut Self,
 }
 
+/// What a fresh block of a size and alignment takes.
+enum Fit {
+    Class(usize),
+    Large { length: usize, offset: usize },
+}
+
+fn class(size: usize) -> Option<usize> {
+    let at = CLASSES.partition_point(|&class| (class as usize) < size);
+    (at < CLASSES.len()).then_some(at)
+}
+
+/// What a block of `size` bytes at `align` takes, or `None` past a page's alignment.
+fn fit(size: usize, align: usize) -> Option<Fit> {
+    if align > PAGE {
+        return None;
+    }
+    if let Some(class) = class(size).filter(|_| align <= 16) {
+        return Some(Fit::Class(class));
+    }
+    let offset = align.max(HEAD);
+    let length = size.checked_add(offset + SPAN - 1)? & !(SPAN - 1);
+    Some(Fit::Large { length, offset })
+}
+
+fn span_of(block: *const u8) -> *mut Span {
+    block
+        .map_addr(|address| address & !(SPAN - 1))
+        .cast_mut()
+        .cast()
+}
+
+/// A region's lock. Its holder makes no system call and allocates nothing, so a waiter waits
+/// only on another thread's few list updates; on Darwin it is the OS's unfair lock, which lends a
+/// waiting thread's priority to the holder, on Linux and Android a futex.
+struct Lock {
+    #[cfg(target_vendor = "apple")]
+    word: UnsafeCell<libc::os_unfair_lock>,
+    /// Free (0), held (1), or held with a waiter (2).
+    #[cfg(not(target_vendor = "apple"))]
+    word: AtomicU32,
+}
+
+impl Lock {
+    const fn new() -> Self {
+        Self {
+            #[cfg(target_vendor = "apple")]
+            word: UnsafeCell::new(libc::OS_UNFAIR_LOCK_INIT),
+            #[cfg(not(target_vendor = "apple"))]
+            word: AtomicU32::new(0),
+        }
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn acquire(&self) {
+        // SAFETY: the word is an unfair lock, initialized and in place while the region is.
+        unsafe { libc::os_unfair_lock_lock(self.word.get()) };
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn release(&self) {
+        // SAFETY: this thread holds the lock.
+        unsafe { libc::os_unfair_lock_unlock(self.word.get()) };
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn acquire(&self) {
+        if self
+            .word
+            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            return;
+        }
+        while self.word.swap(2, Ordering::Acquire) != 0 {
+            // SAFETY: the futex word is this lock's own; the wait ends when the holder's release
+            // wakes it, or at once when the word is no longer 2.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    self.word.as_ptr(),
+                    libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+                    2_u32,
+                    ptr::null::<libc::timespec>(),
+                );
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn release(&self) {
+        if self.word.swap(0, Ordering::Release) == 2 {
+            // SAFETY: the futex word is this lock's own; waking takes no pointer but it.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    self.word.as_ptr(),
+                    libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+                    1_i32,
+                );
+            }
+        }
+    }
+
+    /// Elsewhere (the browser module's one thread) a contended lock yields until it is free.
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    fn acquire(&self) {
+        while self
+            .word
+            .compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            std::thread::yield_now();
+        }
+    }
+
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    fn release(&self) {
+        self.word.store(0, Ordering::Release);
+    }
+}
+
 struct Inner {
-    /// Each class's spans with a free slot, linked through `next` and `prev`.
+    /// Each class's [`List::Room`], linked through `next` and `prev`, as every list is.
     room: [*mut Span; CLASSES.len()],
+    empty: *mut Span,
+    full: *mut Span,
+    large: *mut Span,
     mapped: usize,
     lent: usize,
+}
+
+impl Inner {
+    fn head(&mut self, list: List, class: u32) -> &mut *mut Span {
+        match list {
+            List::Room => &mut self.room[class as usize],
+            List::Empty => &mut self.empty,
+            List::Full => &mut self.full,
+            List::Large => &mut self.large,
+        }
+    }
+
+    /// # Safety
+    /// The region's lock is held and `span` is one of its spans, on no list.
+    unsafe fn link(&mut self, span: *mut Span, list: List) {
+        // SAFETY: the caller holds the lock over the span and the list's head.
+        unsafe {
+            let head = self.head(list, (*span).class);
+            let first = *head;
+            *head = span;
+            (*span).next = first;
+            (*span).prev = ptr::null_mut();
+            (*span).list = list;
+            if !first.is_null() {
+                (*first).prev = span;
+            }
+        }
+    }
+
+    /// # Safety
+    /// The region's lock is held and `span` is one of its spans, on the list it names.
+    unsafe fn unlink(&mut self, span: *mut Span) {
+        // SAFETY: the caller holds the lock over the span and its neighbours.
+        unsafe {
+            let (next, prev) = ((*span).next, (*span).prev);
+            if prev.is_null() {
+                *self.head((*span).list, (*span).class) = next;
+            } else {
+                (*prev).next = next;
+            }
+            if !next.is_null() {
+                (*next).prev = prev;
+            }
+        }
+    }
+
+    /// A block of `class` from a span with room, or from an empty span made the class's; null
+    /// when the region has neither.
+    ///
+    /// # Safety
+    /// The region's lock is held.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a class's index and every offset into a span stay below SPAN, far under 2^32"
+    )]
+    unsafe fn take(&mut self, class: usize) -> *mut u8 {
+        let mut span = self.room[class];
+        if span.is_null() {
+            span = self.empty;
+            if span.is_null() {
+                return ptr::null_mut();
+            }
+            // SAFETY: the lock is held; nothing in an empty span is lent, so no reader without
+            // the lock reaches its header.
+            unsafe {
+                self.unlink(span);
+                (*span).class = class as u32;
+                (*span).free = ptr::null_mut();
+                (*span).bump = HEAD as u32;
+                self.link(span, List::Room);
+            }
+        }
+        // SAFETY: the lock is held and `span` has room.
+        unsafe { self.lend(span) }
+    }
+
+    /// # Safety
+    /// The region's lock is held and `span` is on its class's [`List::Room`].
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "every offset into a span stays below SPAN, far under 2^32"
+    )]
+    unsafe fn lend(&mut self, span: *mut Span) -> *mut u8 {
+        // SAFETY: the lock is held; a span with room has a free slot or room past `bump`.
+        unsafe {
+            let size = CLASSES[(*span).class as usize] as usize;
+            self.lent += size;
+            let block = if (*span).free.is_null() {
+                let block = span.cast::<u8>().add((*span).bump as usize);
+                (*span).bump += size as u32;
+                block
+            } else {
+                let block = (*span).free;
+                (*span).free = (*block).next;
+                block.cast()
+            };
+            (*span).live += 1;
+            if (*span).free.is_null() && (*span).bump as usize + size > SPAN {
+                self.unlink(span);
+                self.link(span, List::Full);
+            }
+            block
+        }
+    }
 }
 
 /// One lifetime's memory: blocks lent from spans it maps, a span returned when [`release`]
@@ -63,11 +307,14 @@ struct Inner {
 ///
 /// [`release`]: Region::release
 pub struct Region {
-    lock: AtomicBool,
+    lock: Lock,
     inner: UnsafeCell<Inner>,
 }
 
-// SAFETY: `inner` and every span the region maps are reached only while `lock` is held.
+// SAFETY: `inner`, and in every span's header `next`, `prev`, `free`, `live`, `list` and a class
+// span's `bump`, are read and written only while `lock` is held. The fields read without it
+// (`region`, `class`, `length` and a large span's `bump`) are written before a block of the span
+// is lent and not again until none is, and are read only through a lent block.
 unsafe impl Sync for Region {}
 // SAFETY: as for `Sync`; the raw pointers name spans this region alone maps.
 unsafe impl Send for Region {}
@@ -79,25 +326,16 @@ pub struct Held {
     pub lent: usize,
 }
 
-fn class(size: usize) -> Option<usize> {
-    let at = CLASSES.partition_point(|&class| (class as usize) < size);
-    (at < CLASSES.len()).then_some(at)
-}
-
-fn span_of(block: *const u8) -> *mut Span {
-    block
-        .map_addr(|address| address & !(SPAN - 1))
-        .cast_mut()
-        .cast()
-}
-
 impl Region {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            lock: AtomicBool::new(false),
+            lock: Lock::new(),
             inner: UnsafeCell::new(Inner {
                 room: [ptr::null_mut(); CLASSES.len()],
+                empty: ptr::null_mut(),
+                full: ptr::null_mut(),
+                large: ptr::null_mut(),
                 mapped: 0,
                 lent: 0,
             }),
@@ -106,104 +344,72 @@ impl Region {
 
     #[inline(never)]
     fn locked<T>(&self, work: &mut dyn FnMut(&mut Inner) -> T) -> T {
-        while self
-            .lock
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            std::hint::spin_loop();
-        }
+        self.lock.acquire();
         // SAFETY: the lock is held, so no other reference to `inner` exists.
         let out = work(unsafe { &mut *self.inner.get() });
-        self.lock.store(false, Ordering::Release);
+        self.lock.release();
         out
     }
 
     /// A block for `layout`, or null when the system maps no more or the alignment passes a page.
     pub fn alloc(&self, layout: Layout) -> *mut u8 {
-        if layout.align() > PAGE {
-            return ptr::null_mut();
-        }
-        match class(layout.size()).filter(|_| layout.align() <= 16) {
-            Some(class) => self.locked(&mut |inner| {
-                // SAFETY: the lock is held over the class's spans.
-                unsafe { self.small(inner, class) }
-            }),
-            None => self.large(layout),
+        match fit(layout.size(), layout.align()) {
+            Some(Fit::Class(class)) => self.small(class),
+            Some(Fit::Large { length, offset }) => self.large(length, offset),
+            None => ptr::null_mut(),
         }
     }
 
-    /// # Safety
-    /// The lock is held and `inner` is this region's.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a class's index and every offset into a span stay below SPAN, far under 2^32"
     )]
-    unsafe fn small(&self, inner: &mut Inner, class: usize) -> *mut u8 {
-        let size = CLASSES[class] as usize;
-        let mut span = inner.room[class];
+    fn small(&self, class: usize) -> *mut u8 {
+        // SAFETY: `locked` holds the lock over the region's lists.
+        let block = self.locked(&mut |inner| unsafe { inner.take(class) });
+        if !block.is_null() {
+            return block;
+        }
+        let span = map(SPAN);
         if span.is_null() {
-            span = map(SPAN);
-            if span.is_null() {
-                return ptr::null_mut();
-            }
-            inner.mapped += SPAN;
-            // SAFETY: `span` is a fresh mapping of `SPAN` bytes, its header written before use.
-            unsafe {
-                span.write(Span {
-                    region: self,
-                    next: ptr::null_mut(),
-                    prev: ptr::null_mut(),
-                    free: ptr::null_mut(),
-                    length: SPAN,
-                    class: class as u32,
-                    live: 0,
-                    bump: HEAD as u32,
-                    listed: false,
-                });
-                link(inner, span);
-            }
+            return ptr::null_mut();
         }
-        inner.lent += size;
-        // SAFETY: `span` is listed, so it has a free slot or room past `bump`; the lock is held.
+        // SAFETY: `span` is a fresh mapping of `SPAN` bytes no other thread knows of.
         unsafe {
-            let header = &mut *span;
-            let block = if header.free.is_null() {
-                let block = span.cast::<u8>().add(header.bump as usize);
-                header.bump += size as u32;
-                block
-            } else {
-                let block = header.free;
-                header.free = (*block).next;
-                block.cast()
-            };
-            header.live += 1;
-            if header.free.is_null() && header.bump as usize + size > SPAN {
-                unlink(inner, span);
-            }
-            block
+            span.write(Span {
+                region: self,
+                next: ptr::null_mut(),
+                prev: ptr::null_mut(),
+                free: ptr::null_mut(),
+                length: SPAN,
+                class: class as u32,
+                live: 0,
+                bump: HEAD as u32,
+                list: List::Room,
+            });
         }
+        self.locked(&mut |inner| {
+            inner.mapped += SPAN;
+            // SAFETY: the lock is held and `span` is on no list until linked here.
+            unsafe {
+                inner.link(span, List::Room);
+                inner.lend(span)
+            }
+        })
     }
 
     #[inline(never)]
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "a class's index and every offset into a span stay below SPAN, far under 2^32"
+        reason = "a block's offset is at most a page, far under 2^32"
     )]
-    fn large(&self, layout: Layout) -> *mut u8 {
-        let offset = layout.align().max(HEAD);
-        let Some(length) = layout
-            .size()
-            .checked_add(offset + SPAN - 1)
-            .map(|end| end & !(SPAN - 1))
-        else {
-            return ptr::null_mut();
-        };
+    fn large(&self, length: usize, offset: usize) -> *mut u8 {
         let span = map(length);
         if span.is_null() {
             return ptr::null_mut();
         }
-        // SAFETY: `span` is a fresh mapping of `length` bytes, at least `offset` past its header.
+        // SAFETY: `span` is a fresh mapping of `length` bytes, at least `offset` past its header,
+        // no other thread knows of.
         unsafe {
             span.write(Span {
                 region: self,
@@ -214,12 +420,14 @@ impl Region {
                 class: LARGE,
                 live: 1,
                 bump: offset as u32,
-                listed: false,
+                list: List::Large,
             });
         }
         self.locked(&mut |inner| {
             inner.mapped += length;
             inner.lent += length;
+            // SAFETY: the lock is held and `span` is on no list until linked here.
+            unsafe { inner.link(span, List::Large) };
         });
         // SAFETY: `offset` is within the mapping.
         unsafe { span.cast::<u8>().add(offset) }
@@ -231,14 +439,36 @@ impl Region {
     /// `block` was lent by a region and not freed.
     #[must_use]
     pub unsafe fn usable(block: *const u8) -> usize {
-        // SAFETY: the span's header is never written while a block in it is lent but by the
-        // region's lock holder, and `class`, `length` and a large span's `bump` never change.
+        let span = span_of(block);
+        // SAFETY: a lent block's span keeps `class`, `length` and a large span's `bump` unwritten;
+        // they are read as places, so no reference to a header the lock holder writes is made.
         unsafe {
-            let span = &*span_of(block);
-            if span.class == LARGE {
-                span.length - span.bump as usize
+            let class = (*span).class;
+            if class == LARGE {
+                (*span).length - (*span).bump as usize
             } else {
-                CLASSES[span.class as usize] as usize
+                CLASSES[class as usize] as usize
+            }
+        }
+    }
+
+    /// Whether `block` serves `size` bytes at `align` as a fresh block would: it holds them and a
+    /// fresh one would take its class, or as many spans, so a shrink moves to a smaller block.
+    ///
+    /// # Safety
+    /// `block` was lent by a region and not freed.
+    #[must_use]
+    pub unsafe fn fits(block: *const u8, size: usize, align: usize) -> bool {
+        let span = span_of(block);
+        // SAFETY: as in `usable`.
+        unsafe {
+            let class = (*span).class;
+            match fit(size, align) {
+                Some(Fit::Class(wanted)) => class as usize == wanted,
+                Some(Fit::Large { length, offset }) => {
+                    class == LARGE && (*span).length == length && (*span).bump as usize == offset
+                }
+                None => false,
             }
         }
     }
@@ -251,13 +481,14 @@ impl Region {
         let span = span_of(block);
         // SAFETY: the caller's block lies in a span its region mapped; the region outlives it.
         let region = unsafe { &*(*span).region };
-        // SAFETY: a large span's header is written once, before its block was lent.
-        if unsafe { (*span).class } == LARGE {
-            // SAFETY: as above.
-            let length = unsafe { (*span).length };
+        // SAFETY: a lent block's span keeps `class` and `length` unwritten.
+        let (class, length) = unsafe { ((*span).class, (*span).length) };
+        if class == LARGE {
             region.locked(&mut |inner| {
                 inner.mapped -= length;
                 inner.lent -= length;
+                // SAFETY: the lock is held and a large block's span is on the large list.
+                unsafe { inner.unlink(span) };
             });
             unmap(span, length);
             return;
@@ -265,38 +496,42 @@ impl Region {
         region.locked(&mut |inner| {
             // SAFETY: the lock is held over the span; the block was one of its slots.
             unsafe {
-                let header = &mut *span;
                 let free = block.cast::<Free>();
-                free.write(Free { next: header.free });
-                header.free = free;
-                header.live -= 1;
-                inner.lent -= CLASSES[header.class as usize] as usize;
-                if !header.listed {
-                    link(inner, span);
+                free.write(Free { next: (*span).free });
+                (*span).free = free;
+                (*span).live -= 1;
+                inner.lent -= CLASSES[class as usize] as usize;
+                if (*span).live == 0 {
+                    inner.unlink(span);
+                    inner.link(span, List::Empty);
+                } else if (*span).list == List::Full {
+                    inner.unlink(span);
+                    inner.link(span, List::Room);
                 }
             }
         });
     }
 
-    /// Returns to the system every span nothing is lent from.
+    /// Returns to the system every span nothing is lent from: the empty list, taken whole under
+    /// the lock and unmapped after it.
     pub fn release(&self) {
-        self.locked(&mut |inner| {
-            for class in 0..CLASSES.len() {
-                let mut span = inner.room[class];
-                while !span.is_null() {
-                    // SAFETY: the lock is held over the listed spans.
-                    unsafe {
-                        let next = (*span).next;
-                        if (*span).live == 0 {
-                            unlink(inner, span);
-                            inner.mapped -= SPAN;
-                            unmap(span, SPAN);
-                        }
-                        span = next;
-                    }
-                }
+        let mut span = self.locked(&mut |inner| {
+            let empty = std::mem::replace(&mut inner.empty, ptr::null_mut());
+            let mut span = empty;
+            while !span.is_null() {
+                inner.mapped -= SPAN;
+                // SAFETY: the lock is held over the listed spans.
+                span = unsafe { (*span).next };
             }
+            empty
         });
+        while !span.is_null() {
+            // SAFETY: the taken spans are on no list and nothing in them is lent, so no other
+            // thread reaches them.
+            let next = unsafe { (*span).next };
+            unmap(span, SPAN);
+            span = next;
+        }
     }
 
     #[must_use]
@@ -314,44 +549,28 @@ impl Default for Region {
     }
 }
 
+/// Every span the region maps goes back to the system, lent blocks' included: an owner drops its
+/// region only once nothing frees into it again (an engine after its runtime; the turn's region
+/// never drops), so no block of it is reached after.
 impl Drop for Region {
     fn drop(&mut self) {
-        self.release();
-    }
-}
-
-/// # Safety
-/// The lock over `inner` is held and `span` is one of its spans, not listed.
-unsafe fn link(inner: &mut Inner, span: *mut Span) {
-    // SAFETY: the caller holds the lock over both spans.
-    unsafe {
-        let class = (*span).class as usize;
-        let head = inner.room[class];
-        (*span).next = head;
-        (*span).prev = ptr::null_mut();
-        if !head.is_null() {
-            (*head).prev = span;
+        let inner = self.inner.get_mut();
+        for head in
+            inner
+                .room
+                .iter_mut()
+                .chain([&mut inner.empty, &mut inner.full, &mut inner.large])
+        {
+            let mut span = std::mem::replace(head, ptr::null_mut());
+            while !span.is_null() {
+                // SAFETY: `&mut self` excludes every other user of the region's spans.
+                let (next, length) = unsafe { ((*span).next, (*span).length) };
+                unmap(span, length);
+                span = next;
+            }
         }
-        inner.room[class] = span;
-        (*span).listed = true;
-    }
-}
-
-/// # Safety
-/// The lock over `inner` is held and `span` is one of its listed spans.
-unsafe fn unlink(inner: &mut Inner, span: *mut Span) {
-    // SAFETY: the caller holds the lock over the span and its neighbours.
-    unsafe {
-        let (next, prev) = ((*span).next, (*span).prev);
-        if prev.is_null() {
-            inner.room[(*span).class as usize] = next;
-        } else {
-            (*prev).next = next;
-        }
-        if !next.is_null() {
-            (*next).prev = prev;
-        }
-        (*span).listed = false;
+        inner.mapped = 0;
+        inner.lent = 0;
     }
 }
 
@@ -437,7 +656,7 @@ fn map(length: usize) -> *mut Span {
             return ptr::null_mut();
         }
         let start = start.cast::<u8>();
-        let head = start.align_offset(SPAN);
+        let head = (SPAN - (start.addr() & (SPAN - 1))) & (SPAN - 1);
         if head > 0 {
             libc::munmap(start.cast(), head);
         }
@@ -579,7 +798,9 @@ unsafe impl GlobalAlloc for Regions {
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if owned(block) {
-            // SAFETY: the block lies in a span of the turn's region, which lives for the program.
+            // SAFETY: `owned` says a region's span holds the block, and `Region::free` finds that
+            // region from the span; this allocator lends a region's block from the turn's region
+            // alone, which lives for the program.
             unsafe { Region::free(block) };
         } else {
             // SAFETY: the system allocator lent it for `layout`.
@@ -593,8 +814,8 @@ unsafe impl GlobalAlloc for Regions {
             // SAFETY: the system allocator lent it for `layout`; the caller upholds `realloc`'s.
             return unsafe { System.realloc(block, layout, size) };
         }
-        // SAFETY: a region's block holds what `usable` says.
-        if mine && size <= unsafe { Region::usable(block) } {
+        // SAFETY: `owned` says a region lent the block, which is live.
+        if mine && unsafe { Region::fits(block, size, layout.align()) } {
             return block;
         }
         // SAFETY: `size` with `layout`'s alignment is valid by `realloc`'s contract.
