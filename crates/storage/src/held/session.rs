@@ -19,7 +19,7 @@ use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use value::{Reader, Refusal, Writer as Bytes};
 
-use super::owners::Owners;
+use super::owners::{Owners, exhausted};
 use crate::error::StorageError;
 
 /// The first index a session's writer is held under. The dictionary indexes writers from 0 in
@@ -124,16 +124,6 @@ impl Members {
         }
         Ok(members)
     }
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn exhausted() -> StorageError {
-    StorageError::Inadmissible(
-        crate::types::Refusal::LimitExceeded,
-        "a field holds a writer under every index past its dictionary's".to_owned(),
-    )
 }
 
 /// How a row names its writers: as its store keeps it, by index and its own writer by name 0; or as a

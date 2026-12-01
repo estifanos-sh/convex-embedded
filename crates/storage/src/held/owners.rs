@@ -12,6 +12,7 @@ use sequence::chunk::key::Tie;
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::runs::Runs;
+use crate::error::StorageError;
 
 /// A writer a fresh one succeeded: its records run through `through`; `index` is the one the
 /// field's dictionary gives it once an answer named it, and `held` the index the view holds its
@@ -58,6 +59,16 @@ pub struct Owners {
 /// held under one index (docs/spec/sync/peers.yaml, Indexed), however many retire.
 pub(super) const RETIRED: u32 = u32::MAX - 1;
 
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(super) fn exhausted() -> StorageError {
+    StorageError::Inadmissible(
+        crate::types::Refusal::LimitExceeded,
+        "a field holds a writer under every index past its dictionary's".to_owned(),
+    )
+}
+
 impl Owners {
     /// The retired writer whose record `counter` is, none for the current writer's.
     #[must_use]
@@ -84,10 +95,22 @@ impl Owners {
 
     /// The current writer retires with its records through `through`, under the dictionary's
     /// `index` where it gave one: the held index it takes, the highest no retired writer holds and
-    /// no session member's writer is held under (`taken`).
-    pub fn retire(&mut self, index: Option<u32>, through: i64) -> Option<Retired> {
-        let writer = self.writer?;
-        let held = self.taken.highest(RETIRED, 0)?;
+    /// no session member's writer is held under (`taken`). None where there is no current writer
+    /// to retire.
+    ///
+    /// # Errors
+    ///
+    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where every index of the space is held, writing
+    /// nothing (docs/spec/sync/peers.yaml, Indexed).
+    pub fn retire(
+        &mut self,
+        index: Option<u32>,
+        through: i64,
+    ) -> Result<Option<Retired>, StorageError> {
+        let Some(writer) = self.writer else {
+            return Ok(None);
+        };
+        let held = self.taken.highest(RETIRED, 0).ok_or_else(exhausted)?;
         self.taken.hold(held);
         let retired = Retired {
             writer,
@@ -96,7 +119,7 @@ impl Owners {
             through,
         };
         self.retired.push(retired);
-        Some(retired)
+        Ok(Some(retired))
     }
 
     /// The held indexes taken, retired writers' and session writers' alike.

@@ -190,10 +190,7 @@ impl Field {
     /// answer reached to `fresh`; the dictionary names it apart.
     pub fn disown(&mut self, fresh: Writer) -> Result<(), StorageError> {
         match self {
-            Self::Text(chars) => {
-                chars.disown(fresh);
-                Ok(())
-            }
+            Self::Text(chars) => chars.disown(fresh),
             Self::Kinds(containers) => containers.rotate(fresh),
         }
     }
@@ -207,10 +204,7 @@ impl Field {
     /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where no index is left to hold its writer under.
     pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
         match self {
-            Self::Text(chars) => {
-                chars.write_as(writer);
-                Ok(())
-            }
+            Self::Text(chars) => chars.write_as(writer),
             Self::Kinds(containers) => containers.write_as(writer),
         }
     }

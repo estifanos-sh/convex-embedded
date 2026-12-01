@@ -163,11 +163,18 @@ impl Containers {
             && let Some(through) = answered
         {
             let ready = self.ready();
-            if let Some(retired) = self.owners.retire(own, through) {
-                if own.is_none() {
-                    self.rename(ready, held, retired.held);
+            match self.owners.retire(own, through) {
+                Ok(Some(retired)) => {
+                    if own.is_none() {
+                        self.rename(ready, held, retired.held);
+                    }
+                    held = retired.holds();
                 }
-                held = retired.holds();
+                Ok(None) => {}
+                Err(refusal) => {
+                    self.own = own;
+                    return Err(refusal);
+                }
             }
         }
         if let Some(own) = own {

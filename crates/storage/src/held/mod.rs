@@ -390,7 +390,7 @@ impl Chars {
     /// The writer this device writes under from now on (docs/spec/sync/reclaim.yaml, Owners): one
     /// other than the current one succeeds it, the current one retiring with every record the
     /// field holds of it, which keep their keys and tie; nothing is moved.
-    pub fn write_as(&mut self, writer: Writer) {
+    pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
         match self.owners.writer {
             Some(current) if current == writer => {}
             Some(_) => {
@@ -400,7 +400,7 @@ impl Chars {
                     .next_back()
                     .is_some_and(|record| self.owners.of(record.counter).is_none())
                 {
-                    self.owners.retire(self.own, self.counter);
+                    self.owners.retire(self.own, self.counter)?;
                 }
                 self.owners.writer = Some(writer);
                 self.own = None;
@@ -412,12 +412,13 @@ impl Chars {
             }
         }
         self.tie = writer.tie();
+        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: a restored copy's collision moves every record its
     /// push has not answered to `fresh`; those answered stay the current writer's, which retires
     /// with them.
-    pub fn disown(&mut self, fresh: Writer) {
+    pub fn disown(&mut self, fresh: Writer) -> Result<(), StorageError> {
         let sent = self
             .records
             .values()
@@ -427,12 +428,13 @@ impl Chars {
         if self.owners.writer != Some(fresh)
             && let Some(through) = sent
         {
-            self.owners.retire(self.own, through);
+            self.owners.retire(self.own, through)?;
         }
         self.owners.writer = Some(fresh);
         self.own = None;
         self.tie = fresh.tie();
         self.unsaved.owned();
+        Ok(())
     }
 
     /// The retired writers none of whose records the field holds leave it (Containers'

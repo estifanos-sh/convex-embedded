@@ -707,7 +707,9 @@ Indexed:
     form, and a field holding a writer under every one refuses the next `EMBEDDED_INADMISSIBLE`
     `limitExceeded`, writing nothing; the device's own retired writers take theirs from
     `2^32 - 2` down in the same space, the highest none holds, so however many writers retire or
-    join no two are held under one index and no bound is set between the two; with no session
+    join no two are held under one index and no bound is set between the two, and a writer's
+    retirement with every index held refuses the same way, `EMBEDDED_INADMISSIBLE` `limitExceeded`,
+    writing nothing, the record staying `rejected` on its device; with no session
     open the device's own writer is held under `2^32 - 1`, past every other. Two writers of one
     author are never held under one index, which a chunk could not spell
     (`lean/Embedded/Cut.lean`, `place_two_ties`), and each is indexed and decided through its own

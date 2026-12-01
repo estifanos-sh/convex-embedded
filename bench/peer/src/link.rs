@@ -497,7 +497,7 @@ fn slot(n: u64) -> Result<(bool, u64, usize), StorageError> {
             owners.writer = Some(sequence::Writer::replica(&format!("writer {at}")));
             let through = i64::try_from(at).unwrap_or(i64::MAX);
             let retired = owners
-                .retire(None, through)
+                .retire(None, through)?
                 .ok_or_else(|| failed("no index left"))?;
             if at % 6 == 5
                 && let Some(oldest) = owners.retired.first().map(|retired| retired.held)

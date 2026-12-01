@@ -233,7 +233,7 @@ impl Containers {
                     .is_some_and(|last| self.owners.of(*last).is_none());
                 if ours {
                     let held = self.own_index();
-                    if let Some(retired) = self.owners.retire(self.own, self.counter)
+                    if let Some(retired) = self.owners.retire(self.own, self.counter)?
                         && self.own.is_none()
                         && self.rename_head(held, retired.held).is_err()
                     {
