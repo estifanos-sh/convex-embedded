@@ -20,7 +20,8 @@ pub const ENGINE: Digest = Digest::spelled(CURRENT_RUNTIME_CONTRACT_ID.as_bytes(
 const ENTRY: &str = "entry";
 
 /// The item of the [`APP`] section the atom table every module is written against is
-/// (`Compiler::compile`): an engine installs it before it interns any atom of its own.
+/// (`Compiler::compile`): an engine installs it before it interns any atom of its own, and interns
+/// each of its atoms the first time it is named.
 pub(crate) const ATOMS: &str = "atoms";
 
 /// The item of the [`APP`] section the pack compiler records the registered functions as: the

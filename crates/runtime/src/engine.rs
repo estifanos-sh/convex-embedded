@@ -67,6 +67,14 @@ pub(crate) struct State {
     /// (docs/spec/runtime/modules.yaml, Bodies): each read once, dropped with the state, after
     /// the runtime.
     leases: FxHashMap<Box<str>, ::pack::Lease>,
+    /// The pack's atom table, from which the runtime interns an atom the first time a lookup, a
+    /// read or a body names it (docs/spec/runtime/modules.yaml, Bodies): dropped with the state,
+    /// after the runtime.
+    #[expect(
+        dead_code,
+        reason = "held for its bytes, which QuickJS reads through the runtime"
+    )]
+    atoms: ::pack::Lease,
     /// Each module whose import ended in what QuickJS does not keep as its evaluation's error, by
     /// name: every later evaluation of it ends the same way.
     pub(crate) failed: FxHashMap<Box<str>, Failed>,
@@ -384,19 +392,18 @@ impl Engine {
         let region = Box::new(Region::new());
         let runtime =
             NonNull::new(runtime(&region)).ok_or_else(|| ScriptError::engine("no runtime"))?;
-        let atoms = modules::atoms(&mut *pack);
         // SAFETY: the runtime was just made and has interned no atom of its own; the table's bytes
-        // are copied into the atoms it interns.
-        let installed = atoms.is_some_and(|atoms| unsafe {
+        // are the lease the state keeps until after the runtime is freed.
+        let installed = modules::atoms(&mut *pack).filter(|atoms| unsafe {
             sys::JS_InstallPackAtoms(runtime.as_ptr(), atoms.as_ptr(), atoms.len()) == 0
         });
-        if !installed {
+        let Some(atoms) = installed else {
             // SAFETY: nothing else holds the runtime.
             unsafe { sys::JS_FreeRuntime(runtime.as_ptr()) };
             return Err(ScriptError::pack(
                 "a pack whose atoms the engine cannot install",
             ));
-        }
+        };
         let pack = NonNull::from(Box::leak(Box::new(pack)));
         let state = NonNull::from(Box::leak(Box::new(State {
             port: None,
@@ -406,6 +413,7 @@ impl Engine {
             import: (now, seed),
             read: FxHashMap::default(),
             leases: FxHashMap::default(),
+            atoms,
             failed: FxHashMap::default(),
             unlinked: None,
             origin: now.wall_ms,

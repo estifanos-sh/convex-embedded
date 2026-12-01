@@ -104,5 +104,5 @@ in the tree: `tools/sources.ts` fetches each by its digest into `target/sources`
 where no API of theirs gives the behaviour; a port of an upstream commit is a patch file of its own
 beside it, applied after it in the order `tools/sources.ts` lists, and QuickJS's JSON fast paths
 and number digits are `json.patch`, applied after them; `interpreter.patch`, which keeps the
-interpreter loop's cold helpers out of line (`docs/engineering/size.yaml`, Compiles), is applied
-last.
+interpreter loop's cold helpers out of line (`docs/engineering/size.yaml`, Compiles), follows them,
+and `lazy-atoms.patch`, which interns a pack's atom the first time it is named, is applied last.

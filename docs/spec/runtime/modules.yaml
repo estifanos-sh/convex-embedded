@@ -9,12 +9,14 @@ Lazy:
 Bodies:
   rule: >-
     A function's body is read at its first call, in place in the pack's bytes, against the pack's
-    one atom table, which the engine installs before any atom of its own, so open time and heap
-    cost only the functions calls reach and grow with no function never called. The pack's bytes
-    are trusted by their SHA-256, verified when the pack is placed, and its sections are addressed
-    by their content, so a body carries no checksum of its own: at its first read it is checked
-    only for its bounds (its counts, opcodes, atoms and call sites within the body and the table),
-    and one that fails them ends its run past every catch as a refused pack, `EMBEDDED_DEFINITION`.
+    one atom table, which the engine installs before any atom of its own and from which it interns
+    an atom the first time a text lookup, a read or a body names it, so open time and heap cost
+    only the functions calls reach and the atoms they name, and grow with no function never
+    called. The pack's bytes are trusted by their SHA-256, verified when the pack is placed, and
+    its sections are addressed by their content, so a body carries no checksum of its own: at its
+    first read it is checked only for its bounds (its counts, opcodes, atoms and call sites within
+    the body and the table), and one that fails them ends its run past every catch as a refused
+    pack, `EMBEDDED_DEFINITION`.
   from: [Lazy, principles.Cost, runtime/pack/manifest.Verified]
   source:
     - name: QuickJS

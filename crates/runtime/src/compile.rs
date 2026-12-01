@@ -135,10 +135,11 @@ impl Compiler {
     }
 
     /// Each of `sources` compiled: its name and its bytecode, the shim's modules first, each written
-    /// against one atom table, which follows them as the item [`modules::ATOMS`]. A device installs
-    /// the table before any other atom, so every atom a module names is already the runtime's own
-    /// and a function's bytecode, line table, call sites and source are used where the pack holds
-    /// them; the shim's atoms come first, so its section is the same in every pack.
+    /// against one atom table, which follows them as the item [`modules::ATOMS`], indexed by text.
+    /// A device installs the table before any other atom, reserving each atom's index and interning
+    /// one the first time it is named, so every atom a module names is the runtime's own and a
+    /// function's bytecode, line table, call sites and source are used where the pack holds them;
+    /// the shim's atoms come first, so its section is the same in every pack.
     pub fn compile(sources: &[(String, String)]) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
         let mut at = HashMap::with_capacity(sources.len());
         for (index, (name, _)) in sources.iter().enumerate() {

@@ -1,0 +1,401 @@
+QuickJS-ng 0.17.0, applied last: a pack's atom table carries a hash index by text, and a runtime
+installs it by reserving each atom's index, interning an atom the first time a text lookup, a read
+of bytecode or a body's operands names it (docs/spec/runtime/modules.yaml, Bodies).
+--- a/quickjs-amalgam.c
++++ b/quickjs-amalgam.c
+@@ -9570,6 +9570,8 @@
+     JSAtomStruct **atom_array;
+     int atom_free_index; /* 0 = none */
+     uint32_t pack_atom_end; /* convex-embedded: the installed pack atoms end here */
++    const uint8_t *pack_atoms; /* convex-embedded: the pack's atom table, see JS_InstallPackAtoms */
++    size_t pack_atoms_len;
+     JSPackRefusal *pack_refused;
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+@@ -14482,6 +14484,143 @@
+         }
+     }
+     return i;
++}
++
++/* convex-embedded: the pack's atom table (JS_PackWriteAtoms) is
++     u32 count, u32 buckets (a power of two, as loaded as the runtime's own hash:
++       JS_ATOM_COUNT_RESIZE),
++     u32 bucket[buckets]: the first entry of the bucket's chain, plus one; 0 for none,
++     {u32 at, u32 next}[count]: each entry's record at its offset, and the next in its chain,
++     then each record: u8 atom type, leb128 (length << 1 | wide), the characters,
++   all little-endian. An atom of the pack is the atom JS_ATOM_END plus its entry, interned the
++   first time a text lookup, a read of bytecode or a body's operands names it; until then its slot
++   is reserved, free to every walk of the array and on no free list. */
++static int get_leb128(uint32_t *pval, const uint8_t *buf, const uint8_t *buf_end);
++
++static inline const uint8_t *js_pack_atom_entry(JSRuntime *rt, uint32_t i)
++{
++    return rt->pack_atoms + 8 + 4 * (size_t)get_u32(rt->pack_atoms + 4) + 8 * (size_t)i;
++}
++
++/* the record of entry `i`: its type, length, width and characters; -1 if they are not within
++   the table */
++static int js_pack_atom_record(JSRuntime *rt, uint32_t i, int *ptype, uint32_t *plen,
++                               int *pwide, const uint8_t **pchars)
++{
++    const uint8_t *end = rt->pack_atoms + rt->pack_atoms_len, *p;
++    uint32_t at, n;
++    int ret;
++
++    at = get_u32(js_pack_atom_entry(rt, i));
++    if (at >= rt->pack_atoms_len)
++        return -1;
++    p = rt->pack_atoms + at;
++    *ptype = *p++;
++    if (*ptype < JS_ATOM_TYPE_STRING || *ptype >= JS_ATOM_TYPE_PRIVATE)
++        return -1;
++    ret = get_leb128(&n, p, end);
++    if (ret < 0)
++        return -1;
++    p += ret;
++    *pwide = n & 1;
++    n >>= 1;
++    if (n > JS_STRING_LEN_MAX || (size_t)(end - p) < ((size_t)n << *pwide))
++        return -1;
++    *plen = n;
++    *pchars = p;
++    return 0;
++}
++
++static bool js_pack_atom_equal(const uint8_t *chars, int wide, JSString *str)
++{
++    uint32_t k, c, d;
++
++    if (!wide && !str->is_wide_char)
++        return memcmp(chars, str8(str), str->len) == 0;
++    for(k = 0; k < str->len; k++) {
++        c = wide ? get_u16(chars + 2 * k) : chars[k];
++        d = str->is_wide_char ? str16(str)[k] : str8(str)[k];
++        if (c != d)
++            return false;
++    }
++    return true;
++}
++
++/* the pack's atom of the text `str` and type `atom_type`, whose hash is `h`; 0 for none */
++static JSAtom js_pack_atom_find(JSRuntime *rt, JSString *str, uint32_t h, int atom_type)
++{
++    const uint8_t *chars;
++    uint32_t count, buckets, i, len, steps;
++    int type, wide;
++
++    if (rt->pack_atom_end == 0)
++        return 0;
++    count = get_u32(rt->pack_atoms);
++    buckets = get_u32(rt->pack_atoms + 4);
++    i = get_u32(rt->pack_atoms + 8 + 4 * (size_t)(h & (buckets - 1)));
++    /* a chain longer than the table loops */
++    for(steps = 0; i != 0 && i <= count && steps < count; steps++) {
++        if (js_pack_atom_record(rt, i - 1, &type, &len, &wide, &chars) == 0 &&
++            type == atom_type && len == str->len && js_pack_atom_equal(chars, wide, str))
++            return JS_ATOM_END + i - 1;
++        i = get_u32(js_pack_atom_entry(rt, i - 1) + 4);
++    }
++    return 0;
++}
++
++/* the pack's atom `atom` interned at its own index unless it is already, and held until the
++   runtime is freed; -1 for a record that is not within the table or is not the first of its text
++   (so no two atoms share a text), -2 out of memory */
++static int js_pack_atom_intern(JSRuntime *rt, JSAtom atom)
++{
++    const uint8_t *chars;
++    uint32_t len, h, h1, i;
++    int type, wide;
++    JSString *str;
++    JSAtomStruct *p;
++
++    if (!atom_is_free(rt->atom_array[atom]))
++        return 0;
++    if (js_pack_atom_record(rt, atom - JS_ATOM_END, &type, &len, &wide, &chars))
++        return -1;
++    str = js_alloc_string_rt(rt, len, wide);
++    if (!str)
++        return -2;
++    memcpy(str8(str), chars, (size_t)len << wide);
++    if (!wide)
++        str8(str)[len] = '\0';
++    h1 = 0;
++    if (type == JS_ATOM_TYPE_SYMBOL) {
++        h = JS_ATOM_HASH_SYMBOL;
++    } else {
++        h = hash_string(str, type) & JS_ATOM_HASH_MASK;
++        h1 = h & (rt->atom_hash_size - 1);
++        i = rt->atom_hash[h1];
++        while (i != 0) {
++            p = rt->atom_array[i];
++            if (p->hash == h && p->atom_type == type && p->len == len &&
++                js_string_memcmp(p, str, len) == 0)
++                break;
++            i = p->hash_next;
++        }
++        if (i != 0 || js_pack_atom_find(rt, str, h, type) != atom) {
++            js_free_string(rt, str);
++            return -1;
++        }
++    }
++    str->hash = h;
++    str->hash_next = atom;
++    str->atom_type = type;
++    str->first_weak_ref = NULL;
++    rt->atom_array[atom] = str;
++    rt->atom_count++;
++    if (type != JS_ATOM_TYPE_SYMBOL) {
++        str->hash_next = rt->atom_hash[h1];
++        rt->atom_hash[h1] = atom;
++        if (unlikely(rt->atom_count >= rt->atom_count_resize))
++            JS_ResizeAtomHash(rt, rt->atom_hash_size * 2);
++    }
++    return 0;
+ }
+ 
+ /* string case (internal). Return JS_ATOM_NULL if error. 'str' is
+@@ -14520,6 +14659,13 @@
+             }
+             i = p->hash_next;
+         }
++        i = js_pack_atom_find(rt, str, h, atom_type);
++        if (i != 0) {
++            if (js_pack_atom_intern(rt, i))
++                goto fail;
++            JS_REF_COUNT(rt->atom_array[i])++;
++            goto done;
++        }
+     } else {
+         h1 = 0; /* avoid warning */
+         if (atom_type == JS_ATOM_TYPE_SYMBOL) {
+@@ -54842,21 +54988,45 @@
+     return s->dbuf.buf;
+ }
+ 
+-/* the atom table every object written so far names: a count, then each atom's type and text */
++/* the atom table every object written so far names, indexed by its text (see js_pack_atom_entry) */
+ uint8_t *JS_PackWriteAtoms(JSPackWriter *w, size_t *psize)
+ {
+     BCWriterState *s = &w->s;
+     JSRuntime *rt = s->ctx->rt;
+-    int i;
++    uint32_t count = s->idx_to_atom_count, buckets, i, at, bucket;
++    size_t head;
++    uint8_t *entry;
+ 
++    buckets = 1;
++    while (JS_ATOM_COUNT_RESIZE(buckets) < count)
++        buckets <<= 1;
++    head = 8 + 4 * (size_t)buckets + 8 * (size_t)count;
+     js_dbuf_init(s->ctx, &s->dbuf);
+-    bc_put_leb128(s, s->idx_to_atom_count);
+-    for(i = 0; i < s->idx_to_atom_count; i++) {
++    if (head > UINT32_MAX || dbuf_claim(&s->dbuf, head)) {
++        dbuf_free(&s->dbuf);
++        *psize = 0;
++        return NULL;
++    }
++    memset(s->dbuf.buf, 0, head);
++    s->dbuf.size = head;
++    for(i = 0; i < count; i++) {
+         JSAtomStruct *p = rt->atom_array[s->idx_to_atom[i]];
++        at = s->dbuf.size;
+         bc_put_u8(s, p->atom_type);
+         JS_WriteString(s, p);
++        if (dbuf_error(&s->dbuf) || s->dbuf.size > UINT32_MAX)
++            break;
++        entry = s->dbuf.buf + 8 + 4 * (size_t)buckets + 8 * (size_t)i;
++        put_u32(entry, at);
++        if (p->atom_type != JS_ATOM_TYPE_SYMBOL) {
++            bucket = p->hash & (buckets - 1);
++            put_u32(entry + 4, get_u32(s->dbuf.buf + 8 + 4 * bucket));
++            put_u32(s->dbuf.buf + 8 + 4 * bucket, i + 1);
++        }
+     }
+-    if (dbuf_error(&s->dbuf)) {
++    put_u32(s->dbuf.buf, count);
++    put_u32(s->dbuf.buf + 4, buckets);
++    if (i < count || dbuf_error(&s->dbuf)) {
+         dbuf_free(&s->dbuf);
+         *psize = 0;
+         return NULL;
+@@ -54874,50 +55044,39 @@
+     js_free(ctx, w);
+ }
+ 
+-/* the pack's atom table interned into a runtime that holds no atom of its own yet, each at the
+-   index the pack's bytecode names it by, and held until the runtime is freed; -1 if the bytes
+-   are no table or an atom does not land at its index */
++/* the pack's atom table `buf`, which outlives the runtime, installed in a runtime that holds no
++   atom of its own yet: each atom's index reserved, interned the first time it is named; -1 if
++   the bytes are no table */
+ int JS_InstallPackAtoms(JSRuntime *rt, const uint8_t *buf, size_t len)
+ {
+-    const uint8_t *p = buf, *end = buf + len;
+-    uint32_t count, i, n;
+-    int ret, wide;
+-    uint8_t type;
+-    JSString *str;
+-    JSAtom atom;
++    uint32_t count, buckets, size, i;
++    JSAtomStruct **array;
+ 
+-    if (rt->pack_atom_end != 0)
++    if (rt->pack_atom_end != 0 || rt->atom_count != JS_ATOM_END || len < 8)
+         return -1;
+-    ret = get_leb128(&count, p, end);
+-    if (ret < 0)
++    count = get_u32(buf);
++    buckets = get_u32(buf + 4);
++    if (count > JS_ATOM_MAX - JS_ATOM_END || buckets == 0 || (buckets & (buckets - 1)) != 0 ||
++        (len - 8) / 4 < buckets || ((len - 8) / 4 - buckets) / 2 < count)
+         return -1;
+-    p += ret;
+-    for(i = 0; i < count; i++) {
+-        if (p >= end)
+-            return -1;
+-        type = *p++;
+-        if (type < JS_ATOM_TYPE_STRING || type >= JS_ATOM_TYPE_PRIVATE)
+-            return -1;
+-        ret = get_leb128(&n, p, end);
+-        if (ret < 0)
+-            return -1;
+-        p += ret;
+-        wide = n & 1;
+-        n >>= 1;
+-        if (n > JS_STRING_LEN_MAX || (size_t)(end - p) < ((size_t)n << wide))
+-            return -1;
+-        str = js_alloc_string_rt(rt, n, wide);
+-        if (!str)
+-            return -1;
+-        memcpy(str8(str), p, (size_t)n << wide);
+-        if (!wide)
+-            str8(str)[n] = '\0';
+-        p += (size_t)n << wide;
+-        atom = __JS_NewAtom(rt, str, type);
+-        if (atom != JS_ATOM_END + i)
++    size = JS_ATOM_END + count;
++    if (size > (uint32_t)rt->atom_size) {
++        array = js_realloc_rt(rt, rt->atom_array, sizeof(*array) * size);
++        if (!array)
+             return -1;
++        rt->atom_array = array;
++        rt->atom_size = size;
+     }
+-    rt->pack_atom_end = JS_ATOM_END + count;
++    for(i = JS_ATOM_END; i < size; i++)
++        rt->atom_array[i] = atom_set_free(0);
++    rt->atom_free_index = 0;
++    for(i = rt->atom_size; i-- > size;) {
++        rt->atom_array[i] = atom_set_free(rt->atom_free_index);
++        rt->atom_free_index = i;
++    }
++    rt->pack_atoms = buf;
++    rt->pack_atoms_len = len;
++    rt->pack_atom_end = size;
+     return 0;
+ }
+ 
+@@ -55088,18 +55247,23 @@
+     return 0;
+ }
+ 
++static int js_pack_atom_named(JSContext *ctx, JSAtom atom);
++
+ static int bc_idx_to_atom(BCReaderState *s, JSAtom *patom, uint32_t idx)
+ {
+     JSAtom atom;
++    int ret;
+ 
+     if (__JS_AtomIsTaggedInt(idx)) {
+         atom = idx;
+     } else if (idx < s->first_atom) {
+         atom = JS_DupAtom(s->ctx, idx);
+     } else if (s->pack) {
+-        if (idx >= s->ctx->rt->pack_atom_end) {
+-            JS_ThrowSyntaxError(s->ctx, "invalid atom index (pos=%u)",
+-                                (unsigned int)(s->ptr - s->buf_start));
++        ret = js_pack_atom_named(s->ctx, idx);
++        if (ret) {
++            if (ret == -1)
++                JS_ThrowSyntaxError(s->ctx, "invalid atom index (pos=%u)",
++                                    (unsigned int)(s->ptr - s->buf_start));
+             *patom = JS_ATOM_NULL;
+             return s->error_state = -1;
+         }
+@@ -55403,12 +55567,29 @@
+     JS_FreeCString(ctx, reason);
+ }
+ 
+-/* the atom operands of a body's bytecode in place: each the runtime's atom, so none is past the
+-   pack's table */
++/* `atom`, which a pack's bytecode names, interned if it is the pack's: 0, -1 for an atom past the
++   table or a malformed record, -2 with the out-of-memory exception pending */
++static int js_pack_atom_named(JSContext *ctx, JSAtom atom)
++{
++    int ret;
++
++    if (__JS_AtomIsTaggedInt(atom) || atom < JS_ATOM_END)
++        return 0;
++    if (atom >= ctx->rt->pack_atom_end)
++        return -1;
++    ret = js_pack_atom_intern(ctx->rt, atom);
++    if (ret == -2)
++        JS_ThrowOutOfMemory(ctx);
++    return ret;
++}
++
++/* the atom operands of a body's bytecode in place: each the runtime's atom, interned as the body
++   names it, so none is past the pack's table */
+ static int js_check_body_atoms(JSContext *ctx, const uint8_t *bc_buf, uint32_t bc_len)
+ {
+     uint32_t pos, len, atom;
+     uint8_t op;
++    int ret;
+ 
+     pos = 0;
+     while (pos < bc_len) {
+@@ -55427,7 +55608,10 @@
+             if (len < 5)
+                 goto fail;
+             atom = get_u32(bc_buf + pos + 1);
+-            if (!__JS_AtomIsTaggedInt(atom) && atom >= ctx->rt->pack_atom_end)
++            ret = js_pack_atom_named(ctx, atom);
++            if (ret == -2)
++                return -1;
++            if (ret)
+                 goto fail;
+             break;
+         default:
+@@ -55442,11 +55626,12 @@
+ }
+ 
+ /* a body's call sites, as the copying reader checks them: each prefix a site of the body, each
+-   text the runtime's atom, and a destructuring's prefix a name without one */
++   text the runtime's atom, interned as the body names it, and a destructuring's prefix a name
++   without one */
+ static int js_check_body_sites(JSContext *ctx, JSFunctionBytecode *b)
+ {
+     JSCallSite *sites;
+-    int i, ok;
++    int i, ok, ret;
+ 
+     if (b->call_site_count == 0)
+         return 0;
+@@ -55457,8 +55642,12 @@
+     }
+     ok = 1;
+     for(i = 0; ok && i < b->call_site_count; i++) {
+-        if (sites[i].prefix >= b->call_site_count ||
+-            (!__JS_AtomIsTaggedInt(sites[i].text) && sites[i].text >= ctx->rt->pack_atom_end))
++        ret = js_pack_atom_named(ctx, sites[i].text);
++        if (ret == -2) {
++            js_free_rt(ctx->rt, sites);
++            return -1;
++        }
++        if (sites[i].prefix >= b->call_site_count || ret)
+             ok = 0;
+         else if (sites[i].kind != JS_SITE_CALL && sites[i].kind < JS_SITE_CALL_ITER &&
+                  sites[i].prefix >= 0 &&

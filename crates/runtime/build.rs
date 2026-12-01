@@ -9,8 +9,9 @@
 //! elision and superinstructions, Math's number functions called in place, and a cached global
 //! read; `json.patch`: `JSON.stringify` writing straight into its
 //! output, `JSON.parse` building an object from the shape its predecessor took, and Schubfach's
-//! shortest digits for a number's string; and `interpreter.patch`: the helpers the interpreter
-//! loop calls for a cold opcode, a throw or a collector phase kept out of line) with `JSValue` the
+//! shortest digits for a number's string; `interpreter.patch`: the helpers the interpreter
+//! loop calls for a cold opcode, a throw or a collector phase kept out of line; and
+//! `lazy-atoms.patch`: a pack's atom interned the first time it is named) with `JSValue` the
 //! 16-byte struct on every
 //! target (`sys.rs` declares that one layout) at the profile's own optimization level, but never
 //! for size: a profile built for size (the browser module's) compiles it at 2
