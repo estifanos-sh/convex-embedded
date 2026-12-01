@@ -564,7 +564,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "acked"
               | "out-of-order"
               | "clock"
-              | "unbound";
+              | "unbound"
+              | "taken";
             readyThrough: number;
             stamp?: number;
           }>;
@@ -1056,7 +1057,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "acked"
               | "out-of-order"
               | "clock"
-              | "unbound";
+              | "unbound"
+              | "taken";
             readyThrough: number;
             rendered: Array<{
               cuts: Array<
@@ -1256,7 +1258,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "acked"
             | "out-of-order"
             | "clock"
-            | "unbound";
+            | "unbound"
+            | "taken";
           readyThrough: number;
           stamp?: number;
         },
@@ -1349,7 +1352,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "acked"
             | "out-of-order"
             | "clock"
-            | "unbound";
+            | "unbound"
+            | "taken";
           readyThrough: number;
           stamp?: number;
         }>,
