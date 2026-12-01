@@ -1292,6 +1292,84 @@ fn shown(item: &Item, parent: Option<ItemId>) -> Result<Value, Error> {
 /// (`DICTIONARY`) is the same.
 pub const DICTIONARY: u32 = 1 << 31;
 
+/// docs/spec/fields/log.yaml, Paged: the most bytes a chunk spells past what it holds (its
+/// segments, marks and text's length), a list's or tree's item past its value's Convex size (its id
+/// and key) and an index entry, as `bench/oracle` `carry` measured each (2026-11-30).
+const SPELLED_CHUNK: usize = 16;
+const SPELLED_ITEM: usize = 6;
+const SPELLED_ENTRY: usize = 16;
+
+/// docs/spec/runtime/limits/transactions.yaml, Replay: the documents past its control a field of
+/// `kind` holding `value` takes once a fold writes it whole, as a hold's start does, each once
+/// (docs/spec/fields/log.yaml, Started): a container's first chunk, and a list's or tree's index;
+/// and past `bound`, each chunk a re-key cuts from them and its map, which halves a chunk until each
+/// part is within `bound` (so its pieces are the least power of two that holds its Convex size),
+/// and each index chunk and keyed container's entry chunk a split cuts, which halves alike and
+/// writes no map. A re-key halves a text by its chars, not its bytes, so a text's part is counted
+/// as though each of its chars were as wide as its widest, which no cut of it exceeds.
+/// `packages/embedded/src/sequence/chunk/fold.ts` (`Fold.documents`) is the same.
+#[must_use]
+pub fn documents(kind: &Kind, value: &Value, bound: &Bound) -> usize {
+    let pieces = |bytes: usize| {
+        let mut parts = 1_usize;
+        while bytes.div_ceil(parts) + SPELLED_CHUNK > bound.bytes {
+            parts *= 2;
+        }
+        parts
+    };
+    let cuts = |text: &str, bytes: usize| {
+        let chars = text.chars().count();
+        let widest = text.chars().map(char::len_utf8).max().unwrap_or_default();
+        let spelled = bytes.saturating_sub(text.len()) + SPELLED_CHUNK;
+        let mut parts = 1_usize;
+        while chars.div_ceil(parts) * widest + spelled > bound.bytes
+            || chars.div_ceil(parts) > bound.chars
+        {
+            parts *= 2;
+        }
+        parts
+    };
+    let mut documents = 0;
+    let mut nested = 0;
+    let mut keyed = 0;
+    for address in addresses(kind) {
+        let at = if address.is_empty() {
+            Some(value)
+        } else {
+            reached(value, &address)
+        };
+        let bytes = at.map_or_default(Value::size);
+        match kind_at(kind, &address).and_then(Content::of) {
+            Ok(Content::Text | Content::Marks) => {
+                let parts = match at {
+                    Some(Value::String(text)) => cuts(text, bytes),
+                    _ => pieces(bytes),
+                };
+                documents += 1 + 2 * (parts - 1);
+            }
+            Ok(Content::List | Content::Tree) => {
+                let items = match at {
+                    Some(Value::Array(items)) => items.len(),
+                    _ => 0,
+                };
+                documents += 2
+                    + 2 * (pieces(bytes + items * SPELLED_ITEM) - 1)
+                    + (pieces(items * SPELLED_ENTRY) - 1);
+            }
+            Ok(Content::Keyed) => {
+                keyed = bytes;
+                documents += 1;
+                continue;
+            }
+            Err(_) => continue,
+        }
+        if !address.is_empty() {
+            nested += bytes;
+        }
+    }
+    documents + pieces(keyed.saturating_sub(nested)) - 1
+}
+
 /// docs/spec/fields/merge.yaml, Born: the index a first state of `kind` adopts `value` under,
 /// past every one an item of its lists and trees names by `_id` below the last index under
 /// [`DICTIONARY`], so no id the adoption or a later writer mints meets one it keeps

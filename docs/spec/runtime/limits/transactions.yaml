@@ -166,10 +166,19 @@ Replay:
     inserted, so an insert spends an index range only as its `mints` page's share. A record writing fields held as chunks (fields/merge.yaml, Holds) is
     checked on a stale read of its rows and their `S` before its handler, and its call logs and
     holds them after its last record: what that reads and writes once a call, and for each held
-    field and row, a field's writes by the containers its kind declares (each one's documents its
-    start writes, every document once), the push holds back before the record runs, through the call's end, so a record
-    the call cannot log and hold ends the call at its boundary, or, as its first, settles refused,
-    never failing the call untyped. The device's prediction (Predicted) holds the same terms: the
+    field and row, a field's writes by the value it holds, the device's as its record wrote it and
+    the deployment's as its call holds it (each container's documents as a fold that writes the
+    value whole writes them, every document once: a chunk, a list's or tree's index, and past the
+    chunk bound each chunk a re-key halves it into and its map, a text's parts counted as though
+    each char were as wide as its widest, for a re-key halves it by chars, each index or entry chunk
+    a split halves it into), and a field's and its row's reads by how it stands: a field the call's
+    check read started writing no start and reading its row's adoptions and names and its control
+    alone; the device, which cannot know a start it holds was not collected since (fields/log.yaml,
+    Collected), holds back both stands' most. The push holds that back before the record runs,
+    through the call's end, so a record the call cannot log and hold ends the call at its boundary,
+    or, as its first, settles refused, never failing the call untyped; and once a record ran, the
+    hold its run grew is held back again, the call refusing typed (`EMBEDDED_INADMISSIBLE`
+    `limitExceeded`) and writing nothing past it. The device's prediction (Predicted) holds the same terms: the
     admit, the record's call's load, the replay's settle and the refusal's, each insert's lineage,
     and a held field's check, log and hold, so it never admits a record the deployment refuses.
   from: [Convex, principles.NoLoss]

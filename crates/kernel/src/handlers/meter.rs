@@ -323,10 +323,11 @@ pub(crate) struct Mark {
 
 /// A held field the replay is predicted to log and hold: its row, and whether it was the record's
 /// first, which carried the call's own reads and writes and its one wake of the rows it logs, its
-/// row's first, which carried the ranges its fields share, and whether the record's run inserted its row:
-/// such a field is bare, the push spending only its check's read of the row the insert wrote, a
-/// document and no range, for the insert's own id range holds it (docs/spec/fields/log.yaml, Born);
-/// and the documents past its control a hold's start of it writes, each once (`RunMerged`).
+/// row's first, which carried the ranges its fields share, and how it stands: a field of a row the
+/// record's run inserted is bare, the push spending only its check's read of the row the insert
+/// wrote, a document and no range, for the insert's own id range holds it
+/// (docs/spec/fields/log.yaml, Born); and the documents past its control its hold writes, each
+/// once, the most a write of the record left it holding, and whether it is a map (`RunMerged`).
 struct Hold {
     table: String,
     id: String,
@@ -334,8 +335,22 @@ struct Hold {
     once: bool,
     woke: bool,
     born: bool,
+    keyed: usize,
     bodies: usize,
 }
+
+/// docs/spec/runtime/limits/transactions.yaml, Replay: the range a held field's hold reads alone,
+/// its log past its control's cursor. `Meter.LOGGED` (`component/meter.ts`) is the same.
+const LOGGED: usize = 1;
+
+/// docs/spec/runtime/limits/transactions.yaml, Replay: what a started field's check and hold read
+/// past an unstarted one's (docs/spec/fields/log.yaml, Started), of its row, of the field, and of
+/// a map's entries (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a
+/// start since any answer the device holds (docs/spec/fields/log.yaml, Collected), so the device
+/// holds back both stands' most: these ranges, and the start's documents.
+const RESUMED_ROW: usize = 2;
+const RESUMED_FIELD: usize = 1;
+const RESUMED_KEYED: usize = 2;
 
 impl Hold {
     /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's check, log and hold of
@@ -359,7 +374,10 @@ impl Hold {
                 Metric::DatabaseQueries,
                 once * Limits::HELD_INDEX_RANGES
                     + read
-                        * (woke * Limits::HELD_ROW_INDEX_RANGES + Limits::HELD_FIELD_INDEX_RANGES),
+                        * (woke * (Limits::HELD_ROW_INDEX_RANGES + RESUMED_ROW)
+                            + LOGGED
+                            + RESUMED_FIELD
+                            + self.keyed * RESUMED_KEYED),
             ),
             (
                 Metric::DocumentsWritten,
@@ -411,11 +429,11 @@ type Added = [usize; 3];
 /// What reaches the binding's pages for an id or a value's ids, adding what each new one reads.
 type Reach<'a> = dyn FnMut(&mut Pages, &mut Added) -> Result<(), StorageError> + 'a;
 
-/// The collaborative fields a row's writes set, and how many of them are held as chunks, its
-/// settle's wake once one is.
+/// The collaborative fields a row's writes set, each held one with its place among the replay's
+/// holds, and how many of them are held as chunks, its settle's wake once one is.
 #[derive(Default)]
 struct Written {
-    fields: FxHashSet<Arc<str>>,
+    fields: FxHashMap<Arc<str>, Option<usize>>,
     held: usize,
 }
 
@@ -851,6 +869,7 @@ impl Meter {
             field,
             containers,
             held,
+            keyed,
             bodies,
         } in merged
         {
@@ -860,11 +879,20 @@ impl Meter {
             let seat = slot(slot(&mut replay.seats, table)?, id)?;
             *seat = (seat.0.max(size), seat.1 || deferred);
             let seen = slot(slot(&mut replay.fields, table)?, id)?;
-            if seen.fields.contains(&**field) {
+            if let Some(&at) = seen.fields.get(&**field) {
+                let grown = at
+                    .and_then(|at| replay.holds.get_mut(at))
+                    .map_or_default(|hold| {
+                        let grown = bodies.saturating_sub(hold.bodies) * usize::from(!hold.born);
+                        hold.bodies = hold.bodies.max(*bodies);
+                        grown
+                    });
+                self.predict(&[(Metric::DocumentsWritten, grown)])?;
                 continue;
             }
-            seen.fields.insert(Arc::clone(field));
             if *held {
+                seen.fields
+                    .insert(Arc::clone(field), Some(replay.holds.len()));
                 seen.held += 1;
                 let hold = Hold {
                     table: table.to_owned(),
@@ -873,6 +901,7 @@ impl Meter {
                     once: replay.holds.is_empty(),
                     woke: seen.held == 1,
                     born: replay.born.contains(&(table.to_owned(), id.to_owned())),
+                    keyed: usize::from(*keyed),
                     bodies: *bodies,
                 };
                 let cost = hold.cost();
@@ -880,6 +909,7 @@ impl Meter {
                 self.predict(&cost)?;
                 continue;
             }
+            seen.fields.insert(Arc::clone(field), None);
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
@@ -1244,6 +1274,7 @@ impl Meter {
             field: Arc::from("body"),
             containers: 0,
             held,
+            keyed: false,
             bodies: usize::from(held),
         }];
         for at in 0..rows {

@@ -25,6 +25,7 @@ import {
   EmbeddedInvalidArgumentError,
   EmbeddedInvariantError,
 } from "../../lib/error";
+import { DocumentSize } from "../../lib/size";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Chunk } from "./codec";
@@ -62,7 +63,8 @@ import type {
   Unwritten,
   Values as Plain,
 } from "../../../../../docs/spec/fields/kinds.yaml";
-import type { Paged, Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
+import type { Paged, Started, Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
+import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Ahead, Once } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 
@@ -1681,6 +1683,76 @@ export class Fold {
     out._id = item.id.text;
     if (parent !== undefined) out.parent = parent.text;
     return out;
+  }
+
+  /** {@link Paged}: the most bytes a chunk spells past what it holds (its segments, marks and
+   * text's length), a list's or tree's item past its value's Convex size (its id and key) and an
+   * index entry, as `bench/oracle` `carry` measured each (2026-11-30): a text cut at 4,090 of
+   * 4,096 characters and not at 16,300 in four, a list of 8,000 empty items in 16 chunks and its
+   * index of 5,000 ids in 16. */
+  static readonly #SPELLED = { chunk: 16, item: 6, entry: 16 } as const;
+
+  /** {@link Replay}: the documents past its control a field of `kind` holding `value` takes once
+   * a fold writes it whole, as a hold's start does, each once ({@link Started}): a container's
+   * first chunk, and a list's or tree's index; and past `bound`, each chunk a re-key cuts from
+   * them and its map, which halves a chunk until each part is within `bound` (so its pieces are
+   * the least power of two that holds its Convex size), and each index chunk and keyed container's
+   * entry chunk a split cuts, which halves alike and writes no map. A re-key halves a text by its
+   * chars, not its bytes, so a text's part is counted as though each of its chars were as wide as
+   * its widest, which no cut of it exceeds.
+   * `crates/sequence/src/chunk/fold.rs` (`documents`) is the same. */
+  static documents(this: void, kind: Kind, value: Value, bound: Bound): number {
+    const pieces = (bytes: number): number => {
+      let parts = 1;
+      while (Math.ceil(bytes / parts) + Fold.#SPELLED.chunk > bound.bytes) parts *= 2;
+      return parts;
+    };
+    const cuts = (text: string, bytes: number): number => {
+      let [chars, widest, utf8] = [0, 0, 0];
+      for (const char of text) {
+        const point = char.codePointAt(0) ?? 0;
+        const width = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+        chars += 1;
+        utf8 += width;
+        widest = Math.max(widest, width);
+      }
+      const spelled = bytes - utf8 + Fold.#SPELLED.chunk;
+      let parts = 1;
+      while (
+        Math.ceil(chars / parts) * widest + spelled > bound.bytes ||
+        Math.ceil(chars / parts) > bound.chars
+      )
+        parts *= 2;
+      return parts;
+    };
+    let documents = 0;
+    let nested = 0;
+    let keyed = 0;
+    for (const address of Fold.addresses(kind)) {
+      const at = address.length === 0 ? value : Fold.reached(value, address);
+      const bytes = at === undefined ? 0 : DocumentSize.value(at);
+      switch (Fold.content(Fold.at(kind, address))) {
+        case "text":
+        case "marks":
+          documents += 1 + 2 * ((typeof at === "string" ? cuts(at, bytes) : pieces(bytes)) - 1);
+          break;
+        case "list":
+        case "tree": {
+          const items = Array.isArray(at) ? at.length : 0;
+          documents +=
+            2 +
+            2 * (pieces(bytes + items * Fold.#SPELLED.item) - 1) +
+            (pieces(items * Fold.#SPELLED.entry) - 1);
+          break;
+        }
+        case "keyed":
+          keyed = bytes;
+          documents += 1;
+          continue;
+      }
+      if (address.length > 0) nested += bytes;
+    }
+    return documents + pieces(Math.max(0, keyed - nested)) - 1;
   }
 
   /** {@link Born}: the index a first state of `kind` adopts `value` under, past every one an item

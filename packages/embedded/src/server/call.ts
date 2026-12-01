@@ -19,6 +19,7 @@ import { record as recordOf } from "../lib/record";
 import { DocumentSize } from "../lib/size";
 import { Writer } from "../sequence/id";
 import { Schema } from "../sequence/schema";
+import { Fold } from "../sequence/chunk/fold";
 import {
   type Batch,
   type BatchAnswer,
@@ -134,6 +135,9 @@ export class Call {
   readonly #missed = new Map<number, Map<string, Miss>>();
   /** {@link Replay}: the held fields, and their rows, whose log and hold the call holds back. */
   readonly #logged = { fields: new Set<string>(), rows: new Set<string>() };
+  /** {@link Replay}: of each held field the call's records wrote, the documents past its control
+   * its hold was predicted to write ({@link Meter.bodies}), the most any record left it holding. */
+  readonly #bodied = new Map<string, number>();
   #identity: string | undefined;
   #heads: Heads | undefined;
   /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -983,13 +987,20 @@ export class Call {
     for (const { field, job } of moved) this.#woken.set(field, job);
     for (const { field, kind } of started) this.#born.set(field, kind);
     const holds = this.#holds(pushed);
-    for (const { field, table, rowId } of pushed.held ?? []) {
+    for (const { field, table, rowId, name } of pushed.held ?? []) {
       this.#logged.fields.add(field);
       this.#logged.rows.add(`${table}\u0000${rowId}`);
+      this.#bodied.set(
+        field,
+        Math.max(this.#bodied.get(field) ?? 0, this.#bodies(field, table, name)),
+      );
     }
     if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
       this.#folds = Meter.plus(this.#folds, rows);
     else this.#folds = Meter.plus(this.#folds, holds);
+    // {@link Replay}: a record's run can grow a field past what was held back before it, so the
+    // call refuses typed, writing nothing, rather than cross a limit in its hold untyped.
+    Meter.held(await this.#meter.metrics(), this.#folds);
     const digested = { ...replied, rows: this.#digested(pushed, replied) };
     this.#answer(
       held === undefined || held.length === 0
@@ -1121,8 +1132,10 @@ export class Call {
   }
 
   /** {@link Replay}: what `pushed`'s held fields add to the call's log and hold, those of its
-   * fields and rows no record the call ran before held; those of a row it inserts read nothing
-   * ({@link Born}). */
+   * fields and rows no record the call ran before held, a started one's hold writing no start and
+   * reading what its start wrote ({@link Meter.RESUMED}); and
+   * the documents each of its fields' holds writes past what the call's records before it were
+   * predicted to leave them holding. Those of a row it inserts read nothing ({@link Born}). */
   #holds(pushed: Entry): Partial<Usage> {
     const inserted = new Set(
       pushed.inserts.flatMap(({ table, localId }) =>
@@ -1131,22 +1144,39 @@ export class Call {
     );
     const read = { fields: new Set<string>(), rows: new Set<string>() };
     const born = { fields: new Set<string>(), rows: new Set<string>() };
+    const started = { fields: 0, keyed: 0, rows: new Set<string>() };
     let bodies = 0;
     for (const { field, table, rowId, name } of pushed.held ?? []) {
       const row = `${table}\u0000${rowId}`;
       const counted = inserted.has(row) ? born : read;
-      if (!this.#logged.fields.has(field) && !counted.fields.has(field)) {
-        counted.fields.add(field);
-        const kind = this.installation.kinds.get(table)?.get(name);
-        if (counted === read && kind !== undefined) bodies += Meter.bodies(kind);
-      }
+      const fresh = !this.#logged.fields.has(field) && !counted.fields.has(field);
+      if (fresh) counted.fields.add(field);
       if (!this.#logged.rows.has(row)) counted.rows.add(row);
+      if (counted !== read) continue;
+      bodies += Math.max(0, this.#bodies(field, table, name) - (this.#bodied.get(field) ?? 0));
+      if (!fresh || this.#heads?.held(field)?.started !== true) continue;
+      started.fields += 1;
+      const kind = this.installation.kinds.get(table)?.get(name);
+      if (kind !== undefined && Fold.content(kind) === "keyed") started.keyed += 1;
+      if (read.rows.has(row)) started.rows.add(row);
     }
     return Meter.chunks(
-      { fields: read.fields.size, rows: read.rows.size, bodies },
+      {
+        fields: read.fields.size,
+        rows: read.rows.size,
+        bodies,
+        started: { fields: started.fields, keyed: started.keyed, rows: started.rows.size },
+      },
       { fields: born.fields.size, rows: born.rows.size },
       this.#logged.fields.size === 0,
     );
+  }
+
+  /** {@link Meter.bodies} of a held field as the call holds it ({@link Heads.held}); of no value,
+   * each container's first documents, where the call has not opened it. */
+  #bodies(field: string, table: string, name: string): number {
+    const kind = this.installation.kinds.get(table)?.get(name);
+    return kind === undefined ? 0 : Meter.bodies(kind, this.#heads?.held(field)?.value ?? null);
   }
 
   /** {@link Snapshot}: of the rows the call wrote, those `rows` names, the only ones a replay

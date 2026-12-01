@@ -1,4 +1,4 @@
-import { ConvexError, type Infer, v } from "convex/values";
+import { ConvexError, type Infer, v, type Value } from "convex/values";
 import { getFunctionAddress } from "convex/server";
 import type {
   AdvancedRunQueryOptions,
@@ -17,13 +17,15 @@ import type {
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Fold } from "../sequence/chunk/fold";
-import { type Kind, Schema } from "../sequence/schema";
+import type { Kind } from "../sequence/schema";
+import { BOUND } from "./chunked/container";
 import type {
   Born,
   Collected,
   Owed,
   Settled,
   Snapshot,
+  Started as Begun,
 } from "../../../../docs/spec/fields/log.yaml";
 import type {
   Guarded,
@@ -51,10 +53,17 @@ export interface Counted {
   readonly rows: number;
 }
 
-/** {@link Counted} held fields, and the documents past their controls their holds' starts write
- * ({@link Meter.bodies}). */
+/** {@link Counted} held fields, the documents past their controls their holds write
+ * ({@link Meter.bodies}), and those of them and of their rows the call's check read started, whose
+ * holds write no start ({@link Meter.START}) and read what a start writes ({@link Meter.RESUMED}). */
 export interface Bodied extends Counted {
   readonly bodies: number;
+  readonly started: Resumed;
+}
+
+/** {@link Counted} started held fields and rows, and how many of the fields are maps. */
+export interface Resumed extends Counted {
+  readonly keyed: number;
 }
 
 /** {@link System}, {@link Room} */
@@ -199,13 +208,32 @@ export class Meter {
     };
   }
 
-  /** {@link Replay}: the documents past its control a hold's start of a field of `kind` writes,
-   * each once (docs/spec/fields/log.yaml, Started): one a container, its root and each text, rich
-   * text, list and tree its maps declare, and one more a list or tree, its values. The device's
-   * meter counts the same (`crates/storage/src/types/run.rs`, `RunMerged`). */
-  static bodies(this: void, kind: Kind): number {
-    return Fold.addresses(kind).length + Schema.containers(kind);
+  /** {@link Replay}: the documents past its control a hold of a field of `kind` holding `value`
+   * writes, each once ({@link Begun}): its containers' chunks, maps and indices as a fold that
+   * writes it whole writes them ({@link Fold.documents}), a start's whole and the most a started
+   * field's fold rewrites. The device's meter counts the same from the value its record wrote
+   * (`crates/storage/src/store/run.rs`, `placed`). */
+  static bodies(this: void, kind: Kind, value: Value): number {
+    return Fold.documents(kind, value, BOUND);
   }
+
+  /** {@link Replay}: of `heldFieldDocumentsWritten`, what only a hold's start writes: the
+   * dictionary entry of the row value's adoption and the patch of the value into its row
+   * ({@link Begun}); a started field's hold writes its control and its writer's entry. The
+   * device's meter holds the same (`crates/kernel/src/handlers/meter.rs`, `START`). */
+  static readonly START = 2;
+
+  /** {@link Replay}: the range a held field's hold reads alone, its log past its control's cursor
+   * (`component/chunked/store.ts`). The device's meter holds the same
+   * (`crates/kernel/src/handlers/meter.rs`, `LOGGED`). */
+  static readonly LOGGED = 1;
+
+  /** {@link Replay}: what a started field's check and hold read past an unstarted one's
+   * ({@link Begun}): of its row, the adoptions and dictionary names its start wrote; of the field,
+   * its control alone (`component/chunked/reads.ts`, `by_row`, `by_field`), and of a map's, its
+   * entries' slots twice more. A device, which cannot know the deployment has not collected a
+   * start since, holds them for every field (`crates/kernel/src/handlers/meter.rs`, `RESUMED_*`). */
+  static readonly RESUMED: Resumed = { rows: 2, fields: 1, keyed: 2 };
 
   /**
    * {@link Replay}: what the push spends for a record writing `read.fields` fields held as chunks,
@@ -224,13 +252,17 @@ export class Meter {
       databaseQueries:
         first * LIMITS.heldIndexRanges +
         read.rows * LIMITS.heldRowIndexRanges +
-        read.fields * LIMITS.heldFieldIndexRanges,
+        read.fields * Meter.LOGGED +
+        read.started.rows * Meter.RESUMED.rows +
+        read.started.fields * Meter.RESUMED.fields +
+        read.started.keyed * Meter.RESUMED.keyed,
       documentsRead:
         first * LIMITS.heldDocumentsRead + read.fields * LIMITS.heldFieldDocumentsRead + born.rows,
       bytesRead: first * LIMITS.heldBytesRead + read.fields * LIMITS.heldFieldBytesRead,
       documentsWritten:
         first * LIMITS.heldDocumentsWritten +
-        read.fields * LIMITS.heldFieldDocumentsWritten +
+        read.fields * LIMITS.heldFieldDocumentsWritten -
+        read.started.fields * Meter.START +
         read.bodies,
       bytesWritten: first * LIMITS.heldBytesWritten + read.fields * LIMITS.heldFieldBytesWritten,
       functionsScheduled: first,

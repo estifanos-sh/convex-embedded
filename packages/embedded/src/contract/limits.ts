@@ -171,34 +171,40 @@ export const LIMITS_DECLARATION = {
    * `chunks/hold`, the `_settle` module's load and the chunks component's (`callIndexRanges`), and
    * what they read and write of the writer's once (its markers and admission row, the state's
    * stamp, the receipt its verdicts are kept on, the capability secret the hold opens);
-   * `heldRowIndexRanges`, each row of those fields: the check's and the hold's ranges of the row's
-   * adoptions and the writer's dictionary entries, kept states and rows, and the check's of its
-   * controls, which every field of the row shares (`component/chunked/reads.ts`, `by_row`), each
-   * check pass and the hold; `heldField*`, each held field the record writes: the hold's read of
-   * its control alone (`component/chunked/store.ts`), its log past its control's cursor and its
-   * containers' documents the fold reads, the chunk a record's ops reach, its logged and applied
-   * rows, its fold's documents, the patch of its value into its row, and the wake that settles it
+   * `heldRowIndexRanges`, each row of those fields: the stale read of the row and the check's
+   * ranges of its controls, twice unstarted, its applied rows and the writer's kept rows, which
+   * every field of the row shares (`component/chunked/reads.ts`, `by_row`, `by_writer_row`), and
+   * the chunk a row's ops reach; a field's hold reads its log past its control's cursor
+   * (`Meter.LOGGED`), and a started field's check and hold its row's adoptions and dictionary
+   * names and its control alone (`Meter.RESUMED`); `heldField*`, each held field the record
+   * writes: its containers' documents the fold reads, its logged and applied rows, its fold's
+   * documents, the patch of its value into its row, and the wake that settles it
    * (`stepArgumentBytes`); the call's one wake of every row it logs is the once term's. A held
    * field of a row a record inserts is bare and spends none of the row or field terms, only the
    * check's read of the row, a document and no range, for Convex counts no range for a read of a
    * row its transaction inserted: the insert's id range holds it (Convex's database crate,
    * `register_new_id` and `record_indexed_directly`, at cc67c95) (docs/spec/fields/log.yaml, Born). A record writing one held field spent 93 index ranges past
    * its handler's own on a cloud deployment (2026-11-30, `ceilings:ends`: 58 in the call's rows and
-   * check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`), which the three range
-   * terms sum to. In process (`bench/oracle` `carry`, 2026-11-30, a point read counted as a range)
-   * one record naming 1,000 held fields of one row read 3 ranges a field unstarted and 2 started
-   * past 13 and 9 a call and row; one naming one held field of each of 1,000 rows read 10 a row
-   * unstarted and 11 started, of them 3 and 2 point reads, past 9 a call, and 1 a row born (the
-   * cloud's module loads and the admit not counted); the row term keeps one more for the chunk a
-   * row's ops reach, not counted. The documents and bytes read are counted from the reads
+   * check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`), which an unstarted
+   * field's once, row and `Meter.LOGGED` terms sum to, a started field's holding back 3 more. In process (`bench/oracle` `carry`, 2026-11-30, a point read counted as a range)
+   * one record naming 1,000 held fields of one row read 1.0 ranges a field unstarted and 2.0
+   * started past 15 a call and row; one naming one held field of each of 1,000 rows read 8 a row
+   * unstarted, reborn as unstarted, 6 deferred and 11 started, of them 3, 3, 2 and 2 point reads,
+   * past 9 to 11 a call, and 1 a row born (the cloud's module loads and the admit not counted),
+   * held back 9, 9, 9 and 12 (1.13x, 1.13x, 1.51x, 1.10x); the row term keeps one more for the
+   * chunk a row's ops reach, not counted. The documents and bytes read are counted from the reads
    * `component/chunked/reads.ts` names, not measured. `heldFieldDocumentsWritten` is what
    * one held field's hold writes past the documents of its containers, which both meters add from
-   * its kind (`Meter.bodies`: one a container, one more a list or tree): its control, the
+   * the value it holds (`Meter.bodies`, `sequence::chunk::fold::documents`: a container's first
+   * chunk, a list's or tree's index, and past the chunk bound each chunk a re-key halves it into
+   * and its map, and each index or entry chunk a split halves it into): its control, the
    * dictionary entries of the row value's adoption and of its writer, and the patch of the value
-   * into its row, each once (`bench/oracle` `carry rows`, 2026-11-30, every write counted as Convex
+   * into its row, each once, a field the meter knows started writing the second and the last of
+   * none (`Meter.START`) (`bench/oracle` `carry rows`, 2026-11-30, every write counted as Convex
    * counts it). An unstarted list whose row holds items without ids wrote 5 a field at 1 to 10,000
    * rows (4 and 1 body, predicted 6), a map of two lists 9 (predicted 9), of six lists and trees 17
-   * (predicted 17), of three texts 7 (predicted 8); a started field 1 with no ops, a reborn list 3.
+   * (predicted 17), of three texts 7 (predicted 8), a 12 KB text 8 (predicted 11), a list of 300
+   * items 11 (predicted 13); a started field 1 with no ops (predicted 4), a reborn list 3.
    */
   startIndexRanges: 17,
   stampIndexRanges: 31,
@@ -227,13 +233,12 @@ export const LIMITS_DECLARATION = {
   stepArgumentBytes: 256,
   uploadBytesRead: 512,
   insertDocumentsWritten: 1,
-  heldIndexRanges: 81,
+  heldIndexRanges: 84,
   heldDocumentsRead: 5,
   heldBytesRead: 1280,
   heldDocumentsWritten: 2,
   heldBytesWritten: 512,
   heldRowIndexRanges: 8,
-  heldFieldIndexRanges: 4,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
   heldFieldDocumentsWritten: 4,

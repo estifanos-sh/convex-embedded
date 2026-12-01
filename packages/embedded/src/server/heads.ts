@@ -573,6 +573,16 @@ export class Heads {
     return out;
   }
 
+  /** A held field as the call holds it, which the push's meter predicts its hold by: its value, `S`
+   * rendered past the records the call prepared, else its row's as the call's check read it; and
+   * whether the check read it started. None for a field the call has not opened. */
+  held(field: string): { readonly value: Value; readonly started: boolean } | undefined {
+    const holding = this.#fields.get(field);
+    return holding === undefined
+      ? undefined
+      : { value: holding.shown ?? holding.checked.value, started: holding.started };
+  }
+
   /** {@link Reads}: the tables holding a field a record of the call before `counter` named, the
    * ones a record replayed alone reads outside its rows only by a miss. */
   withheld(counter: number): string[] {
