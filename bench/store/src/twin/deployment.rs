@@ -274,6 +274,14 @@ impl Deployment {
     }
 
     /// The page a device reads of the row: its version entry and digest.
+    /// The push through which writer `index`'s pushes are decided: its last admitted, none
+    /// before one (docs/spec/sync/peers.yaml, Released).
+    pub(super) fn ready(&self, index: u32) -> Option<u64> {
+        self.admitted
+            .get(&index)
+            .and_then(|counter| u64::try_from(*counter).ok())
+    }
+
     pub(super) fn page(&self) -> Page {
         if !self.started {
             return Page {

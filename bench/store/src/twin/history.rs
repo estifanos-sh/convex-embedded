@@ -13,7 +13,10 @@
 //! push, sync, crash or reopen, so it writes on before the answer lands; a `session` has a device
 //! join a peer session at a member's place or leave it (docs/spec/sync/peers.yaml, Placed); and a
 //! born history, the row inserted by device 1's first call, which holds the field bare
-//! (docs/spec/fields/log.yaml, Born), that device writing on before the bare answer lands.
+//! (docs/spec/fields/log.yaml, Born), that device writing on before the bare answer lands. A
+//! fifth stream peers half the started histories, every device a member of one session, and
+//! draws `frame` steps between them: a device's frames go out stamped and reach another member
+//! out of order or again (docs/spec/sync/peers.yaml, Stamp, Placed, Released).
 
 use serde_json::{Value as Json, json};
 
@@ -113,6 +116,15 @@ pub(super) enum Step {
         d: usize,
         place: Option<u32>,
     },
+    /// Device `from` sends its own records' frames in counter order, each stamped at its first
+    /// send, and one frame of it already sent reaches device `to`: an undelivered one drawn at
+    /// `pick`, so frames arrive out of order, or below `DUPLICATE` one `to` placed already
+    /// (docs/spec/sync/peers.yaml, Stamp, Placed).
+    Frame {
+        from: usize,
+        to: usize,
+        pick: f64,
+    },
 }
 
 impl Step {
@@ -128,7 +140,8 @@ impl Step {
             | Self::Reopen { d }
             | Self::Reconnect { d }
             | Self::Fly { d }
-            | Self::Session { d, .. } => Some(*d),
+            | Self::Session { d, .. }
+            | Self::Frame { from: d, .. } => Some(*d),
             Self::Hosted { .. } | Self::Plain { .. } | Self::Move { .. } | Self::Settle => None,
         }
     }
@@ -146,6 +159,7 @@ impl Step {
             Self::Reconnect { .. } => Self::Reconnect { d },
             Self::Fly { .. } => Self::Fly { d },
             Self::Session { place, .. } => Self::Session { d, place },
+            Self::Frame { to, pick, .. } => Self::Frame { from: d, to, pick },
             Self::Hosted { pick, at, stale } => Self::Hosted { pick, at, stale },
             Self::Plain { pick, at } => Self::Plain { pick, at },
             Self::Move { pick, at } => Self::Move { pick, at },
@@ -190,6 +204,9 @@ impl Step {
                 Some(place) => format!("session d{} joins at {place}", d + 1),
                 None => format!("session d{} leaves", d + 1),
             },
+            Self::Frame { from, to, pick } => {
+                format!("frame d{} to d{} pick={}", from + 1, to + 1, f(*pick))
+            }
         }
     }
 
@@ -214,6 +231,9 @@ impl Step {
             Self::Reconnect { d } => json!({"t": "reconnect", "d": d}),
             Self::Fly { d } => json!({"t": "fly", "d": d}),
             Self::Session { d, place } => json!({"t": "session", "d": d, "place": place}),
+            Self::Frame { from, to, pick } => {
+                json!({"t": "frame", "d": from, "to": to, "pick": pick})
+            }
         }
     }
 
@@ -253,6 +273,11 @@ impl Step {
                     .and_then(Json::as_f64)
                     .map(|place| place as u32),
             },
+            "frame" => Self::Frame {
+                from: d,
+                to: number("to") as usize,
+                pick,
+            },
             _ => return None,
         })
     }
@@ -285,6 +310,10 @@ impl Handler {
 }
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a replay's drawn flags, each a field of its JSON"
+)]
 pub(super) struct History {
     pub seed: u32,
     pub kind: Kind,
@@ -301,6 +330,9 @@ pub(super) struct History {
     pub born: bool,
     /// Device 1's place in a peer session from the start (docs/spec/sync/peers.yaml, Placed).
     pub session: Option<u32>,
+    /// Every device a member of one peer session from the start, device `d` at place `d`, and
+    /// `frame` steps drawn between the others: the twin's own, from a fifth stream of the seed.
+    pub peered: bool,
 }
 
 pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
@@ -329,6 +361,11 @@ const BORN: f64 = 0.3;
 const BORN_SIZES: [usize; 3] = [0, 5, 40];
 /// A peer session holds 2 to 8 members: a place among them.
 const PLACES: usize = 8;
+/// Started histories peered this often, and a `frame` before a drawn step of one this often.
+const PEERED: f64 = 0.5;
+const FRAME: f64 = 0.6;
+/// A `frame` delivers one its member placed already below this pick.
+pub(super) const DUPLICATE: f64 = 0.25;
 
 impl History {
     /// `history.ts`, `Histories.draw`, word for word, then the twin's own steps.
@@ -410,6 +447,11 @@ impl History {
             prefix.append(&mut steps);
             steps = prefix;
         }
+        let mut fifth = Random::new(seed ^ 0x7065_6572);
+        let peered = !unstarted && fifth.next() < PEERED;
+        if peered {
+            steps = Self::framed(&mut fifth, steps, devices);
+        }
         Self {
             seed,
             kind,
@@ -421,7 +463,26 @@ impl History {
             keys,
             born: born.is_some(),
             session,
+            peered,
         }
+    }
+
+    /// `steps` with a `frame` between two devices drawn before a step this often.
+    fn framed(fifth: &mut Random, steps: Vec<Step>, devices: usize) -> Vec<Step> {
+        let mut framed = Vec::with_capacity(steps.len() + steps.len() / 2);
+        for step in steps {
+            if fifth.next() < FRAME {
+                let from = fifth.below(devices);
+                let to = (from + 1 + fifth.below(devices - 1)) % devices;
+                framed.push(Step::Frame {
+                    from,
+                    to,
+                    pick: fifth.next(),
+                });
+            }
+            framed.push(step);
+        }
+        framed
     }
 
     fn sized(roll: f64) -> usize {
@@ -516,6 +577,7 @@ impl History {
             "keys": self.keys,
             "born": self.born,
             "session": self.session,
+            "peered": self.peered,
         })
     }
 
@@ -550,6 +612,7 @@ impl History {
                 .get("session")
                 .and_then(Json::as_f64)
                 .map(|place| place as u32),
+            peered: input.get("peered").and_then(Json::as_bool) == Some(true),
         })
     }
 
@@ -558,10 +621,18 @@ impl History {
         let steps = self
             .steps
             .iter()
-            .filter_map(|step| match step.device() {
-                Some(d) if d == gone => None,
-                Some(d) if d > gone => Some(step.with(d - 1)),
-                _ => Some(step.clone()),
+            .filter_map(|step| match *step {
+                Step::Frame { from, to, .. } if from == gone || to == gone => None,
+                Step::Frame { from, to, pick } => Some(Step::Frame {
+                    from: from - usize::from(from > gone),
+                    to: to - usize::from(to > gone),
+                    pick,
+                }),
+                _ => match step.device() {
+                    Some(d) if d == gone => None,
+                    Some(d) if d > gone => Some(step.with(d - 1)),
+                    _ => Some(step.clone()),
+                },
             })
             .collect();
         Self {
