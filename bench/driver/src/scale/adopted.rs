@@ -252,6 +252,7 @@ fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
     body.insert("body", Value::String("x".to_owned()));
     let frame = storage::push::Frame {
         author: 1,
+        draw: 0,
         counter: 1,
         push: 0,
         stamp: 1,
@@ -291,7 +292,7 @@ fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
     links.effects().for_each(drop);
     let verdict = Message::Verdict(Verdict {
         author: 1,
-        counter: 1,
+        counter: storage::Turn::new(0, 1),
         rejected: false,
         inserts: vec![("notes".to_owned(), minted, forged.clone())],
     })

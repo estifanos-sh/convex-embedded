@@ -1414,6 +1414,7 @@ impl Txn<'_> {
                 .map(|me| crate::types::Framed {
                     frame: crate::push::Frame {
                         author: me,
+                        draw: 0,
                         counter: 0,
                         push: 0,
                         stamp: 0,

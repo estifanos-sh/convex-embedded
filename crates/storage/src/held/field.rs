@@ -795,8 +795,12 @@ impl Field {
         Ok(self.resting(counter)?.is_some())
     }
 
-    /// The placed record, `(author, counter)`, own record `counter` rests on (Waited).
-    pub fn resting(&mut self, counter: i64) -> Result<Option<(u32, u64)>, StorageError> {
+    /// The placed record own record `counter` rests on (Waited): its author, writer and frame, and
+    /// its counter here.
+    pub fn resting(
+        &mut self,
+        counter: i64,
+    ) -> Result<Option<(u32, Writer, u64, u64)>, StorageError> {
         match self {
             Self::Text(_) => Ok(None),
             Self::Kinds(containers) => containers.resting(counter),

@@ -17,6 +17,7 @@ use crate::error::StorageError;
 use crate::fields::Kinds;
 use crate::held::{Field, Mutation};
 use crate::keyspace::fields::Place;
+use crate::keyspace::session::Turn;
 use crate::push::HeldRow;
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DeleteIn, FieldWrite, MergeFieldDef,
@@ -855,14 +856,20 @@ impl Txn<'_> {
     pub(crate) fn held_resting(
         &self,
         held: &[HeldRow],
-    ) -> Result<Option<(u32, u64)>, StorageError> {
+    ) -> Result<Option<(u32, Turn)>, StorageError> {
         let mut holds = self.holds()?;
+        let identity = self.identity_key.read();
         let mut least = None;
         for row in held {
             if let Some(field) = holds.fields.get_mut(&row.field)
-                && let Some(dot) = field.resting(row.counter)?
+                && let Some((author, writer, frame, _)) = field.resting(row.counter)?
             {
-                least = Some(least.map_or(dot, |held: (u32, u64)| held.min(dot)));
+                let draw = self
+                    .driver
+                    .keys(&mut |keys| keys.session_author(&identity, &writer))?
+                    .map_or_default(|(_, draw, _)| draw);
+                let dot = (author, Turn::new(draw, frame));
+                least = Some(least.map_or(dot, |held: (u32, Turn)| held.min(dot)));
             }
         }
         Ok(least)

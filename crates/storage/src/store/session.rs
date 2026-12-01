@@ -10,7 +10,9 @@ use sequence::SAFE;
 use value::{Object, Value, Writer};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
-use crate::keyspace::session::{Base, Cell, Chain, Clock, Did, Head, Prior, ROW, Rank, Signature};
+use crate::keyspace::session::{
+    Base, Cell, Chain, Clock, Did, Head, Prior, ROW, Rank, Signature, Turn,
+};
 use crate::outbox::{Frame as OutboxFrame, Framing};
 use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
 use crate::types::{IdMapping, IdMappingContent};
@@ -28,9 +30,9 @@ pub struct Placed {
     pub lost: usize,
     /// Writes to a row the member does not hold yet, kept as cells its insert takes.
     pub waiting: usize,
-    /// Frames at an `(author, counter)` the member holds another frame at, by their chains
+    /// Frames at an `(author, turn)` the member holds another frame at, by their chains
     /// (docs/spec/sync/peers.yaml, Chain).
-    pub forked: Vec<(u32, u64)>,
+    pub forked: Vec<(u32, Turn)>,
     /// Field-log rows filed, those of them a wait woke among them, and rows left waiting on a row
     /// the member does not hold yet.
     pub fields: usize,
@@ -46,7 +48,7 @@ pub struct Placed {
 
 /// A held record another member's frame placed: its field's reference, its author, its dot in
 /// the field (its writer's slot and its counter), the writer and record its author pushes it in,
-/// as the frame named them, and the frame's counter.
+/// as the frame named them, and the frame's counter under that writer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedHeld {
     pub field: String,
@@ -62,7 +64,7 @@ pub struct PlacedHeld {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Given {
     pub author: u32,
-    pub counter: u64,
+    pub turn: Turn,
     pub prior: Prior,
 }
 
@@ -100,10 +102,10 @@ struct Staged {
 #[derive(Default)]
 struct Rows(FxHashMap<(String, String), Staged>, Frames);
 
-/// The frames one commit read, by author and counter, each decoded once; none for one the store
+/// The frames one commit read, by author and turn, each decoded once; none for one the store
 /// does not hold.
 #[derive(Default)]
-struct Frames(FxHashMap<(u32, u64), Option<Indexed>>);
+struct Frames(FxHashMap<(u32, Turn), Option<Indexed>>);
 
 /// A frame as a commit takes rows from it: the places of its value images by the table and the
 /// row each writes, and the fields each image unsets by its place.
@@ -401,14 +403,16 @@ impl Txn<'_> {
     fn session_assign(&self, me: u32) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            for (mut frame, _) in keys.session_frames(&identity, Rank::UNASSIGNED, 0)? {
+            for (mut frame, _) in
+                keys.session_frames(&identity, Rank::UNASSIGNED, Turn::default())?
+            {
                 let unsent = Rank {
                     stamp: frame.stamp,
                     author: Rank::UNASSIGNED,
-                    counter: frame.counter,
+                    turn: frame.turn(),
                 };
-                let call = keys.session_call(&identity, Rank::UNASSIGNED, frame.counter)?;
-                keys.session_frame_delete(&identity, Rank::UNASSIGNED, frame.counter)?;
+                let call = keys.session_call(&identity, Rank::UNASSIGNED, frame.turn())?;
+                keys.session_frame_delete(&identity, Rank::UNASSIGNED, frame.turn())?;
                 frame.author = me;
                 keys.session_frame_write(&identity, &frame, call.as_deref(), None, &mut |_| None)?;
                 reorder(
@@ -444,20 +448,29 @@ impl Txn<'_> {
                     && cell.did == Did::Inserted
                     && cell.order.author != me
                 {
-                    needs.insert((cell.order.author, cell.order.counter));
+                    needs.insert((cell.order.author, cell.order.turn));
                 }
             }
         }
         Ok(needs
             .into_iter()
-            .map(|(author, counter)| Need { author, counter })
+            .map(|(author, turn)| Need {
+                author,
+                draw: turn.draw,
+                counter: turn.counter,
+            })
             .collect())
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: the frame the current writer's record `counter` takes,
-    /// past every counter the store's earlier writers took, so no rotation numbers one twice.
-    pub(super) fn session_framed(&self, counter: u64) -> Result<u64, StorageError> {
-        Ok(self.fields_replica()?.base + counter + 1)
+    /// under the writer's draw, past every draw the store's earlier writers took, so neither a
+    /// rotation nor a cut numbers one twice (docs/spec/sync/reclaim.yaml, Peered).
+    pub(super) fn session_framed(&self, counter: u64) -> Result<Turn, StorageError> {
+        let replica = self.fields_replica()?;
+        Ok(Turn::new(
+            replica.draw,
+            replica.base - replica.drawn + counter + 1,
+        ))
     }
 
     /// docs/spec/sync/peers.yaml, Effects: the queuing commit's frame, kept unsent, and a cell of
@@ -476,7 +489,7 @@ impl Txn<'_> {
         let order = Rank {
             stamp: frame.stamp,
             author: frame.author,
-            counter: frame.counter,
+            turn: frame.turn(),
         };
         self.driver.keys(&mut |keys| {
             let (bytes, _) =
@@ -575,7 +588,7 @@ impl Txn<'_> {
     /// it (docs/spec/storage/outbox.md, Framed).
     pub(super) fn session_send(
         &self,
-        counter: u64,
+        counter: Turn,
         sign: &mut dyn FnMut(&[u8]) -> Signature,
     ) -> Result<Option<Frame>, StorageError> {
         self.atomic(|| {
@@ -597,7 +610,7 @@ impl Txn<'_> {
                 {
                     return Ok(Some(frame));
                 }
-                let prior = match counter.checked_sub(1) {
+                let prior = match counter.before() {
                     Some(before) => match keys.session_chained(&identity, head.me, before)? {
                         Some((_, chain)) => chain.map(Prior::After),
                         None => Some(Prior::First),
@@ -777,7 +790,7 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Stamp: own frame `counter` waits on its gate at `WAITING`,
     /// and every own frame after it.
-    pub(super) fn session_waits(&self, counter: u64) -> Result<(), StorageError> {
+    pub(super) fn session_waits(&self, counter: Turn) -> Result<(), StorageError> {
         let clock = self.session_clock()?;
         if clock.unstamped.is_none() {
             self.session_clock_write(Clock {
@@ -795,9 +808,13 @@ impl Txn<'_> {
             return Ok(None);
         };
         let identity = self.identity_key.read();
-        let Some(frame) = self
-            .driver
-            .keys(&mut |keys| keys.session_frame_after(&identity, me, from.saturating_sub(1)))?
+        let Some(frame) = self.driver.keys(&mut |keys| {
+            keys.session_frame_after(
+                &identity,
+                me,
+                Turn::new(from.draw, from.counter.saturating_sub(1)),
+            )
+        })?
         else {
             return Ok(None);
         };
@@ -827,7 +844,7 @@ impl Txn<'_> {
     /// above every stamp, and the stamp it takes is above every stamp the member placed and
     /// every mark and floor it landed, so each cell and held record of it moves to the stamp
     /// keeping its place (`restamp_keeps`).
-    pub(super) fn session_stamped(&self, counter: u64, push: bool) -> Result<bool, StorageError> {
+    pub(super) fn session_stamped(&self, counter: Turn, push: bool) -> Result<bool, StorageError> {
         self.atomic(|| {
             let registering = push && self.session_clock()?.registered.is_none();
             loop {
@@ -845,19 +862,19 @@ impl Txn<'_> {
                     })?;
                     return Ok(true);
                 };
-                if frame.counter > counter {
-                    if frame.counter != from {
+                if frame.turn() > counter {
+                    if frame.turn() != from {
                         self.session_clock_write(Clock {
-                            unstamped: Some(frame.counter),
+                            unstamped: Some(frame.turn()),
                             ..clock
                         })?;
                     }
                     return Ok(true);
                 }
                 if !registering && !shut.is_empty() {
-                    if frame.counter != from {
+                    if frame.turn() != from {
                         self.session_clock_write(Clock {
-                            unstamped: Some(frame.counter),
+                            unstamped: Some(frame.turn()),
                             ..clock
                         })?;
                     }
@@ -866,13 +883,13 @@ impl Txn<'_> {
                 let was = Rank {
                     stamp: frame.stamp,
                     author: me,
-                    counter: frame.counter,
+                    turn: frame.turn(),
                 };
                 let stamp = (clock.stamp + 1).min(SAFE);
                 frame.stamp = stamp;
                 let identity = self.identity_key.read();
                 self.driver.keys(&mut |keys| {
-                    let call = keys.session_call(&identity, me, frame.counter)?;
+                    let call = keys.session_call(&identity, me, frame.turn())?;
                     keys.session_frame_write(
                         &identity,
                         &frame,
@@ -886,7 +903,7 @@ impl Txn<'_> {
                 let clock = self.session_clock()?;
                 self.session_clock_write(Clock {
                     stamp: clock.stamp.max(stamp),
-                    unstamped: Some(frame.counter + 1),
+                    unstamped: Some(frame.turn().after()),
                     ..clock
                 })?;
             }
@@ -909,21 +926,21 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Stamp: this member's last own frame that holds its stamp, as
     /// `(counter, stamp)`: the one before the waiting frames, every one after it above every stamp.
-    pub(super) fn session_sent(&self) -> Result<Option<(u64, u64)>, StorageError> {
+    pub(super) fn session_sent(&self) -> Result<Option<(Turn, u64)>, StorageError> {
         let clock = self.session_clock()?;
         let Some(me) = clock.me else {
             return Ok(None);
         };
         let identity = self.identity_key.read();
-        let before = clock.unstamped.unwrap_or(u64::MAX);
+        let before = clock.unstamped.unwrap_or(Turn::MAX);
         Ok(self
             .driver
             .keys(&mut |keys| keys.session_frame_before(&identity, me, before))?
-            .map(|frame| (frame.counter, frame.stamp)))
+            .map(|frame| (frame.turn(), frame.stamp)))
     }
 
     /// The vector: each author's last counter this member holds, its own last queued.
-    pub(super) fn session_vector(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+    pub(super) fn session_vector(&self) -> Result<Vec<(u32, Turn)>, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| keys.session_vector(&identity))
     }
@@ -931,11 +948,22 @@ impl Txn<'_> {
     pub(super) fn session_frame(
         &self,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<Option<Frame>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.session_frame(&identity, author, counter))
+    }
+
+    /// The frame of `author` this member holds before `before`, the last in turn order.
+    pub(super) fn session_frame_before(
+        &self,
+        author: u32,
+        before: Turn,
+    ) -> Result<Option<Frame>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.session_frame_before(&identity, author, before))
     }
 
     /// The row `table` and `id` name as this commit stages it, read the first time it asks.
@@ -1023,7 +1051,7 @@ impl Txn<'_> {
     pub(super) fn session_frames(
         &self,
         author: u32,
-        after: u64,
+        after: Turn,
     ) -> Result<Vec<(Frame, Option<Chain>)>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
@@ -1034,7 +1062,7 @@ impl Txn<'_> {
     pub(super) fn session_signature(
         &self,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<Option<Signature>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
@@ -1046,7 +1074,7 @@ impl Txn<'_> {
     pub(super) fn session_chain(
         &self,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<Option<Chain>, StorageError> {
         let identity = self.identity_key.read();
         Ok(self
@@ -1067,14 +1095,14 @@ impl Txn<'_> {
             let mut head = self.session_head()?.ok_or_else(closed)?;
             let mut rows = Rows::default();
             let mut placed = Placed::default();
-            let priors: FxHashMap<(u32, u64), Prior> = given
+            let priors: FxHashMap<(u32, Turn), Prior> = given
                 .iter()
-                .map(|given| ((given.author, given.counter), given.prior))
+                .map(|given| ((given.author, given.turn), given.prior))
                 .collect();
             let mut fielded = Vec::new();
             let mut holding = Vec::new();
             for (at, frame) in frames.iter().enumerate() {
-                let prior = priors.get(&(frame.author, frame.counter)).copied();
+                let prior = priors.get(&(frame.author, frame.turn())).copied();
                 let signature = signatures.get(at).copied();
                 if self.session_frame_place(
                     &mut head,
@@ -1103,8 +1131,12 @@ impl Txn<'_> {
                 else {
                     continue;
                 };
+                let identity = self.identity_key.read();
+                self.driver.keys(&mut |keys| {
+                    keys.session_author_write(&identity, &writer, super::fields::authored(frame))
+                })?;
                 let chain = self
-                    .session_chain(frame.author, frame.counter)?
+                    .session_chain(frame.author, frame.turn())?
                     .unwrap_or_default();
                 let (rendered, records) = self.held_place(
                     head.me,
@@ -1143,8 +1175,8 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let prior = match given {
             Some(prior) => Some(prior),
-            None => match frame.counter.checked_sub(1) {
-                Some(0) | None => Some(Prior::First),
+            None => match frame.turn().before() {
+                None => Some(Prior::First),
                 Some(before) => self
                     .driver
                     .keys(&mut |keys| keys.session_chained(&identity, frame.author, before))?
@@ -1154,7 +1186,7 @@ impl Txn<'_> {
         };
         let holds = self
             .driver
-            .keys(&mut |keys| keys.session_chained(&identity, frame.author, frame.counter))?;
+            .keys(&mut |keys| keys.session_chained(&identity, frame.author, frame.turn()))?;
         if let Some((held, chain)) = holds {
             placed.skipped += 1;
             let forked = match (chain, prior) {
@@ -1166,7 +1198,7 @@ impl Txn<'_> {
                 _ => held != *frame,
             };
             if forked && frame.author != head.me {
-                placed.forked.push((frame.author, frame.counter));
+                placed.forked.push((frame.author, frame.turn()));
             }
             return Ok(false);
         }
@@ -1183,7 +1215,7 @@ impl Txn<'_> {
         let order = Rank {
             stamp: frame.stamp,
             author: frame.author,
-            counter: frame.counter,
+            turn: frame.turn(),
         };
         let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
         for (at, image) in frame.images.iter().enumerate() {
@@ -1433,10 +1465,10 @@ impl Txn<'_> {
         frames: &'f mut Frames,
         rank: Rank,
     ) -> Result<Option<&'f Indexed>, StorageError> {
-        let indexed = match frames.0.entry((rank.author, rank.counter)) {
+        let indexed = match frames.0.entry((rank.author, rank.turn)) {
             std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
             std::collections::hash_map::Entry::Vacant(empty) => empty.insert(
-                self.session_frame(rank.author, rank.counter)?
+                self.session_frame(rank.author, rank.turn)?
                     .map(Indexed::new),
             ),
         };
@@ -1503,7 +1535,7 @@ impl Txn<'_> {
     pub(super) fn session_retract(
         &self,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<Option<CommitResult>, StorageError> {
         self.atomic(|| {
             let head = self.session_head()?.ok_or_else(closed)?;
@@ -1532,14 +1564,14 @@ impl Txn<'_> {
                 let inserted = cells.iter().any(|(field, cell)| {
                     field == ROW
                         && cell.did == Did::Inserted
-                        && (cell.order.author, cell.order.counter) == (author, counter)
+                        && (cell.order.author, cell.order.turn) == (author, counter)
                 });
                 let staged = self.session_staged(&mut rows.0, table, row_id)?;
                 for (field, cell) in &cells {
                     if field == ROW
                         && cell.did == Did::Deleted
                         && let Some(left) =
-                            cell.kept(&|rank| (rank.author, rank.counter) != (author, counter))
+                            cell.kept(&|rank| (rank.author, rank.turn) != (author, counter))
                     {
                         if left != *cell {
                             self.driver.keys(&mut |keys| {
@@ -1548,7 +1580,7 @@ impl Txn<'_> {
                         }
                         continue;
                     }
-                    let own = (cell.order.author, cell.order.counter) == (author, counter);
+                    let own = (cell.order.author, cell.order.turn) == (author, counter);
                     if !own && !inserted {
                         continue;
                     }
@@ -1576,7 +1608,7 @@ impl Txn<'_> {
     /// own cells go.
     fn session_reverted(&self, frame: &Frame) -> Result<Option<CommitResult>, StorageError> {
         let identity = self.identity_key.read();
-        let own = |rank: &Rank| (rank.author, rank.counter) == (frame.author, frame.counter);
+        let own = |rank: &Rank| (rank.author, rank.turn) == (frame.author, frame.turn());
         let mut rows = Rows::default();
         let mut seen = BTreeSet::new();
         for image in &frame.images {
@@ -1808,7 +1840,7 @@ impl Txn<'_> {
     pub(super) fn session_verdict(&self, frame: &Frame) -> Result<Option<Decided>, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            if keys.session_rejected(&identity, frame.author, frame.counter)? {
+            if keys.session_rejected(&identity, frame.author, frame.turn())? {
                 return Ok(Some((true, Vec::new())));
             }
             if frame.inserts.is_empty() {
@@ -1835,7 +1867,7 @@ impl Txn<'_> {
     /// still shows with no verdict, each once: what it asks its links' verdicts of as a link
     /// opens. One walk of the cells, which hold only what no answer has released; a record a row
     /// of which a verdict mapped is decided.
-    pub(super) fn session_undecided(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+    pub(super) fn session_undecided(&self) -> Result<Vec<(u32, Turn)>, StorageError> {
         let Some(head) = self.session_head()? else {
             return Ok(Vec::new());
         };
@@ -1856,7 +1888,7 @@ impl Txn<'_> {
                         .is_some_and(|mapping| {
                             matches!(mapping.mapping, IdMappingContent::Mapped { .. })
                         });
-                let record = (cell.order.author, cell.order.counter);
+                let record = (cell.order.author, cell.order.turn);
                 if adopted {
                     decided.insert(record);
                 } else {
@@ -1909,7 +1941,7 @@ impl Txn<'_> {
             for (author, _) in self.session_vector()? {
                 if author != head.me {
                     frames.extend(
-                        self.session_frames(author, 0)?
+                        self.session_frames(author, Turn::default())?
                             .into_iter()
                             .map(|(frame, _)| frame)
                             .filter(|frame| !frame.fields.is_empty()),

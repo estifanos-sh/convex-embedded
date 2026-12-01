@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use storage::QueuedPush;
 use storage::push::Push;
+use storage::{QueuedPush, Turn};
 use value::Limits;
 
 use super::dispatch::bind;
@@ -26,7 +26,7 @@ use crate::{RemoteResult, protocol};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carry {
     pub author: u32,
-    pub frame: u64,
+    pub frame: Turn,
     pub replica: Replica,
     pub push: Push,
 }
@@ -34,10 +34,14 @@ pub struct Carry {
 impl Carry {
     /// docs/spec/sync/peers.yaml, Stamp: the frame its replica's record `counter` took, which
     /// counts past this record's frame as the replica's counters count past its push.
-    fn framed(&self, counter: u64) -> u64 {
-        self.frame
-            .saturating_sub(self.push.counter)
-            .saturating_add(counter)
+    fn framed(&self, counter: u64) -> Turn {
+        Turn::new(
+            self.frame.draw,
+            self.frame
+                .counter
+                .saturating_sub(self.push.counter)
+                .saturating_add(counter),
+        )
     }
 }
 
@@ -50,8 +54,8 @@ impl Carry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CarriedAnswer {
     pub author: u32,
-    pub counter: u64,
-    pub through: Option<u64>,
+    pub counter: Turn,
+    pub through: Option<Turn>,
     pub rejected: bool,
 }
 

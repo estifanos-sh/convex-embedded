@@ -116,7 +116,7 @@ fn stamped(dir: &Path, n: usize) -> Result<(Counted, Counted, Counted), StorageE
         Ok(())
     })?;
     let shut = counted_work(&store, &mut |store| {
-        if store.session().stamped(u64::MAX, false)? {
+        if store.session().stamped(storage::Turn::MAX, false)? {
             return Err(StorageError::Invariant(
                 "an unregistered store's waiting frame went to a link".to_owned(),
             ));
@@ -124,7 +124,7 @@ fn stamped(dir: &Path, n: usize) -> Result<(Counted, Counted, Counted), StorageE
         Ok(())
     })?;
     let stamping = counted_work(&store, &mut |store| {
-        if !store.session().stamped(u64::MAX, true)? {
+        if !store.session().stamped(storage::Turn::MAX, true)? {
             return Err(StorageError::Invariant(
                 "the registering push left a frame waiting".to_owned(),
             ));

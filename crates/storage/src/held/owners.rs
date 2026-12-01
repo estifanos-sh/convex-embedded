@@ -5,6 +5,8 @@
 //! counters through its `through`, past the writer before it's, and every later one is the
 //! current writer's.
 
+use std::collections::BTreeMap;
+
 use sequence::Writer;
 use sequence::chunk::key::Tie;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -38,8 +40,9 @@ pub struct Owners {
     /// Each writer it succeeded that left `retired` once the field held none of its records,
     /// where the dictionary had named it, by its tie and that index: another member's frame can
     /// still name its items by this member's place and its tie (docs/spec/sync/peers.yaml,
-    /// Indexed), which only that index holds here.
-    pub spent: Vec<(Tie, u32)>,
+    /// Indexed), which only that index holds here: keyed by tie, so a frame's name finds its index
+    /// in a logarithmic walk however many writers retired.
+    pub spent: BTreeMap<Tie, u32>,
 }
 
 /// The highest held index a retired writer takes, below the current writer's unindexed
@@ -104,12 +107,7 @@ impl Owners {
             .iter()
             .find(|retired| retired.writer.tie() == tie)
             .map(Retired::holds)
-            .or_else(|| {
-                self.spent
-                    .iter()
-                    .find(|(spent, _)| *spent == tie)
-                    .map(|(_, index)| *index)
-            })
+            .or_else(|| self.spent.get(&tie).copied())
     }
 
     /// The retired writers `kept` keeps stay, and each other one leaves; a named one stays spent.
@@ -121,7 +119,7 @@ impl Owners {
             let keeps = kept(at, retired);
             at += 1;
             if !keeps && let Some(index) = retired.index {
-                spent.push((retired.writer.tie(), index));
+                spent.insert(retired.writer.tie(), index);
             }
             keeps
         });
@@ -172,9 +170,9 @@ impl Owners {
             });
         }
         let n = reader.count()?;
-        let mut spent = Vec::with_capacity(n.min(reader.rest().len()));
+        let mut spent = BTreeMap::new();
         for _ in 0..n {
-            spent.push((reader.u64()?, reader.u32()?));
+            spent.insert(reader.u64()?, reader.u32()?);
         }
         Ok(Self {
             writer,

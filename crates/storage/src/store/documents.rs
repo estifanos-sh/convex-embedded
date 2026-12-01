@@ -685,19 +685,24 @@ impl Txn<'_> {
         (stamp, gated): (u64, bool),
     ) -> Result<(), StorageError> {
         let crate::types::Framed { mut frame, before } = framed;
-        frame.counter = self.session_framed(record.counter)?;
+        let turn = self.session_framed(record.counter)?;
+        (frame.draw, frame.counter) = (turn.draw, turn.counter);
         frame.push = record.counter;
         frame.stamp = stamp;
         if !gated {
-            self.session_waits(frame.counter)?;
+            self.session_waits(turn)?;
         }
         frame.fields.clone_from(&record.fields);
-        for (author, counter) in self.fields_needs(&frame.fields)? {
-            frame.needs.push(crate::push::Need { author, counter });
+        for (author, turn) in self.fields_needs(&frame.fields)? {
+            frame.needs.push(crate::push::Need {
+                author,
+                draw: turn.draw,
+                counter: turn.counter,
+            });
         }
         frame
             .needs
-            .sort_unstable_by_key(|need| (need.author, need.counter));
+            .sort_unstable_by_key(|need| (need.author, need.draw, need.counter));
         frame.needs.dedup();
         let framed = self.held_framed(&record.held, frame.author)?;
         frame.held = super::session::held(&frame.images, &record.held, framed)?;

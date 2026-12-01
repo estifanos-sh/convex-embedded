@@ -312,8 +312,12 @@ impl Containers {
         Ok(self.resting(counter)?.is_some())
     }
 
-    /// The placed record, `(author, counter)`, own record `counter` rests on ([`Self::rests`]).
-    pub fn resting(&mut self, counter: i64) -> Result<Option<(u32, u64)>, StorageError> {
+    /// The placed record own record `counter` rests on ([`Self::rests`]): its author, writer and
+    /// frame, and its counter here.
+    pub fn resting(
+        &mut self,
+        counter: i64,
+    ) -> Result<Option<(u32, Writer, u64, u64)>, StorageError> {
         self.fresh()?;
         let Some(seen) = self.records.get(&counter).map(|record| record.sequence) else {
             return Ok(None);
@@ -325,8 +329,13 @@ impl Containers {
         };
         self.folds.asked += u64::from(self.folds.reads > reads);
         Ok(rest.and_then(|dot| {
-            let author = self.foreign.get(&dot)?.author?;
-            Some((author, u64::try_from(dot.counter).ok()?))
+            let record = self.foreign.get(&dot)?;
+            Some((
+                record.author?,
+                record.writer?,
+                record.frame,
+                u64::try_from(dot.counter).ok()?,
+            ))
         }))
     }
 

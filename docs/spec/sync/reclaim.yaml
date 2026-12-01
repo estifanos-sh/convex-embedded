@@ -186,7 +186,8 @@ Fresh:
   rule: >-
     A store that opens with its marker set (storage/durability.md, Marker) takes a fresh writer
     under its root in the open, before any record is written, any answer lands or anything is
-    sent, and writes every record from then on under it, counted from 0. The records it holds
+    sent, and writes every record from then on under it, counted from 0, its frames under the
+    store's next draw (sync/peers.Stamp). The records it holds
     queued keep the writer, counter, seed and bytes they were minted with, the replica naming
     each retired writer with the commit sequence of its last queued record, and go first, as they
     stand: the queue is each retired writer's records, then the current one's, and a call carries
@@ -212,8 +213,10 @@ Fresh:
 Sealed:
   rule: >-
     The current writer's calls name each writer its store retired once none of that writer's
-    records is queued, until a call naming it is answered; a store with none to send makes no call
-    for it, and a member's placed record of the writer waits for the next. A call naming one
+    records is queued, until a call naming it is answered; a store with none to send makes a call
+    of no records that names them, armed and fenced as any send, so a member's placed record of
+    the writer is decided without a later write (`lean/Embedded/Cut.lean`, `Peers.push`). A call
+    naming one
     follows a fence that syncs the answers that drained it (storage/durability.md, Marker), so no
     cut after it sends a record of the writer again. The deployment admits nothing more of a named
     writer filed under the call's root and identity, filing one it never admitted as admitted
@@ -282,11 +285,15 @@ Peered:
     with no cut (`lean/Embedded/Cut.lean`, `place_equivocates`, `place_two_ties`); keyed by writer
     and counter no two frames meet at one key, each index holds one writer and every member ends
     on the log with nothing placed and no writer held unindexed (`writer_unequivocal`,
-    `peers_end`). A cut takes the author's Lamport clock back, so a lost frame and the fresh
+    `peers_end`). A member's session keys an author's frames by the draw of writers its store took
+    after cuts and the counter in it (sync/peers.Stamp): the fresh writer's first frame goes under
+    a draw past the lost frame's, whose first frame it is, and a stream carries it after the lost
+    one or with no lost one between. A cut takes the author's Lamport clock back, so a lost frame and the fresh
     writer's first can carry one stamp: a rank breaks a stamp tie by the author, then the writer's
     tie, before the counter, alike on every member, and under one writer stamps follow counters
     (`stamps_tie`, `ranks_distinct`). The frame of a fresh writer's first record, its push 0,
-    names the writer it succeeded at its store's open, signed with the frame (`stated`). A
+    names the writer it succeeded at its store's open, signed with the frame (`stated`), which a
+    member reads as the succession when it places the draw's first frame. A
     restored copy's record at a counter of the author's writer a member holds a placed record at
     stands there only above the held one, by stamp; the held one then leaves pending
     as a released record does (sync/peers.Released), and one arriving below it places nothing.

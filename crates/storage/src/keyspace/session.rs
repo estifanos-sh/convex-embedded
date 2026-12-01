@@ -7,7 +7,7 @@
 //!   (docs/spec/fields/conflicts.yaml, Front) and the first own frame whose stamp waits on its
 //!   gate; and `[Session][identity][writer]` → the member whose
 //!   frames carry that field writer's rows;
-//! - frames: `[SessionFrames][identity][author][counter]` → flags (the member knows the author's
+//! - frames: `[SessionFrames][identity][author][draw][counter]` → flags (the member knows the author's
 //!   chain through the frame (Chain), a verdict named the record rejected (Released), the record
 //!   holds the author's signature, and the frame is the member's own call's), the frame, encoded,
 //!   for the member's own call its mutation id, so a send that finds the frame alone still writes
@@ -18,7 +18,7 @@
 //! - cells: `[SessionCells][identity][table][row][field]` → the key of the write a field shows and
 //!   what the field held before the session's first write to it; the field `""` is the row's own
 //!   cell, a session's insert or delete of it, a deleted row's naming every delete placed of it;
-//! - waits: `[SessionFields][identity][table][row][field][wait][author][counter]` → nothing: a
+//! - waits: `[SessionFields][identity][table][row][field][wait][author][draw][counter]` → nothing: a
 //!   frame's field row its member cannot file yet, under what it waits on, the field's landing or
 //!   one dot its frontier names (`[1][writer][counter]`), so the arrival of that dot wakes it alone;
 //!   and `[SessionFields][identity][table][row][field][2][writer][counter]` → nothing: another
@@ -54,7 +54,60 @@ pub(crate) const ROW: &str = "";
 /// so its rows and held records rank where the stamp its first send gives them ranks.
 pub(crate) const WAITING: u64 = u64::MAX;
 
-/// docs/spec/sync/peers.yaml, Placed: `(stamp, author, counter)`, the order every member places
+/// docs/spec/sync/peers.yaml, Link: a frame's place among its author's: its draw, the fresh
+/// writers its store drew after a cut before it, then its number in that draw. A frame goes out
+/// only once its draw is fenced, so a cut takes back no draw a frame went under and a fresh
+/// writer's frames never meet a lost one's (docs/spec/sync/reclaim.yaml, Peered;
+/// `lean/Embedded/Cut.lean`, `writer_unequivocal`); a later draw's frames follow an earlier one's,
+/// so an author's frames keep one order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Turn {
+    pub draw: u64,
+    pub counter: u64,
+}
+
+impl Turn {
+    /// Past every turn.
+    pub const MAX: Self = Self::new(u64::MAX, u64::MAX);
+
+    #[must_use]
+    pub const fn new(draw: u64, counter: u64) -> Self {
+        Self { draw, counter }
+    }
+
+    /// docs/spec/sync/peers.yaml, Link: whether a frame at this turn comes next after one at
+    /// `last` (the default for none), the next number in its draw or a later draw's first.
+    #[must_use]
+    pub const fn follows(self, last: Self) -> bool {
+        (self.draw == last.draw && self.counter == last.counter.saturating_add(1))
+            || (self.draw > last.draw && self.counter == 1)
+    }
+
+    /// The turn before it in its draw, none for the draw's first number.
+    #[must_use]
+    pub fn before(self) -> Option<Self> {
+        self.counter
+            .checked_sub(1)
+            .filter(|counter| *counter > 0)
+            .map(|counter| Self::new(self.draw, counter))
+    }
+
+    /// The turn after it in its draw.
+    #[must_use]
+    pub const fn after(self) -> Self {
+        Self::new(self.draw, self.counter.saturating_add(1))
+    }
+}
+
+impl Frame {
+    /// docs/spec/sync/peers.yaml, Link: the frame's place among its author's.
+    #[must_use]
+    pub const fn turn(&self) -> Turn {
+        Turn::new(self.draw, self.counter)
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Placed: `(stamp, author, turn)`, the order every member places
 /// by. A record queued orders at its queuing commit's stamp, above every stamp the member had
 /// placed, and one whose frame waits on its gate at [`WAITING`] until its first send gives it its
 /// stamp, above every stamp the member placed by then (Stamp).
@@ -62,7 +115,7 @@ pub(crate) const WAITING: u64 = u64::MAX;
 pub struct Rank {
     pub stamp: u64,
     pub author: u32,
-    pub counter: u64,
+    pub turn: Turn,
 }
 
 impl Rank {
@@ -116,8 +169,8 @@ pub(crate) struct Clock {
     /// that settled a record of it named.
     pub(crate) registered: Option<u64>,
     /// docs/spec/sync/peers.yaml, Stamp: the member's first own frame that waits on its gate; it
-    /// and every own frame after it hold [`WAITING`] until a send stamps them, in counter order.
-    pub(crate) unstamped: Option<u64>,
+    /// and every own frame after it hold [`WAITING`] until a send stamps them, in turn order.
+    pub(crate) unstamped: Option<Turn>,
 }
 
 impl Clock {
@@ -186,7 +239,8 @@ impl Cell {
         let record = Record::default()
             .int(self.order.stamp.cast_signed())
             .int(i64::from(self.order.author))
-            .int(self.order.counter.cast_signed())
+            .int(self.order.turn.draw.cast_signed())
+            .int(self.order.turn.counter.cast_signed())
             .int(self.did as i64)
             .int(match self.base {
                 Base::Absent => 0,
@@ -205,7 +259,8 @@ impl Cell {
                 record
                     .int(rank.stamp.cast_signed())
                     .int(i64::from(rank.author))
-                    .int(rank.counter.cast_signed())
+                    .int(rank.turn.draw.cast_signed())
+                    .int(rank.turn.counter.cast_signed())
             })
             .into_bytes()
     }
@@ -214,7 +269,7 @@ impl Cell {
         let mut values = Values::new(bytes);
         let stamp = values.int()?.cast_unsigned();
         let author = u32::try_from(values.int()?).map_err(|_| corrupt("an author"))?;
-        let counter = values.int()?.cast_unsigned();
+        let turn = Turn::new(values.int()?.cast_unsigned(), values.int()?.cast_unsigned());
         let did = match values.int()? {
             0 => Did::Wrote,
             1 => Did::Inserted,
@@ -235,7 +290,7 @@ impl Cell {
             deletes.push(Rank {
                 stamp: values.int()?.cast_unsigned(),
                 author: u32::try_from(values.int()?).map_err(|_| corrupt("an author"))?,
-                counter: values.int()?.cast_unsigned(),
+                turn: Turn::new(values.int()?.cast_unsigned(), values.int()?.cast_unsigned()),
             });
         }
         values.end()?;
@@ -243,7 +298,7 @@ impl Cell {
             order: Rank {
                 stamp,
                 author,
-                counter,
+                turn,
             },
             did,
             base,
@@ -344,7 +399,13 @@ impl Keys<'_> {
                     .transpose()?;
                 let stamp = values.int()?.cast_unsigned();
                 let registered = values.opt_int()?.map(i64::cast_unsigned);
-                let unstamped = values.opt_int()?.map(i64::cast_unsigned);
+                let unstamped = match values.opt_int()? {
+                    Some(draw) => Some(Turn::new(
+                        draw.cast_unsigned(),
+                        values.int()?.cast_unsigned(),
+                    )),
+                    None => None,
+                };
                 values.end()?;
                 Ok(Clock {
                     me,
@@ -367,18 +428,22 @@ impl Keys<'_> {
             .opt_int(clock.me.map(i64::from))
             .int(clock.stamp.cast_signed())
             .opt_int(clock.registered.map(u64::cast_signed))
-            .opt_int(clock.unstamped.map(u64::cast_signed));
+            .opt_int(clock.unstamped.map(|turn| turn.draw.cast_signed()));
+        let record = match clock.unstamped {
+            Some(turn) => record.int(turn.counter.cast_signed()),
+            None => record,
+        };
         self.write(key, record.into_bytes());
         Ok(())
     }
 
     /// Names `author` as the member whose frames carry `writer`'s field rows, its row `counter`
-    /// in the frame `base + counter` (docs/spec/sync/peers.yaml, Stamp).
+    /// in the frame `base + counter` of draw `draw` (docs/spec/sync/peers.yaml, Stamp).
     pub(crate) fn session_author_write(
         &mut self,
         identity: &str,
         writer: &sequence::Writer,
-        (author, base): (u32, u64),
+        (author, draw, base): (u32, u64, u64),
     ) -> Result<(), StorageError> {
         let key = self
             .scoped(Table::Session, identity)?
@@ -389,49 +454,51 @@ impl Keys<'_> {
             key,
             Record::default()
                 .int(i64::from(author))
+                .int(draw.cast_signed())
                 .int(base)
                 .into_bytes(),
         );
         Ok(())
     }
 
-    /// The member whose frames carry `writer`'s field rows, where this member placed one, and
-    /// the frames its author's earlier writers took.
+    /// The member whose frames carry `writer`'s field rows, where this member placed one, the
+    /// draw its frames go under and the frames its author's earlier writers of that draw took.
     pub(crate) fn session_author(
         &self,
         identity: &str,
         writer: &sequence::Writer,
-    ) -> Result<Option<(u32, u64)>, StorageError> {
+    ) -> Result<Option<(u32, u64, u64)>, StorageError> {
         let mut found = Ok(None);
         let key = self.scoped(Table::Session, identity)?.fixed(&writer.0);
         self.read_with(key, &mut |bytes| {
             found = (|| {
                 let mut values = Values::new(bytes);
                 let author = u32::try_from(values.int()?).map_err(|_| corrupt("an author"))?;
+                let draw = values.int()?.cast_unsigned();
                 let base = u64::try_from(values.int()?).map_err(|_| corrupt("a frame base"))?;
                 values.end()?;
-                Ok(Some((author, base)))
+                Ok(Some((author, draw, base)))
             })();
         })?;
         found
     }
 
-    /// The last counter of `author`'s frames this member holds, 0 for none.
-    pub(crate) fn session_heard(&self, identity: &str, author: u32) -> Result<u64, StorageError> {
+    /// The last turn of `author`'s frames this member holds, the default for none.
+    pub(crate) fn session_heard(&self, identity: &str, author: u32) -> Result<Turn, StorageError> {
         let prefix = self
             .scoped(Table::SessionFrames, identity)?
             .ordinal(u64::from(author));
-        let mut last = 0;
+        let mut last = Turn::default();
         self.range(prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-            last = fields.ordinal()?;
+            last = Turn::new(fields.ordinal()?, fields.ordinal()?);
             Ok(false)
         })?;
         Ok(last)
     }
 
-    /// Every author whose frames the member holds, with its last counter, in author order: one
+    /// Every author whose frames the member holds, with its last turn, in author order: one
     /// seek to each author's first frame and one to its last.
-    pub(crate) fn session_vector(&self, identity: &str) -> Result<Vec<(u32, u64)>, StorageError> {
+    pub(crate) fn session_vector(&self, identity: &str) -> Result<Vec<(u32, Turn)>, StorageError> {
         let prefix = self.scoped(Table::SessionFrames, identity)?;
         let mut out = Vec::new();
         let mut next = Some(0_u64);
@@ -460,18 +527,19 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    fn frame_key(&self, identity: &str, author: u32, counter: u64) -> Result<Key, StorageError> {
+    fn frame_key(&self, identity: &str, author: u32, turn: Turn) -> Result<Key, StorageError> {
         Ok(self
             .scoped(Table::SessionFrames, identity)?
             .ordinal(u64::from(author))
-            .ordinal(counter))
+            .ordinal(turn.draw)
+            .ordinal(turn.counter))
     }
 
     pub(crate) fn session_frame(
         &self,
         identity: &str,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<Option<Frame>, StorageError> {
         Ok(self
             .session_chained(identity, author, counter)?
@@ -484,7 +552,7 @@ impl Keys<'_> {
         &self,
         identity: &str,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<Option<(Frame, Option<Chain>)>, StorageError> {
         let mut found = Ok(None);
         self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
@@ -493,18 +561,22 @@ impl Keys<'_> {
         found
     }
 
-    /// `author`'s frames this member holds past `after`, in counter order, each with the
+    /// `author`'s frames this member holds past `after`, in turn order, each with the
     /// author's chain through it where known: one scan.
     pub(crate) fn session_frames(
         &self,
         identity: &str,
         author: u32,
-        after: u64,
+        after: Turn,
     ) -> Result<Vec<(Frame, Option<Chain>)>, StorageError> {
         let prefix = self
             .scoped(Table::SessionFrames, identity)?
             .ordinal(u64::from(author));
-        let past = prefix.clone().ordinal(after).into_bytes();
+        let past = prefix
+            .clone()
+            .ordinal(after.draw)
+            .ordinal(after.counter)
+            .into_bytes();
         let mut out = Vec::new();
         self.range(
             prefix,
@@ -532,7 +604,7 @@ impl Keys<'_> {
         sign: &mut dyn FnMut(&[u8]) -> Option<Signature>,
     ) -> Result<(usize, Option<Chain>), StorageError> {
         let key = self
-            .frame_key(identity, frame.author, frame.counter)?
+            .frame_key(identity, frame.author, frame.turn())?
             .into_bytes();
         let mut measured = Writer::measure();
         frame.encode(&mut measured);
@@ -572,7 +644,7 @@ impl Keys<'_> {
         &self,
         identity: &str,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<Option<String>, StorageError> {
         let mut found = Ok(None);
         self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
@@ -587,7 +659,7 @@ impl Keys<'_> {
         &self,
         identity: &str,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<Option<Signature>, StorageError> {
         let mut found = Ok(None);
         self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
@@ -601,7 +673,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<(), StorageError> {
         let Some(mut bytes) = self.read(self.frame_key(identity, author, counter)?)? else {
             return Ok(());
@@ -623,7 +695,7 @@ impl Keys<'_> {
         &self,
         identity: &str,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<bool, StorageError> {
         let mut rejected = false;
         self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
@@ -705,7 +777,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<(), StorageError> {
         let key = self.frame_key(identity, author, counter)?.into_bytes();
         self.delete(key);
@@ -834,12 +906,13 @@ impl Keys<'_> {
         place: Place<'_>,
         wait: Wait,
         author: u32,
-        counter: u64,
+        turn: Turn,
     ) -> Result<(), StorageError> {
         let key = self
             .wait_key(place, wait)?
             .ordinal(u64::from(author))
-            .ordinal(counter)
+            .ordinal(turn.draw)
+            .ordinal(turn.counter)
             .into_bytes();
         self.write(key, Vec::new());
         Ok(())
@@ -851,7 +924,7 @@ impl Keys<'_> {
         &mut self,
         place: Place<'_>,
         woken: Option<(sequence::Writer, u64)>,
-    ) -> Result<Vec<(u32, u64)>, StorageError> {
+    ) -> Result<Vec<(u32, Turn)>, StorageError> {
         let prefix = match woken {
             None => self.wait_key(place, Wait::Landing)?,
             Some((writer, _)) => self
@@ -883,18 +956,27 @@ impl Keys<'_> {
                     }
                 };
                 let author = u32::try_from(fields.ordinal()?).map_err(|_| corrupt("an author"))?;
-                taken.push((waited, author, fields.ordinal()?));
+                taken.push((
+                    waited,
+                    author,
+                    Turn::new(fields.ordinal()?, fields.ordinal()?),
+                ));
                 Ok(true)
             },
         )?;
         let mut frames = Vec::with_capacity(taken.len());
-        for (waited, author, counter) in taken {
+        for (waited, author, turn) in taken {
             let key = match waited {
                 None => prefix.clone(),
                 Some(at) => prefix.clone().fixed(&at.to_be_bytes()),
             };
-            self.delete(key.ordinal(u64::from(author)).ordinal(counter).into_bytes());
-            frames.push((author, counter));
+            self.delete(
+                key.ordinal(u64::from(author))
+                    .ordinal(turn.draw)
+                    .ordinal(turn.counter)
+                    .into_bytes(),
+            );
+            frames.push((author, turn));
         }
         Ok(frames)
     }
@@ -1070,17 +1152,21 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The frame of `author` before `before`, the last in counter order.
+    /// The frame of `author` before `before`, the last in turn order.
     pub(crate) fn session_frame_before(
         &self,
         identity: &str,
         author: u32,
-        before: u64,
+        before: Turn,
     ) -> Result<Option<Frame>, StorageError> {
         let prefix = self
             .scoped(Table::SessionFrames, identity)?
             .ordinal(u64::from(author));
-        let below = prefix.clone().ordinal(before).into_bytes();
+        let below = prefix
+            .clone()
+            .ordinal(before.draw)
+            .ordinal(before.counter)
+            .into_bytes();
         let mut out = None;
         self.range(
             prefix,
@@ -1095,17 +1181,21 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// The own frame of `author` past `after`, the first in counter order.
+    /// The own frame of `author` past `after`, the first in turn order.
     pub(crate) fn session_frame_after(
         &self,
         identity: &str,
         author: u32,
-        after: u64,
+        after: Turn,
     ) -> Result<Option<Frame>, StorageError> {
         let prefix = self
             .scoped(Table::SessionFrames, identity)?
             .ordinal(u64::from(author));
-        let past = prefix.clone().ordinal(after).into_bytes();
+        let past = prefix
+            .clone()
+            .ordinal(after.draw)
+            .ordinal(after.counter)
+            .into_bytes();
         let mut out = None;
         self.range(prefix, Some(&past), lsm::Order::Asc, 1, &mut |_, bytes| {
             out = Some(chained(bytes)?.0);

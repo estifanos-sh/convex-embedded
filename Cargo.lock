@@ -343,6 +343,7 @@ dependencies = [
  "remote",
  "rustls",
  "seal",
+ "sequence",
  "storage",
  "tokio",
  "value",

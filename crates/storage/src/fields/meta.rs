@@ -430,8 +430,10 @@ impl Logged {
 /// counter a reclaim named, past which it rotates (docs/spec/sync/reclaim.yaml, Rotate); the
 /// retired writer's counter the writer's push 0 is, where its rotation moved records to it
 /// (docs/spec/sync/peers.yaml, Moved); the counters the store's earlier writers took, which every
-/// frame of the writer's counts past (docs/spec/sync/peers.yaml, Stamp); and the last landing a row
-/// was filed at (docs/spec/fields/base.yaml, Landed).
+/// frame of the writer's counts past (docs/spec/sync/peers.yaml, Stamp); the last landing a row
+/// was filed at (docs/spec/fields/base.yaml, Landed); and the draw its frames go under, the fresh
+/// writers the store drew after a cut, with `base` where the draw began, its frames numbered from
+/// there (docs/spec/sync/reclaim.yaml, Peered).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Replica {
     pub(crate) writer: Option<Writer>,
@@ -441,6 +443,8 @@ pub(crate) struct Replica {
     pub(crate) from: Option<u64>,
     pub(crate) base: u64,
     pub(crate) landed: u64,
+    pub(crate) draw: u64,
+    pub(crate) drawn: u64,
 }
 
 impl Replica {
@@ -455,6 +459,8 @@ impl Replica {
         out.option(self.from.as_ref(), &mut |out, from| out.u64(*from));
         out.u64(self.base);
         out.u64(self.landed);
+        out.u64(self.draw);
+        out.u64(self.drawn);
         out.finish()
     }
 
@@ -467,6 +473,8 @@ impl Replica {
         let from = reader.option(&mut |reader| reader.u64())?;
         let base = reader.u64()?;
         let landed = reader.u64()?;
+        let draw = reader.u64()?;
+        let drawn = reader.u64()?;
         reader.finish()?;
         Ok(Self {
             writer,
@@ -476,6 +484,8 @@ impl Replica {
             from,
             base,
             landed,
+            draw,
+            drawn,
         })
     }
 }

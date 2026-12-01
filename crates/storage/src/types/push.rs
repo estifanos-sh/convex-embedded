@@ -309,18 +309,21 @@ impl Checkpoint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Need {
     pub author: u32,
+    pub draw: u64,
     pub counter: u64,
 }
 
 impl Need {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.author);
+        out.u64(self.draw);
         out.u64(self.counter);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             author: input.u32()?,
+            draw: input.u64()?,
             counter: input.u64()?,
         })
     }
@@ -360,6 +363,7 @@ impl HeldWrite {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub author: u32,
+    pub draw: u64,
     pub counter: u64,
     pub push: u64,
     pub stamp: u64,
@@ -376,6 +380,7 @@ pub struct Frame {
 impl Frame {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.author);
+        out.u64(self.draw);
         out.u64(self.counter);
         out.u64(self.push);
         out.u64(self.stamp);
@@ -408,6 +413,7 @@ impl Frame {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             author: input.u32()?,
+            draw: input.u64()?,
             counter: input.u64()?,
             push: input.u64()?,
             stamp: input.u64()?,

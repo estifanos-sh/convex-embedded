@@ -1544,8 +1544,8 @@ impl<'a> System<'a> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Sealed: the writers device `d`'s call names, each its store
-    /// retired none of whose records is queued; a store with nothing to send makes no call for
-    /// them.
+    /// retired none of whose records is queued; a store with nothing to send names them in a call
+    /// of no records.
     fn sealing(&mut self, d: usize) -> Out<Vec<Writer>> {
         let device = self.devices.get_mut(d).ok_or("no device")?;
         let mut queued = BTreeSet::new();
@@ -1595,12 +1595,13 @@ impl<'a> System<'a> {
     }
 
     /// Whether the device holds unsent records keyed to go, landing its chunk answer first where
-    /// its keys wait on one.
+    /// its keys wait on one, or, with none, retired writers to name sealed.
     fn ready(&mut self, d: usize) -> Result<bool, Failure> {
-        let device = self.device(d)?;
-        if device.queue.is_empty() {
-            return Ok(false);
+        if self.device(d)?.queue.is_empty() {
+            let sealing = self.sealing(d);
+            return Ok(!self.guard(sealing)?.is_empty());
         }
+        let device = self.device(d)?;
         let keyed = device.held.keys(
             &mut device.fields,
             NAME,
@@ -1668,7 +1669,7 @@ impl<'a> System<'a> {
                 return Ok(at);
             }
             batch = Some(writer);
-            let Some((place, on)) = device.field()?.resting(*counter).map_err(held)? else {
+            let Some((place, _, _, on)) = device.field()?.resting(*counter).map_err(held)? else {
                 continue;
             };
             let on = i64::try_from(on).unwrap_or(i64::MAX);

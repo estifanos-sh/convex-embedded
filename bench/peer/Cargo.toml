@@ -17,6 +17,7 @@ kernel = { workspace = true }
 remote = { workspace = true }
 rustls = { workspace = true }
 seal = { workspace = true }
+sequence = { workspace = true }
 storage = { workspace = true }
 tokio = { workspace = true }
 value = { workspace = true }

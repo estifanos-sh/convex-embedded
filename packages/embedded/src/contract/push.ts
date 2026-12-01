@@ -42,11 +42,11 @@ import type { Effects, Stamp } from "../../../../docs/spec/sync/peers.yaml";
  * A `Frame` is what a session shares of the record instead of the call ({@link Effects}): the
  * queuing commit writes it beside the push while a session is open, with the same rows and its
  * images masked to the fields the run set, `unset` naming by place those it removed. `author` is
- * the member's index in its session, `counter` the record's place among every record its store
- * wrote under any writer and `push` its counter under the writer it is pushed as ({@link Stamp}),
+ * the member's index in its session, `draw` the writer its store drew it under, counted in draw
+ * order, `counter` one past `push`, its record's counter under that writer ({@link Stamp}),
  * `stamp` is 0 until the commit that marks it sent assigns it
- * ({@link Stamp}), and `needs` names, by author and counter, the record that inserted each row the
- * run read that a session placed. A held write names its row by the place of the image that
+ * ({@link Stamp}), and `needs` names, by author, draw and counter, the record that inserted each
+ * row the run read that a session placed. A held write names its row by the place of the image that
  * writes it, which every row a held write touches has, so the frame names each row once.
  * `writer` names the writer its held writes push under, and `succeeds`, on that writer's first
  * record (`push` 0), the writer it succeeded at its store's open, signed with the frame
@@ -104,13 +104,14 @@ export const PUSH_DECLARATION = {
         revision: "value?",
       },
     },
-    Need: { fields: { author: "u32", counter: "u64" } },
+    Need: { fields: { author: "u32", draw: "u64", counter: "u64" } },
     HeldWrite: {
       fields: { image: "u32", name: "str", counter: "i64", argument: "str?", rows: "bytes" },
     },
     Frame: {
       fields: {
         author: "u32",
+        draw: "u64",
         counter: "u64",
         push: "u64",
         stamp: "u64",

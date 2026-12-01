@@ -9,6 +9,10 @@
 //! - `waiting [dir]`: `w` frames of one author arriving over a link behind a frame of another
 //!   author their barrier names, then that frame: the waiting frames a release tested an arrival,
 //!   at w = 100 and 1,000, held within 2 at both.
+//! - `lost [dir]`: a power cut took back author 1's sent frame, and its fresh writer's first frame
+//!   reaches member 2 after it, numbered as the lost one and naming the writer it succeeds
+//!   (docs/spec/sync/reclaim.yaml, Peered; `lean/Embedded/Cut.lean`, `place_equivocates`,
+//!   `writer_unequivocal`): the row holds when member 2 places both and counts no equivocation.
 //! - `stream [dir]`: a message of 1 MB and of 10 MB arriving in 64 KB reads, and the endpoint's
 //!   relay owing them written 64 KB at a time: the bytes each buffer moved a message byte, held
 //!   within 2 at both sizes.
@@ -23,7 +27,7 @@ use std::process::ExitCode;
 use bench_trace::KEY;
 use bench_trace::fixture::inputs::Inputs;
 use remote::link::{Counts, Effect, Links};
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, StorageError, Turn};
 
 type Key = [u8; 32];
 
@@ -251,10 +255,11 @@ fn framed(
     author: u32,
     counter: u64,
     stamp: u64,
-    past: Vec<(u32, u64)>,
+    past: Vec<(u32, Turn)>,
 ) -> Result<Vec<u8>, StorageError> {
     let frame = storage::push::Frame {
         author,
+        draw: 0,
         counter,
         push: counter,
         stamp,
@@ -291,7 +296,7 @@ fn wait(dir: &Path, w: u64) -> Result<(u64, bool), StorageError> {
         .ok_or_else(|| failed("a member"))?;
     let before = at.links.counts.release_visits;
     for counter in 1..=w {
-        let bytes = framed(3, counter, 10 + counter, vec![(4, 1)])?;
+        let bytes = framed(3, counter, 10 + counter, vec![(4, Turn::new(0, 1))])?;
         at.links.received(&at.store, 1, &bytes)?;
     }
     let tested = at.links.counts.release_visits - before;
@@ -302,8 +307,65 @@ fn wait(dir: &Path, w: u64) -> Result<(u64, bool), StorageError> {
         .session()
         .vector()?
         .into_iter()
-        .any(|(author, counter)| author == 3 && counter == w);
+        .any(|(author, turn)| author == 3 && turn == Turn::new(0, w));
     Ok((tested, placed))
+}
+
+/// Author 1's first frame of writer `writer`, drawn `draw`, at `stamp`, signed, as a link
+/// carries it.
+fn written(
+    (writer, draw): (u8, u64),
+    succeeds: Option<u8>,
+    stamp: u64,
+) -> Result<Vec<u8>, StorageError> {
+    let frame = storage::push::Frame {
+        author: 1,
+        draw,
+        counter: 1,
+        push: 0,
+        stamp,
+        needs: Vec::new(),
+        inserts: Vec::new(),
+        fields: Vec::new(),
+        held: Vec::new(),
+        writer: Some(vec![writer; sequence::WRITER]),
+        succeeds: succeeds.map(|succeeds| vec![succeeds; sequence::WRITER]),
+        images: Vec::new(),
+        unset: Vec::new(),
+    };
+    let mut bytes = value::Writer::new();
+    frame.encode(&mut bytes);
+    let signature = seed(1)?.framed(&bytes.finish());
+    Ok(remote::link::wire::Message::Frame {
+        prior: Some(storage::Prior::First),
+        signature,
+        frame,
+        past: Vec::new(),
+    }
+    .encode())
+}
+
+/// docs/spec/sync/reclaim.yaml, Peered: member 2 hears author 1's frame of writer 1, which a cut
+/// then took back, and the fresh writer 2's first frame, stamped alike; the equivocations it
+/// counted and the frames of author 1 it holds.
+fn lost(dir: &Path) -> Result<bool, StorageError> {
+    let mut session = Session::open(dir, "lost", 2)?;
+    session.link(1, 0, 1)?;
+    session.pump()?;
+    let at = session
+        .members
+        .get_mut(1)
+        .ok_or_else(|| failed("a member"))?;
+    for bytes in [written((1, 0), None, 1)?, written((2, 1), Some(1), 1)?] {
+        at.links.received(&at.store, 1, &bytes)?;
+    }
+    let equivocated = at.links.counts.equivocated;
+    let successions = at.links.counts.successions;
+    let held = at.store.session().frames(1, Turn::default())?.len();
+    println!(
+        "link lost: a fresh writer's first frame after a lost one: {equivocated} equivocated, {held} of author 1's frames held, {successions} succession placed (2 placed, 1 succession is the law)"
+    );
+    Ok(equivocated == 0 && held == 2 && successions == 1)
 }
 
 fn waiting(dir: &Path) -> Result<bool, StorageError> {
@@ -384,8 +446,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
         Some("stream") => stream(&dir(1)),
         Some("waiting") => waiting(&dir(1)),
+        Some("lost") => lost(&dir(1)),
         _ => {
-            eprintln!("usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir]");
+            eprintln!(
+                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir]"
+            );
             return ExitCode::FAILURE;
         }
     };

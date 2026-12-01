@@ -919,6 +919,7 @@ pub fn frame(k: usize, n: usize) -> storage::push::Frame {
     value.insert("text", number(k));
     storage::push::Frame {
         author: 1 + u32::try_from(k % 3).unwrap_or_default(),
+        draw: 0,
         counter: (k / 3 + 1) as u64,
         push: (k / 3) as u64,
         stamp: (k + 1) as u64,
@@ -1012,6 +1013,7 @@ pub fn wide(dir: &Path, n: usize) -> Result<u64, StorageError> {
         .collect();
     let frame = storage::push::Frame {
         author: 2,
+        draw: 0,
         counter: 1,
         push: 0,
         stamp: 1,

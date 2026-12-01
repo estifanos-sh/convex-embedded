@@ -42,13 +42,18 @@ Stamp:
     starts from it and a close keeps it, so a frame never meets a mark or floor of its principal
     the store landed before it (`lean/Embedded/Front.lean`, `after_clear`, `before_skips`); and
     the store's clock is never fed a peer's time. A frame's
-    counter is its record's place among every record its store wrote, under any writer: one past the
-    record's counter and the counters the store's earlier writers took, each rotation
-    (sync/reclaim.Rotate) adding the retired writer's push its fresh writer's push 0 took over, or
-    its next where none moved, so an author's first record is frame 1, a counter of 0 holds none, no
-    two records of a store share a frame, and a moved record keeps the frame its fresh writer's
-    numbering gives it (`lean/Embedded/Session.lean`, `frames_unique`, `frames_follow`, where a
-    record's own counter collided, `old_collides`); the frame states the writer and the push its
+    turn is its draw, the fresh writers its store drew after a cut before it (sync/reclaim.Fresh),
+    then its counter, its record's place among every record its store wrote in that draw, under
+    any writer: one past the record's counter and the counters the draw's earlier writers took,
+    each rotation (sync/reclaim.Rotate) adding the retired writer's push its fresh writer's push 0
+    took over, or its next where none moved, so a draw's first record is frame 1, a counter of 0
+    holds none, no two records of a draw share a frame, and a moved record keeps the frame its
+    fresh writer's numbering gives it (`lean/Embedded/Session.lean`, `frames_unique`,
+    `frames_follow`, where a record's own counter collided, `old_collides`). A cut takes the
+    store's numbering back with its records, so a fresh writer's frames go under the next draw,
+    which no frame went under: a frame goes only once its store's marker is fenced
+    (storage/durability.md, Marker), and that fence keeps the draw it goes under
+    (`lean/Embedded/Cut.lean`, `writer_unequivocal`); the frame states the writer and the push its
     record goes in, and every path that names a record's frame reads it from the frame or from that
     numbering, never by the record's counter alone. Every record below the front of the member's
     queue is decided, its own floor whatever records it pushed before a session framed any. A held record's push
@@ -67,7 +72,7 @@ Stamp:
 Placed:
   rule: >-
     A member places a frame in one commit through its write path: each plain field takes the write whose
-    `(stamp, author, counter)` is greatest, a delete is final, an insert creates its row under the
+    `(stamp, author, draw, counter)` is greatest, a delete is final, an insert creates its row under the
     author's `_creationTime`, and field rows go into the held field by key; so placement is
     order-independent and idempotent, and a late frame changes only the fields it wins. A field-log
     row, the bytes the record's push carries, is filed as its writer's pending row, as an own
@@ -122,15 +127,16 @@ Placed:
 
 Link:
   rule: >-
-    Each end sends its version vector at `hello`, a counter an author, beside its keyring tips
+    Each end sends its version vector at `hello`, a turn an author (its draw, then its counter in
+    the draw, Stamp), beside its keyring tips
     (Keyrings), and takes each author's
     frames over one link, its upstream for the author, which it chooses alone (Tree): `take` asks
     the far end for the author's frames past what this end holds, and the far end streams what it
-    holds of them past that counter, a take's lack in stamp order, which is causal, then each frame
+    holds of them past that turn, a take's lack in stamp order, which is causal, then each frame
     of the author as it places it. An end that moves an author's upstream off a link still open
-    sends it `leave` and takes from the new link only past the counter the far end's `left` names,
+    sends it `leave` and takes from the new link only past the turn the far end's `left` names,
     the last of the author's frames it wrote, so the frames in flight land first and each author's
-    frames reach an end over one link at a time: once, in counter order. One author's frames come
+    frames reach an end over one link at a time: once, in turn order. One author's frames come
     over one link and another's over another, so each frame carries a barrier, of each other
     author the last frame the sender holds whose stamp is below the frame's and that it does not
     know the far end holds or will hold before it (empty on one tree, whose links bring the far end
@@ -147,10 +153,13 @@ Link:
     two, so a barrier that names the dropped frame is met by the later one, which waits on nothing
     the dropped one did not; a forwarded frame is never dropped, as another end's barrier may name
     it while the later one follows a frame placed after it. An end's vector names each author's
-    last counter it holds, and each stream carries an author's frames in counter order past the
-    counter its take named, so every frame below it is held or was dropped as superseded; one that
-    reaches the end late, over a reconnect, is still placed (Placed), and none below the vector is
-    asked for again.
+    last turn it holds, and each stream carries an author's frames in turn order past the
+    turn its take named, so every frame below it is held, was dropped as superseded, or was one a
+    cut took back from its author that the end never held, which its writer's seal decides
+    (sync/reclaim.Peered); one that reaches the end late, over a reconnect, is still placed
+    (Placed), and none below the vector is asked for again. A frame is sent with no prior where it
+    follows the last the stream carried of its author: the next counter in its draw, or a later
+    draw's first.
   from: [Effects, Stamp, principles.Events, principles.Cost]
   source:
     - name: Parker et al., Detection of Mutual Inconsistency in Distributed Systems (1983)
@@ -479,11 +488,12 @@ Closed:
 Chain:
   rule: >-
     Each end keeps a digest of every author's frames beside each frame, `digest(previous chain,
-    frame)` (8 bytes, domain `sync/session-chain`), and `hello` names each author's chain at its
-    counter, which the far end compares with its own at that counter; a frame is sent with the chain
-    before it only where the far end's vector does not end at the frame before it, so a live stream
-    carries none, and a frame arriving at an `(author, counter)` the end holds is compared too. Two
-    different frames at one `(author, counter)`, each its author's signed frame, are an
+    frame)` (8 bytes, domain `sync/session-chain`), a draw's first frame chaining from none, and
+    `hello` names each author's chain at its turn, which the far end compares with its own at that
+    turn; a frame is sent with the chain before it only where the far end's vector does not end at
+    the frame before it, so a live stream carries none, and a frame arriving at an `(author, draw,
+    counter)` the end holds is compared too. Two different frames at one `(author, draw,
+    counter)`, each its author's signed frame, are an
     equivocation (Signed); a chain the end cannot know, its frame reached out of order with none
     given, is compared with nothing. The chain stays the deployment's verifier: each record's push
     states its author's chain through the record's frame where the pushing end holds it (8 bytes),
@@ -514,7 +524,7 @@ Signed:
     author index, before it waits or places: one verification a frame received. A frame whose
     signature is not that key's, or whose author the directory does not name, closes its link
     `EMBEDDED_PEER_REFUSED` with reason `identity`, placing nothing of it. Two different frames
-    each validly signed at one `(author, counter)` are an equivocation, which a copy of a device
+    each validly signed at one `(author, draw, counter)` are an equivocation, which a copy of a device
     restored from a backup makes as surely as a forger, for they share the key: the end refuses
     both, taking back the one it placed as the author's verdict `rejected` would (Released) and
     sending that verdict round once, places neither, and keeps the link, whose relayer only
@@ -522,7 +532,9 @@ Signed:
     wrote, and the other frame is not placed. Interim, pending the copy's identity after its
     rotation (sync/reclaim.Rotate): an equivocated author's later frames are not held, each
     placed as it arrives; a restored copy, sharing the original's author index, stays out of the
-    session until that identity is settled, its frames at the original's counters refused.
+    session until that identity is settled, its frames at the original's turns refused. A fresh
+    writer's frames go under a draw no frame of the store went under before (Stamp), so a cut that
+    took back a sent frame makes no equivocation (sync/reclaim.Peered).
   from:
     [
       Link,
@@ -847,8 +859,8 @@ Disclosed:
 Frozen:
   rule: >-
     Another version reads the handshake's offers (`ce/<contract>/<schema>`, then `ce/<contract>`)
-    and the close code of each refusal reason (Gated), `hello` (its envelope, vector, chains and
-    keyring tips, Keyrings) and
+    and the close code of each refusal reason (Gated), `hello` (its envelope, vector of turns,
+    chains and keyring tips, Keyrings) and
     the DNS-SD advertisement (Advertised), so none moves by a step; every byte after `hello` is the wire
     contract and moves with it. The address book (Book) is not among them: no other version reads
     it, and it rotates with the store's layout.

@@ -12,7 +12,7 @@ use endpoint::peer::{self, Admit, Event, Side, State};
 use remote::link::wire::{Records, Tip};
 use remote::link::{Effect, Links};
 use remote::{CarriedAnswer, Carry};
-use storage::{EmbeddedStore, Member, StorageError};
+use storage::{EmbeddedStore, Member, StorageError, Turn};
 
 use crate::outbox::Outbox;
 
@@ -35,10 +35,10 @@ pub(crate) struct Session {
     /// The keys a dial is in flight for.
     dialing: BTreeSet<[u8; 32]>,
     /// This member's records the machine holds and has not released to the deployment.
-    held: BTreeSet<u64>,
+    held: BTreeSet<Turn>,
     /// The counter of each of this member's records the machine took, by mutation id, until the
     /// deployment decides it.
-    ids: BTreeMap<String, u64>,
+    ids: BTreeMap<String, Turn>,
     /// The last queued push the machine was offered, by commit sequence and mutation id.
     cursor: Option<(i64, String)>,
     lane: bool,
@@ -50,7 +50,7 @@ pub(crate) struct Session {
     /// Other members' records the machine released to push, for the driver's carried lane.
     carrying: Vec<Carry>,
     /// Those the driver holds and has not answered.
-    pushing: BTreeSet<(u32, u64)>,
+    pushing: BTreeSet<(u32, Turn)>,
     /// The held records placement filed since the driver last took them.
     pending: Vec<storage::PlacedHeld>,
     /// The reason of the latest link refused, cleared when a link opens.
@@ -209,7 +209,12 @@ impl Session {
         let Some(first) = self.held.first() else {
             return Ok(None);
         };
-        Ok(Some(first.saturating_sub(store.session().framed(0)?)))
+        let start = store.session().framed(0)?;
+        Ok(Some(if first.draw == start.draw {
+            first.counter.saturating_sub(start.counter)
+        } else {
+            0
+        }))
     }
 
     /// docs/spec/mutations/admission.yaml, Asked: the record counter below which a neighbour's
@@ -218,10 +223,11 @@ impl Session {
     /// (docs/spec/sync/peers.yaml, Stamp).
     pub(crate) fn asked(&self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
         let through = self.links.through(self.me);
-        if through == 0 {
+        let start = store.session().framed(0)?;
+        if through.draw != start.draw {
             return Ok(None);
         }
-        let asked = through.saturating_sub(store.session().framed(0)? - 1);
+        let asked = through.counter.saturating_sub(start.counter - 1);
         Ok((asked > 0).then_some(asked))
     }
 
@@ -420,7 +426,8 @@ impl Session {
         // front's is decided: the machine's own floor, which a record framed after earlier ones
         // the session never framed needs to be next.
         if let Some(front) = queue.after(None)? {
-            let floor = store.session().framed(front.push.counter)? - 1;
+            let front = store.session().framed(front.push.counter)?;
+            let floor = Turn::new(front.draw, front.counter - 1);
             self.links.admitted(self.me, floor);
         }
         while let Some(queued) =
@@ -584,7 +591,7 @@ impl Session {
         }
         let through = self.links.through(self.me);
         if self.held.first().is_some_and(|first| *first <= through) {
-            self.held = self.held.split_off(&(through + 1));
+            self.held = self.held.split_off(&through.after());
         }
     }
 }

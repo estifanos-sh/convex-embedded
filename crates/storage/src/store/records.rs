@@ -1110,10 +1110,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     me: Some(2),
                     stamp: 300,
                     registered: Some(1_700_000_000_000_000_000),
-                    unstamped: Some(4),
+                    unstamped: Some(crate::Turn::new(1, 4)),
                 },
             )?;
-            keys.session_author_write(IDENTITY, &sequence::Writer([1; sequence::WRITER]), (3, 0))?;
+            keys.session_author_write(
+                IDENTITY,
+                &sequence::Writer([1; sequence::WRITER]),
+                (3, 1, 0),
+            )?;
         }
         Table::SessionFrames => {
             keys.session_frame_write(
@@ -1128,7 +1132,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             let order = Rank {
                 stamp: 300,
                 author: 3,
-                counter: 41,
+                turn: crate::Turn::new(1, 41),
             };
             keys.session_cell_write(
                 IDENTITY,
@@ -1158,7 +1162,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     deletes: vec![Rank {
                         stamp: 301,
                         author: 4,
-                        counter: 2,
+                        turn: crate::Turn::new(0, 2),
                     }],
                 },
             )?;
@@ -1170,12 +1174,12 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 row: ROW,
                 field: "body",
             };
-            keys.session_wait_write(place, Wait::Landing, 3, 41)?;
+            keys.session_wait_write(place, Wait::Landing, 3, crate::Turn::new(1, 41))?;
             keys.session_wait_write(
                 place,
                 Wait::Dot(sequence::Writer([1; sequence::WRITER]), 7),
                 4,
-                2,
+                crate::Turn::new(0, 2),
             )?;
             keys.session_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
@@ -1219,11 +1223,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
 fn frame() -> crate::push::Frame {
     crate::push::Frame {
         author: 3,
+        draw: 1,
         counter: 41,
         push: 40,
         stamp: 300,
         needs: vec![crate::push::Need {
             author: 1,
+            draw: 0,
             counter: 7,
         }],
         inserts: vec![crate::push::Insert {
@@ -1272,6 +1278,10 @@ fn frame() -> crate::push::Frame {
 }
 
 /// A followed field's entries, one of each.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sample of each followed-field table, side by side"
+)]
 fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let writer = sequence::Writer([1; sequence::WRITER]);
     let place = crate::keyspace::fields::Place {
@@ -1371,6 +1381,8 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             from: Some(1),
             base: 1,
             landed: 1,
+            draw: 1,
+            drawn: 1,
         },
     )
 }

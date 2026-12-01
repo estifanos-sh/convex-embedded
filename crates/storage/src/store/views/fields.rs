@@ -121,27 +121,27 @@ impl Fields<'_> {
     pub fn needs(
         &self,
         fields: &[crate::push::FieldRow],
-    ) -> Result<Option<(u32, u64)>, StorageError> {
+    ) -> Result<Option<(u32, crate::Turn)>, StorageError> {
         self.store
             .read(|txn| Ok(txn.fields_needs(fields)?.into_iter().min()))
     }
 
-    /// docs/spec/sync/peers.yaml, Return: the rows of other members, `(author, counter)`, this
+    /// docs/spec/sync/peers.yaml, Return: the rows of other members, `(author, turn)`, this
     /// store answered since this was last asked.
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
     )]
-    pub fn answers(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+    pub fn answers(&self) -> Result<Vec<(u32, crate::Turn)>, StorageError> {
         self.store.read(|txn| txn.fields_answers())
     }
 
-    /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, counter)`, a held record
+    /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, turn)`, a held record
     /// of `held` stands on, one the deployment has not admitted; none where none is.
     pub fn held_resting(
         &self,
         held: &[crate::push::HeldRow],
-    ) -> Result<Option<(u32, u64)>, StorageError> {
+    ) -> Result<Option<(u32, crate::Turn)>, StorageError> {
         self.store.read(|txn| txn.held_resting(held))
     }
 

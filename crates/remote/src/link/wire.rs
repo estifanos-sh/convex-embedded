@@ -3,16 +3,16 @@
 
 use storage::push::{FieldRow, Frame, HeldWrite, Image, Insert, Need, Push, Unset};
 use storage::{
-    Chain, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap, Prior, Signature,
+    Chain, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap, Prior, Signature, Turn,
 };
 use value::{Reader, Refusal, Writer};
 
-/// What an end holds of one author: its last counter and its chain through that frame, where it
+/// What an end holds of one author: its last turn and its chain through that frame, where it
 /// knows the chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub author: u32,
-    pub counter: u64,
+    pub turn: Turn,
     pub chain: Option<Chain>,
 }
 
@@ -33,7 +33,7 @@ pub struct Note {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub author: u32,
-    pub counter: u64,
+    pub counter: Turn,
     pub rejected: bool,
     pub inserts: Vec<(String, String, String)>,
 }
@@ -81,14 +81,14 @@ pub enum Message {
     },
     /// An effect frame, with what its author's chain stood at before it where the far end may not
     /// hold the frame before it, its author's signature of it (docs/spec/sync/peers.yaml, Signed),
-    /// and its barrier: each author's counter, below the frame's stamp,
+    /// and its barrier: each author's turn, below the frame's stamp,
     /// the sender holds and does not know the far end holds or will hold before it, which the far
     /// end holds before it places the frame (docs/spec/sync/peers.yaml, Link).
     Frame {
         prior: Option<Prior>,
         signature: Signature,
         frame: Frame,
-        past: Vec<(u32, u64)>,
+        past: Vec<(u32, Turn)>,
     },
     Verdict(Verdict),
     /// docs/spec/sync/peers.yaml, Carried: whether the end takes records to push for a member
@@ -105,21 +105,21 @@ pub enum Message {
         frame: Frame,
         push: Box<Push>,
     },
-    /// The deployment admitted each author's records through a counter, as the sender heard it.
-    Admitted(Vec<(u32, u64)>),
+    /// The deployment admitted each author's records through a turn, as the sender heard it.
+    Admitted(Vec<(u32, Turn)>),
     /// docs/spec/sync/peers.yaml, Link: the end takes each author's frames from the far end,
     /// those past the counter first, in stamp order, then each as the far end places it.
-    Take(Vec<(u32, u64)>),
+    Take(Vec<(u32, Turn)>),
     /// The end stops taking each author's frames from the far end, answered `Left`.
     Leave(Vec<u32>),
     /// The far end wrote each author's frames through the counter before this, and no more.
-    Left(Vec<(u32, u64)>),
+    Left(Vec<(u32, Turn)>),
     /// The end holds each author's frames through the counter: an author who left, whose frames
     /// the end that lacks them takes from the one that holds them.
-    Holds(Vec<(u32, u64)>),
+    Holds(Vec<(u32, Turn)>),
     /// docs/spec/sync/peers.yaml, Released: the records of other members whose cells the end
     /// still shows, each answered by the far end's verdict where it holds one.
-    Undecided(Vec<(u32, u64)>),
+    Undecided(Vec<(u32, Turn)>),
     /// docs/spec/sync/peers.yaml, Keyrings: the keyrings the end holds, sent to every link again
     /// when one moves past what its `hello` told; `reply` answers the far end's.
     Tips {
@@ -145,6 +145,7 @@ fn prior(out: &mut Writer, prior: Option<Prior>, barrier: bool) {
 
 fn header(out: &mut Writer, frame: &Frame) {
     out.u32(frame.author);
+    out.u64(frame.draw);
     out.u64(frame.counter);
     out.u64(frame.stamp);
     out.list(&frame.needs, &mut |out, need| need.encode(out));
@@ -168,15 +169,24 @@ fn note(out: &mut Writer, note: &Note) {
 fn entries(out: &mut Writer, vector: &[Entry]) {
     out.list(vector, &mut |out, entry| {
         out.u32(entry.author);
-        out.u64(entry.counter);
+        turn(out, entry.turn);
         out.option(entry.chain.as_ref(), &mut |out, chain| out.raw(chain));
     });
 }
 
-fn pairs(out: &mut Writer, pairs: &[(u32, u64)]) {
-    out.list(pairs, &mut |out, (author, counter)| {
+fn turn(out: &mut Writer, turn: Turn) {
+    out.u64(turn.draw);
+    out.u64(turn.counter);
+}
+
+fn decode_turn(input: &mut Reader<'_>) -> Result<Turn, Refusal> {
+    Ok(Turn::new(input.u64()?, input.u64()?))
+}
+
+fn pairs(out: &mut Writer, pairs: &[(u32, Turn)]) {
+    out.list(pairs, &mut |out, (author, at)| {
         out.u32(*author);
-        out.u64(*counter);
+        turn(out, *at);
     });
 }
 
@@ -217,7 +227,7 @@ impl Message {
             Self::Verdict(verdict) => {
                 out.u64(2);
                 out.u32(verdict.author);
-                out.u64(verdict.counter);
+                turn(out, verdict.counter);
                 out.bool(verdict.rejected);
                 out.list(&verdict.inserts, &mut |out, (table, minted, hosted)| {
                     out.str(table);
@@ -313,7 +323,7 @@ impl Message {
             }
             2 => Self::Verdict(Verdict {
                 author: input.u32()?,
-                counter: input.u64()?,
+                counter: decode_turn(&mut input)?,
                 rejected: input.bool()?,
                 inserts: input.list(&mut |input| Ok((input.str()?, input.id()?, input.id()?)))?,
             }),
@@ -326,6 +336,7 @@ impl Message {
                     root: input.array::<16>()?,
                 };
                 let author = input.u32()?;
+                let draw = input.u64()?;
                 let counter = input.u64()?;
                 let at = input.at();
                 let stamp = input.u64()?;
@@ -341,6 +352,7 @@ impl Message {
                 let push = Push::decode(&mut input)?;
                 let frame = Frame {
                     author,
+                    draw,
                     counter,
                     push: push.counter,
                     stamp,
@@ -462,15 +474,15 @@ fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
     })
 }
 
-fn decode_pairs(input: &mut Reader<'_>) -> Result<Vec<(u32, u64)>, Refusal> {
-    input.list(&mut |input| Ok((input.u32()?, input.u64()?)))
+fn decode_pairs(input: &mut Reader<'_>) -> Result<Vec<(u32, Turn)>, Refusal> {
+    input.list(&mut |input| Ok((input.u32()?, decode_turn(input)?)))
 }
 
 fn decode_entries(input: &mut Reader<'_>) -> Result<Vec<Entry>, Refusal> {
     input.list(&mut |input| {
         Ok(Entry {
             author: input.u32()?,
-            counter: input.u64()?,
+            turn: decode_turn(input)?,
             chain: input.option(&mut |input| input.array::<8>())?,
         })
     })

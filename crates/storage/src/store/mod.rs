@@ -123,7 +123,7 @@ pub struct EmbeddedStore {
     peers: Guarded<session::Peers>,
     /// docs/spec/mutations/admission.yaml, Asked: the dots of this member's records a neighbour
     /// holds in custody, which no rewrite of the outbox may touch.
-    custody: Guarded<std::collections::BTreeSet<u64>>,
+    custody: Guarded<std::collections::BTreeSet<crate::Turn>>,
     /// docs/spec/fields/conflicts.yaml, Front: the held fields this process knows landed at or
     /// past the store's registration, which an own frame's gate reads.
     landed: Guarded<session::Landed>,

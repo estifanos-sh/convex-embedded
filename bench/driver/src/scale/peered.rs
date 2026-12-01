@@ -681,7 +681,12 @@ impl Model {
 }
 
 /// One member's answer to `S`: the feed's row, or the verdict and the log's answer.
-fn decide(member: &mut Device, fate: Fate, logged: &Row, counter: u64) -> Result<(), Failed> {
+fn decide(
+    member: &mut Device,
+    fate: Fate,
+    logged: &Row,
+    counter: storage::Turn,
+) -> Result<(), Failed> {
     match fate {
         Fate::Refused => member.feed(vec![(logged, true)]).map(|_| ()),
         Fate::Resolved => member.feed(vec![(logged, false)]).map(|_| ()),
@@ -782,7 +787,7 @@ fn chained(
         Fate::Refused | Fate::Unlogged => model.logged(&row_s),
     };
     let mut seen = vec![world.others[0].value()?];
-    decide(&mut world.others[0], fate, &logged_s, frame_s.counter)?;
+    decide(&mut world.others[0], fate, &logged_s, frame_s.turn())?;
     seen.push(world.others[0].value()?);
     let field = world.others[0].queued(&sent_d)?;
     let lowered = Row::decode(&field.row).map_err(|_| failed("a lowered row"))?;
@@ -811,14 +816,14 @@ fn chained(
         .place(std::slice::from_ref(&frame_d2), &[], &[])?;
 
     if answer_first {
-        decide(&mut world.others[1], fate, &logged_s, frame_s.counter)?;
+        decide(&mut world.others[1], fate, &logged_s, frame_s.turn())?;
         world.others[1].feed(vec![(&head_d, false)])?;
     } else {
         if !matches!(fate, Fate::Unlogged) {
             return Err(failed("the feed brings S's answer before D's Head"));
         }
         world.others[1].feed(vec![(&head_d, false)])?;
-        decide(&mut world.others[1], fate, &logged_s, frame_s.counter)?;
+        decide(&mut world.others[1], fate, &logged_s, frame_s.turn())?;
     }
     let field_d2 = world.others[1].queued(&sent_d2)?;
     let lowered_d2 = Row::decode(&field_d2.row).map_err(|_| failed("a lowered row"))?;
@@ -1065,7 +1070,7 @@ fn p12(dir: &Path) -> Result<bool, Failed> {
     let shown = text_of(world.others[0].value()?) == format!("{BASE}S");
     let (a, b) = (seed(1)?.key(), seed(2)?.key());
     let mut author = links(&world.author.store, 1, &[1, 2])?;
-    author.settled(&world.author.store, frame_s.counter, true, Vec::new())?;
+    author.settled(&world.author.store, frame_s.turn(), true, Vec::new())?;
     author.effects().for_each(drop);
     let before = world.others[0].store.fields().asking(8)?.len();
     author.opened(&world.author.store, 7, b)?;
@@ -1123,7 +1128,10 @@ fn p13(dir: &Path) -> Result<bool, Failed> {
         let member = world.others[0].store.session();
         records += 1;
         whole += usize::from(kept.is_some() && member.chain(1, frame)? == kept);
-        old += usize::from(kept.is_some() && member.chain(1, push.counter + 1)? == kept);
+        old += usize::from(
+            kept.is_some()
+                && member.chain(1, storage::Turn::new(frame.draw, push.counter + 1))? == kept,
+        );
     }
     let held = distinct.len() == counters.len()
         && placed.frames == frames.len()

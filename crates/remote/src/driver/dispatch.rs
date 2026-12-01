@@ -357,7 +357,8 @@ const UNKEYED: &str =
 enum Next {
     /// The queue's front waits for its upload.
     Hold,
-    /// No mutation is queued.
+    /// No mutation is queued: a call of no records still goes while retired writers wait to be
+    /// named sealed (docs/spec/sync/reclaim.yaml, Sealed).
     Drained,
     /// The queued mutations the next call carries, oldest first, and whether Convex's bounds on
     /// one call (its arguments' bytes, an array's items) held back records that could go now.
@@ -1466,7 +1467,12 @@ impl PushLane {
             .read(|store| Ok(store.remote().pending().read()?))?
             .mutations
             > 0;
-        if !self.remainder && !queued {
+        // docs/spec/sync/reclaim.yaml, Sealed
+        let sealing = !queued
+            && session
+                .store
+                .read(|store| Ok(!store.replica().retired()?.is_empty()))?;
+        if !self.remainder && !queued && !sealing {
             self.failure = Failure::default();
             return Ok(false);
         }
@@ -1538,10 +1544,9 @@ impl PushLane {
             )
         })? {
             Next::Hold => return Ok(tick),
+            Next::Drained if !sealing.is_empty() => (Vec::new(), false, None),
             Next::Drained => {
-                self.remainder = false;
-                self.failure = Failure::default();
-                self.crossed = None;
+                self.drained();
                 return Ok(tick);
             }
             Next::Send { ready, cut, held } => {
@@ -1582,6 +1587,13 @@ impl PushLane {
             (retired, sealing),
         ));
         Ok(tick)
+    }
+
+    /// The queue drained: nothing remains of a cut call, and no failure or crossing stands.
+    fn drained(&mut self) {
+        self.remainder = false;
+        self.failure = Failure::default();
+        self.crossed = None;
     }
 
     /// docs/spec/storage/durability.md, Marker: the first send of the stretch follows the fence

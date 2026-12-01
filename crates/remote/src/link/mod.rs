@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use endpoint::peer::{Event, Fault, Hello};
 use rustc_hash::FxHashMap;
 use storage::push::{Frame, Image, Push};
-use storage::{EmbeddedStore, Given, Prior, Signature, StorageError};
+use storage::{EmbeddedStore, Given, Prior, Signature, StorageError, Turn};
 
 use self::tree::Key;
 use self::wire::{Entry, Message, Note, Records, Replica, Tip, Verdict};
@@ -46,7 +46,7 @@ pub enum Effect {
     Link { link: u32, event: Event },
     /// Push `author`'s record `counter` to the deployment now: this member's own from its outbox,
     /// another member's as carried.
-    Push { author: u32, counter: u64 },
+    Push { author: u32, counter: Turn },
     /// docs/spec/sync/peers.yaml, Held: placement wrote these rows, `(table, id)`, which the
     /// watches holding them hold again by the placed rows' fingerprints.
     Held { rows: Vec<(String, String)> },
@@ -102,10 +102,13 @@ pub struct Counts {
     /// Frames of a device the account log removed, dropped as they arrived.
     pub exiled: u64,
     /// docs/spec/sync/peers.yaml, Signed: frames whose signature is not their author's directory
-    /// key's, each refusing its link, and counters at which two signed frames of one author
+    /// key's, each refusing its link, and turns at which two signed frames of one author
     /// differ, each refusing both.
     pub forged: u64,
     pub equivocated: u64,
+    /// docs/spec/sync/reclaim.yaml, Peered: placed frames that open their author's later draw,
+    /// each naming the writer its fresh writer succeeded.
+    pub successions: u64,
     /// Records custody and the push walk looked at.
     pub custody_visits: u64,
     pub push_visits: u64,
@@ -132,8 +135,8 @@ pub struct Counts {
 /// unanswered, and the least placed record one of its held records rests on.
 #[derive(Clone, Copy, Debug, Default)]
 struct Stood {
-    row: Option<(u32, u64)>,
-    rest: Option<(u32, u64)>,
+    row: Option<(u32, Turn)>,
+    rest: Option<(u32, Turn)>,
 }
 
 /// A message bound: a frame or a carried record writes and takes no more than a Convex mutation
@@ -142,7 +145,7 @@ const BOUND: usize = value::Limits::BYTES_WRITTEN + value::Limits::FUNCTION_ARGU
 
 /// What precedes a frame that the far end is not known to hold, each other author's counter
 /// (docs/spec/sync/peers.yaml, Link).
-type Barrier = Vec<(u32, u64)>;
+type Barrier = Vec<(u32, Turn)>;
 
 /// An author's cell: `(author, table, row, field)`.
 type Cell = (u32, String, String, String);
@@ -203,8 +206,8 @@ fn cells(frame: &Frame) -> (Vec<Cell>, bool) {
     (out, droppable)
 }
 
-const fn rank(frame: &Frame) -> (u64, u32, u64) {
-    (frame.stamp, frame.author, frame.counter)
+const fn rank(frame: &Frame) -> (u64, u32, Turn) {
+    (frame.stamp, frame.author, frame.turn())
 }
 
 impl Queue {
@@ -261,7 +264,7 @@ impl Queue {
 }
 
 /// A record's rank and its `(author, counter)`.
-type Ranked = ((u64, u32, u64), (u32, u64));
+type Ranked = ((u64, u32, Turn), (u32, Turn));
 
 struct Link {
     peer: Key,
@@ -275,16 +278,16 @@ struct Link {
     /// that precedes them, in arrival order.
     waiting: Waits,
     /// What the far end holds or dropped as superseded, an author's last counter.
-    far: BTreeMap<u32, u64>,
+    far: BTreeMap<u32, Turn>,
     /// The last counter of each author this end wrote to the stream.
-    sent: BTreeMap<u32, u64>,
+    sent: BTreeMap<u32, Turn>,
     queue: Queue,
     writable: bool,
     /// The stream's bytes not yet read as whole messages: those from `read` on.
     buffer: Vec<u8>,
     read: usize,
     /// Records this end sent it to push.
-    carried: BTreeSet<(u32, u64)>,
+    carried: BTreeSet<(u32, Turn)>,
     /// The far end takes records to push for this member while its lane is down, as it last told.
     carrier: bool,
 }
@@ -423,47 +426,47 @@ pub struct Links {
     /// The link each author's frames come over, and the counter a `left` brought each author's
     /// frames through, which the next `take` starts past.
     upstreams: BTreeMap<u32, Up>,
-    floors: BTreeMap<u32, u64>,
+    floors: BTreeMap<u32, Turn>,
     /// Each author's last counter the session holds, with that frame's stamp.
-    held: BTreeMap<u32, (u64, u64)>,
+    held: BTreeMap<u32, (Turn, u64)>,
     /// The deployment's admission vector as this end heard it.
-    admitted: BTreeMap<u32, u64>,
-    records: BTreeMap<(u32, u64), Record>,
+    admitted: BTreeMap<u32, Turn>,
+    records: BTreeMap<(u32, Turn), Record>,
     /// This member's own records whose field rows stand on another member's row its store holds
     /// unanswered (docs/spec/sync/peers.yaml, Return).
-    standing: BTreeSet<u64>,
+    standing: BTreeSet<Turn>,
     /// Each standing record by the least other member's row it stands on, `(author, counter)`,
     /// and by the least placed record it rests on, with those keys by the record: an answer looks
     /// again only at the records standing on the rows the store answered, or resting on records
     /// an admission reached, so the answers a session takes cost the records they reach
     /// (docs/spec/principles.yaml, Cost).
-    rows: BTreeSet<((u32, u64), u64)>,
-    rests: BTreeSet<((u32, u64), u64)>,
-    waiting: BTreeMap<u64, Stood>,
+    rows: BTreeSet<((u32, Turn), Turn)>,
+    rests: BTreeSet<((u32, Turn), Turn)>,
+    waiting: BTreeMap<Turn, Stood>,
     /// Whether an end or a removal may have dropped rows a standing record stands on outside
     /// any admission, so the next answer looks at every standing record once.
     restand: bool,
     /// This member's own records that stand or stood on such a row: each travels only with this
     /// member, which lowers it (docs/spec/sync/peers.yaml, Carried).
-    solo: BTreeSet<u64>,
-    pushing: BTreeSet<(u32, u64)>,
+    solo: BTreeSet<Turn>,
+    pushing: BTreeSet<(u32, Turn)>,
     /// This end's host pushes the records a member hands it (docs/spec/sync/peers.yaml, Carried).
     carrier: bool,
     /// This member's records a neighbour pushes for it, by counter, each with its link.
-    handed: BTreeMap<u64, u32>,
+    handed: BTreeMap<Turn, u32>,
     /// The counter through which custody found each own record pushing or handed, where its next
     /// walk begins, so a record is walked once (Principle 7).
-    custodied: u64,
+    custodied: Turn,
     /// Each author's first counter the push walk did not release, where its next walk begins.
-    released: BTreeMap<u32, u64>,
+    released: BTreeMap<u32, Turn>,
     /// The records a member handed this end by custody, each with the link it came over.
-    kept: BTreeMap<(u32, u64), u32>,
+    kept: BTreeMap<(u32, Turn), u32>,
     /// Admissions this end heard since it last told its links, each author's greatest, and the
     /// link that told it, which hears none of them back: one message a link for every admission
     /// the effects since the last drain carry.
-    told: BTreeMap<u32, (u64, Option<u32>)>,
+    told: BTreeMap<u32, (Turn, Option<u32>)>,
     /// Verdicts on records whose frame this end does not hold yet, each taken when it is placed.
-    verdicts: BTreeMap<(u32, u64), Verdict>,
+    verdicts: BTreeMap<(u32, Turn), Verdict>,
     /// The link each author's frames last came over: the tree's way toward it.
     via: BTreeMap<u32, u32>,
     /// docs/spec/sync/peers.yaml, Keyrings: the keyrings this end holds, as its host last told it.
@@ -533,7 +536,7 @@ impl Links {
             pushing: BTreeSet::new(),
             carrier: false,
             handed: BTreeMap::new(),
-            custodied: 0,
+            custodied: Turn::default(),
             released: BTreeMap::new(),
             kept: BTreeMap::new(),
             told: BTreeMap::new(),
@@ -551,7 +554,7 @@ impl Links {
         if !self.told.is_empty() {
             let told = std::mem::take(&mut self.told);
             for link in self.opened_links() {
-                let admitted: Vec<(u32, u64)> = told
+                let admitted: Vec<(u32, Turn)> = told
                     .iter()
                     .filter(|(_, (_, from))| *from != Some(link))
                     .map(|(author, (counter, _))| (*author, *counter))
@@ -566,7 +569,7 @@ impl Links {
 
     /// The records this member holds to push, its own unadmitted among them.
     #[must_use]
-    pub fn held(&self, author: u32, counter: u64) -> Option<&Push> {
+    pub fn held(&self, author: u32, counter: Turn) -> Option<&Push> {
         self.records
             .get(&(author, counter))
             .map(|record| &record.push)
@@ -575,22 +578,22 @@ impl Links {
     /// Another member's record this end released to push as carried, and the replica its
     /// author pushes it as (docs/spec/mutations/admission.yaml, Carried).
     #[must_use]
-    pub fn carried_record(&self, author: u32, counter: u64) -> Option<(&Push, Replica)> {
+    pub fn carried_record(&self, author: u32, counter: Turn) -> Option<(&Push, Replica)> {
         self.records
             .get(&(author, counter))
             .map(|record| (&record.push, record.replica))
     }
 
-    /// The counter `author`'s records are admitted through, as this end heard it.
+    /// The turn `author`'s records are admitted through, as this end heard it.
     #[must_use]
-    pub fn through(&self, author: u32) -> u64 {
+    pub fn through(&self, author: u32) -> Turn {
         self.admitted.get(&author).copied().unwrap_or_default()
     }
 
     /// docs/spec/sync/peers.yaml, Carried: the deployment answered the carried record `counter`
     /// of `author` without admitting it (another identity, a clock or a counter it does not take
     /// next, or the call refused): this end holds it no more, and its author pushes it.
-    pub fn returned(&mut self, author: u32, counter: u64) {
+    pub fn returned(&mut self, author: u32, counter: Turn) {
         let key = (author, counter);
         if self.pushing.remove(&key) {
             self.records.remove(&key);
@@ -605,7 +608,7 @@ impl Links {
         &mut self,
         store: &EmbeddedStore,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<(), StorageError> {
         let verdict = Verdict {
             author,
@@ -623,7 +626,7 @@ impl Links {
         &mut self,
         store: &EmbeddedStore,
         author: u32,
-        counter: u64,
+        counter: Turn,
     ) -> Result<(), StorageError> {
         if let Some(held) = store.session().frame(author, counter)?
             && store
@@ -856,7 +859,7 @@ impl Links {
     pub fn queued(
         &mut self,
         store: &EmbeddedStore,
-        counter: u64,
+        counter: Turn,
         push: Push,
     ) -> Result<bool, StorageError> {
         if !store.session().stamped(counter, false)? {
@@ -876,8 +879,8 @@ impl Links {
             root: store.replica().root()?,
         };
         let held = self.held.entry(self.me).or_default();
-        if frame.counter >= held.0 {
-            *held = (frame.counter, frame.stamp);
+        if frame.turn() >= held.0 {
+            *held = (frame.turn(), frame.stamp);
             self.epoch += 1;
         }
         self.forward(store, &frame, None)?;
@@ -917,21 +920,24 @@ impl Links {
     /// record that stood on one it no longer holds unanswered may go.
     pub fn answered(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let answers = store.fields().answers()?;
-        let due: BTreeSet<u64> = if std::mem::take(&mut self.restand) {
+        let due: BTreeSet<Turn> = if std::mem::take(&mut self.restand) {
             self.standing.clone()
         } else {
             let mut due = BTreeSet::new();
             for on in answers {
                 due.extend(
                     self.rows
-                        .range((on, 0)..=(on, u64::MAX))
+                        .range((on, Turn::default())..=(on, Turn::MAX))
                         .map(|(_, counter)| *counter),
                 );
             }
             for (author, through) in &self.admitted {
                 due.extend(
                     self.rests
-                        .range(((*author, 0), 0)..=((*author, *through), u64::MAX))
+                        .range(
+                            ((*author, Turn::default()), Turn::default())
+                                ..=((*author, *through), Turn::MAX),
+                        )
                         .map(|(_, counter)| *counter),
                 );
             }
@@ -958,7 +964,7 @@ impl Links {
     }
 
     /// Own record `counter` stands on what `on` names, or on nothing.
-    fn stand(&mut self, counter: u64, on: Stood) {
+    fn stand(&mut self, counter: Turn, on: Stood) {
         if on.row.is_none() && on.rest.is_none() {
             return;
         }
@@ -973,12 +979,12 @@ impl Links {
     }
 
     /// Own record `counter` stands on nothing.
-    fn unstand(&mut self, counter: u64) {
+    fn unstand(&mut self, counter: Turn) {
         self.standing.remove(&counter);
         self.unwait(counter);
     }
 
-    fn unwait(&mut self, counter: u64) {
+    fn unwait(&mut self, counter: Turn) {
         let Some(on) = self.waiting.remove(&counter) else {
             return;
         };
@@ -998,7 +1004,7 @@ impl Links {
     }
 
     /// The deployment admitted `author`'s records through `counter`.
-    pub fn admitted(&mut self, author: u32, counter: u64) {
+    pub fn admitted(&mut self, author: u32, counter: Turn) {
         if !self.admit(author, counter) {
             return;
         }
@@ -1007,7 +1013,7 @@ impl Links {
     }
 
     /// Notes the admission of `author`'s records through `counter` for every link but `from`.
-    fn announce(&mut self, author: u32, counter: u64, from: Option<u32>) {
+    fn announce(&mut self, author: u32, counter: Turn, from: Option<u32>) {
         let told = self.told.entry(author).or_insert((counter, from));
         if told.0 < counter {
             *told = (counter, from);
@@ -1020,7 +1026,7 @@ impl Links {
     pub fn settled(
         &mut self,
         store: &EmbeddedStore,
-        counter: u64,
+        counter: Turn,
         rejected: bool,
         inserts: Vec<(String, String, String)>,
     ) -> Result<(), StorageError> {
@@ -1067,7 +1073,7 @@ impl Links {
                 } => {
                     let given = prior.map(|prior| Given {
                         author: frame.author,
-                        counter: frame.counter,
+                        turn: frame.turn(),
                         prior,
                     });
                     if self
@@ -1267,7 +1273,7 @@ impl Links {
             let Some(theirs) = entry.chain else {
                 continue;
             };
-            if let Some(mine) = store.session().chain(entry.author, entry.counter)?
+            if let Some(mine) = store.session().chain(entry.author, entry.turn)?
                 && mine != theirs
             {
                 self.part(store, link, Event::Hello(Hello::Forked))?;
@@ -1280,9 +1286,9 @@ impl Links {
         for entry in vector {
             self.known.insert(entry.author);
             let far = open.far.entry(entry.author).or_default();
-            *far = (*far).max(entry.counter);
+            *far = (*far).max(entry.turn);
             let sent = open.sent.entry(entry.author).or_default();
-            *sent = (*sent).max(entry.counter);
+            *sent = (*sent).max(entry.turn);
         }
         Ok(true)
     }
@@ -1377,26 +1383,29 @@ impl Links {
         let mut known = false;
         let mut rose = BTreeMap::new();
         for frame in &taken {
+            if frame.draw > 0 && frame.turn().before().is_none() && frame.succeeds.is_some() {
+                self.counts.successions += 1;
+            }
             if let Some(link) = link {
                 if let Some(open) = self.ends.get_mut(&link) {
                     let far = open.far.entry(frame.author).or_default();
-                    *far = (*far).max(frame.counter);
+                    *far = (*far).max(frame.turn());
                     let sent = open.sent.entry(frame.author).or_default();
-                    *sent = (*sent).max(frame.counter);
+                    *sent = (*sent).max(frame.turn());
                 }
                 self.via.insert(frame.author, link);
             }
             known |= self.framed.insert(frame.author);
             self.known.insert(frame.author);
             let held = self.held.entry(frame.author).or_default();
-            if frame.counter > held.0 {
-                *held = (frame.counter, frame.stamp);
+            if frame.turn() > held.0 {
+                *held = (frame.turn(), frame.stamp);
                 if self
                     .authors
                     .get(&frame.author)
                     .is_none_or(|key| !self.reaches(key))
                 {
-                    rose.insert(frame.author, frame.counter);
+                    rose.insert(frame.author, frame.turn());
                 }
             }
             for image in &frame.images {
@@ -1422,7 +1431,7 @@ impl Links {
         }
         let decided: Vec<Verdict> = taken
             .iter()
-            .filter_map(|frame| self.verdicts.get(&(frame.author, frame.counter)))
+            .filter_map(|frame| self.verdicts.get(&(frame.author, frame.turn())))
             .cloned()
             .collect();
         for verdict in &decided {
@@ -1493,16 +1502,20 @@ impl Links {
             if self
                 .admitted
                 .get(&need.author)
-                .is_some_and(|through| *through >= need.counter)
+                .is_some_and(|through| *through >= Turn::new(need.draw, need.counter))
             {
                 continue;
             }
-            self.carry(link, (need.author, need.counter), Some(frame.author));
+            self.carry(
+                link,
+                (need.author, Turn::new(need.draw, need.counter)),
+                Some(frame.author),
+            );
         }
     }
 
     /// Sends the record `key` over `link`, once.
-    fn carry(&mut self, link: u32, key: (u32, u64), to: Option<u32>) {
+    fn carry(&mut self, link: u32, key: (u32, Turn), to: Option<u32>) {
         if key.0 == self.me && self.solo.contains(&key.1) {
             return;
         }
@@ -1530,7 +1543,7 @@ impl Links {
     /// A record to push reached this end: it is held, never placed, since its frame reaches
     /// the end by the stream in its causal place (docs/spec/sync/peers.yaml, Carried).
     fn carried(&mut self, link: u32, to: Option<u32>, replica: Replica, frame: Frame, push: Push) {
-        let key = (frame.author, frame.counter);
+        let key = (frame.author, frame.turn());
         if let Some(open) = self.ends.get_mut(&link) {
             open.carried.insert(key);
         }
@@ -1590,10 +1603,10 @@ impl Links {
             return Ok(());
         };
         let mut handing = Vec::new();
-        for (key, _) in self
-            .records
-            .range((self.me, self.custodied + 1)..=(self.me, u64::MAX))
-        {
+        for (key, _) in self.records.range((
+            std::ops::Bound::Excluded((self.me, self.custodied)),
+            std::ops::Bound::Included((self.me, Turn::MAX)),
+        )) {
             self.counts.custody_visits += 1;
             if self.solo.contains(&key.1) {
                 break;
@@ -1621,7 +1634,7 @@ impl Links {
         &mut self,
         store: &EmbeddedStore,
         link: u32,
-        mut records: Vec<(u32, u64)>,
+        mut records: Vec<(u32, Turn)>,
     ) -> Result<(), StorageError> {
         let Some(open) = self.ends.get(&link) else {
             return Ok(());
@@ -1664,14 +1677,14 @@ impl Links {
         if back.is_empty() {
             return Ok(());
         }
-        self.custodied = 0;
+        self.custodied = Turn::default();
         store.session().custody(&[], &back)
     }
 
     /// `author`'s record `counter` is no longer released: the push walk starts at it again.
-    fn unrelease(&mut self, author: u32, counter: u64) {
-        if let Some(next) = self.released.get_mut(&author) {
-            *next = (*next).min(counter);
+    fn unrelease(&mut self, author: u32, counter: Turn) {
+        if let Some(after) = self.released.get_mut(&author) {
+            *after = (*after).min(Turn::new(counter.draw, counter.counter.saturating_sub(1)));
         }
     }
 
@@ -1692,28 +1705,35 @@ impl Links {
             return;
         }
         let mut released: Vec<Ranked> = Vec::new();
-        let mut from = (0, 0);
+        let mut from = (0, Turn::default());
         while let Some((&(author, _), _)) = self.records.range(from..).next() {
-            let floor = self.admitted.get(&author).copied().unwrap_or_default() + 1;
-            let mut next = self
+            let floor = self.admitted.get(&author).copied().unwrap_or_default();
+            let mut last = self
                 .released
                 .get(&author)
                 .copied()
                 .unwrap_or_default()
                 .max(floor);
-            while let Some(record) = self.records.get(&(author, next)) {
+            while let Some((&key, record)) = self
+                .records
+                .range((
+                    std::ops::Bound::Excluded((author, last)),
+                    std::ops::Bound::Included((author, Turn::MAX)),
+                ))
+                .next()
+                .filter(|(key, _)| key.1.follows(last))
+            {
                 self.counts.push_visits += 1;
-                let key = (author, next);
                 if !self.pushing.contains(&key) {
                     if self.waits(key, record) {
                         break;
                     }
                     released.push((rank(&record.frame), key));
                 }
-                next += 1;
+                last = key.1;
             }
-            self.released.insert(author, next);
-            from = (author.saturating_add(1), 0);
+            self.released.insert(author, last);
+            from = (author.saturating_add(1), Turn::default());
             if author == u32::MAX {
                 break;
             }
@@ -1732,20 +1752,20 @@ impl Links {
     /// Whether the record `key` waits: handed to a neighbour, carried here while its author
     /// pushes it, standing on a record not admitted whose author is in the link set or whose
     /// record this end holds, or an own record standing on a row held unanswered.
-    fn waits(&self, key: (u32, u64), record: &Record) -> bool {
+    fn waits(&self, key: (u32, Turn), record: &Record) -> bool {
         if key.0 == self.me && self.handed.contains_key(&key.1) {
             return true;
         }
         let carried = key.0 != self.me && !self.kept.contains_key(&key) && !self.left(key.0);
         carried
             || record.frame.needs.iter().any(|need| {
+                let at = Turn::new(need.draw, need.counter);
                 let admitted = self
                     .admitted
                     .get(&need.author)
-                    .is_some_and(|through| *through >= need.counter);
+                    .is_some_and(|through| *through >= at);
                 !admitted
-                    && (!self.left(need.author)
-                        || self.records.contains_key(&(need.author, need.counter)))
+                    && (!self.left(need.author) || self.records.contains_key(&(need.author, at)))
             })
             || (key.0 == self.me && self.standing.contains(&key.1))
     }
@@ -1760,13 +1780,13 @@ impl Links {
                 .is_none_or(|key| !self.reaches(key))
     }
 
-    fn admit(&mut self, author: u32, counter: u64) -> bool {
+    fn admit(&mut self, author: u32, counter: Turn) -> bool {
         let through = self.admitted.entry(author).or_default();
         if *through >= counter {
             return false;
         }
         *through = counter;
-        let gone = (author, 0)..=(author, counter);
+        let gone = (author, Turn::default())..=(author, counter);
         while let Some(key) = self.records.range(gone.clone()).next().map(|(key, _)| *key) {
             self.counts.admit_visits += 1;
             self.records.remove(&key);
@@ -1780,7 +1800,7 @@ impl Links {
             self.kept.remove(&key);
         }
         if author == self.me {
-            let after = counter.saturating_add(1);
+            let after = counter.after();
             self.handed = self.handed.split_off(&after);
             let standing = self.standing.split_off(&after);
             for gone in std::mem::replace(&mut self.standing, standing) {
@@ -1846,14 +1866,14 @@ impl Links {
                 continue;
             };
             let far = open.far.get(&frame.author).copied().unwrap_or_default();
-            if !open.takes.contains(&frame.author) || far >= frame.counter {
+            if !open.takes.contains(&frame.author) || far >= frame.turn() {
                 continue;
             }
             let past = self.barrier(store, link, frame)?;
             let Some(open) = self.ends.get_mut(&link) else {
                 continue;
             };
-            open.far.insert(frame.author, frame.counter);
+            open.far.insert(frame.author, frame.turn());
             self.counts.coalesced += open.queue.push(self.me, frame.clone(), past);
             self.flush(store, link)?;
         }
@@ -1882,15 +1902,16 @@ impl Links {
                 past.push((*author, *last));
                 continue;
             }
-            let mut counter = *last;
-            while counter > far + 1 {
-                counter -= 1;
-                if let Some(earlier) = store.session().frame(*author, counter)?
-                    && earlier.stamp < frame.stamp
-                {
-                    past.push((*author, counter));
+            let mut at = *last;
+            while let Some(earlier) = store.session().before(*author, at)? {
+                if earlier.turn() <= far {
                     break;
                 }
+                if earlier.stamp < frame.stamp {
+                    past.push((*author, earlier.turn()));
+                    break;
+                }
+                at = earlier.turn();
             }
         }
         Ok(past)
@@ -1904,7 +1925,7 @@ impl Links {
         &mut self,
         store: &EmbeddedStore,
         link: u32,
-        take: &[(u32, u64)],
+        take: &[(u32, Turn)],
     ) -> Result<(), StorageError> {
         let Some(open) = self.ends.get_mut(&link) else {
             return Ok(());
@@ -1920,7 +1941,7 @@ impl Links {
         let far = open.far.clone();
         let takes = open.takes.clone();
         let mut lacked = Vec::new();
-        let mut others: BTreeMap<u32, Vec<(u64, u64)>> = BTreeMap::new();
+        let mut others: BTreeMap<u32, Vec<(u64, Turn)>> = BTreeMap::new();
         for (author, (last, _)) in &self.held {
             let held = far.get(author).copied().unwrap_or_default();
             if *last <= held || self.exiled(*author) {
@@ -1933,7 +1954,7 @@ impl Links {
                     let seed = &self.seed;
                     match store
                         .session()
-                        .send(frame.counter, &mut |bytes| seed.framed(bytes))?
+                        .send(frame.turn(), &mut |bytes| seed.framed(bytes))?
                     {
                         Some(sent) => frame = sent,
                         None => continue,
@@ -1945,7 +1966,7 @@ impl Links {
                     others
                         .entry(*author)
                         .or_default()
-                        .push((frame.stamp, frame.counter));
+                        .push((frame.stamp, frame.turn()));
                 }
             }
         }
@@ -1969,7 +1990,7 @@ impl Links {
                 }
             }
             let far = open.far.entry(frame.author).or_default();
-            *far = (*far).max(frame.counter);
+            *far = (*far).max(frame.turn());
             self.counts.coalesced += open.queue.push(self.me, frame, past);
         }
         self.flush(store, link)
@@ -1987,25 +2008,27 @@ impl Links {
         let frames = open.queue.take();
         let mut out = Vec::new();
         for (frame, past) in frames {
-            let before = frame.counter.saturating_sub(1);
-            let continues = open.sent.get(&frame.author).copied() == Some(before);
+            let continues = open
+                .sent
+                .get(&frame.author)
+                .is_some_and(|sent| frame.turn().follows(*sent));
             let prior = if continues {
                 None
-            } else if frame.counter == 1 {
-                Some(Prior::First)
-            } else {
+            } else if let Some(before) = frame.turn().before() {
                 match store.session().chain(frame.author, before)? {
                     Some(chain) => Some(Prior::After(chain)),
                     None if frame.author == self.me => Some(Prior::First),
                     None => None,
                 }
+            } else {
+                Some(Prior::First)
             };
-            let Some(signature) = store.session().signature(frame.author, frame.counter)? else {
+            let Some(signature) = store.session().signature(frame.author, frame.turn())? else {
                 continue;
             };
-            open.sent.insert(frame.author, frame.counter);
+            open.sent.insert(frame.author, frame.turn());
             let decided = store.session().verdict(&frame)?;
-            let (author, counter) = (frame.author, frame.counter);
+            let (author, counter) = (frame.author, frame.turn());
             let bytes = Message::Frame {
                 prior,
                 signature,
@@ -2205,7 +2228,7 @@ impl Links {
         let mut since = Vec::new();
         for (author, (counter, _)) in &self.held {
             let key = self.authors.get(author);
-            if *author == self.me || *counter == 0 || !left(key) {
+            if *author == self.me || *counter == Turn::default() || !left(key) {
                 continue;
             }
             all.push((*author, *counter));
@@ -2232,7 +2255,7 @@ impl Links {
             .filter(|author| *author != self.me && !self.exiled(*author))
             .collect();
         self.counts.tree_visits += authors.len() as u64;
-        let mut takes: BTreeMap<u32, Vec<(u32, u64)>> = BTreeMap::new();
+        let mut takes: BTreeMap<u32, Vec<(u32, Turn)>> = BTreeMap::new();
         let mut leaves: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for author in authors {
             let want = self.choose(author);
@@ -2317,11 +2340,11 @@ impl Links {
             .session()
             .vector()?
             .into_iter()
-            .map(|(author, counter)| {
+            .map(|(author, turn)| {
                 Ok(Entry {
                     author,
-                    counter,
-                    chain: store.session().chain(author, counter)?,
+                    turn,
+                    chain: store.session().chain(author, turn)?,
                 })
             })
             .collect()

@@ -12,7 +12,7 @@ use super::{at_place, corrupt};
 use crate::error::StorageError;
 use crate::fields::{Asked, Logged, Meta, engine};
 use crate::keyspace::fields::FieldPlace;
-use crate::keyspace::session::Wait;
+use crate::keyspace::session::{Turn, Wait};
 use crate::push::Frame;
 use crate::store::Txn;
 use crate::store::session::Placed;
@@ -50,7 +50,7 @@ impl Txn<'_> {
                 let inserted = inserts(frame, &place);
                 match self.fields_offer(
                     &place,
-                    (frame.author, frame.counter),
+                    (frame.author, frame.turn()),
                     &field.row,
                     inserted,
                 )? {
@@ -88,7 +88,7 @@ impl Txn<'_> {
     fn fields_offer(
         &self,
         place: &FieldPlace,
-        (author, counter): (u32, u64),
+        (author, counter): (u32, Turn),
         bytes: &[u8],
         inserted: bool,
     ) -> Result<Offered, StorageError> {
@@ -133,7 +133,7 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         wait: Wait,
-        (author, counter): (u32, u64),
+        (author, counter): (u32, Turn),
     ) -> Result<Offered, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -167,7 +167,7 @@ impl Txn<'_> {
     ) -> Result<usize, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let mut queue: VecDeque<(u32, u64)> = VecDeque::new();
+        let mut queue: VecDeque<(u32, Turn)> = VecDeque::new();
         if landing {
             queue.extend(self.driver.keys(&mut |keys| keys.session_wake(at, None))?);
         }
@@ -261,17 +261,17 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The rows of other members answered since this was last asked, by author and counter.
-    pub(in crate::store) fn fields_answers(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+    /// The rows of other members answered since this was last asked, by author and turn.
+    pub(in crate::store) fn fields_answers(&self) -> Result<Vec<(u32, Turn)>, StorageError> {
         let answered = std::mem::take(&mut *self.store().answered.lock());
         let identity = self.fields_identity();
         let mut out = Vec::with_capacity(answered.len());
         for (writer, counter) in answered {
-            if let Some((author, base)) = self
+            if let Some((author, draw, base)) = self
                 .driver
                 .keys(&mut |keys| keys.session_author(&identity, &writer))?
             {
-                out.push((author, base + counter));
+                out.push((author, Turn::new(draw, base + counter)));
             }
         }
         Ok(out)
@@ -283,7 +283,7 @@ impl Txn<'_> {
     pub(in crate::store) fn fields_needs(
         &self,
         fields: &[crate::push::FieldRow],
-    ) -> Result<Vec<(u32, u64)>, StorageError> {
+    ) -> Result<Vec<(u32, Turn)>, StorageError> {
         let identity = self.fields_identity();
         if self.fields_replica()?.writer.is_none() {
             return Ok(Vec::new());
@@ -308,8 +308,8 @@ impl Txn<'_> {
                     }
                     keys.session_author(&identity, writer)
                 })?;
-                if let Some((author, base)) = need {
-                    needs.push((author, base + *counter));
+                if let Some((author, draw, base)) = need {
+                    needs.push((author, Turn::new(draw, base + *counter)));
                 }
             }
         }
@@ -682,11 +682,12 @@ fn lacked(known: &Frontier, row: &Row) -> Option<(Writer, u64)> {
         .copied()
 }
 
-/// docs/spec/sync/peers.yaml, Stamp: `frame`'s author, and the frames its earlier writers took,
-/// which its writer's row `counter` is the frame `base + counter` past.
-fn authored(frame: &Frame) -> (u32, u64) {
+/// docs/spec/sync/peers.yaml, Stamp: `frame`'s author, its draw, and the frames its draw's earlier
+/// writers took, which its writer's row `counter` is the frame `base + counter` past.
+pub(in crate::store) fn authored(frame: &Frame) -> (u32, u64, u64) {
     (
         frame.author,
+        frame.draw,
         frame.counter.saturating_sub(frame.push.saturating_add(1)),
     )
 }

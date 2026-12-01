@@ -99,6 +99,8 @@ impl Txn<'_> {
             let mut fields = keys.field_replica_read(identity)?;
             if fields.writer.is_some() {
                 fields.base += fields.next;
+                fields.draw += 1;
+                fields.drawn = fields.base;
             }
             fields.writer = Some(fresh);
             fields.next = 0;

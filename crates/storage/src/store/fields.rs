@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod placed;
 
+pub(super) use placed::authored;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Fold, Frontier, Op, PENDING, Reading, Row};
 use sequence::{Kind, SAFE, Step, Writer};
