@@ -19,6 +19,9 @@ const TYPES: Record<string, string> = {
 const INDEX = '<!doctype html><meta charset="utf-8"><script type="module" src="/page.js"></script>';
 const ROWS = 1_000;
 const WATCHES = 50;
+/** The cards the `intl` stage formats and collates, and the locale it writes them in. */
+const COLLATED = 100;
+const LOCALE = "de-DE";
 const MIB = 1_048_576;
 const PATHS = ["keystroke", "land", "read", "scan", "write"];
 
@@ -154,10 +157,15 @@ interface Stage {
   readonly peak: number;
   readonly categories: Map<string, number>;
   readonly page: Realm | undefined;
+  /** The worker holding the store's memory, or the first worker when none does. */
   readonly worker: Realm | undefined;
+  /** Every page's and worker's heap, in the order the browser lists their targets. */
+  readonly realms: string;
   readonly renderers: number[];
   /** Each renderer's own footprint, in the order of `renderers`. */
   readonly each: number[];
+  /** Each renderer's dirty memory by category, a MiB or more, in the order of `renderers`. */
+  readonly kinds: string[];
   /** How many targets of each type the browser held: pages, workers, shared workers. */
   readonly targets: string;
 }
@@ -352,17 +360,22 @@ class Site {
 }
 
 /**
- * `node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N]`:
+ * `node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N] [infra]`:
  * what a Chromium tab of the bench application is charged for its store, stage by stage, as
  * `bench/tabs/page.ts` holds it from the production build `bench/tabs.config.ts` writes into
  * `<built>`: the page loaded, the client opened with no deployment (the worker started, the module
  * compiled and instantiated, the store opened, the pack installed), a first query, 1,000 rows
- * written, 50 watches answering. Each stage reads every renderer process's `phys_footprint` and its
+ * written, 50 watches answering, a first and a second `Intl` call (`cards:collated`, which reads
+ * the ICU module from its placed file once), and one watch of a 1,000-row page held (`answer`,
+ * the page's copy of it). Each stage reads every renderer process's `phys_footprint` and its
  * dirty memory by category (`/usr/bin/footprint`), and, through the DevTools protocol, the page's
- * and the store worker's V8 heap, their ArrayBuffer backing stores and every `WebAssembly.Memory`
- * the worker holds, and a memory-infra dump by allocator. The browser is launched here and driven
- * over its own DevTools socket with no domain enabled but `Page` on each tab, so no network agent
- * keeps the response bodies it fetched. `compile` loads only the page, then compiles the packaged
+ * and every worker's V8 heap, their ArrayBuffer backing stores and every `WebAssembly.Memory` the
+ * store's worker holds. `infra` adds a memory-infra dump by allocator after each stage's
+ * footprint, which biases every later stage: its trace maps tracing's 4 MiB shared memory buffer
+ * into every process, which each later footprint carries once written, and the dump's own
+ * allocations leave allocator slack behind (about +7 MiB a renderer from the first query on). The
+ * browser is launched here and driven over its own DevTools socket with no domain enabled but
+ * `Page` on each tab, so no network agent keeps the response bodies it fetched. `compile` loads only the page, then compiles the packaged
  * modules and instantiates neither, as the client's owner page does before its worker starts:
  * what the compiled modules alone charge: `how` streams each (the default, as the client does),
  * compiles its fetched bytes (`bytes`), or only downloads it, held (`fetch`) or dropped as read
@@ -379,14 +392,22 @@ class Floor {
   private readonly flags: string[];
   private readonly compile: string | undefined;
   private readonly tabs: number;
+  private readonly infra: boolean;
 
   // Plain fields, not parameter properties: Node runs this file with its type stripping, which
   // erases types but transforms nothing.
-  constructor(site: Site, flags: string[], compile: string | undefined, tabs: number) {
+  constructor(
+    site: Site,
+    flags: string[],
+    compile: string | undefined,
+    tabs: number,
+    infra: boolean,
+  ) {
     this.site = site;
     this.flags = flags;
     this.compile = compile;
     this.tabs = tabs;
+    this.infra = infra;
   }
 
   async run(): Promise<Stage[]> {
@@ -452,6 +473,31 @@ class Floor {
         await Promise.all(answered);
       })()`);
       await this.mark("watches");
+      const intl = await evaluate(`(async () => {
+        const args = ${JSON.stringify(JSON.stringify({ limit: COLLATED, locale: LOCALE }))};
+        const started = performance.now();
+        const first = await tab.query("cards:collated", args);
+        const between = performance.now();
+        const second = await tab.query("cards:collated", args);
+        const ended = performance.now();
+        return { first: between - started, second: ended - between, written: first.length, same: JSON.stringify(first) === JSON.stringify(second), sample: first.slice(0, 3) };
+      })()`);
+      console.log(`floor intl ${JSON.stringify(intl)}`);
+      await this.mark("intl");
+      const answer = await evaluate(`(async () => {
+        const answered = new Promise((done) => {
+          globalThis.tabAnswered = async (watch, value) => {
+            if (watch !== ${WATCHES}) return;
+            globalThis.held = value;
+            done(value);
+          };
+        });
+        tab.watch(${WATCHES}, "cards:page", JSON.stringify({ limit: ${ROWS} }));
+        const value = await answered;
+        return { rows: value.length, json: JSON.stringify(value).length };
+      })()`);
+      console.log(`floor answer ${JSON.stringify(answer)}`);
+      await this.mark("answer");
       return this.stages;
     } finally {
       await browser.close();
@@ -480,6 +526,7 @@ class Floor {
     let footprint = 0;
     let peak = 0;
     const each: number[] = [];
+    const kinds: string[] = [];
     const categories = new Map<string, number>();
     const json = join(tmpdir(), `floor-${process.pid}.json`);
     for (const renderer of renderers) {
@@ -491,17 +538,23 @@ class Floor {
       each.push(Floor.bytes(text, "phys_footprint:"));
       peak += Floor.bytes(text, "phys_footprint_peak:");
       const summary = Fields.decode(JSON.parse(readFileSync(json, "utf8")))?.field("summary");
+      const own: [string, number][] = [];
       for (const [category, value] of Object.entries(summary?.raw ?? {})) {
         const entry = Fields.decode(value);
         if (entry === undefined || category === "total") continue;
         const dirty = entry.number("dirty") + entry.number("swapped");
         categories.set(category, (categories.get(category) ?? 0) + dirty);
+        if (dirty >= MIB) own.push([category, dirty]);
       }
+      kinds.push(
+        own
+          .sort((a, b) => b[1] - a[1])
+          .map(([category, dirty]) => `${category} ${(dirty / MIB).toFixed(2)}`)
+          .join(", "),
+      );
     }
     rmSync(json, { force: true });
-    const realm = async (type: string): Promise<Realm | undefined> => {
-      const target = targets.find((info) => info.string("type") === type);
-      if (target === undefined) return undefined;
+    const realm = async (target: Fields): Promise<Realm> => {
       const attached = await devtools.send("Target.attachToTarget", {
         targetId: target.string("targetId"),
         flatten: true,
@@ -539,35 +592,51 @@ class Floor {
         await devtools.send("Target.detachFromTarget", { sessionId: session });
       }
     };
-    await devtools.send("Tracing.start", {
-      transferMode: "ReportEvents",
-      traceConfig: {
-        includedCategories: ["disabled-by-default-memory-infra"],
-        excludedCategories: ["*"],
-        memoryDumpConfig: { triggers: [] },
-      },
-    });
-    await devtools.send("Tracing.requestMemoryDump", {
-      deterministic: true,
-      levelOfDetail: "detailed",
-    });
-    await devtools.end();
+    if (this.infra) {
+      await devtools.send("Tracing.start", {
+        transferMode: "ReportEvents",
+        traceConfig: {
+          includedCategories: ["disabled-by-default-memory-infra"],
+          excludedCategories: ["*"],
+          memoryDumpConfig: { triggers: [] },
+        },
+      });
+      await devtools.send("Tracing.requestMemoryDump", {
+        deterministic: true,
+        levelOfDetail: "detailed",
+      });
+      await devtools.end();
+    }
+    const realms: [string, Realm][] = [];
+    for (const target of targets) {
+      const type = target.string("type");
+      if (type === "page" || type === "worker") realms.push([type, await realm(target)]);
+    }
+    const workers = realms.filter(([type]) => type === "worker").map(([, found]) => found);
+    const mib = (bytes: number) => (bytes / MIB).toFixed(2);
     const stage = {
       name,
+      realms: realms
+        .map(
+          ([type, found]) =>
+            `${type} ${mib(found.used)}/${mib(found.total)} backing ${mib(found.backing)}`,
+        )
+        .join(", "),
       renderers: renderers.map((renderer) => renderer.number("id")),
       each,
+      kinds,
       targets: [...Map.groupBy(targets, (info) => info.string("type")).entries()]
         .map(([type, found]) => `${type} ${found.length}`)
         .join(", "),
       footprint,
       peak,
       categories,
-      page: await realm("page"),
-      worker: await realm("worker"),
+      page: realms.find(([type]) => type === "page")?.[1],
+      worker: workers.find((found) => found.memories.length > 0) ?? workers[0],
     };
     this.stages.push(stage);
     console.log(Floor.line(stage, this.stages.at(-2)));
-    console.log(Floor.allocators(stage, devtools.traced.splice(0)));
+    if (this.infra) console.log(Floor.allocators(stage, devtools.traced.splice(0)));
   }
 
   /**
@@ -584,19 +653,27 @@ class Floor {
         last.set(pid, allocators);
     }
     const sizes = new Map<string, number>();
-    for (const allocators of last.values()) {
+    const each: string[] = [];
+    for (const [pid, allocators] of last) {
+      const own: string[] = [];
       for (const [name, dump] of Object.entries(allocators ?? {})) {
         if (name.split("/").length > 4) continue;
         const size = Fields.decode(dump)?.field("attrs")?.field("size")?.string("value");
         if (size === undefined || size === "") continue;
-        sizes.set(name, (sizes.get(name) ?? 0) + Number.parseInt(size, 16));
+        const bytes = Number.parseInt(size, 16);
+        sizes.set(name, (sizes.get(name) ?? 0) + bytes);
+        if (name.split("/").length <= 3 && bytes >= MIB / 4)
+          own.push(`${name} ${(bytes / MIB).toFixed(2)}`);
       }
+      if (last.size > 1) each.push(`  renderer ${pid}: ${own.sort().join(", ")}`);
     }
-    return [...sizes]
-      .filter(([, bytes]) => bytes >= MIB / 4)
-      .sort((a, b) => (a[0] < b[0] ? -1 : 1))
-      .map(([name, bytes]) => `    ${name} ${(bytes / MIB).toFixed(2)}`)
-      .join("\n");
+    return [
+      ...each,
+      ...[...sizes]
+        .filter(([, bytes]) => bytes >= MIB / 4)
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+        .map(([name, bytes]) => `    ${name} ${(bytes / MIB).toFixed(2)}`),
+    ].join("\n");
   }
 
   private static bytes(text: string, name: string): number {
@@ -630,6 +707,10 @@ class Floor {
     return [
       `floor ${stage.name.padEnd(9)} renderer footprint ${mib(stage.footprint)} MiB (+${mib(stage.footprint - (before?.footprint ?? 0))}) peak ${mib(stage.peak)}${realm("page", stage.page)}${realm("worker", stage.worker)}`,
       `  renderers [${stage.each.map(mib).join(", ")}] targets ${stage.targets}`,
+      `  realms: ${stage.realms}`,
+      ...(stage.kinds.length > 1
+        ? stage.kinds.map((kind, at) => `  renderer ${stage.renderers[at]}: ${kind}`)
+        : []),
       `  moved: ${moved}`,
       `  held: ${total}`,
     ].join("\n");
@@ -825,7 +906,7 @@ if (first === "speed") {
   ).run();
 } else if (first === undefined) {
   console.error(
-    "usage: node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N]\n" +
+    "usage: node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N] [infra]\n" +
       "       node bench/floor.ts speed <rounds> <built>... [--js-flags=...]",
   );
   process.exitCode = 1;
@@ -835,5 +916,6 @@ if (first === "speed") {
     flags,
     rest.find((arg) => arg.startsWith("compile"))?.slice("compile".length + 1),
     Number(rest.find((arg) => arg.startsWith("tabs="))?.slice("tabs=".length) ?? 1),
+    rest.includes("infra"),
   ).run();
 }

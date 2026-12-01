@@ -8,6 +8,7 @@ import * as $app from "../../cards.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "cards").register([
+  "collated",
   "note",
   "one",
   "page",
@@ -16,6 +17,6 @@ const $transports = new Transports($app, "cards").register([
   "tagged",
 ]);
 
-export const { note, one, page, seed, tag, tagged } = $transports;
+export const { collated, note, one, page, seed, tag, tagged } = $transports;
 
 export const embeddedRun = Runs.of($app, "cards");

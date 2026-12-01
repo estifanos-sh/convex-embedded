@@ -51,6 +51,7 @@ const entries = {
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   cards: {
+    collated: { kind: "query", placement: "replicated", visibility: "public" },
     note: { kind: "mutation", placement: "replicated", visibility: "public" },
     one: { kind: "query", placement: "replicated", visibility: "public" },
     page: { kind: "query", placement: "replicated", visibility: "public" },
@@ -533,9 +534,12 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "ffaa125fc8f1739666fdc4c52b6e808b0bbf70680b66bcbd716d4031d30d1ced";
+export const moduleGraphHash = "acd9fd91e9102d6cf7913f24decc2a5641eebc4538b966138976099953abbdc5";
 
 export const schemaHash = "8499b70877115909802c2ac3eb216d8e5c495476ed559e6796946016173912ba";
+
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = "3625e39135eeec4c838d0f4f28ab0511254a2861c11173d3312ce83cd87ea9a5";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

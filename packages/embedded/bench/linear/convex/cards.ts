@@ -71,3 +71,17 @@ export const tagged = replicated.mutation({
     return null;
   },
 });
+
+/**
+ * The first `limit` cards' numbers as `locale` writes them, in its collation order: every card a
+ * call into `Intl`, the first of a run reading the ICU module (docs/spec/runtime/intl.yaml,
+ * Untouched).
+ */
+export const collated = replicated.query({
+  args: { limit: v.number(), locale: v.string() },
+  handler: async (ctx, { limit, locale }) => {
+    const cards = await ctx.db.query("cards").withIndex("by_n").take(limit);
+    const written = cards.map(({ n }) => (n * 1000.5).toLocaleString(locale));
+    return written.sort(new Intl.Collator(locale, { numeric: true }).compare);
+  },
+});

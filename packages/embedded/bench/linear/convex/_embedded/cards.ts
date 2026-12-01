@@ -21,6 +21,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   manifest: {
     cards: {
+      collated: "query",
       note: "mutation",
       one: "query",
       page: "query",
