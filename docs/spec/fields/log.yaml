@@ -335,6 +335,18 @@ Paged:
     keeps for life (Split), so the pages of a text read in order from its index without the tree.
   from: [principles.Cost]
 
+Carried:
+  rule: >-
+    A device lands an answer's documents as the deployment's answer past the device's version
+    carries them: a chunk, index or keyed chunk an answer carries at the router entry or shelf its
+    head already holds it at is the document the head holds, neither replaced nor written again, so
+    an answer that carries the field whole, as the first after a reopen does, whose read names no
+    version, costs the store what moved. A seed's answer, and the first started answer over the
+    device's own seed (Unlanded), replace every document they carry, for a seed shares incarnation
+    numbers and entries with the log's first state but holds the value it was taken from, which a
+    plain write may since have moved.
+  from: [Paged, Unlanded, principles.Cost]
+
 Parted:
   rule: >-
     Every document a chunked field writes, a chunk, an index, keyed or value chunk, and its control's state
@@ -1852,7 +1864,10 @@ Unlanded:
     the first state the field's next write starts from: at once where records the device wrote
     since stand unsent, each keyed again onto that seed by item id, each of its items the item of
     the id that index spells, so their push is keyed on the row's value and applies, never run at
-    head; another
+    head, and each record another member of its peer session placed (sync/peers.yaml, Placed)
+    names each of those items it expects, or names as a parent, by the id that index spells where
+    the seed holds it (`lean/Embedded/Bare.lean`, `apply_map`), for the item it named under the
+    device's member index is that item; another
     digest, a record replaced, leaves the head to the row's page as below. An answer that the field is unstarted
     naming that digest, while the page agrees with it or landed after the page last moved (the
     row deleted, or no page holding it since), confirms the seed as the deployment's first state

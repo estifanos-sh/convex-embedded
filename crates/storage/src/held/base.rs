@@ -5,8 +5,6 @@
 //! and an insert placed first in B's gap, ahead of keyed chars that landed after V. Nothing of B
 //! leaves the device; the edit is keyed at send.
 
-use std::iter::once;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Change;
 use sequence::Diff;
@@ -15,23 +13,127 @@ use value::Value;
 
 use super::Chars;
 use super::record::{Delete, Insert, Mutation, Record, Target};
-use super::view::{Cell, Handle, lost};
+use super::view::{Cell, Handle, Piece, lost};
 use crate::error::StorageError;
 
-/// The edit a write makes of B: B's cells, the run of them it deletes, and the text it inserts
-/// after the cell before that run.
+/// The edit a write makes of B: the cell before the run of B it deletes, that run as runs of
+/// handles each of one piece, and the text it inserts after that cell.
 struct Edit {
-    cells: Vec<Handle>,
-    from: usize,
-    to: usize,
+    after: Option<Handle>,
+    struck: Vec<(Handle, u32)>,
     text: String,
 }
 
-impl Edit {
-    fn after(&self) -> Option<Handle> {
-        self.from
-            .checked_sub(1)
-            .and_then(|index| self.cells.get(index).copied())
+/// What B(V, client) holds apart from the view: the cells landings and records it does not see
+/// inserted, and how many of the deletes it does not see each cell holds.
+#[derive(Default)]
+struct Unseen {
+    excluded: FxHashSet<Handle>,
+    shown: FxHashMap<Handle, u32>,
+}
+
+impl Unseen {
+    fn none(&self) -> bool {
+        self.excluded.is_empty() && self.shown.is_empty()
+    }
+}
+
+/// One piece's cells of B as runs of consecutive shown chars, from the front or from the back:
+/// each its text and first handle. A base the view is (nothing unseen) is the piece whole or
+/// nothing, read without a char's lookup.
+struct Runs<'a> {
+    piece: &'a Piece,
+    unseen: &'a Unseen,
+    own: bool,
+    back: bool,
+    /// Byte bounds of the piece's text still to walk, and the handle at the first of them.
+    from: usize,
+    to: usize,
+    first: Handle,
+    last: Handle,
+}
+
+impl<'a> Runs<'a> {
+    fn new(piece: &'a Piece, unseen: &'a Unseen, own: bool, back: bool) -> Self {
+        let none = unseen.none() && piece.hidden != 0;
+        Self {
+            piece,
+            unseen,
+            own,
+            back,
+            from: 0,
+            to: if none { 0 } else { piece.text.len() },
+            first: piece.first,
+            last: piece.first + piece.len,
+        }
+    }
+
+    fn shows(&self, handle: Handle) -> bool {
+        let unhidden = match self.piece.cell {
+            Cell::Local { .. } => 0,
+            Cell::Keyed { .. } => self.unseen.shown.get(&handle).copied().unwrap_or(0),
+        };
+        (self.own || !self.unseen.excluded.contains(&handle)) && self.piece.hidden <= unhidden
+    }
+
+    /// The char before the bytes still to walk, from the back: its byte offset.
+    fn before(&self) -> Option<usize> {
+        let (at, _) = self
+            .piece
+            .text
+            .get(self.from..self.to)?
+            .char_indices()
+            .next_back()?;
+        Some(self.from + at)
+    }
+
+    /// The char at the front of the bytes still to walk: its length in bytes.
+    fn ahead(&self) -> Option<usize> {
+        let char = self.piece.text.get(self.from..self.to)?.chars().next()?;
+        Some(char.len_utf8())
+    }
+}
+
+impl<'a> Iterator for Runs<'a> {
+    type Item = (&'a str, Handle);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let text: &'a str = &self.piece.text;
+        if self.unseen.none() {
+            let run = text.get(self.from..self.to).filter(|run| !run.is_empty())?;
+            self.from = self.to;
+            return Some((run, self.first));
+        }
+        if self.back {
+            loop {
+                let at = self.before()?;
+                if self.shows(self.last - 1) {
+                    break;
+                }
+                self.to = at;
+                self.last -= 1;
+            }
+            let end = self.to;
+            while let Some(at) = self.before().filter(|_| self.shows(self.last - 1)) {
+                self.to = at;
+                self.last -= 1;
+            }
+            return text.get(self.to..end).map(|run| (run, self.last));
+        }
+        loop {
+            let len = self.ahead()?;
+            if self.shows(self.first) {
+                break;
+            }
+            self.from += len;
+            self.first += 1;
+        }
+        let (start, handle) = (self.from, self.first);
+        while let Some(len) = self.ahead().filter(|_| self.shows(self.first)) {
+            self.from += len;
+            self.first += 1;
+        }
+        text.get(start..self.from).map(|run| (run, handle))
     }
 }
 
@@ -61,25 +163,24 @@ impl Chars {
         }
     }
 
-    /// B's chars and cells in order.
-    fn cells(&self, version: u64, client: u32) -> (String, Vec<Handle>) {
+    /// What B(`version`, `client`) does not see of the view.
+    fn unseen(&self, version: u64, client: u32) -> Unseen {
         let writer = self.writer();
-        let mut excluded: FxHashSet<Handle> = FxHashSet::default();
-        let mut shown: FxHashMap<Handle, u32> = FxHashMap::default();
+        let mut unseen = Unseen::default();
         for (sequence, landing) in self.retained.range(version + 1..) {
             if sees(writer, version, client, landing.client, *sequence) {
                 continue;
             }
             for (first, len) in &landing.inserted {
-                excluded.extend(*first..first + len);
+                unseen.excluded.extend(*first..first + len);
             }
         }
         for (handle, removals) in &self.dead {
-            let unseen = removals
+            let hidden = removals
                 .iter()
                 .all(|(sequence, of)| !sees(writer, version, client, *of, *sequence));
-            if unseen {
-                *shown.entry(*handle).or_default() += 1;
+            if hidden {
+                *unseen.shown.entry(*handle).or_default() += 1;
             }
         }
         for record in self.records.values() {
@@ -93,42 +194,39 @@ impl Chars {
                 continue;
             }
             for insert in &record.inserts {
-                excluded.extend(insert.handle..insert.handle + insert.len);
+                unseen
+                    .excluded
+                    .extend(insert.handle..insert.handle + insert.len);
             }
             for delete in &record.deletes {
                 for handle in delete.handle..delete.handle + delete.len {
-                    *shown.entry(handle).or_default() += 1;
+                    *unseen.shown.entry(handle).or_default() += 1;
                 }
             }
         }
-        let (mut text, mut cells) = (String::new(), Vec::new());
-        for piece in self.view.pieces() {
-            if excluded.is_empty() && shown.is_empty() {
-                if piece.hidden == 0 {
-                    text.push_str(&piece.text);
-                    cells.extend(piece.first..piece.first + piece.len);
-                }
-                continue;
-            }
-            let own = self.owns(&piece.cell);
-            for (handle, char) in (piece.first..).zip(piece.text.chars()) {
-                let unhidden = match piece.cell {
-                    Cell::Local { .. } => 0,
-                    Cell::Keyed { .. } => shown.get(&handle).copied().unwrap_or(0),
-                };
-                if (own || !excluded.contains(&handle)) && piece.hidden <= unhidden {
-                    text.push(char);
-                    cells.push(handle);
-                }
-            }
+        unseen
+    }
+
+    /// B's chars as runs, each of one piece, in order or from the last: each its text and first
+    /// handle, read off the view where they lie.
+    fn runs<'a>(
+        &'a self,
+        unseen: &'a Unseen,
+        back: bool,
+    ) -> Box<dyn Iterator<Item = (&'a str, Handle)> + 'a> {
+        let runs = move |piece: &'a Piece| Runs::new(piece, unseen, self.owns(&piece.cell), back);
+        if back {
+            Box::new(self.view.pieces_rev().flat_map(runs))
+        } else {
+            Box::new(self.view.pieces().flat_map(runs))
         }
-        (text, cells)
     }
 
     /// render(B(`version`, `client`)).
     #[must_use]
     pub fn base(&self, version: u64, client: u32) -> String {
-        self.cells(version, client).0
+        let unseen = self.unseen(version, client);
+        self.runs(&unseen, false).map(|(text, _)| text).collect()
     }
 
     /// The landings past `version` other than `client`'s own (build5.md §9.3): when there are
@@ -167,31 +265,68 @@ impl Chars {
     }
 
     fn edit(&self, argument: &str, version: u64, client: u32) -> Result<Edit, StorageError> {
-        let (text, cells) = self.cells(version, client);
+        let unseen = self.unseen(version, client);
+        let len = if unseen.none() {
+            usize::try_from(self.view.tree.total().shown).map_err(|_| lost("length"))?
+        } else {
+            self.runs(&unseen, false)
+                .map(|(text, _)| text.chars().count())
+                .sum()
+        };
         let changes = Diff::text_changes(
-            (cells.len(), once(text.as_str()), once(text.as_str())),
+            (
+                len,
+                self.runs(&unseen, false).map(|(text, _)| text),
+                self.runs(&unseen, true).map(|(text, _)| text),
+            ),
             argument,
         )
         .map_err(crate::fields::engine)?;
-        let mut edit = Edit {
-            cells,
-            from: 0,
-            to: 0,
-            text: String::new(),
-        };
+        let (mut from, mut to, mut text) = (0, 0, String::new());
         for change in changes {
             match change {
                 Change::Delete { rank, len } => {
-                    edit.from = rank as usize;
-                    edit.to = rank as usize + len as usize;
+                    from = rank as usize;
+                    to = rank as usize + len as usize;
                 }
-                Change::Insert { rank, text } => {
-                    edit.from = rank as usize;
-                    edit.to = edit.to.max(edit.from);
-                    edit.text = text;
+                Change::Insert {
+                    rank,
+                    text: inserted,
+                } => {
+                    from = rank as usize;
+                    to = to.max(from);
+                    text = inserted;
                 }
                 _ => return Err(lost("a text diff's change")),
             }
+        }
+        let mut edit = Edit {
+            after: None,
+            struck: Vec::new(),
+            text,
+        };
+        if from == to && edit.text.is_empty() {
+            return Ok(edit);
+        }
+        let mut rank = 0;
+        for (run, first) in self.runs(&unseen, false) {
+            if rank >= to && (from == 0 || edit.after.is_some()) {
+                break;
+            }
+            let chars = run.chars().count();
+            let at = |rank_of: usize| first + u32::try_from(rank_of - rank).unwrap_or(u32::MAX);
+            if let Some(before) = from
+                .checked_sub(1)
+                .filter(|before| (rank..rank + chars).contains(before))
+            {
+                edit.after = Some(at(before));
+            }
+            let (lo, hi) = (from.max(rank), to.min(rank + chars));
+            if lo < hi {
+                edit.struck
+                    .push((at(lo), u32::try_from(hi - lo).map_err(|_| lost("length"))?));
+            }
+            rank += chars;
         }
         Ok(edit)
     }
@@ -206,27 +341,15 @@ impl Chars {
         mutation: Mutation,
     ) -> Result<Option<i64>, StorageError> {
         let edit = self.edit(text(argument)?, version, client)?;
-        if edit.from == edit.to && edit.text.is_empty() {
+        if edit.struck.is_empty() && edit.text.is_empty() {
             return Ok(None);
         }
         let mut record = self.commit(client, mutation);
-        let mut struck = edit.cells.get(edit.from..edit.to).unwrap_or_default();
-        while let Some(&handle) = struck.first() {
-            let (piece, item) = self.view.piece(handle)?;
-            let run = struck
-                .iter()
-                .zip(handle..handle + (piece.len - item))
-                .take_while(|(cell, next)| **cell == *next)
-                .count();
-            self.strike_cells(
-                &mut record,
-                handle,
-                u32::try_from(run).map_err(|_| lost("length"))?,
-            )?;
-            struck = struck.get(run..).unwrap_or_default();
+        for (handle, len) in &edit.struck {
+            self.strike_cells(&mut record, *handle, *len)?;
         }
         if !edit.text.is_empty() {
-            let after = edit.after();
+            let after = edit.after;
             let items = match after {
                 None => 0,
                 Some(handle) => self.view.locate(handle)? + 1,

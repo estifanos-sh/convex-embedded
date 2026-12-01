@@ -432,8 +432,9 @@ struct Holding {
     /// A refusal asked for the chunks again (§2.5).
     ask: bool,
     /// docs/spec/fields/log.yaml, Unlanded: the row's value a page answer last named, beside its
-    /// digest, while it is not the value the field's head was seeded from.
-    row: Option<(u128, Value)>,
+    /// digest, while it is not the value the field's head was seeded from, and the index a bare
+    /// push's answer named this writer's items under in it.
+    row: Option<(u128, Value, Option<u32>)>,
     /// docs/spec/sync/reclaim.yaml, Wait: the last chunk answer, read at its `ts`, held back
     /// while it may hold a copy's rows at a record of the field still unanswered.
     deferred: Option<(Chunks, u64)>,
@@ -1553,7 +1554,7 @@ impl Held {
             let origin = field(fields, &name)?.origin();
             holding.row = origin
                 .filter(|origin| *origin != digest)
-                .map(|_| (digest, value));
+                .map(|_| (digest, value, None));
         }
         for name in &transition.refused {
             mark(&mut self.dirty, name);
@@ -1937,9 +1938,9 @@ fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
     if field.pending() {
         return Ok(());
     }
-    let Some((digest, value)) = holding
+    let Some((digest, value, bare)) = holding
         .row
-        .take_if(|(digest, _)| *digest == answered.digest)
+        .take_if(|(digest, _, _)| *digest == answered.digest)
     else {
         return Ok(());
     };
@@ -1953,7 +1954,7 @@ fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
             lay_text(chars, own, router, &chunks, maps)?;
             chars.origin = Some(digest);
         }
-        Field::Kinds(containers) => containers.rebirth(&value, name, own)?,
+        Field::Kinds(containers) => containers.rebirth(&value, name, (own, bare))?,
     }
     Ok(())
 }
@@ -2009,7 +2010,7 @@ fn bare(
         return Ok((settled, Vec::new()));
     }
     if !field.pending() {
-        holding.row = Some((digest, left));
+        holding.row = Some((digest, left, bare));
         return Ok((settled, Vec::new()));
     }
     let own = field.own();

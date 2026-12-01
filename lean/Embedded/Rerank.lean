@@ -13,6 +13,9 @@ head (`docs/spec/sync/peers.yaml, Placed`). Every name of a keyed container fold
   records touching them touch, and only those records folded again over the view in rank order,
   give the fold of every record again: a record that touches none of those names folds nothing
   again;
+- `depart_names`: a record leaving pending, folded into the head or refused, leaves the view the
+  same way: its names put back to the head's, with the names the records touching them touch,
+  and only those records folded again;
 - `rerank_sums`: at a name every pending op only adds to, the moved record's sums leave the name
   as it stood wherever the floor there admits them at both ranks alike: sums never move a floor,
   and two sums commute;
@@ -83,6 +86,27 @@ theorem rerank_names (h : State V) (a b c : List (Record V)) (x x' : Record V)
     rw [State.at_fold, State.at_fold]
     obtain ⟨h1, h2⟩ := hx n hN
     simp [List.flatMap_append, h1, h2]
+  · intro n hN
+    exact flatMap_filter _ _ n fun r hr ht => hdrop r hr n hN ht
+  · intro r hr n hN
+    rw [List.mem_filter] at hr
+    exact hkept r hr.1 hr.2 n hN
+
+/-- **Departed by names.** Pending records `a ++ x :: c` in rank order over head `h` leave the
+view `v`; `x` leaves pending, folded into the head or refused. Put back to the head's every name
+`N` holds, where `N` holds every name `x` touches, and fold again only the records `touch` keeps,
+where `touch` keeps every record that touches a name of `N` and each one it keeps touches only
+names of `N`: the view is the fold of the records left over the head. -/
+theorem depart_names (h : State V) (a c : List (Record V)) (x : Record V)
+    (N : Name → Bool) (touch : Record V → Bool)
+    (hx : ∀ n, N n = false → x.at n = [])
+    (hdrop : ∀ r ∈ a ++ c, ∀ n, N n = true → touch r = false → r.at n = [])
+    (hkept : ∀ r ∈ a ++ c, touch r = true → ∀ n, N n = false → r.at n = []) :
+    run ((a ++ c).filter touch) (State.restore (run (a ++ x :: c) h) h N) = run (a ++ c) h := by
+  apply refold_names
+  · intro n hN
+    rw [State.at_fold, State.at_fold]
+    simp [List.flatMap_append, hx n hN]
   · intro n hN
     exact flatMap_filter _ _ n fun r hr ht => hdrop r hr n hN ht
   · intro r hr n hN

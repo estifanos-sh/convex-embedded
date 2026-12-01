@@ -18,6 +18,7 @@
 use std::collections::BTreeSet;
 
 use remote::held::{Answer, Call, Chunks, Code, Settled, Transition};
+use sequence::chunk::rank::{CHAIN, PRINCIPAL};
 use storage::held::Mutation;
 use value::Value;
 
@@ -349,6 +350,113 @@ pub(super) fn reborn(
     Ok(format!(
         "{queued} record(s) keyed again and applied, the row what the device wrote, the view the row"
     ))
+}
+
+/// docs/spec/fields/log.yaml, Unlanded, beside docs/spec/sync/peers.yaml, Placed: a list the
+/// device writes at place 0 of a peer session while its first push holds the field bare, and the
+/// record member 1 wrote over what that push inserted (`(pick, at)`, a drop or a set of the last
+/// item), placed on the device. The bare answer names the device's items under the index the
+/// judge gave it; the placed record names them by that id from then on, so the view the answer
+/// lands is the one it showed before.
+pub(super) fn placed(named: bool, draw: (f64, f64)) -> Out<String> {
+    let kind = Kind::List;
+    let dir = scratch(&format!("placed-{named}-{}", draw.0));
+    std::fs::remove_dir_all(&dir).ok();
+    let schema = kind.schema();
+    let mut tokens = Tokens::default();
+    let row = tokens.seed(kind, 3, named);
+    let mut deployment = Deployment::new(schema.clone(), NAME, row.clone());
+    let mut device = Device::new(&schema, &row, 1, &dir)?;
+    let mut member = Device::new(&schema, &row, 2, &dir)?;
+    deployment.name(1, device.writer.tie());
+    none(&landed(&mut device, &deployment)?)?;
+    none(&landed(&mut member, &deployment)?)?;
+    device.field()?.name(Some(0));
+    member.field()?.name(Some(1));
+    let view = device.read()?;
+    written(
+        &mut device,
+        &tokens.write(kind, &view, (0.1, 1.0), By::Device).0,
+    )?;
+    let counter = *device.queue.last().ok_or("no record")?;
+    framed((&mut device, 0), &mut member, (counter, 1))?;
+    let call = mint(&mut device, &deployment, true)?.ok_or("no call")?;
+    let view = member.read()?;
+    written(&mut member, &tokens.write(kind, &view, draw, By::Device).0)?;
+    let theirs = *member.queue.last().ok_or("no placed record")?;
+    framed((&mut member, 1), &mut device, (theirs, 2))?;
+    let meant = observe(kind, &device.read()?);
+    if meant == observe(kind, &view) {
+        return Err("the placed record changed nothing".to_owned());
+    }
+    let index = device.index;
+    let unnamed = deployment.unnamed();
+    deployment.name(unnamed, device.writer.tie());
+    let verdicts = deployment.push(
+        (unnamed, device.writer.tie()),
+        (call.records.as_slice(), call.pairs.as_slice()),
+        (&BTreeSet::new(), &|_| Ran::As),
+        &mut |_, expected| expected.clone(),
+    )?;
+    deployment.bare()?;
+    let chunks = Chunks::Unstarted {
+        page: deployment.page(),
+        own: Some(unnamed),
+    };
+    let settled = device
+        .held
+        .answer(
+            &mut device.fields,
+            Answer::Ran {
+                ts: u64::from(deployment.version),
+                verdicts,
+                chunks: vec![(NAME.to_owned(), chunks)],
+            },
+        )
+        .map_err(|error| broke(index, "answer", &error))?;
+    device.at = deployment.version;
+    device.persist()?;
+    none(&refusals(&settled))?;
+    let shown = observe(kind, &device.read()?);
+    drop((device, member));
+    std::fs::remove_dir_all(&dir).ok();
+    if shown != meant {
+        return Err(format!(
+            "the view shows {shown} after the bare answer, {meant} before it"
+        ));
+    }
+    Ok(format!(
+        "the view after the bare answer the one before it, {shown}"
+    ))
+}
+
+/// Own record `counter` of the member at `place` stamped `stamp` and placed on `on`, its
+/// author's pushes decided through none, so it enters the view.
+fn framed(
+    (from, place): (&mut Device, u32),
+    on: &mut Device,
+    (counter, stamp): (i64, u64),
+) -> Out<()> {
+    let field = from.field()?;
+    field.restamp(&[counter], stamp).map_err(held)?;
+    let rows = field
+        .framed(counter, place)
+        .map_err(held)?
+        .ok_or("no frame")?;
+    let writer = from.writer;
+    from.persist()?;
+    let field = on.field()?;
+    field
+        .place(
+            (place, writer),
+            counter,
+            (stamp, stamp, stamp, [0; CHAIN]),
+            &rows,
+            [1; PRINCIPAL],
+        )
+        .map_err(held)?;
+    field.decide(place, None).map_err(held)?;
+    on.persist()
 }
 
 pub(super) fn drained(device: &mut Device, deployment: &mut Deployment) -> Out<()> {

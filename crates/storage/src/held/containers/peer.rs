@@ -17,7 +17,9 @@ use super::{Containers, Draft, Landed, Rank, Reset};
 impl Containers {
     /// docs/spec/sync/peers.yaml, Released: a record leaves pending, this device's own or another
     /// member's, folded by the deployment or refused there. The view folds again only what the
-    /// head left unlike the record's fold over it, and the record joins the landing at the
+    /// head left unlike the record's fold over it: the names it touched (`lean/Embedded/Rerank.lean`,
+    /// `depart_names`), and none where the head's floor held each of its ops out (`fold_stuck`).
+    /// The record joins the landing at the
     /// current sequence, so every live client that saw it still bases on it, and its window
     /// names the leave (docs/spec/fields/base.yaml, Device). A placed record held out of the view
     /// leaves nothing behind. Answers whether it held the record; one record is shared by the
@@ -48,13 +50,19 @@ impl Containers {
             return true;
         }
         self.unnote(dot);
-        if refused {
-            self.dirty.extend(self.unnoted.drain(..));
-        }
         self.frames.resets.unfile(dot);
         self.ranks.remove(&self.rank(&record));
+        let named = self.departed(&record).unwrap_or_else(|_| {
+            self.stale = true;
+            true
+        });
+        if refused && !named {
+            self.dirty.extend(self.unnoted.drain(..));
+        }
         let record = Rc::new(record);
-        self.landed.push(Rc::clone(&record));
+        if !named {
+            self.landed.push(Rc::clone(&record));
+        }
         if self
             .retained
             .last_key_value()

@@ -183,6 +183,23 @@ const REBORN: [(Drawn, &[(f64, f64)]); 4] = [
 
 pub(super) fn reborn() -> bool {
     let mut passed = true;
+    for (named, draw, name) in [
+        (false, (0.6, 0.99), "a drop"),
+        (true, (0.6, 0.99), "a drop"),
+        (true, (0.9, 0.99), "a set"),
+    ] {
+        let name = format!(
+            "{name} another member placed of an item a bare push inserted, seed {}",
+            if named { "named" } else { "unnamed" }
+        );
+        match super::drain::placed(named, draw) {
+            Ok(line) => println!("cases: {name}: {line}: pass"),
+            Err(error) => {
+                passed = false;
+                println!("cases: {name}: {error}");
+            }
+        }
+    }
     for (kind, writes) in REBORN {
         for (size, named, session) in [
             (3, false, None),

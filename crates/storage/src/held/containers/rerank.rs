@@ -68,20 +68,126 @@ impl Containers {
             self.folds.summed += 1;
             return Ok(true);
         }
-        let Some(mut queue) = self.touched(record)? else {
+        let Some(queue) = self.touched(record)? else {
             return Ok(false);
         };
-        let mut names: FxHashSet<Named> = queue.iter().cloned().collect();
         let mut records: FxHashSet<Dot> = FxHashSet::default();
         records.insert(dot);
-        while let Some((at, name)) = queue.pop() {
-            if !self.fine.whole(at) {
+        let count = self.refold(queue, records, Some(now.principal))?;
+        if let Some(count) = count {
+            self.folds.reranked += count;
+        }
+        Ok(count.is_some())
+    }
+
+    /// `lean/Embedded/Rerank.lean`, `depart_names`: `record`, which left pending, leaves the
+    /// view by name. Where its every edit is a keyed container's, the view stands folded with
+    /// nothing landed since, and the head holds the floor the view holds at each name it
+    /// touched, the names it touched are put back to the head's, with every name a record
+    /// touching one of them touches, and those records alone fold again over the view in rank
+    /// order. The floors decide which records the fine index holds at a name: one a floor
+    /// skipped there folded nothing and is not held, and folds nothing again where the head
+    /// holds that floor. Answers false, having moved nothing, otherwise.
+    pub(super) fn departed(&mut self, record: &Draft) -> Result<bool, StorageError> {
+        if self.stale
+            || !self.landed.is_empty()
+            || !self.replaced.is_empty()
+            || !self.added.is_empty()
+            || !self.retired.is_empty()
+            || !self.reshaped.is_empty()
+            || self.was.iter().any(Option::is_some)
+        {
+            return Ok(false);
+        }
+        if self.stuck(record)? {
+            return Ok(true);
+        }
+        let Some(queue) = self.touched(record)? else {
+            return Ok(false);
+        };
+        for (at, name) in &queue {
+            let floor = |slot: Option<&Slot>| slot.and_then(|slot| slot.floor);
+            if floor(self.slot_at(*at, name)) != floor(self.head_slot(*at, name)) {
                 return Ok(false);
             }
-            let touching: Vec<Dot> = match self.top(at, &name, now.principal) {
-                Some(top) => top,
-                None => self.fine.touchers(at, &name).collect(),
+        }
+        Ok(self.refold(queue, FxHashSet::default(), None)?.is_some())
+    }
+
+    /// `lean/Embedded/Rerank.lean`, `fold_stuck`: whether `record` folded nothing over the view,
+    /// so its leaving moves nothing there: each of its ops puts or sums a name of a keyed
+    /// container whose floor in the head is of the principal it is framed by and admits it not,
+    /// and every record ranked below it that touched that name is framed, so the floor it met
+    /// there in rank order was the head's or one above it.
+    fn stuck(&self, record: &Draft) -> Result<bool, StorageError> {
+        let Some(framed) = self.framing(record) else {
+            return Ok(false);
+        };
+        let rank = self.rank(record);
+        for edited in &record.edits {
+            let Some(at) = self
+                .addresses
+                .iter()
+                .position(|held| *held == edited.address)
+            else {
+                return Ok(false);
             };
+            if self.contents.get(at) != Some(&Content::Keyed) {
+                return Ok(false);
+            }
+            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
+            for (place, op) in edited.ops.iter().enumerate() {
+                let Op::Keyed { path, edit } = op else {
+                    return Ok(false);
+                };
+                let Some((name, _)) =
+                    keyed::reaches(kind, path, edit).map_err(crate::fields::engine)?
+                else {
+                    return Ok(false);
+                };
+                let place = u32::try_from(place).unwrap_or(u32::MAX);
+                let floor = self.head_slot(at, &name).and_then(|slot| slot.floor);
+                if floor.is_none_or(|floor| floor.principal != framed.principal)
+                    || framed.at(place).admits(floor.as_ref())
+                {
+                    return Ok(false);
+                }
+                let below = self
+                    .fine
+                    .touchers(at, &name)
+                    .filter_map(|dot| self.pending(dot))
+                    .filter(|other| self.rank(other) < rank);
+                for other in below {
+                    if self.framing(other).is_none() {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The names `queue` holds put back to the head's, with every name a record touching one of
+    /// them touches, and `records` with every record touching one of those folded again over the
+    /// view in rank order (`lean/Embedded/Rerank.lean`, `refold_names`); at a name every one of
+    /// them only reset under `principal`, only the top reset joins (`top_decides`). Answers how
+    /// many folded again, or none, having moved nothing, where a container scans.
+    fn refold(
+        &mut self,
+        mut queue: Vec<Named>,
+        mut records: FxHashSet<Dot>,
+        principal: Option<[u8; PRINCIPAL]>,
+    ) -> Result<Option<u64>, StorageError> {
+        let mut names: FxHashSet<Named> = queue.iter().cloned().collect();
+        while let Some((at, name)) = queue.pop() {
+            if !self.fine.whole(at) {
+                return Ok(None);
+            }
+            let touching: Vec<Dot> =
+                match principal.and_then(|principal| self.top(at, &name, principal)) {
+                    Some(top) => top,
+                    None => self.fine.touchers(at, &name).collect(),
+                };
             for other in touching {
                 if !records.insert(other) {
                     continue;
@@ -94,7 +200,7 @@ impl Containers {
                     continue;
                 };
                 let Some(more) = more else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 for named in more {
                     if names.insert(named.clone()) {
@@ -124,10 +230,9 @@ impl Containers {
         self.stale |= folded.is_err();
         folded?;
         self.folds.records += count;
-        self.folds.reranked += count;
         self.note(&traced);
         self.recycle(traced);
-        Ok(true)
+        Ok(Some(count))
     }
 
     /// Every name `record`'s ops touch, by keyed container: the heads they default and the
@@ -220,6 +325,13 @@ impl Containers {
         }
         let floor = self.slot_at(at, name)?.floor?;
         (floor.principal == principal).then(|| self.fine.reset_at(at, name, floor.stamp).collect())
+    }
+
+    /// Name `name`'s slot in container `at` as the head holds it.
+    fn head_slot(&self, at: usize, name: &[u8]) -> Option<&Slot> {
+        let head = self.head.get(at)?;
+        let number = head.directory.find(name).ok()?;
+        head.slots.get(&number)?.slot(name)
     }
 
     /// Name `name`'s slot in container `at` as the view shows it.

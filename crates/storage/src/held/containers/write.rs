@@ -6,10 +6,14 @@ use crate::held::flush::{Doc, relaid};
 use crate::held::record::{Mutation, Phase};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
-use sequence::chunk::items::ItemId;
+use sequence::chunk::items::{Ids, ItemId};
 use sequence::chunk::key::{Author, Inc, Tie, Who};
+use sequence::chunk::keyed::Slots;
 use sequence::chunk::map::Map;
+use sequence::chunk::op::Op;
+use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::values::Valued;
 use std::collections::VecDeque;
 use value::Value;
@@ -148,7 +152,7 @@ impl Containers {
             .map(|record| record.counter)
             .collect();
         if unsent.is_empty() {
-            self.jump(heads, own)?;
+            self.replace(heads, own, true)?;
             self.stale |= foreign;
             return Ok(Vec::new());
         }
@@ -207,7 +211,7 @@ impl Containers {
         self.stale = true;
         #[cfg(feature = "counters")]
         let _jumping = crate::Phase::enter("reseed: jump");
-        self.jump(heads, own)?;
+        self.replace(heads, own, true)?;
         #[cfg(feature = "counters")]
         let _laying = crate::Phase::enter("reseed: lay");
         let mut broke: Option<StorageError> = None;
@@ -245,14 +249,16 @@ impl Containers {
     /// docs/spec/fields/log.yaml, Unlanded: an answer that the field is unstarted names the digest
     /// of `value`, which a plain write moved the row to after the value this device seeded from,
     /// and the field holds no record: the deployment's first state is the seed of `value`
-    /// (fields/merge.yaml, Born), which the head becomes, so a later write is keyed on it. A
-    /// `value` its kind does not take leaves the field as it stands.
+    /// (fields/merge.yaml, Born), which the head becomes, so a later write is keyed on it; `bare`,
+    /// the index a bare push's answer named this writer's items under in `value`. A `value` its
+    /// kind does not take leaves the field as it stands.
     pub fn rebirth(
         &mut self,
         value: &Value,
         field: &str,
-        own: Option<u32>,
+        (own, bare): (Option<u32>, Option<u32>),
     ) -> Result<(), StorageError> {
+        let from = self.own_index();
         let first = Self::seed(self.kind.clone(), value, field)?;
         if first.raw.is_some() {
             return Ok(());
@@ -262,7 +268,10 @@ impl Containers {
         let maps = vec![Vec::new(); addresses.len()];
         let heads = first.answered(addresses, maps)?;
         self.stand();
-        self.jump(heads, own)?;
+        self.replace(heads, own, true)?;
+        if let Some(index) = bare {
+            self.respell((from, index));
+        }
         self.origin = origin;
         Ok(())
     }
@@ -291,8 +300,53 @@ impl Containers {
         let heads = first.answered(addresses, maps)?;
         let bare = bare.map(|index| (self.own_index(), index));
         let unkeyed = self.rekeyed(heads, own, (false, bare))?;
+        if let Some(bare) = bare {
+            self.respell(bare);
+        }
         self.origin = origin;
         Ok(unkeyed)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: each record another member placed names this
+    /// writer's items as the view held them, under `from`; the bare answer's seed holds those it
+    /// carries under `index`, so each such record expects them by that id from then on, and the
+    /// view folds again over them.
+    fn respell(&mut self, (from, index): (u32, u32)) {
+        if self.foreign.is_empty() {
+            return;
+        }
+        let held: FxHashSet<ItemId> = self
+            .head
+            .iter()
+            .flat_map(|docs| docs.chunks.values())
+            .filter_map(|chunk| chunk.items.as_ref())
+            .flat_map(|items| items.list.iter())
+            .map(|item| item.id)
+            .filter(|id| id.author.who() == Who::Index(index))
+            .collect();
+        let mut renamed = false;
+        for record in self.foreign.values_mut() {
+            let mut moved = false;
+            for edited in &mut record.edits {
+                for op in &mut edited.ops {
+                    moved |= expected(op, &mut |id| match spelled(*id, (from, index)) {
+                        Some(spelled) if held.contains(&spelled) => {
+                            *id = spelled;
+                            true
+                        }
+                        _ => false,
+                    });
+                }
+            }
+            if moved {
+                self.unsaved_records.push(record.dot());
+                renamed = true;
+            }
+        }
+        if renamed {
+            self.unkeep();
+            self.stale = true;
+        }
     }
 
     /// docs/spec/fields/log.yaml, Born: `value`, a render of this field's view, its items this
@@ -510,14 +564,29 @@ impl Containers {
     /// its maps join the head's, the records stay pending. `own` is this writer's index once
     /// the field's dictionary gave it one; a key or id the pending records minted under `Who::OWN`
     /// names it from then on.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one pass over the four kinds of document a head carries, each kept beside its twin"
-    )]
     pub fn jump(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
+    ) -> Result<(), StorageError> {
+        self.replace(heads, own, self.origin.is_some())
+    }
+
+    /// [`Containers::jump`]; `whole` replaces every document the heads carry: a seed's heads, and
+    /// the first started answer over the device's own seed (`origin`), share incarnation numbers
+    /// and entries with the head they replace but not its content. Otherwise a document carried at the entry or shelf the head already holds it at is the
+    /// one the head holds, as the deployment's answer past the device's version leaves it out
+    /// (`Answers.chunks`), and stays as it is.
+    // docs/spec/fields/log.yaml, Carried
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the four kinds of document a head carries, each kept beside its twin"
+    )]
+    fn replace(
+        &mut self,
+        heads: Vec<(Vec<String>, Head)>,
+        own: Option<u32>,
+        whole: bool,
     ) -> Result<(), StorageError> {
         if self.own.is_none()
             && let Some(own) = own
@@ -554,8 +623,17 @@ impl Containers {
                 });
             self.unsaved_shapes.insert(at);
             self.reshaped.insert(at);
-            let touched: Vec<Inc> = head.chunks.iter().map(|chunk| chunk.inc).collect();
-            for chunk in head.chunks {
+            let carried: Vec<Chunk> = head
+                .chunks
+                .into_iter()
+                .filter(|chunk| {
+                    whole
+                        || !docs.chunks.contains_key(&chunk.inc)
+                        || standing(&docs.router, chunk.inc) != standing(&head.router, chunk.inc)
+                })
+                .collect();
+            let touched: Vec<Inc> = carried.iter().map(|chunk| chunk.inc).collect();
+            for chunk in carried {
                 self.replaced.insert((at, Read::Chunk(chunk.inc)));
                 self.unsaved_docs.insert((at, Doc::Chunk, chunk.inc));
                 let inc = chunk.inc;
@@ -568,7 +646,16 @@ impl Containers {
                     self.added.insert((at, Read::Chunk(inc)));
                 }
             }
-            for ids in head.ids {
+            let carried: Vec<Ids> = head
+                .ids
+                .into_iter()
+                .filter(|ids| {
+                    whole
+                        || !docs.ids.contains_key(&ids.number)
+                        || docs.index.get(ids.number) != head.index.get(ids.number)
+                })
+                .collect();
+            for ids in carried {
                 self.replaced.insert((at, Read::Ids(ids.number)));
                 self.unsaved_docs.insert((at, Doc::Ids, ids.number));
                 let number = ids.number;
@@ -581,7 +668,16 @@ impl Containers {
                     self.added.insert((at, Read::Ids(number)));
                 }
             }
-            for slots in head.slots {
+            let carried: Vec<Slots> = head
+                .slots
+                .into_iter()
+                .filter(|slots| {
+                    whole
+                        || !docs.slots.contains_key(&slots.number)
+                        || docs.directory.get(slots.number) != head.directory.get(slots.number)
+                })
+                .collect();
+            for slots in carried {
                 self.replaced.insert((at, Read::Slots(slots.number)));
                 self.unsaved_docs.insert((at, Doc::Slots, slots.number));
                 let number = slots.number;
@@ -649,6 +745,15 @@ impl Containers {
         self.collect();
         Ok(())
     }
+}
+
+/// The entry `router` names chunk `inc` by: the fold that last wrote it and its chars.
+fn standing(router: &Router, inc: Inc) -> Option<Entry> {
+    if !router.holds(inc) {
+        return None;
+    }
+    let rank = router.rank(inc).ok()?;
+    router.entries().get(rank).copied()
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: a record its re-key refused. It left the field, and is
@@ -725,6 +830,26 @@ pub(super) fn spelled(id: ItemId, (from, index): (u32, u32)) -> Option<ItemId> {
         author: Author::new(Who::Index(index), id.author.minter()),
         counter: id.counter,
     })
+}
+
+/// Each item id `op` expects, or names as a parent, put through `id`; whether one moved.
+fn expected(op: &mut Op, id: &mut dyn FnMut(&mut ItemId) -> bool) -> bool {
+    match op {
+        Op::Drop { id: item } | Op::Set { id: item, .. } | Op::Move { id: item, .. } => id(item),
+        Op::Hang {
+            id: item, parent, ..
+        } => {
+            let moved = id(item);
+            parent.as_mut().is_some_and(&mut *id) || moved
+        }
+        Op::Nest { parent, .. } => parent.as_mut().is_some_and(id),
+        Op::Ahead(inner) => expected(inner, id),
+        Op::Insert { .. }
+        | Op::Delete { .. }
+        | Op::Mark { .. }
+        | Op::Put { .. }
+        | Op::Keyed { .. } => false,
+    }
 }
 
 fn reached_mut<'a>(value: &'a mut Value, address: &[String]) -> Option<&'a mut Value> {

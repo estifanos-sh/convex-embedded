@@ -660,6 +660,10 @@ impl View {
         self.tree.spans()
     }
 
+    pub fn pieces_rev(&self) -> impl Iterator<Item = &Piece> {
+        self.tree.spans_rev()
+    }
+
     /// The keyed cells of incarnation `inc` in key order, a piece's cells at a time: each one's
     /// first handle, key and length.
     pub fn of(&mut self, inc: Inc) -> Result<Vec<(Handle, Run, i64, u32)>, StorageError> {
