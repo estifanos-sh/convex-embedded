@@ -271,17 +271,26 @@ pub(super) fn bare() -> Out<String> {
 /// (`(pick, at)` as `values.ts` draws them), so a later record names an item an earlier one
 /// inserted. The bare answer re-keys them onto the seed of the row's value: their push applies,
 /// none runs at head or is refused, the row is what the device last wrote, and the view is the
-/// row.
-pub(super) fn reborn(kind: Kind, named: bool, writes: &[(f64, f64)]) -> Out<String> {
-    let dir = scratch(&format!("reborn-{}-{named}", kind.name()));
+/// row; `session`, this device's place in a peer session it writes in.
+pub(super) fn reborn(
+    kind: Kind,
+    (size, named): (usize, bool),
+    writes: &[(f64, f64)],
+    session: Option<u32>,
+) -> Out<String> {
+    let dir = scratch(&format!(
+        "reborn-{}-{size}-{named}-{session:?}",
+        kind.name()
+    ));
     std::fs::remove_dir_all(&dir).ok();
     let schema = kind.schema();
     let mut tokens = Tokens::default();
-    let row = tokens.seed(kind, 3, named);
+    let row = tokens.seed(kind, size, named);
     let mut deployment = Deployment::new(schema.clone(), NAME, row.clone());
     let mut device = Device::new(&schema, &row, 1, &dir)?;
     deployment.name(1, device.writer.tie());
     none(&landed(&mut device, &deployment)?)?;
+    device.field()?.name(session);
     let (first, rest) = writes.split_first().ok_or("no write")?;
     let view = device.read()?;
     written(

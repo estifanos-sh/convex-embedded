@@ -154,8 +154,10 @@ fn member() -> bool {
 /// `twin reborn`: `Containers::reborn` for each container kind, seeded with and without `_id`s: the
 /// first record flies, its push holding the field bare under the index the deployment's judge gives
 /// a writer the field has not indexed, the rest (a later one writing onto an item an earlier one
-/// inserted) wait keyed on the head while the bare push's answer lands. A drawn history holds no
-/// bare push, so these are hand built (`twin/drain.rs`, `reborn`).
+/// inserted) wait keyed on the head while the bare push's answer lands; each again with the device
+/// a member of a peer session, its unindexed writer held under its member index
+/// (docs/spec/sync/peers.yaml, Placed), and from an empty seed, whose pusher the judge gives index 1. A drawn history holds no bare push, so these are hand built
+/// (`twin/drain.rs`, `reborn`).
 const REBORN: [(Drawn, &[(f64, f64)]); 4] = [
     (
         Drawn::List,
@@ -182,13 +184,26 @@ const REBORN: [(Drawn, &[(f64, f64)]); 4] = [
 pub(super) fn reborn() -> bool {
     let mut passed = true;
     for (kind, writes) in REBORN {
-        for named in [false, true] {
+        for (size, named, session) in [
+            (3, false, None),
+            (3, true, None),
+            (3, false, Some(0)),
+            (3, true, Some(1)),
+            (0, false, None),
+        ] {
             let name = format!(
-                "a {} re-keyed onto a bare answer, seed {}",
+                "a {} re-keyed onto a bare answer, seed {}{}",
                 kind.name(),
-                if named { "named" } else { "unnamed" }
+                match (size, named) {
+                    (0, _) => "empty",
+                    (_, true) => "named",
+                    (_, false) => "unnamed",
+                },
+                session.map_or(String::new(), |place| format!(
+                    ", in a session at place {place}"
+                ))
             );
-            match super::drain::reborn(kind, named, writes) {
+            match super::drain::reborn(kind, (size, named), writes, session) {
                 Ok(line) => println!("cases: {name}: {line}: pass"),
                 Err(error) => {
                     passed = false;

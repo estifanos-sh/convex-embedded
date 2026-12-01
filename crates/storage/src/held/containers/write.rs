@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use value::Value;
 
 use super::rekey::{Rekey, Theirs};
-use super::{Containers, Docs, Draft, Head, Landed, Seed, Traces, UNINDEXED, undeclared};
+use super::{Containers, Docs, Draft, Head, Landed, Seed, Traces, undeclared};
 use crate::held::align::Snakes;
 
 impl Containers {
@@ -132,13 +132,13 @@ impl Containers {
         self.rekeyed(heads, own, (foreign, None))
     }
 
-    /// [`Containers::reseed`]; `bare`, the index a bare hold named this writer's items under,
-    /// which the log's ids spell where the head's spell [`UNINDEXED`].
+    /// [`Containers::reseed`]; `bare`, the index the view holds this writer's items under and
+    /// the one a bare hold named them under, which the log's ids spell.
     fn rekeyed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
-        (foreign, bare): (bool, Option<u32>),
+        (foreign, bare): (bool, Option<(u32, u32)>),
     ) -> Result<Vec<Unkeyed>, StorageError> {
         self.stand();
         let unsent: Vec<i64> = self
@@ -289,6 +289,7 @@ impl Containers {
         let addresses = first.addresses.clone();
         let maps = vec![Vec::new(); addresses.len()];
         let heads = first.answered(addresses, maps)?;
+        let bare = bare.map(|index| (self.own_index(), index));
         let unkeyed = self.rekeyed(heads, own, (false, bare))?;
         self.origin = origin;
         Ok(unkeyed)
@@ -296,8 +297,11 @@ impl Containers {
 
     /// docs/spec/fields/log.yaml, Born: `value`, a render of this field's view, its items this
     /// writer minted before the field's dictionary gave it an index named under `index`, the one
-    /// the deployment's judge gave it at a bare hold, as the row the hold wrote names them.
+    /// the deployment's judge gave it at a bare hold, as the row the hold wrote names them. The
+    /// view holds them under `UNINDEXED`, or under its member index in a peer session
+    /// (docs/spec/sync/peers.yaml, Placed).
     pub fn spell(&self, value: &mut Value, index: u32) {
+        let from = self.own_index();
         for (address, _) in self.sequences() {
             let Some(Value::Array(items)) = reached_mut(value, address) else {
                 continue;
@@ -309,7 +313,7 @@ impl Containers {
                 for key in ["_id", "parent"] {
                     if let Some(Value::String(text)) = fields.get_mut(key)
                         && let Some(id) = ItemId::decode(text)
-                        && let Some(spelled) = spelled(id, index)
+                        && let Some(spelled) = spelled(id, (from, index))
                     {
                         *text = spelled.text();
                     }
@@ -714,10 +718,10 @@ fn unnamed(item: &Value) -> Value {
     out
 }
 
-/// `id` under `index` where this writer minted it before the field's dictionary gave it an index
-/// ([`UNINDEXED`]), none otherwise.
-pub(super) fn spelled(id: ItemId, index: u32) -> Option<ItemId> {
-    (id.author.who() == Who::Index(UNINDEXED)).then(|| ItemId {
+/// `id` under `index` where this writer minted it before the field's dictionary gave it an index,
+/// the view holding it under `from`, none otherwise.
+pub(super) fn spelled(id: ItemId, (from, index): (u32, u32)) -> Option<ItemId> {
+    (id.author.who() == Who::Index(from)).then(|| ItemId {
         author: Author::new(Who::Index(index), id.author.minter()),
         counter: id.counter,
     })

@@ -3432,15 +3432,16 @@ impl Outbox {
     }
 
     /// The `size` bytes `encode` appends, packed behind themselves in one buffer, their size after
-    /// them (docs/spec/storage/outbox.md, Batch).
+    /// them (docs/spec/storage/outbox.md, Batch). The size written is the count `encode` appended,
+    /// never the one declared, so the frame names the bytes it packs whatever the two say.
     fn packed(
         &mut self,
         size: usize,
         encode: &mut dyn FnMut(&mut Vec<u8>),
     ) -> Result<Vec<u8>, StorageError> {
-        let length = u32::try_from(size).map_err(|_| oversized())?;
         let mut packed = Vec::with_capacity(lsm::Packer::room(size) + 4);
         encode(&mut packed);
+        let length = u32::try_from(packed.len()).map_err(|_| oversized())?;
         self.packer.pack_behind(&mut packed).map_err(io)?;
         packed.extend_from_slice(&length.to_be_bytes());
         Ok(packed)

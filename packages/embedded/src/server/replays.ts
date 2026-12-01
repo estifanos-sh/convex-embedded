@@ -341,11 +341,14 @@ export class Replays {
         ),
       ),
     );
-    if (replay.need !== undefined)
+    if (replay.need !== undefined) {
+      const need = Packed.decode(replay.need.rows);
+      if (need === undefined) throw hostedError("EMBEDDED_INVARIANT", "a replay's rows unpacked");
       run.capture.need(
         new Set(replay.need.tables),
-        new Set(Packed.decode(replay.need.rows).map(({ table, rowId }) => memberKey(table, rowId))),
+        new Set(need.map(({ table, rowId }) => memberKey(table, rowId))),
       );
+    }
     const handed = this.handed(authored, replay.heads, pushed.fields);
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     await Tagged.run(pushed.randomSeed, async () => {

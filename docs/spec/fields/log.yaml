@@ -625,7 +625,8 @@ Born:
     two indices past those the inserted value's ids name, so the index an unindexed writer is
     judged at stays past every one a head holds (`lean/Embedded/Bare.lean`, `bare_below`). The push answers the field
     unstarted with the row's digest and that index (`own`); the device names its own items under it,
-    so the render it digests is the row's (`bare_spelled`), and keys each record it wrote since
+    from whichever index its view holds them under (its unindexed one, or its member index in a
+    peer session, sync/peers.yaml Placed), so the render it digests is the row's (`bare_spelled`), and keys each record it wrote since
     again onto the seed of the row's value by item id, its items pairing with the row's of the ids
     the index spells, never by value (Unlanded; `rekey_spelled`). Before each record the call holds back what folding the rows it names
     spends: the fold's call once, each field's reads, and each list or tree its kind declares, a few

@@ -41,6 +41,9 @@ import { Paged } from "../../src/server/paged";
 import { Minted } from "../../src/lib/minted";
 import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
+import { memberKey } from "../../src/server/capture";
+import { Missed } from "../../src/server/missed";
+import { Packed } from "../../src/server/packed";
 import { Stands } from "../../src/server/stands";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
@@ -330,6 +333,27 @@ export class Carry {
     return await this.#count((at) => alone || at === 0, alone ? () => new Set() : undefined);
   }
 
+  /** `rows` as a call hands them to a record replayed alone and its replay reads them back:
+   * `need.rows`, {@link Packed} (`server/call.ts`, `server/replays.ts`). */
+  static #wired(this: void, rows: ReadonlySet<string>): Set<string> {
+    const need = Packed.decode(Packed.encode([...rows].map(Carry.#keyed)));
+    if (need === undefined) throw new EmbeddedInvariantError("carry: need.rows unpacked");
+    return new Set(need.map(({ table, rowId }) => memberKey(table, rowId)));
+  }
+
+  /** `rows` as a replay that missed them throws them and its call reads them back
+   * (`server/missed.ts`). */
+  static #thrown(this: void, rows: readonly string[]): string[] {
+    const missed = Missed.decode(Missed.encode(rows.map(Carry.#keyed), 0));
+    if (missed === undefined) throw new EmbeddedInvariantError("carry: embeddedMissed unread");
+    return missed.rows.map(({ table, rowId }) => memberKey(table, rowId));
+  }
+
+  static #keyed(this: void, key: string): { table: string; rowId: string } {
+    const [table = "", rowId = ""] = key.split("\u0000");
+    return { table, rowId };
+  }
+
   /** The rows of the call's records before `at` and its own, by `table\u0000rowId`. */
   static #before(this: void, at: number, rows: number): Set<string> {
     return new Set(
@@ -370,15 +394,15 @@ export class Carry {
             begins(at),
             own,
             async () => undefined,
-            rows,
+            rows === undefined ? undefined : Carry.#wired(rows),
           );
           entries += handed.length;
           bytes += DocumentSize.value(handed);
           most = Math.max(most, handed.length);
         };
         await hand(needed);
-        const missed = [...(reads?.(at) ?? [])].filter(
-          (row) => !own.has(row) && needed?.has(row) !== true,
+        const missed = Carry.#thrown(
+          [...(reads?.(at) ?? [])].filter((row) => !own.has(row) && needed?.has(row) !== true),
         );
         if (needed !== undefined && missed.length > 0) {
           heads.unrun();

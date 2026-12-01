@@ -264,10 +264,18 @@ export function decodeSent(sent: SentRecord): Pushed {
     files: sent.f ?? [],
     revisionCheckpoints: sent.r ?? [],
     ...(sent.g === undefined ? {} : { chain: sent.g }),
-    ...(sent.q === undefined ? {} : { reads: Packed.decode(sent.q) }),
+    ...(sent.q === undefined ? {} : { reads: decodeReads(sent.q) }),
     ...(sent.o === undefined ? {} : { oversize: sent.o }),
     ...(sent.x === undefined ? {} : { failed: sent.x }),
   };
+}
+
+/** {@link Reads}: the rows `q` spells, {@link Packed}. */
+function decodeReads(q: string): { table: string; rowId: string }[] {
+  const rows = Packed.decode(q);
+  if (rows === undefined)
+    throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's reads name a table and its rows.");
+  return rows;
 }
 
 /**

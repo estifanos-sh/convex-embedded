@@ -1,5 +1,6 @@
 import { ConvexError } from "convex/values";
 
+import { hostedError } from "../lib/error";
 import { record } from "../lib/record";
 import { Packed, type Row } from "./packed";
 import type { Reads } from "../../../../docs/spec/fields/log.yaml";
@@ -28,6 +29,9 @@ export class Missed {
     const rows = missed?.rows;
     const contexts = missed?.contexts;
     if (typeof rows !== "string" || typeof contexts !== "number") return undefined;
-    return { rows: Packed.decode(rows), contexts };
+    const unpacked = Packed.decode(rows);
+    if (unpacked === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a replay's misses unpacked");
+    return { rows: unpacked, contexts };
   }
 }

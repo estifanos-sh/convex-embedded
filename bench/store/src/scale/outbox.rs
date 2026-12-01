@@ -51,6 +51,10 @@
 //!   before the upgrade (`Key`). All alone as `sealed`; F26's 256 round trips of a failing kept
 //!   read alone as `unread` (`Renames`).
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
+//! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
+//!   packed behind themselves in one buffer as the outbox packs a batch (`Packer::pack_behind`)
+//!   and by `Packer::pack` into a buffer of its own, each by one packer kept across the batches as
+//!   the outbox keeps it: none packs to other bytes or unpacks to other entries (`Batch`).
 use std::process::ExitCode;
 
 use super::store::{
@@ -1523,6 +1527,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("sealed") => Some(sealed(100)),
         Some("grown") => Some(grown(1_000)),
         Some("unread") => Some(unread_page(10)),
+        Some("packed") => Some(packed(64)),
         Some("corrupt") => Some(super::corrupt::run(
             &std::env::temp_dir().join("device-harness"),
         )),
@@ -1604,4 +1609,45 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// F51: batches packed behind themselves differ in no byte from `Packer::pack`'s, and unpack to
+/// their entries.
+fn packed(n: usize) -> Result<bool, String> {
+    let unlike = |count: usize| -> Result<u64, String> {
+        let (mut behind, mut apart) = (lsm::Packer::default(), lsm::Packer::default());
+        let mut differ = 0;
+        let mut out = Vec::new();
+        for at in 0..count {
+            let size = (at * at * 131) % 300_000;
+            let mut entries = Vec::with_capacity(lsm::Packer::room(size));
+            while entries.len() < size {
+                let row = format!(
+                    "\u{1}notes\u{0}{at:08}{}:{}",
+                    entries.len() % 7,
+                    entries.len()
+                );
+                entries.extend_from_slice(row.as_bytes());
+            }
+            entries.truncate(size);
+            apart
+                .pack(&entries, &mut out)
+                .map_err(|error| error.to_string())?;
+            let kept = entries.clone();
+            behind
+                .pack_behind(&mut entries)
+                .map_err(|error| error.to_string())?;
+            let unpacked = lsm::unpack(&entries, size).map_err(|error| error.to_string())?;
+            differ += u64::from(entries != out || unpacked != kept);
+        }
+        Ok(differ)
+    };
+    Ok(super::none(
+        "F51",
+        "batches packed behind themselves unlike a pack apart",
+        "batches",
+        n as u64,
+        unlike(n)?,
+        unlike(10 * n)?,
+    ))
 }

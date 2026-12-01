@@ -193,6 +193,16 @@ const SHAPES: readonly (readonly [string, Shape])[] = [
   ],
 ];
 
+/** Held values past one chunk's bound, whose starts write a body and a map a chunk: reported,
+ * not gated, for neither meter yet counts a held value's size (`Meter.bodies`, `RunMerged`). */
+const CHUNKED: readonly (readonly [string, Shape])[] = [
+  ["a text of three chunks' bounds", { kind: TEXT, items: "abcdefgh".repeat(1537) }],
+  [
+    "a list of 300 items",
+    { kind: LIST, items: Array.from({ length: 300 }, (_, at) => ({ k: `t${at}`.repeat(8) })) },
+  ],
+];
+
 const born = (stand: string): boolean =>
   stand === "born" || stand === "gone" || stand === "replaced";
 
@@ -312,15 +322,18 @@ const carry = async (): Promise<boolean> => {
         `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated); wrote ${documents(written, rows)}, ${rewritten} chunk document(s) written again${born(stand) ? "" : `, predicted ${predicted} (${all === 0 ? "-" : (predicted / all).toFixed(2)}x)`}, ${scheduled} job(s) scheduled${stand === "kept" ? `, ${moved} field(s) started re-minting an _id` : stand === "replaced" ? `, ${moved} field(s) answered otherwise than the row's digest` : stand === "member" ? `, ${moved} field(s) started not Raw, ${admit.ranges + log.ranges + hold.ranges === 0 ? "its record refused" : "its record admitted"}` : ""}${past.size === 0 ? "" : `; PAST Convex's ${LIMITS.arrayItems} items an array (fails untyped, reported, not gated): ${[...past].map(([what, most]) => `${what} ${most}`).join(", ")}`}\n`,
       );
     }
-  for (const [name, shape] of SHAPES)
+  for (const [name, shape, gated] of [
+    ...SHAPES.map(([name, shape]) => [name, shape, true] as const),
+    ...CHUNKED.map(([name, shape]) => [name, shape, false] as const),
+  ])
     for (const rows of [1, 1000]) {
       const { written, rewritten, predicted } = await new Carry(1, 1, rows, shape).wide(
         "unstarted",
       );
       const all = Object.values(written).reduce((sum, n) => sum + n, 0);
-      held &&= rewritten === 0 && all <= predicted && predicted <= 1.6 * all;
+      held &&= rewritten === 0 && (!gated || (all <= predicted && predicted <= 1.6 * all));
       process.stdout.write(
-        `carry: shapes, 1 record naming 1 unstarted held field, ${name}, of each of ${rows} row(s): wrote ${documents(written, rows)}, ${rewritten} chunk document(s) written again, predicted ${predicted} (${(predicted / all).toFixed(2)}x, at most 1.60x)\n`,
+        `carry: shapes, 1 record naming 1 unstarted held field, ${name}, of each of ${rows} row(s): wrote ${documents(written, rows)}, ${rewritten} chunk document(s) written again, predicted ${predicted} (${(predicted / all).toFixed(2)}x, ${gated ? "at most 1.60x" : "reported, not gated"})\n`,
       );
     }
   for (const started of [false, true]) {

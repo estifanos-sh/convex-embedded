@@ -150,8 +150,9 @@ pub(super) struct Rekey {
 pub(super) struct Theirs<'a> {
     pub(super) heads: &'a [(Vec<String>, Head)],
     pub(super) foreign: bool,
-    /// The index a bare hold named the writer's own items under (docs/spec/fields/log.yaml, Born).
-    pub(super) bare: Option<u32>,
+    /// The index the view holds the writer's own items under and the one a bare hold named them
+    /// under (docs/spec/fields/log.yaml, Born).
+    pub(super) bare: Option<(u32, u32)>,
 }
 
 /// A container's chunks in its router's order, and that router.
@@ -380,7 +381,7 @@ impl Lane {
     /// items by the `_id`s the log placed, an item pairs with the log's of its id, read as the
     /// items stream past, none collected; on one born from another value, by [`paired`]. The
     /// pairs the longest run of them in order keeps anchor an insert, the rest move.
-    fn items((ours, now): (&Laid<'_>, &Laid<'_>), foreign: bool, bare: Option<u32>) -> Self {
+    fn items((ours, now): (&Laid<'_>, &Laid<'_>), foreign: bool, bare: Option<(u32, u32)>) -> Self {
         let held = |laid: &Laid<'_>| {
             laid.chunks
                 .iter()
@@ -412,9 +413,9 @@ impl Lane {
         for (cell, (span, item)) in list::forward(&ours.chunks, 0).enumerate() {
             seed.push(&span.run, span.off, 1);
             ids.insert(item.id, cell);
-            let spelled = bare.and_then(|index| spelled(item.id, index));
-            // The head holds an unindexed writer's items under `UNINDEXED`; its records name them
-            // `Who::OWN`.
+            let spelled = bare.and_then(|bare| spelled(item.id, bare));
+            // The head holds an unindexed writer's items under `UNINDEXED`, or its member index in
+            // a peer session; its records name them `Who::OWN`.
             if spelled.is_some() {
                 let own = ItemId {
                     author: Author::new(Who::OWN, item.id.author.minter()),
