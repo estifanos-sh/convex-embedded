@@ -591,89 +591,61 @@ const custom = (name: string, payload: Uint8Array): Buffer => {
 };
 
 /** The minimum page count of the memory a WASM module imports. */
-const memory = (data: Uint8Array): number => {
-  let offset = 8;
-  const unsigned = (): number => {
-    let value = 0;
-    for (let shift = 0; ; shift += 7) {
-      if (offset >= data.length || shift > 28) fail("a WASM unsigned LEB past 5 bytes");
-      const byte = data[offset++];
-      value += (byte & 0x7f) * 2 ** shift;
-      if ((byte & 0x80) === 0) return value;
-    }
-  };
-  const limits = (): number => {
-    const flags = unsigned();
-    const minimum = unsigned();
-    if (flags & 1) unsigned();
-    return minimum;
-  };
-  while (offset < data.length) {
-    const section = data[offset++];
-    const end = unsigned() + offset;
-    if (section !== 2) {
-      offset = end;
-      continue;
-    }
-    for (let count = unsigned(); count > 0; count--) {
-      for (const _ of [0, 1]) {
-        const length = unsigned();
-        offset += length;
-      }
-      const kind = data[offset++];
-      if (kind === 0) unsigned();
-      else if (kind === 1) {
-        offset += 1;
-        limits();
-      } else if (kind === 2) return limits();
-      else if (kind === 3) offset += 2;
-      else fail(`a WASM import of kind ${kind}`);
-    }
+const memory = (data: Buffer): number => {
+  for (const { id, body } of new Wasm(data).sections()) {
+    if (id !== 2) continue;
+    for (const { kind, limits } of new Wasm(body, 0).imports())
+      if (kind === 2) return limits?.minimum ?? fail("a WASM memory import without limits");
     break;
   }
   return fail("no memory import in the WASM artifact");
 };
 
 /** Every name the name section of a WASM module gives a function. */
-const functionNames = (data: Uint8Array): string[] => {
-  let offset = 8;
-  const unsigned = (): number => {
-    let value = 0;
-    for (let shift = 0; ; shift += 7) {
-      if (offset >= data.length || shift > 28) fail("a WASM unsigned LEB past 5 bytes");
-      const byte = data[offset++];
-      value += (byte & 0x7f) * 2 ** shift;
-      if ((byte & 0x80) === 0) return value;
-    }
-  };
-  const text = (): string => {
-    const length = unsigned();
-    offset += length;
-    return Buffer.from(data.subarray(offset - length, offset)).toString("utf8");
-  };
+const functionNames = (data: Buffer): string[] => {
   const names: string[] = [];
-  while (offset < data.length) {
-    const section = data[offset++];
-    const end = unsigned() + offset;
-    if (section === 0 && text() === "name") {
-      while (offset < end) {
-        const sub = data[offset++];
-        const subEnd = unsigned() + offset;
-        if (sub === 1) {
-          for (let count = unsigned(); count > 0; count--) {
-            unsigned();
-            names.push(text());
-          }
+  for (const { id, body } of new Wasm(data).sections()) {
+    const wasm = new Wasm(body, 0);
+    if (id !== 0 || wasm.name() !== "name") continue;
+    while (!wasm.done) {
+      const sub = wasm.byte();
+      const end = wasm.unsigned() + wasm.offset;
+      if (sub === 1) {
+        for (let count = wasm.unsigned(); count > 0; count--) {
+          wasm.unsigned();
+          names.push(wasm.name());
         }
-        offset = subEnd;
       }
+      wasm.offset = end;
     }
-    offset = end;
   }
   return names;
 };
 
 const wasmSplit = async (): Promise<string> => join(await source("binaryen"), "bin/wasm-split");
+
+/** A table's or memory's limits: its minimum and its maximum, if it has one. */
+interface Limits {
+  readonly minimum: number;
+  readonly maximum: number | undefined;
+}
+
+/** One import of a WASM module: for a function its type index, for a table its element type. */
+interface Import {
+  readonly space: string;
+  readonly name: string;
+  readonly kind: number;
+  readonly type: number;
+  readonly limits: Limits | undefined;
+}
+
+/** An element segment: for an active one its table and its offset, if constant; what it places. */
+interface Segment {
+  readonly active: boolean;
+  readonly table: number;
+  readonly offset: number | undefined;
+  readonly functions: (number | undefined)[];
+}
 
 /** A cursor over a WASM module's bytes. */
 class Wasm {
@@ -711,12 +683,59 @@ class Wasm {
     return this.bytes.subarray(this.offset - length, this.offset).toString("utf8");
   }
 
-  /** A table's or memory's limits: its minimum and its maximum, if it has one. */
-  limits(): { readonly minimum: number; readonly maximum: number | undefined } {
+  limits(): Limits {
     const flags = this.unsigned();
     if (flags > 1) fail(`WASM limits with flags ${flags}`);
     const minimum = this.unsigned();
     return { minimum, maximum: flags === 1 ? this.unsigned() : undefined };
+  }
+
+  /** The entries of an import section, the cursor at its count. */
+  imports(): Import[] {
+    const imports: Import[] = [];
+    for (let count = this.unsigned(); count > 0; count--) {
+      const space = this.name();
+      const name = this.name();
+      const kind = this.byte();
+      if (kind === 0) imports.push({ space, name, kind, type: this.unsigned(), limits: undefined });
+      else if (kind === 1)
+        imports.push({ space, name, kind, type: this.byte(), limits: this.limits() });
+      else if (kind === 2) imports.push({ space, name, kind, type: 0, limits: this.limits() });
+      else if (kind === 3) {
+        this.offset += 2;
+        imports.push({ space, name, kind, type: 0, limits: undefined });
+      } else fail(`a WASM import of kind ${kind}`);
+    }
+    return imports;
+  }
+
+  /** One element segment, the cursor at its flags. */
+  segment(): Segment {
+    const flags = this.unsigned();
+    const active = (flags & 1) === 0;
+    const table = active && (flags & 2) !== 0 ? this.unsigned() : 0;
+    let offset: number | undefined;
+    if (active) {
+      const op = this.byte();
+      if (op === 0x41) offset = this.unsigned();
+      else if (op === 0x23) this.unsigned();
+      else fail(`a WASM element segment offset starts with ${op}`);
+      if (this.byte() !== 0x0b) fail("a WASM element segment offset is not one instruction");
+    }
+    if (flags !== 0 && flags !== 4) this.byte();
+    const functions: (number | undefined)[] = [];
+    for (let count = this.unsigned(); count > 0; count--) {
+      if ((flags & 4) === 0) functions.push(this.unsigned());
+      else if (this.byte() === 0xd2) {
+        functions.push(this.unsigned());
+        this.byte();
+      } else {
+        this.byte();
+        this.byte();
+        functions.push(undefined);
+      }
+    }
+    return { active, table, offset, functions };
   }
 
   /** The bytes from `start` to the cursor. */
@@ -983,9 +1002,88 @@ const throughTable = (
     if (through < 0) fail(`${paths[at]} imports no table ${table}`);
     writeFileSync(paths[at] ?? "", assemble(module));
   }
+  checkTable(
+    artifact,
+    paths,
+    table,
+    exports,
+    slot,
+    calls.map((each) => each.map(({ name }) => name)),
+  );
   console.log(
     `split: capability modules call ${slot.size} engine functions through ${table}[${base}..${base + slot.size}), ${calls.reduce((sum, each) => sum + each.length, 0)} imports in all`,
   );
+};
+
+/**
+ * Reads back what `throughTable` wrote: each slot of the engine's appended element segment holds
+ * the function the engine exported as the name its module calls through it (`exported`, as it
+ * stood before the split dropped the exports), and each module's import of the table asks for no
+ * more than the engine's table holds. A wrong slot or a table of the wrong size would otherwise
+ * trap at the first call of a capability, or fail to link, in the user's browser.
+ */
+const checkTable = (
+  artifact: string,
+  paths: readonly string[],
+  table: string,
+  exported: ReadonlyMap<string, { kind: number; index: number }>,
+  slot: ReadonlyMap<string, number>,
+  called: readonly (readonly string[])[],
+): void => {
+  let imported = 0;
+  let index = -1;
+  const defined: Limits[] = [];
+  let segment: Segment | undefined;
+  for (const { id, body } of new Wasm(readFileSync(artifact)).sections()) {
+    const wasm = new Wasm(body, 0);
+    if (id === 2) imported = wasm.imports().filter(({ kind }) => kind === 1).length;
+    else if (id === 4) {
+      for (let count = wasm.unsigned(); count > 0; count--) {
+        wasm.byte();
+        defined.push(wasm.limits());
+      }
+    } else if (id === 7) {
+      for (let count = wasm.unsigned(); count > 0; count--) {
+        const name = wasm.name();
+        const kind = wasm.byte();
+        const at = wasm.unsigned();
+        if (name === table && kind === 1) index = at;
+      }
+    } else if (id === 9) {
+      for (let count = wasm.unsigned(); count > 0; count--) segment = wasm.segment();
+    }
+  }
+  const engine = defined[index - imported] ?? fail(`the engine defines no table ${table}`);
+  const placed = segment ?? fail("the engine has no element segment");
+  if (placed.functions.length !== slot.size)
+    fail(
+      `the engine's last element segment places ${placed.functions.length} of ${slot.size} slots`,
+    );
+  for (const [at, path] of paths.entries()) {
+    for (const name of called[at] ?? []) {
+      const found = slot.get(name) ?? fail(`${path} calls ${name}, which has no slot`);
+      const want = exported.get(name)?.index;
+      const have = placed.functions[found];
+      if (have !== want)
+        fail(
+          `${path} calls ${name} through ${table}[${(placed.offset ?? 0) + found}], which holds function ${have}, not ${want}`,
+        );
+    }
+    const sections = new Wasm(readFileSync(path)).sections();
+    for (const { name, limits } of sections.flatMap(({ id, body }) =>
+      id === 2 ? new Wasm(body, 0).imports() : [],
+    )) {
+      if (name !== table || limits === undefined) continue;
+      if (limits.minimum > engine.minimum)
+        fail(
+          `${path} imports ${table} with minimum ${limits.minimum}, the engine's holds ${engine.minimum}`,
+        );
+      if (limits.maximum !== undefined && limits.maximum !== engine.maximum)
+        fail(
+          `${path} imports ${table} with maximum ${limits.maximum}, the engine's is ${engine.maximum}`,
+        );
+    }
+  }
 };
 
 /** One capability module as the split wrote it: its name, its bytes and the engine slots it fills. */
@@ -1096,94 +1194,51 @@ interface Slots {
 
 /** A capability module's element segments, each active over one imported table, read with the types of the functions they place. */
 const slots = (module: Buffer): Slots => {
-  let offset = 8;
-  const unsigned = (): number => {
-    let value = 0;
-    for (let shift = 0; ; shift += 7) {
-      if (offset >= module.length || shift > 28) fail("a WASM unsigned LEB past 5 bytes");
-      const byte = module[offset++];
-      value += (byte & 0x7f) * 2 ** shift;
-      if ((byte & 0x80) === 0) return value;
-    }
-  };
-  const text = (): string => {
-    const length = unsigned();
-    offset += length;
-    return module.subarray(offset - length, offset).toString("utf8");
-  };
-  const limits = (): void => {
-    const flags = unsigned();
-    unsigned();
-    if (flags & 1) unsigned();
-  };
   const types: Buffer[] = [];
   const functions: number[] = [];
   const tables: string[] = [];
-  while (offset < module.length) {
-    const section = module[offset++];
-    const end = unsigned() + offset;
-    if (section === 1) {
-      for (let count = unsigned(); count > 0; count--) {
-        const start = offset;
-        if (module[offset++] !== 0x60)
+  for (const { id, body } of new Wasm(module).sections()) {
+    const wasm = new Wasm(body, 0);
+    if (id === 1) {
+      for (let count = wasm.unsigned(); count > 0; count--) {
+        const start = wasm.offset;
+        if (wasm.byte() !== 0x60)
           fail("a capability module declares a type that is not a function's");
         for (const _ of [0, 1]) {
-          const count = unsigned();
-          offset += count;
+          const length = wasm.unsigned();
+          wasm.offset += length;
         }
-        types.push(module.subarray(start, offset));
+        types.push(wasm.since(start));
       }
-    } else if (section === 2) {
-      for (let count = unsigned(); count > 0; count--) {
-        text();
-        const name = text();
-        const kind = module[offset++];
-        if (kind === 0) functions.push(unsigned());
-        else if (kind === 1) {
-          offset += 1;
-          limits();
-          tables.push(name);
-        } else if (kind === 2) limits();
-        else if (kind === 3) offset += 2;
-        else fail(`a WASM import of kind ${kind}`);
+    } else if (id === 2) {
+      for (const { name, kind, type } of wasm.imports()) {
+        if (kind === 0) functions.push(type);
+        else if (kind === 1) tables.push(name);
       }
-    } else if (section === 3) {
-      for (let count = unsigned(); count > 0; count--) functions.push(unsigned());
-    } else if (section === 9) {
+    } else if (id === 3) {
+      for (let count = wasm.unsigned(); count > 0; count--) functions.push(wasm.unsigned());
+    } else if (id === 9) {
       const filled = new Set<string>();
       const ranges: Range[] = [];
-      for (let segments = unsigned(); segments > 0; segments--) {
-        const flags = unsigned();
-        if (flags !== 0 && flags !== 2)
-          fail(`a capability module's element segment has flags ${flags}`);
-        const table = tables[flags === 2 ? unsigned() : 0];
+      for (let segments = wasm.unsigned(); segments > 0; segments--) {
+        const segment = wasm.segment();
+        const table = tables[segment.table];
         if (table === undefined) fail("a capability module fills a table it defines");
         filled.add(table ?? "");
-        if (module[offset++] !== 0x41)
+        if (!segment.active || segment.offset === undefined)
           fail("a capability module's element segment has no constant offset");
-        let start = 0;
-        for (let shift = 0; ; shift += 7) {
-          const byte = module[offset++];
-          start += (byte & 0x7f) * 2 ** shift;
-          if ((byte & 0x80) === 0) break;
-        }
-        if (module[offset++] !== 0x0b)
-          fail("a capability module's element segment offset is not constant");
-        if (flags === 2 && module[offset++] !== 0)
-          fail("a capability module's element segment is not of functions");
-        const placed: Buffer[] = [];
-        for (let count = unsigned(); count > 0; count--) {
-          const type = types[functions[unsigned()] ?? -1];
-          placed.push(type ?? fail("a capability module places a function of no type"));
-        }
-        ranges.push({ offset: start, types: placed });
+        const placed = segment.functions.map(
+          (function_) =>
+            types[functions[function_ ?? -1] ?? -1] ??
+            fail("a capability module places a function of no type"),
+        );
+        ranges.push({ offset: segment.offset ?? 0, types: placed });
       }
       const [table] = filled;
       if (filled.size !== 1 || table === undefined)
         fail(`a capability module fills ${filled.size} tables`);
       return { table: table ?? "", ranges };
     }
-    offset = end;
   }
   return fail("a capability module has no element segment");
 };

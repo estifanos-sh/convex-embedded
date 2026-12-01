@@ -9,8 +9,10 @@ Cold:
     globals, all of them placed in one file with the pack under its digest, which the engine calls
     through a table slot per function that a WebAssembly placeholder fills until its module does.
     A capability module calls the engine's functions through slots of the same table, which the
-    engine's own element segment fills, so it imports no function and the engine exports none for
-    it.
+    engine's own element segment fills, so it imports no function: a function the engine already
+    exported before the split keeps its export, and every other one a capability calls is reached
+    through the table alone. The build reads the table back before it ships: each slot holds the
+    function its module calls through it, and each module's table import fits the engine's table.
     The first call into a capability reads its module, and only its module, from its place in
     that file and compiles and instantiates it synchronously on the store's worker, so that call
     ends when the compile does; every later call reaches the function directly. A session that
