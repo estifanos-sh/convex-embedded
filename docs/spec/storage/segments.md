@@ -132,8 +132,10 @@ hide left out, and the new run stamped at that commit, so a range deletion stamp
 entries and no earlier one does. A fresh memtable then takes the next commits. A freeze sorts the
 whole memtable, so the frozen log a fold reads is a run alone. A reader pinned before the sort keeps
 the memtable and run it pinned, every version it may read among them; a reader pinned after reads
-at a stamp no entry of the run is newer than. The run is rewritten about twice per byte it holds,
-and the memtable, which holds every version of each key, stays within a third of the two: a log's
+at a stamp no entry of the run is newer than. The memtable, which holds every version of each key,
+stays within a third of what the two hold; since it holds three to four times the bytes the run takes for the
+same writes, a sort adds about a fifth to the run, and the run is rewritten about five times per byte
+it holds (a geometric sum, linear in the bytes logged, never quadratic): a log's
 writes are resident at about half to four fifths of their logged bytes where every version in the
 memtable held 1.7 to 2 times them (`bench-store scale memtable`), and at most about three backlogs
 of log are resident (the live one and the frozen one while it folds). A point read searches the

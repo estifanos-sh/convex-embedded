@@ -95,9 +95,9 @@ impl Mem {
         self.memtable.is_empty() && self.sorted.is_none() && self.ranges.is_empty()
     }
 
-    /// Sorts the memtable into the run once it holds half the run's bytes, so the run is rewritten
-    /// about twice per byte it holds and the memtable, every version of each key, stays within a
-    /// third of the two (docs/spec/storage/segments.md, Sorted). `stamp` is the last operation
+    /// Sorts the memtable into the run once it holds half the run's bytes, so the memtable, every
+    /// version of each key, stays within a third of what the two hold, and each sort adds about a
+    /// fifth to the run (docs/spec/storage/segments.md, Sorted). `stamp` is the last operation
     /// applied.
     pub(crate) fn settle(&mut self, stamp: u64) -> Result<(), Error> {
         let held = self.memtable.held();
