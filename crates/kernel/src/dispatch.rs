@@ -258,6 +258,7 @@ impl Core {
     }
 
     /// Lets go of the core's own watches that answered their calls.
+    #[inline(never)]
     pub(crate) fn release_firsts(&mut self) {
         for watch in self.outbox.answered() {
             self.watch(CoreInput::Unwatch { watch });
@@ -458,6 +459,7 @@ impl Core {
     }
 
     /// The host's answer to a fetch an action awaits.
+    #[inline(never)]
     pub(crate) fn fetched(
         &mut self,
         now: Time,

@@ -478,6 +478,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The argument of a port operation as the store names its tables: an embedded component
     /// function addresses its own tables by their names, and the store holds them under a prefix.
+    #[inline(never)]
     fn prefixed(op: u32, argument: &Value) -> Value {
         let Value::Object(fields) = argument else {
             return argument.clone();
@@ -585,6 +586,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// `db.get`'s answer, encoded: `{ table, unbuilt }`, the table the core found the row in,
     /// which a hosted id does not spell, and what `hand` says of it, and the row the engine sets
     /// on it as `row`, handed on as the store read it, never written again.
+    #[inline(never)]
     fn got(&mut self, argument: &Value) -> Result<(Vec<u8>, Vec<u8>), Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("get");
@@ -857,6 +859,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Some(read.row))
     }
 
+    #[inline(never)]
     fn normalize(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let id = text(argument, "id").unwrap_or("");
@@ -941,6 +944,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Value::Object(out)
     }
 
+    #[inline(never)]
     fn deployment_metadata(&self) -> Result<Value, Fault> {
         match self.env.store.deployment().read().map_err(typed)? {
             Some(held) => Ok(held),
@@ -951,6 +955,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
+    #[inline(never)]
     fn snapshot(&mut self) -> Result<Value, Fault> {
         let at = if let Some(at) = self.state.snapshot {
             at
@@ -1133,6 +1138,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// them built: `at` the index in `ids` of each row holding one, `values` its value, and
     /// `pending` the index of each row beside `read`, the one the handler read, holding a field
     /// the device lacks.
+    #[inline(never)]
     fn built(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let ids = argument
@@ -1190,6 +1196,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// Records that the handler read collaborative `field` of `table`.
+    #[inline(never)]
     fn disclose(&mut self, argument: &Value) -> Value {
         if let (Some(table), Some(field)) = (text(argument, "table"), text(argument, "field")) {
             self.state.tracker.read(table, field);
@@ -1261,6 +1268,7 @@ impl<'a, 'e> Session<'a, 'e> {
         .map_err(typed)
     }
 
+    #[inline(never)]
     fn insert(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         if system(table) {
@@ -1390,6 +1398,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
+    #[inline(never)]
     fn patch(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let (table, named) = self.named(argument)?;
         if system(&table) {
@@ -1453,6 +1462,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Null)
     }
 
+    #[inline(never)]
     fn replace(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let (table, named) = self.named(argument)?;
         let def = self.def(&table)?;
@@ -1490,6 +1500,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Null)
     }
 
+    #[inline(never)]
     fn delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let (table, named) = self.named(argument)?;
         let def = self.def(&table)?;
@@ -1585,6 +1596,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(kind)
     }
 
+    #[inline(never)]
     fn schedule(&mut self, argument: &Value) -> Result<Value, Fault> {
         let name = text(argument, "name")
             .ok_or_else(|| unsupported("A scheduled function is named by its path."))?;
@@ -1620,6 +1632,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::String(id))
     }
 
+    #[inline(never)]
     fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("cancel names a job"))?;
         if self.state.mutation && self.state.job.as_deref() == Some(id) {
@@ -1686,6 +1699,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Err(pending_file(storage_id))
     }
 
+    #[inline(never)]
     fn file_url(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         let Some(metadata) = self.file_metadata_of(storage_id)? else {
@@ -1712,6 +1726,7 @@ impl<'a, 'e> Session<'a, 'e> {
         })
     }
 
+    #[inline(never)]
     fn file_metadata(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         Ok(match self.file_metadata_of(storage_id)? {
@@ -1729,6 +1744,7 @@ impl<'a, 'e> Session<'a, 'e> {
         })
     }
 
+    #[inline(never)]
     fn file_delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         if self.state.effects.files.contains(storage_id) {
@@ -1761,6 +1777,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// `ctx.storage.store` in a mutation: the file, under an id the device mints, joins what the
     /// run's commit stores, so a mutation that throws stores nothing (docs/spec/files/storage.yaml, Stored).
+    #[inline(never)]
     fn file_store(&mut self, argument: &Value) -> Result<Value, Fault> {
         let Some(Value::Bytes(bytes)) = argument.get("bytes") else {
             return Err(fault(
@@ -1818,6 +1835,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// `ctx.storage.get` in a mutation: a file the run stored answers the bytes it holds; any
     /// other is read from the store, its bytes counted once, as Convex counts a download.
+    #[inline(never)]
     fn file_get(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         if let Some((metadata, bytes)) = self.state.effects.files.get(storage_id) {
@@ -1837,6 +1855,7 @@ impl<'a, 'e> Session<'a, 'e> {
         file_bytes(self.env.store, &metadata)
     }
 
+    #[inline(never)]
     fn upload_url(&mut self) -> Value {
         let token = self
             .env

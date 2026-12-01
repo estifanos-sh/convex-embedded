@@ -18,58 +18,107 @@ pub enum Scalar {
 impl Scalar {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Null => {
-                out.u64(0);
-            }
-            Self::Undefined => {
-                out.u64(1);
-            }
-            Self::Text { value } => {
-                out.u64(2);
-                out.str(value);
-            }
-            Self::Real { value } => {
-                out.u64(3);
-                out.f64(*value);
-            }
-            Self::Int { value } => {
-                out.u64(4);
-                out.i64(*value);
-            }
-            Self::Bool { value } => {
-                out.u64(5);
-                out.bool(*value);
-            }
-            Self::CommitTs => {
-                out.u64(6);
-            }
-            Self::Compound { value } => {
-                out.u64(7);
-                Value::write(value, out);
-            }
+            Self::Null => out.u64(0),
+            Self::Undefined => out.u64(1),
+            Self::Text { .. } => self.encode_text(out),
+            Self::Real { .. } => self.encode_real(out),
+            Self::Int { .. } => self.encode_int(out),
+            Self::Bool { .. } => self.encode_bool(out),
+            Self::CommitTs => out.u64(6),
+            Self::Compound { .. } => self.encode_compound(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_text(&self, out: &mut Writer) {
+        let Self::Text { value } = self else {
+            return;
+        };
+        out.u64(2);
+        out.str(value);
+    }
+
+    #[inline(never)]
+    fn encode_real(&self, out: &mut Writer) {
+        let Self::Real { value } = self else {
+            return;
+        };
+        out.u64(3);
+        out.f64(*value);
+    }
+
+    #[inline(never)]
+    fn encode_int(&self, out: &mut Writer) {
+        let Self::Int { value } = self else {
+            return;
+        };
+        out.u64(4);
+        out.i64(*value);
+    }
+
+    #[inline(never)]
+    fn encode_bool(&self, out: &mut Writer) {
+        let Self::Bool { value } = self else {
+            return;
+        };
+        out.u64(5);
+        out.bool(*value);
+    }
+
+    #[inline(never)]
+    fn encode_compound(&self, out: &mut Writer) {
+        let Self::Compound { value } = self else {
+            return;
+        };
+        out.u64(7);
+        Value::write(value, out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(8)? {
             0 => Self::Null,
             1 => Self::Undefined,
-            2 => Self::Text {
-                value: input.str()?,
-            },
-            3 => Self::Real {
-                value: input.f64()?,
-            },
-            4 => Self::Int {
-                value: input.i64()?,
-            },
-            5 => Self::Bool {
-                value: input.bool()?,
-            },
+            2 => Self::decode_text(input)?,
+            3 => Self::decode_real(input)?,
+            4 => Self::decode_int(input)?,
+            5 => Self::decode_bool(input)?,
             6 => Self::CommitTs,
-            _ => Self::Compound {
-                value: Value::read(input)?,
-            },
+            _ => Self::decode_compound(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_text(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Text {
+            value: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_real(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Real {
+            value: input.f64()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_int(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Int {
+            value: input.i64()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_bool(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Bool {
+            value: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_compound(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Compound {
+            value: Value::read(input)?,
         })
     }
 }
@@ -90,40 +139,63 @@ pub enum Bound {
 impl Bound {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Eq { value } => {
-                out.u64(0);
-                value.encode(out);
-            }
-            Self::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => {
-                out.u64(1);
-                out.option(lower.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.bool(*lower_inclusive);
-                out.option(upper.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.bool(*upper_inclusive);
-            }
+            Self::Eq { .. } => self.encode_eq(out),
+            Self::Range { .. } => self.encode_range(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_eq(&self, out: &mut Writer) {
+        let Self::Eq { value } = self else {
+            return;
+        };
+        out.u64(0);
+        value.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_range(&self, out: &mut Writer) {
+        let Self::Range {
+            lower,
+            lower_inclusive,
+            upper,
+            upper_inclusive,
+        } = self
+        else {
+            return;
+        };
+        out.u64(1);
+        out.option(lower.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.bool(*lower_inclusive);
+        out.option(upper.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.bool(*upper_inclusive);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
-            0 => Self::Eq {
-                value: Scalar::decode(input)?,
-            },
-            _ => Self::Range {
-                lower: input.option(&mut |input| Scalar::decode(input))?,
-                lower_inclusive: input.bool()?,
-                upper: input.option(&mut |input| Scalar::decode(input))?,
-                upper_inclusive: input.bool()?,
-            },
+            0 => Self::decode_eq(input)?,
+            _ => Self::decode_range(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_eq(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Eq {
+            value: Scalar::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_range(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Range {
+            lower: input.option(&mut |input| Scalar::decode(input))?,
+            lower_inclusive: input.bool()?,
+            upper: input.option(&mut |input| Scalar::decode(input))?,
+            upper_inclusive: input.bool()?,
         })
     }
 }
@@ -447,76 +519,149 @@ pub enum Read {
 impl Read {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Doc { table, ids } => {
-                out.u64(0);
-                out.str(table);
-                out.list(ids, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Names { shape } => {
-                out.u64(1);
-                out.u32(*shape);
-            }
-            Self::Page { spec } => {
-                out.u64(2);
-                spec.encode(out);
-            }
-            Self::File { storage_id } => {
-                out.u64(3);
-                out.str(storage_id);
-            }
-            Self::Uploads { after, limit } => {
-                out.u64(4);
-                out.option(after.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.u32(*limit);
-            }
-            Self::Counts => {
-                out.u64(5);
-            }
-            Self::Stand { stand } => {
-                out.u64(6);
-                stand.encode(out);
-            }
-            Self::Jobs { walk } => {
-                out.u64(7);
-                walk.encode(out);
-            }
-            Self::Functions => {
-                out.u64(8);
-            }
+            Self::Doc { .. } => self.encode_doc(out),
+            Self::Names { .. } => self.encode_names(out),
+            Self::Page { .. } => self.encode_page(out),
+            Self::File { .. } => self.encode_file(out),
+            Self::Uploads { .. } => self.encode_uploads(out),
+            Self::Counts => out.u64(5),
+            Self::Stand { .. } => self.encode_stand(out),
+            Self::Jobs { .. } => self.encode_jobs(out),
+            Self::Functions => out.u64(8),
         }
+    }
+
+    #[inline(never)]
+    fn encode_doc(&self, out: &mut Writer) {
+        let Self::Doc { table, ids } = self else {
+            return;
+        };
+        out.u64(0);
+        out.str(table);
+        out.list(ids, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_names(&self, out: &mut Writer) {
+        let Self::Names { shape } = self else {
+            return;
+        };
+        out.u64(1);
+        out.u32(*shape);
+    }
+
+    #[inline(never)]
+    fn encode_page(&self, out: &mut Writer) {
+        let Self::Page { spec } = self else {
+            return;
+        };
+        out.u64(2);
+        spec.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_file(&self, out: &mut Writer) {
+        let Self::File { storage_id } = self else {
+            return;
+        };
+        out.u64(3);
+        out.str(storage_id);
+    }
+
+    #[inline(never)]
+    fn encode_uploads(&self, out: &mut Writer) {
+        let Self::Uploads { after, limit } = self else {
+            return;
+        };
+        out.u64(4);
+        out.option(after.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(*limit);
+    }
+
+    #[inline(never)]
+    fn encode_stand(&self, out: &mut Writer) {
+        let Self::Stand { stand } = self else {
+            return;
+        };
+        out.u64(6);
+        stand.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_jobs(&self, out: &mut Writer) {
+        let Self::Jobs { walk } = self else {
+            return;
+        };
+        out.u64(7);
+        walk.encode(out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(9)? {
-            0 => Self::Doc {
-                table: input.str()?,
-                ids: input.list(&mut |input| input.str())?,
-            },
-            1 => Self::Names {
-                shape: input.u32()?,
-            },
-            2 => Self::Page {
-                spec: ReadSpec::decode(input)?,
-            },
-            3 => Self::File {
-                storage_id: input.str()?,
-            },
-            4 => Self::Uploads {
-                after: input.option(&mut |input| input.str())?,
-                limit: input.u32()?,
-            },
+            0 => Self::decode_doc(input)?,
+            1 => Self::decode_names(input)?,
+            2 => Self::decode_page(input)?,
+            3 => Self::decode_file(input)?,
+            4 => Self::decode_uploads(input)?,
             5 => Self::Counts,
-            6 => Self::Stand {
-                stand: Stand::decode(input)?,
-            },
-            7 => Self::Jobs {
-                walk: Walk::decode(input)?,
-            },
+            6 => Self::decode_stand(input)?,
+            7 => Self::decode_jobs(input)?,
             _ => Self::Functions,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_doc(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Doc {
+            table: input.str()?,
+            ids: input.list(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_names(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Names {
+            shape: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_page(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Page {
+            spec: ReadSpec::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_file(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::File {
+            storage_id: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_uploads(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Uploads {
+            after: input.option(&mut |input| input.str())?,
+            limit: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_stand(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Stand {
+            stand: Stand::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_jobs(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Jobs {
+            walk: Walk::decode(input)?,
         })
     }
 }
@@ -598,101 +743,212 @@ pub enum ReadAnswer {
 impl ReadAnswer {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Page { page } => {
-                out.u64(0);
-                page.encode(out);
-            }
-            Self::Names { names } => {
-                out.u64(1);
-                out.list(names, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Value { value } => {
-                out.u64(2);
-                out.option(value.as_ref(), &mut |out, v0| {
-                    Value::write(v0, out);
-                });
-            }
-            Self::Flag { flag } => {
-                out.u64(3);
-                out.bool(*flag);
-            }
-            Self::File { file } => {
-                out.u64(4);
-                out.option(file.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Uploads { uploads } => {
-                out.u64(5);
-                out.list(uploads, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Counts { counts } => {
-                out.u64(6);
-                counts.encode(out);
-            }
-            Self::Standing {
-                serves,
-                moves,
-                identity,
-            } => {
-                out.u64(7);
-                out.bool(*serves);
-                out.u32(*moves);
-                out.option(identity.as_ref(), &mut |out, v0| {
-                    Value::write(v0, out);
-                });
-            }
-            Self::Jobs { jobs } => {
-                out.u64(8);
-                out.list(jobs, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Failed { failure } => {
-                out.u64(9);
-                failure.encode(out);
-            }
+            Self::Page { .. } => self.encode_page(out),
+            Self::Names { .. } => self.encode_names(out),
+            Self::Value { .. } => self.encode_value(out),
+            Self::Flag { .. } => self.encode_flag(out),
+            Self::File { .. } => self.encode_file(out),
+            Self::Uploads { .. } => self.encode_uploads(out),
+            Self::Counts { .. } => self.encode_counts(out),
+            Self::Standing { .. } => self.encode_standing(out),
+            Self::Jobs { .. } => self.encode_jobs(out),
+            Self::Failed { .. } => self.encode_failed(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_page(&self, out: &mut Writer) {
+        let Self::Page { page } = self else {
+            return;
+        };
+        out.u64(0);
+        page.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_names(&self, out: &mut Writer) {
+        let Self::Names { names } = self else {
+            return;
+        };
+        out.u64(1);
+        out.list(names, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_value(&self, out: &mut Writer) {
+        let Self::Value { value } = self else {
+            return;
+        };
+        out.u64(2);
+        out.option(value.as_ref(), &mut |out, v0| {
+            Value::write(v0, out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_flag(&self, out: &mut Writer) {
+        let Self::Flag { flag } = self else {
+            return;
+        };
+        out.u64(3);
+        out.bool(*flag);
+    }
+
+    #[inline(never)]
+    fn encode_file(&self, out: &mut Writer) {
+        let Self::File { file } = self else {
+            return;
+        };
+        out.u64(4);
+        out.option(file.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_uploads(&self, out: &mut Writer) {
+        let Self::Uploads { uploads } = self else {
+            return;
+        };
+        out.u64(5);
+        out.list(uploads, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_counts(&self, out: &mut Writer) {
+        let Self::Counts { counts } = self else {
+            return;
+        };
+        out.u64(6);
+        counts.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_standing(&self, out: &mut Writer) {
+        let Self::Standing {
+            serves,
+            moves,
+            identity,
+        } = self
+        else {
+            return;
+        };
+        out.u64(7);
+        out.bool(*serves);
+        out.u32(*moves);
+        out.option(identity.as_ref(), &mut |out, v0| {
+            Value::write(v0, out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_jobs(&self, out: &mut Writer) {
+        let Self::Jobs { jobs } = self else {
+            return;
+        };
+        out.u64(8);
+        out.list(jobs, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_failed(&self, out: &mut Writer) {
+        let Self::Failed { failure } = self else {
+            return;
+        };
+        out.u64(9);
+        failure.encode(out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(10)? {
-            0 => Self::Page {
-                page: Page::decode(input)?,
-            },
-            1 => Self::Names {
-                names: input.list(&mut |input| input.str())?,
-            },
-            2 => Self::Value {
-                value: input.option(&mut |input| Value::read(input))?,
-            },
-            3 => Self::Flag {
-                flag: input.bool()?,
-            },
-            4 => Self::File {
-                file: input.option(&mut |input| FileMetadata::decode(input))?,
-            },
-            5 => Self::Uploads {
-                uploads: input.list(&mut |input| PendingUpload::decode(input))?,
-            },
-            6 => Self::Counts {
-                counts: ReadCounts::decode(input)?,
-            },
-            7 => Self::Standing {
-                serves: input.bool()?,
-                moves: input.u32()?,
-                identity: input.option(&mut |input| Value::read(input))?,
-            },
-            8 => Self::Jobs {
-                jobs: input.list(&mut |input| ScheduledJob::decode(input))?,
-            },
-            _ => Self::Failed {
-                failure: Failure::decode(input)?,
-            },
+            0 => Self::decode_page(input)?,
+            1 => Self::decode_names(input)?,
+            2 => Self::decode_value(input)?,
+            3 => Self::decode_flag(input)?,
+            4 => Self::decode_file(input)?,
+            5 => Self::decode_uploads(input)?,
+            6 => Self::decode_counts(input)?,
+            7 => Self::decode_standing(input)?,
+            8 => Self::decode_jobs(input)?,
+            _ => Self::decode_failed(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_page(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Page {
+            page: Page::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_names(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Names {
+            names: input.list(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_value(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Value {
+            value: input.option(&mut |input| Value::read(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_flag(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Flag {
+            flag: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_file(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::File {
+            file: input.option(&mut |input| FileMetadata::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_uploads(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Uploads {
+            uploads: input.list(&mut |input| PendingUpload::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_counts(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Counts {
+            counts: ReadCounts::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_standing(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Standing {
+            serves: input.bool()?,
+            moves: input.u32()?,
+            identity: input.option(&mut |input| Value::read(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_jobs(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Jobs {
+            jobs: input.list(&mut |input| ScheduledJob::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_failed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Failed {
+            failure: Failure::decode(input)?,
         })
     }
 }
@@ -795,41 +1051,76 @@ pub enum MergeFieldDef {
 impl MergeFieldDef {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(7)? {
-            0 => Self::Text {
-                field: input.str()?,
-                optional: input.bool()?,
-            },
-            1 => Self::Rich {
-                field: input.str()?,
-                optional: input.bool()?,
-            },
-            2 => Self::Count {
-                field: input.str()?,
-                optional: input.bool()?,
-            },
-            3 => Self::Object {
-                field: input.str()?,
-                optional: input.bool()?,
-                validator: Encoded::read(input)?,
-                shape: Encoded::read(input)?,
-            },
-            4 => Self::List {
-                field: input.str()?,
-                optional: input.bool()?,
-                validator: Encoded::read(input)?,
-                shape: Encoded::read(input)?,
-            },
-            5 => Self::Tree {
-                field: input.str()?,
-                optional: input.bool()?,
-                validator: Encoded::read(input)?,
-                shape: Encoded::read(input)?,
-            },
-            _ => Self::Set {
-                field: input.str()?,
-                optional: input.bool()?,
-                member: Encoded::read(input)?,
-            },
+            0 => Self::decode_text(input)?,
+            1 => Self::decode_rich(input)?,
+            2 => Self::decode_count(input)?,
+            3 => Self::decode_object(input)?,
+            4 => Self::decode_list(input)?,
+            5 => Self::decode_tree(input)?,
+            _ => Self::decode_set(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_text(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Text {
+            field: input.str()?,
+            optional: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_rich(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Rich {
+            field: input.str()?,
+            optional: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_count(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Count {
+            field: input.str()?,
+            optional: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_object(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Object {
+            field: input.str()?,
+            optional: input.bool()?,
+            validator: Encoded::read(input)?,
+            shape: Encoded::read(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_list(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::List {
+            field: input.str()?,
+            optional: input.bool()?,
+            validator: Encoded::read(input)?,
+            shape: Encoded::read(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_tree(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Tree {
+            field: input.str()?,
+            optional: input.bool()?,
+            validator: Encoded::read(input)?,
+            shape: Encoded::read(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_set(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Set {
+            field: input.str()?,
+            optional: input.bool()?,
+            member: Encoded::read(input)?,
         })
     }
 }
@@ -1246,59 +1537,103 @@ pub enum WatchEdit {
 impl WatchEdit {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Set { path } => {
-                out.u64(0);
-                out.list(path, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Remove { path } => {
-                out.u64(1);
-                out.list(path, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Splice { path, at, cut, put } => {
-                out.u64(2);
-                out.list(path, &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.u32(*at);
-                out.u32(*cut);
-                out.u32(*put);
-            }
-            Self::Text { path, at, cut, put } => {
-                out.u64(3);
-                out.list(path, &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.u32(*at);
-                out.u32(*cut);
-                out.str(put);
-            }
+            Self::Set { .. } => self.encode_set(out),
+            Self::Remove { .. } => self.encode_remove(out),
+            Self::Splice { .. } => self.encode_splice(out),
+            Self::Text { .. } => self.encode_text(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_set(&self, out: &mut Writer) {
+        let Self::Set { path } = self else {
+            return;
+        };
+        out.u64(0);
+        out.list(path, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_remove(&self, out: &mut Writer) {
+        let Self::Remove { path } = self else {
+            return;
+        };
+        out.u64(1);
+        out.list(path, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_splice(&self, out: &mut Writer) {
+        let Self::Splice { path, at, cut, put } = self else {
+            return;
+        };
+        out.u64(2);
+        out.list(path, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(*at);
+        out.u32(*cut);
+        out.u32(*put);
+    }
+
+    #[inline(never)]
+    fn encode_text(&self, out: &mut Writer) {
+        let Self::Text { path, at, cut, put } = self else {
+            return;
+        };
+        out.u64(3);
+        out.list(path, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(*at);
+        out.u32(*cut);
+        out.str(put);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(4)? {
-            0 => Self::Set {
-                path: input.list(&mut |input| input.str())?,
-            },
-            1 => Self::Remove {
-                path: input.list(&mut |input| input.str())?,
-            },
-            2 => Self::Splice {
-                path: input.list(&mut |input| input.str())?,
-                at: input.u32()?,
-                cut: input.u32()?,
-                put: input.u32()?,
-            },
-            _ => Self::Text {
-                path: input.list(&mut |input| input.str())?,
-                at: input.u32()?,
-                cut: input.u32()?,
-                put: input.str()?,
-            },
+            0 => Self::decode_set(input)?,
+            1 => Self::decode_remove(input)?,
+            2 => Self::decode_splice(input)?,
+            _ => Self::decode_text(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_set(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Set {
+            path: input.list(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_remove(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Remove {
+            path: input.list(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_splice(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Splice {
+            path: input.list(&mut |input| input.str())?,
+            at: input.u32()?,
+            cut: input.u32()?,
+            put: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_text(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Text {
+            path: input.list(&mut |input| input.str())?,
+            at: input.u32()?,
+            cut: input.u32()?,
+            put: input.str()?,
         })
     }
 }
@@ -1471,28 +1806,48 @@ pub enum Stand {
 impl Stand {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Any => {
-                out.u64(0);
-            }
-            Self::Provider { provider } => {
-                out.u64(1);
-                out.u32(*provider);
-            }
-            Self::Partition { key } => {
-                out.u64(2);
-                out.str(key);
-            }
+            Self::Any => out.u64(0),
+            Self::Provider { .. } => self.encode_provider(out),
+            Self::Partition { .. } => self.encode_partition(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_provider(&self, out: &mut Writer) {
+        let Self::Provider { provider } = self else {
+            return;
+        };
+        out.u64(1);
+        out.u32(*provider);
+    }
+
+    #[inline(never)]
+    fn encode_partition(&self, out: &mut Writer) {
+        let Self::Partition { key } = self else {
+            return;
+        };
+        out.u64(2);
+        out.str(key);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(3)? {
             0 => Self::Any,
-            1 => Self::Provider {
-                provider: input.u32()?,
-            },
-            _ => Self::Partition { key: input.str()? },
+            1 => Self::decode_provider(input)?,
+            _ => Self::decode_partition(input)?,
         })
+    }
+
+    #[inline(never)]
+    fn decode_provider(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Provider {
+            provider: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_partition(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Partition { key: input.str()? })
     }
 }
 
@@ -1703,51 +2058,117 @@ pub enum TickEvent {
 impl TickEvent {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Result { key } => {
-                out.u64(0);
-                out.str(key);
-            }
-            Self::Refusal { refusal } => {
-                out.u64(1);
-                refusal.encode(out);
-            }
-            Self::Revision { reroot } => {
-                out.u64(2);
-                reroot.encode(out);
-            }
-            Self::Settlement { settlement } => {
-                out.u64(3);
-                settlement.encode(out);
-            }
-            Self::Diagnostic { cause } => {
-                out.u64(4);
-                cause.encode(out);
-            }
-            Self::PushError { cause } => {
-                out.u64(5);
-                out.str(cause);
-            }
+            Self::Result { .. } => self.encode_result(out),
+            Self::Refusal { .. } => self.encode_refusal(out),
+            Self::Revision { .. } => self.encode_revision(out),
+            Self::Settlement { .. } => self.encode_settlement(out),
+            Self::Diagnostic { .. } => self.encode_diagnostic(out),
+            Self::PushError { .. } => self.encode_push_error(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_result(&self, out: &mut Writer) {
+        let Self::Result { key } = self else {
+            return;
+        };
+        out.u64(0);
+        out.str(key);
+    }
+
+    #[inline(never)]
+    fn encode_refusal(&self, out: &mut Writer) {
+        let Self::Refusal { refusal } = self else {
+            return;
+        };
+        out.u64(1);
+        refusal.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_revision(&self, out: &mut Writer) {
+        let Self::Revision { reroot } = self else {
+            return;
+        };
+        out.u64(2);
+        reroot.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_settlement(&self, out: &mut Writer) {
+        let Self::Settlement { settlement } = self else {
+            return;
+        };
+        out.u64(3);
+        settlement.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_diagnostic(&self, out: &mut Writer) {
+        let Self::Diagnostic { cause } = self else {
+            return;
+        };
+        out.u64(4);
+        cause.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_push_error(&self, out: &mut Writer) {
+        let Self::PushError { cause } = self else {
+            return;
+        };
+        out.u64(5);
+        out.str(cause);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(6)? {
-            0 => Self::Result { key: input.str()? },
-            1 => Self::Refusal {
-                refusal: QueryRefusal::decode(input)?,
-            },
-            2 => Self::Revision {
-                reroot: Reroot::decode(input)?,
-            },
-            3 => Self::Settlement {
-                settlement: Settlement::decode(input)?,
-            },
-            4 => Self::Diagnostic {
-                cause: Cause::decode(input)?,
-            },
-            _ => Self::PushError {
-                cause: input.str()?,
-            },
+            0 => Self::decode_result(input)?,
+            1 => Self::decode_refusal(input)?,
+            2 => Self::decode_revision(input)?,
+            3 => Self::decode_settlement(input)?,
+            4 => Self::decode_diagnostic(input)?,
+            _ => Self::decode_push_error(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_result(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Result { key: input.str()? })
+    }
+
+    #[inline(never)]
+    fn decode_refusal(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Refusal {
+            refusal: QueryRefusal::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_revision(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Revision {
+            reroot: Reroot::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_settlement(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Settlement {
+            settlement: Settlement::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_diagnostic(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Diagnostic {
+            cause: Cause::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_push_error(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::PushError {
+            cause: input.str()?,
         })
     }
 }
@@ -2484,531 +2905,1045 @@ pub enum CoreInput<'a> {
 impl<'a> CoreInput<'a> {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Start { call, options } => {
-                out.u64(0);
-                out.u32(*call);
-                options.encode(out);
-            }
-            Self::Stop { call } => {
-                out.u64(1);
-                out.u32(*call);
-            }
-            Self::Flush { call } => {
-                out.u64(2);
-                out.u32(*call);
-            }
-            Self::Fence {
-                call,
-                floor,
-                leader,
-            } => {
-                out.u64(3);
-                out.u32(*call);
-                out.option(floor.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.str(leader);
-            }
-            Self::Reset { call } => {
-                out.u64(4);
-                out.u32(*call);
-            }
-            Self::Close { call } => {
-                out.u64(5);
-                out.u32(*call);
-            }
-            Self::Watch {
-                watch,
-                provider,
-                request,
-                hosted,
-            } => {
-                out.u64(6);
-                out.u32(*watch);
-                out.u32(*provider);
-                request.encode(out);
-                out.bool(*hosted);
-            }
-            Self::Unwatch { watch } => {
-                out.u64(7);
-                out.u32(*watch);
-            }
-            Self::Unheld { watch } => {
-                out.u64(8);
-                out.u32(*watch);
-            }
-            Self::Commit { call, change } => {
-                out.u64(9);
-                out.u32(*call);
-                change.encode(out);
-            }
-            Self::Call { call, request } => {
-                out.u64(10);
-                out.u32(*call);
-                request.encode(out);
-            }
-            Self::Abandon { call } => {
-                out.u64(11);
-                out.u32(*call);
-            }
-            Self::Install {
-                call,
-                root,
-                files,
-                icu,
-                key,
-                cache,
-            } => {
-                out.u64(12);
-                out.u32(*call);
-                out.str(root);
-                out.list(files, &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.option(icu.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.option(key.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.option(cache.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Fetched { op, reply, failure } => {
-                out.u64(13);
-                out.u32(*op);
-                out.option(reply.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.option(failure.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Arrive { call, hosted } => {
-                out.u64(14);
-                out.u32(*call);
-                out.bool(*hosted);
-            }
-            Self::Attach {
-                call,
-                worker,
-                client,
-                hosted,
-                carries,
-                held,
-                reset,
-                carried,
-            } => {
-                out.u64(15);
-                out.u32(*call);
-                out.str(worker);
-                out.str(client);
-                out.bool(*hosted);
-                out.bool(*carries);
-                out.bool(*held);
-                out.bool(*reset);
-                out.list(carried, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Ack {
-                client,
-                mutation_ids,
-            } => {
-                out.u64(16);
-                out.str(client);
-                out.list(mutation_ids, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Keep {
-                client,
-                mutation_ids,
-            } => {
-                out.u64(17);
-                out.str(client);
-                out.list(mutation_ids, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Gone { worker } => {
-                out.u64(18);
-                out.str(worker);
-            }
-            Self::Ended { client } => {
-                out.u64(19);
-                out.str(client);
-            }
-            Self::Heard { fence, leader } => {
-                out.u64(20);
-                out.str(fence);
-                out.str(leader);
-            }
-            Self::Auth {
-                call,
-                provider,
-                source,
-                fresh,
-            } => {
-                out.u64(21);
-                out.u32(*call);
-                out.u32(*provider);
-                out.bool(*source);
-                out.bool(*fresh);
-            }
-            Self::Retire { provider } => {
-                out.u64(22);
-                out.u32(*provider);
-            }
-            Self::Jobs { local } => {
-                out.u64(23);
-                out.bool(*local);
-            }
-            Self::Stage { call, url } => {
-                out.u64(24);
-                out.u32(*call);
-                out.option(url.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Write { call, op, input } => {
-                out.u64(25);
-                out.u32(*call);
-                out.u32(*op);
-                input.encode(out);
-            }
-            Self::Open { call, storage_id } => {
-                out.u64(26);
-                out.u32(*call);
-                out.str(storage_id);
-            }
-            Self::Release { op } => {
-                out.u64(27);
-                out.u32(*op);
-            }
-            Self::Connected { socket, failure } => {
-                out.u64(28);
-                out.u32(*socket);
-                out.option(failure.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Frame { socket, text } => {
-                out.u64(29);
-                out.u32(*socket);
-                out.str(text);
-            }
-            Self::Closed {
-                socket,
-                reason,
-                code,
-            } => {
-                out.u64(30);
-                out.u32(*socket);
-                out.str(reason);
-                out.option(code.as_ref(), &mut |out, v0| {
-                    out.u32(*v0);
-                });
-            }
-            Self::Token { op, token, failure } => {
-                out.u64(31);
-                out.u32(*op);
-                out.option(token.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.option(failure.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Uploaded { op, reply, failure } => {
-                out.u64(32);
-                out.u32(*op);
-                out.option(reply.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.option(failure.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Downloaded {
-                op,
-                status,
-                failure,
-            } => {
-                out.u64(33);
-                out.u32(*op);
-                out.option(status.as_ref(), &mut |out, v0| {
-                    out.u32(*v0);
-                });
-                out.option(failure.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Network { online } => {
-                out.u64(34);
-                out.bool(*online);
-            }
-            Self::Found { key, addresses } => {
-                out.u64(35);
-                out.bytes(key);
-                out.bytes(addresses);
-            }
-            Self::Browsed => {
-                out.u64(36);
-            }
-            Self::Endpoint { open, relay } => {
-                out.u64(37);
-                out.bool(*open);
-                out.option(relay.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Session { call, open } => {
-                out.u64(38);
-                out.u32(*call);
-                out.bool(*open);
-            }
-            Self::Dialed { key, link } => {
-                out.u64(39);
-                out.bytes(key);
-                out.option(link.as_ref(), &mut |out, v0| {
-                    out.u32(*v0);
-                });
-            }
-            Self::Linked { link, key, dialed } => {
-                out.u64(40);
-                out.u32(*link);
-                out.bytes(key);
-                out.bool(*dialed);
-            }
-            Self::Received { link, bytes } => {
-                out.u64(41);
-                out.u32(*link);
-                out.bytes(bytes);
-            }
-            Self::Writable { link } => {
-                out.u64(42);
-                out.u32(*link);
-            }
-            Self::Unlinked { link, ended } => {
-                out.u64(43);
-                out.u32(*link);
-                out.str(ended);
-            }
-            Self::Slotted {
-                op,
-                secret,
-                failure,
-            } => {
-                out.u64(44);
-                out.u32(*op);
-                out.option(secret.as_ref(), &mut |out, v0| {
-                    out.bytes(v0);
-                });
-                out.option(failure.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Filled { op, failure } => {
-                out.u64(45);
-                out.u32(*op);
-                out.option(failure.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Emptied { op, failure } => {
-                out.u64(46);
-                out.u32(*op);
-                out.option(failure.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
+            Self::Start { .. } => self.encode_start(out),
+            Self::Stop { .. } => self.encode_stop(out),
+            Self::Flush { .. } => self.encode_flush(out),
+            Self::Fence { .. } => self.encode_fence(out),
+            Self::Reset { .. } => self.encode_reset(out),
+            Self::Close { .. } => self.encode_close(out),
+            Self::Watch { .. } => self.encode_watch(out),
+            Self::Unwatch { .. } => self.encode_unwatch(out),
+            Self::Unheld { .. } => self.encode_unheld(out),
+            Self::Commit { .. } => self.encode_commit(out),
+            Self::Call { .. } => self.encode_call(out),
+            Self::Abandon { .. } => self.encode_abandon(out),
+            Self::Install { .. } => self.encode_install(out),
+            Self::Fetched { .. } => self.encode_fetched(out),
+            Self::Arrive { .. } => self.encode_arrive(out),
+            Self::Attach { .. } => self.encode_attach(out),
+            Self::Ack { .. } => self.encode_ack(out),
+            Self::Keep { .. } => self.encode_keep(out),
+            Self::Gone { .. } => self.encode_gone(out),
+            Self::Ended { .. } => self.encode_ended(out),
+            Self::Heard { .. } => self.encode_heard(out),
+            Self::Auth { .. } => self.encode_auth(out),
+            Self::Retire { .. } => self.encode_retire(out),
+            Self::Jobs { .. } => self.encode_jobs(out),
+            Self::Stage { .. } => self.encode_stage(out),
+            Self::Write { .. } => self.encode_write(out),
+            Self::Open { .. } => self.encode_open(out),
+            Self::Release { .. } => self.encode_release(out),
+            Self::Connected { .. } => self.encode_connected(out),
+            Self::Frame { .. } => self.encode_frame(out),
+            Self::Closed { .. } => self.encode_closed(out),
+            Self::Token { .. } => self.encode_token(out),
+            Self::Uploaded { .. } => self.encode_uploaded(out),
+            Self::Downloaded { .. } => self.encode_downloaded(out),
+            Self::Network { .. } => self.encode_network(out),
+            Self::Found { .. } => self.encode_found(out),
+            Self::Browsed => out.u64(36),
+            Self::Endpoint { .. } => self.encode_endpoint(out),
+            Self::Session { .. } => self.encode_session(out),
+            Self::Dialed { .. } => self.encode_dialed(out),
+            Self::Linked { .. } => self.encode_linked(out),
+            Self::Received { .. } => self.encode_received(out),
+            Self::Writable { .. } => self.encode_writable(out),
+            Self::Unlinked { .. } => self.encode_unlinked(out),
+            Self::Slotted { .. } => self.encode_slotted(out),
+            Self::Filled { .. } => self.encode_filled(out),
+            Self::Emptied { .. } => self.encode_emptied(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_start(&self, out: &mut Writer) {
+        let Self::Start { call, options } = self else {
+            return;
+        };
+        out.u64(0);
+        out.u32(*call);
+        options.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_stop(&self, out: &mut Writer) {
+        let Self::Stop { call } = self else {
+            return;
+        };
+        out.u64(1);
+        out.u32(*call);
+    }
+
+    #[inline(never)]
+    fn encode_flush(&self, out: &mut Writer) {
+        let Self::Flush { call } = self else {
+            return;
+        };
+        out.u64(2);
+        out.u32(*call);
+    }
+
+    #[inline(never)]
+    fn encode_fence(&self, out: &mut Writer) {
+        let Self::Fence {
+            call,
+            floor,
+            leader,
+        } = self
+        else {
+            return;
+        };
+        out.u64(3);
+        out.u32(*call);
+        out.option(floor.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.str(leader);
+    }
+
+    #[inline(never)]
+    fn encode_reset(&self, out: &mut Writer) {
+        let Self::Reset { call } = self else {
+            return;
+        };
+        out.u64(4);
+        out.u32(*call);
+    }
+
+    #[inline(never)]
+    fn encode_close(&self, out: &mut Writer) {
+        let Self::Close { call } = self else {
+            return;
+        };
+        out.u64(5);
+        out.u32(*call);
+    }
+
+    #[inline(never)]
+    fn encode_watch(&self, out: &mut Writer) {
+        let Self::Watch {
+            watch,
+            provider,
+            request,
+            hosted,
+        } = self
+        else {
+            return;
+        };
+        out.u64(6);
+        out.u32(*watch);
+        out.u32(*provider);
+        request.encode(out);
+        out.bool(*hosted);
+    }
+
+    #[inline(never)]
+    fn encode_unwatch(&self, out: &mut Writer) {
+        let Self::Unwatch { watch } = self else {
+            return;
+        };
+        out.u64(7);
+        out.u32(*watch);
+    }
+
+    #[inline(never)]
+    fn encode_unheld(&self, out: &mut Writer) {
+        let Self::Unheld { watch } = self else {
+            return;
+        };
+        out.u64(8);
+        out.u32(*watch);
+    }
+
+    #[inline(never)]
+    fn encode_commit(&self, out: &mut Writer) {
+        let Self::Commit { call, change } = self else {
+            return;
+        };
+        out.u64(9);
+        out.u32(*call);
+        change.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_call(&self, out: &mut Writer) {
+        let Self::Call { call, request } = self else {
+            return;
+        };
+        out.u64(10);
+        out.u32(*call);
+        request.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_abandon(&self, out: &mut Writer) {
+        let Self::Abandon { call } = self else {
+            return;
+        };
+        out.u64(11);
+        out.u32(*call);
+    }
+
+    #[inline(never)]
+    fn encode_install(&self, out: &mut Writer) {
+        let Self::Install {
+            call,
+            root,
+            files,
+            icu,
+            key,
+            cache,
+        } = self
+        else {
+            return;
+        };
+        out.u64(12);
+        out.u32(*call);
+        out.str(root);
+        out.list(files, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(icu.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(key.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(cache.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_fetched(&self, out: &mut Writer) {
+        let Self::Fetched { op, reply, failure } = self else {
+            return;
+        };
+        out.u64(13);
+        out.u32(*op);
+        out.option(reply.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_arrive(&self, out: &mut Writer) {
+        let Self::Arrive { call, hosted } = self else {
+            return;
+        };
+        out.u64(14);
+        out.u32(*call);
+        out.bool(*hosted);
+    }
+
+    #[inline(never)]
+    fn encode_attach(&self, out: &mut Writer) {
+        let Self::Attach {
+            call,
+            worker,
+            client,
+            hosted,
+            carries,
+            held,
+            reset,
+            carried,
+        } = self
+        else {
+            return;
+        };
+        out.u64(15);
+        out.u32(*call);
+        out.str(worker);
+        out.str(client);
+        out.bool(*hosted);
+        out.bool(*carries);
+        out.bool(*held);
+        out.bool(*reset);
+        out.list(carried, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_ack(&self, out: &mut Writer) {
+        let Self::Ack {
+            client,
+            mutation_ids,
+        } = self
+        else {
+            return;
+        };
+        out.u64(16);
+        out.str(client);
+        out.list(mutation_ids, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_keep(&self, out: &mut Writer) {
+        let Self::Keep {
+            client,
+            mutation_ids,
+        } = self
+        else {
+            return;
+        };
+        out.u64(17);
+        out.str(client);
+        out.list(mutation_ids, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_gone(&self, out: &mut Writer) {
+        let Self::Gone { worker } = self else {
+            return;
+        };
+        out.u64(18);
+        out.str(worker);
+    }
+
+    #[inline(never)]
+    fn encode_ended(&self, out: &mut Writer) {
+        let Self::Ended { client } = self else {
+            return;
+        };
+        out.u64(19);
+        out.str(client);
+    }
+
+    #[inline(never)]
+    fn encode_heard(&self, out: &mut Writer) {
+        let Self::Heard { fence, leader } = self else {
+            return;
+        };
+        out.u64(20);
+        out.str(fence);
+        out.str(leader);
+    }
+
+    #[inline(never)]
+    fn encode_auth(&self, out: &mut Writer) {
+        let Self::Auth {
+            call,
+            provider,
+            source,
+            fresh,
+        } = self
+        else {
+            return;
+        };
+        out.u64(21);
+        out.u32(*call);
+        out.u32(*provider);
+        out.bool(*source);
+        out.bool(*fresh);
+    }
+
+    #[inline(never)]
+    fn encode_retire(&self, out: &mut Writer) {
+        let Self::Retire { provider } = self else {
+            return;
+        };
+        out.u64(22);
+        out.u32(*provider);
+    }
+
+    #[inline(never)]
+    fn encode_jobs(&self, out: &mut Writer) {
+        let Self::Jobs { local } = self else {
+            return;
+        };
+        out.u64(23);
+        out.bool(*local);
+    }
+
+    #[inline(never)]
+    fn encode_stage(&self, out: &mut Writer) {
+        let Self::Stage { call, url } = self else {
+            return;
+        };
+        out.u64(24);
+        out.u32(*call);
+        out.option(url.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_write(&self, out: &mut Writer) {
+        let Self::Write { call, op, input } = self else {
+            return;
+        };
+        out.u64(25);
+        out.u32(*call);
+        out.u32(*op);
+        input.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_open(&self, out: &mut Writer) {
+        let Self::Open { call, storage_id } = self else {
+            return;
+        };
+        out.u64(26);
+        out.u32(*call);
+        out.str(storage_id);
+    }
+
+    #[inline(never)]
+    fn encode_release(&self, out: &mut Writer) {
+        let Self::Release { op } = self else {
+            return;
+        };
+        out.u64(27);
+        out.u32(*op);
+    }
+
+    #[inline(never)]
+    fn encode_connected(&self, out: &mut Writer) {
+        let Self::Connected { socket, failure } = self else {
+            return;
+        };
+        out.u64(28);
+        out.u32(*socket);
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_frame(&self, out: &mut Writer) {
+        let Self::Frame { socket, text } = self else {
+            return;
+        };
+        out.u64(29);
+        out.u32(*socket);
+        out.str(text);
+    }
+
+    #[inline(never)]
+    fn encode_closed(&self, out: &mut Writer) {
+        let Self::Closed {
+            socket,
+            reason,
+            code,
+        } = self
+        else {
+            return;
+        };
+        out.u64(30);
+        out.u32(*socket);
+        out.str(reason);
+        out.option(code.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_token(&self, out: &mut Writer) {
+        let Self::Token { op, token, failure } = self else {
+            return;
+        };
+        out.u64(31);
+        out.u32(*op);
+        out.option(token.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_uploaded(&self, out: &mut Writer) {
+        let Self::Uploaded { op, reply, failure } = self else {
+            return;
+        };
+        out.u64(32);
+        out.u32(*op);
+        out.option(reply.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_downloaded(&self, out: &mut Writer) {
+        let Self::Downloaded {
+            op,
+            status,
+            failure,
+        } = self
+        else {
+            return;
+        };
+        out.u64(33);
+        out.u32(*op);
+        out.option(status.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_network(&self, out: &mut Writer) {
+        let Self::Network { online } = self else {
+            return;
+        };
+        out.u64(34);
+        out.bool(*online);
+    }
+
+    #[inline(never)]
+    fn encode_found(&self, out: &mut Writer) {
+        let Self::Found { key, addresses } = self else {
+            return;
+        };
+        out.u64(35);
+        out.bytes(key);
+        out.bytes(addresses);
+    }
+
+    #[inline(never)]
+    fn encode_endpoint(&self, out: &mut Writer) {
+        let Self::Endpoint { open, relay } = self else {
+            return;
+        };
+        out.u64(37);
+        out.bool(*open);
+        out.option(relay.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_session(&self, out: &mut Writer) {
+        let Self::Session { call, open } = self else {
+            return;
+        };
+        out.u64(38);
+        out.u32(*call);
+        out.bool(*open);
+    }
+
+    #[inline(never)]
+    fn encode_dialed(&self, out: &mut Writer) {
+        let Self::Dialed { key, link } = self else {
+            return;
+        };
+        out.u64(39);
+        out.bytes(key);
+        out.option(link.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_linked(&self, out: &mut Writer) {
+        let Self::Linked { link, key, dialed } = self else {
+            return;
+        };
+        out.u64(40);
+        out.u32(*link);
+        out.bytes(key);
+        out.bool(*dialed);
+    }
+
+    #[inline(never)]
+    fn encode_received(&self, out: &mut Writer) {
+        let Self::Received { link, bytes } = self else {
+            return;
+        };
+        out.u64(41);
+        out.u32(*link);
+        out.bytes(bytes);
+    }
+
+    #[inline(never)]
+    fn encode_writable(&self, out: &mut Writer) {
+        let Self::Writable { link } = self else {
+            return;
+        };
+        out.u64(42);
+        out.u32(*link);
+    }
+
+    #[inline(never)]
+    fn encode_unlinked(&self, out: &mut Writer) {
+        let Self::Unlinked { link, ended } = self else {
+            return;
+        };
+        out.u64(43);
+        out.u32(*link);
+        out.str(ended);
+    }
+
+    #[inline(never)]
+    fn encode_slotted(&self, out: &mut Writer) {
+        let Self::Slotted {
+            op,
+            secret,
+            failure,
+        } = self
+        else {
+            return;
+        };
+        out.u64(44);
+        out.u32(*op);
+        out.option(secret.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
+        });
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_filled(&self, out: &mut Writer) {
+        let Self::Filled { op, failure } = self else {
+            return;
+        };
+        out.u64(45);
+        out.u32(*op);
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_emptied(&self, out: &mut Writer) {
+        let Self::Emptied { op, failure } = self else {
+            return;
+        };
+        out.u64(46);
+        out.u32(*op);
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(match input.tag(47)? {
-            0 => Self::Start {
-                call: input.u32()?,
-                options: RemoteOptions::decode(input)?,
-            },
-            1 => Self::Stop { call: input.u32()? },
-            2 => Self::Flush { call: input.u32()? },
-            3 => Self::Fence {
-                call: input.u32()?,
-                floor: input.option(&mut |input| input.str())?,
-                leader: input.str()?,
-            },
-            4 => Self::Reset { call: input.u32()? },
-            5 => Self::Close { call: input.u32()? },
-            6 => Self::Watch {
-                watch: input.u32()?,
-                provider: input.u32()?,
-                request: CallRequest::decode(input)?,
-                hosted: input.bool()?,
-            },
-            7 => Self::Unwatch {
-                watch: input.u32()?,
-            },
-            8 => Self::Unheld {
-                watch: input.u32()?,
-            },
-            9 => Self::Commit {
-                call: input.u32()?,
-                change: WatchChange::decode(input)?,
-            },
-            10 => Self::Call {
-                call: input.u32()?,
-                request: CallRequest::decode(input)?,
-            },
-            11 => Self::Abandon { call: input.u32()? },
-            12 => Self::Install {
-                call: input.u32()?,
-                root: input.str()?,
-                files: input.list(&mut |input| PackFile::decode(input))?,
-                icu: input.option(&mut |input| input.str())?,
-                key: input.option(&mut |input| input.str())?,
-                cache: input.option(&mut |input| input.str())?,
-            },
-            13 => Self::Fetched {
-                op: input.u32()?,
-                reply: input.option(&mut |input| FetchReply::decode(input))?,
-                failure: input.option(&mut |input| HostFailure::decode(input))?,
-            },
-            14 => Self::Arrive {
-                call: input.u32()?,
-                hosted: input.bool()?,
-            },
-            15 => Self::Attach {
-                call: input.u32()?,
-                worker: input.str()?,
-                client: input.str()?,
-                hosted: input.bool()?,
-                carries: input.bool()?,
-                held: input.bool()?,
-                reset: input.bool()?,
-                carried: input.list(&mut |input| Carried::decode(input))?,
-            },
-            16 => Self::Ack {
-                client: input.str()?,
-                mutation_ids: input.list(&mut |input| input.str())?,
-            },
-            17 => Self::Keep {
-                client: input.str()?,
-                mutation_ids: input.list(&mut |input| input.str())?,
-            },
-            18 => Self::Gone {
-                worker: input.str()?,
-            },
-            19 => Self::Ended {
-                client: input.str()?,
-            },
-            20 => Self::Heard {
-                fence: input.str()?,
-                leader: input.str()?,
-            },
-            21 => Self::Auth {
-                call: input.u32()?,
-                provider: input.u32()?,
-                source: input.bool()?,
-                fresh: input.bool()?,
-            },
-            22 => Self::Retire {
-                provider: input.u32()?,
-            },
-            23 => Self::Jobs {
-                local: input.bool()?,
-            },
-            24 => Self::Stage {
-                call: input.u32()?,
-                url: input.option(&mut |input| input.str())?,
-            },
-            25 => Self::Write {
-                call: input.u32()?,
-                op: input.u32()?,
-                input: FileStoreInput::decode(input)?,
-            },
-            26 => Self::Open {
-                call: input.u32()?,
-                storage_id: input.str()?,
-            },
-            27 => Self::Release { op: input.u32()? },
-            28 => Self::Connected {
-                socket: input.u32()?,
-                failure: input.option(&mut |input| HostFailure::decode(input))?,
-            },
-            29 => Self::Frame {
-                socket: input.u32()?,
-                text: input.text().map(Cow::Borrowed)?,
-            },
-            30 => Self::Closed {
-                socket: input.u32()?,
-                reason: input.str()?,
-                code: input.option(&mut |input| input.u32())?,
-            },
-            31 => Self::Token {
-                op: input.u32()?,
-                token: input.option(&mut |input| input.str())?,
-                failure: input.option(&mut |input| HostFailure::decode(input))?,
-            },
-            32 => Self::Uploaded {
-                op: input.u32()?,
-                reply: input.option(&mut |input| UploadReply::decode(input))?,
-                failure: input.option(&mut |input| HostFailure::decode(input))?,
-            },
-            33 => Self::Downloaded {
-                op: input.u32()?,
-                status: input.option(&mut |input| input.u32())?,
-                failure: input.option(&mut |input| HostFailure::decode(input))?,
-            },
-            34 => Self::Network {
-                online: input.bool()?,
-            },
-            35 => Self::Found {
-                key: input.bytes()?,
-                addresses: input.bytes()?,
-            },
+            0 => Self::decode_start(input)?,
+            1 => Self::decode_stop(input)?,
+            2 => Self::decode_flush(input)?,
+            3 => Self::decode_fence(input)?,
+            4 => Self::decode_reset(input)?,
+            5 => Self::decode_close(input)?,
+            6 => Self::decode_watch(input)?,
+            7 => Self::decode_unwatch(input)?,
+            8 => Self::decode_unheld(input)?,
+            9 => Self::decode_commit(input)?,
+            10 => Self::decode_call(input)?,
+            11 => Self::decode_abandon(input)?,
+            12 => Self::decode_install(input)?,
+            13 => Self::decode_fetched(input)?,
+            14 => Self::decode_arrive(input)?,
+            15 => Self::decode_attach(input)?,
+            16 => Self::decode_ack(input)?,
+            17 => Self::decode_keep(input)?,
+            18 => Self::decode_gone(input)?,
+            19 => Self::decode_ended(input)?,
+            20 => Self::decode_heard(input)?,
+            21 => Self::decode_auth(input)?,
+            22 => Self::decode_retire(input)?,
+            23 => Self::decode_jobs(input)?,
+            24 => Self::decode_stage(input)?,
+            25 => Self::decode_write(input)?,
+            26 => Self::decode_open(input)?,
+            27 => Self::decode_release(input)?,
+            28 => Self::decode_connected(input)?,
+            29 => Self::decode_frame(input)?,
+            30 => Self::decode_closed(input)?,
+            31 => Self::decode_token(input)?,
+            32 => Self::decode_uploaded(input)?,
+            33 => Self::decode_downloaded(input)?,
+            34 => Self::decode_network(input)?,
+            35 => Self::decode_found(input)?,
             36 => Self::Browsed,
-            37 => Self::Endpoint {
-                open: input.bool()?,
-                relay: input.option(&mut |input| input.str())?,
-            },
-            38 => Self::Session {
-                call: input.u32()?,
-                open: input.bool()?,
-            },
-            39 => Self::Dialed {
-                key: input.bytes()?,
-                link: input.option(&mut |input| input.u32())?,
-            },
-            40 => Self::Linked {
-                link: input.u32()?,
-                key: input.bytes()?,
-                dialed: input.bool()?,
-            },
-            41 => Self::Received {
-                link: input.u32()?,
-                bytes: input.bytes()?,
-            },
-            42 => Self::Writable { link: input.u32()? },
-            43 => Self::Unlinked {
-                link: input.u32()?,
-                ended: input.str()?,
-            },
-            44 => Self::Slotted {
-                op: input.u32()?,
-                secret: input.option(&mut |input| input.bytes())?,
-                failure: input.option(&mut |input| HostFailure::decode(input))?,
-            },
-            45 => Self::Filled {
-                op: input.u32()?,
-                failure: input.option(&mut |input| HostFailure::decode(input))?,
-            },
-            _ => Self::Emptied {
-                op: input.u32()?,
-                failure: input.option(&mut |input| HostFailure::decode(input))?,
-            },
+            37 => Self::decode_endpoint(input)?,
+            38 => Self::decode_session(input)?,
+            39 => Self::decode_dialed(input)?,
+            40 => Self::decode_linked(input)?,
+            41 => Self::decode_received(input)?,
+            42 => Self::decode_writable(input)?,
+            43 => Self::decode_unlinked(input)?,
+            44 => Self::decode_slotted(input)?,
+            45 => Self::decode_filled(input)?,
+            _ => Self::decode_emptied(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_start(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Start {
+            call: input.u32()?,
+            options: RemoteOptions::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_stop(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Stop { call: input.u32()? })
+    }
+
+    #[inline(never)]
+    fn decode_flush(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Flush { call: input.u32()? })
+    }
+
+    #[inline(never)]
+    fn decode_fence(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Fence {
+            call: input.u32()?,
+            floor: input.option(&mut |input| input.str())?,
+            leader: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_reset(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Reset { call: input.u32()? })
+    }
+
+    #[inline(never)]
+    fn decode_close(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Close { call: input.u32()? })
+    }
+
+    #[inline(never)]
+    fn decode_watch(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Watch {
+            watch: input.u32()?,
+            provider: input.u32()?,
+            request: CallRequest::decode(input)?,
+            hosted: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_unwatch(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Unwatch {
+            watch: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_unheld(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Unheld {
+            watch: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_commit(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Commit {
+            call: input.u32()?,
+            change: WatchChange::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_call(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Call {
+            call: input.u32()?,
+            request: CallRequest::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_abandon(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Abandon { call: input.u32()? })
+    }
+
+    #[inline(never)]
+    fn decode_install(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Install {
+            call: input.u32()?,
+            root: input.str()?,
+            files: input.list(&mut |input| PackFile::decode(input))?,
+            icu: input.option(&mut |input| input.str())?,
+            key: input.option(&mut |input| input.str())?,
+            cache: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_fetched(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Fetched {
+            op: input.u32()?,
+            reply: input.option(&mut |input| FetchReply::decode(input))?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_arrive(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Arrive {
+            call: input.u32()?,
+            hosted: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_attach(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Attach {
+            call: input.u32()?,
+            worker: input.str()?,
+            client: input.str()?,
+            hosted: input.bool()?,
+            carries: input.bool()?,
+            held: input.bool()?,
+            reset: input.bool()?,
+            carried: input.list(&mut |input| Carried::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_ack(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Ack {
+            client: input.str()?,
+            mutation_ids: input.list(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_keep(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Keep {
+            client: input.str()?,
+            mutation_ids: input.list(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_gone(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Gone {
+            worker: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_ended(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Ended {
+            client: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_heard(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Heard {
+            fence: input.str()?,
+            leader: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_auth(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Auth {
+            call: input.u32()?,
+            provider: input.u32()?,
+            source: input.bool()?,
+            fresh: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_retire(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Retire {
+            provider: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_jobs(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Jobs {
+            local: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_stage(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Stage {
+            call: input.u32()?,
+            url: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_write(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Write {
+            call: input.u32()?,
+            op: input.u32()?,
+            input: FileStoreInput::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_open(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Open {
+            call: input.u32()?,
+            storage_id: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_release(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Release { op: input.u32()? })
+    }
+
+    #[inline(never)]
+    fn decode_connected(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Connected {
+            socket: input.u32()?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_frame(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Frame {
+            socket: input.u32()?,
+            text: input.text().map(Cow::Borrowed)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_closed(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Closed {
+            socket: input.u32()?,
+            reason: input.str()?,
+            code: input.option(&mut |input| input.u32())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_token(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Token {
+            op: input.u32()?,
+            token: input.option(&mut |input| input.str())?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_uploaded(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Uploaded {
+            op: input.u32()?,
+            reply: input.option(&mut |input| UploadReply::decode(input))?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_downloaded(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Downloaded {
+            op: input.u32()?,
+            status: input.option(&mut |input| input.u32())?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_network(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Network {
+            online: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_found(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Found {
+            key: input.bytes()?,
+            addresses: input.bytes()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_endpoint(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Endpoint {
+            open: input.bool()?,
+            relay: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_session(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Session {
+            call: input.u32()?,
+            open: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_dialed(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Dialed {
+            key: input.bytes()?,
+            link: input.option(&mut |input| input.u32())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_linked(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Linked {
+            link: input.u32()?,
+            key: input.bytes()?,
+            dialed: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_received(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Received {
+            link: input.u32()?,
+            bytes: input.bytes()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_writable(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Writable { link: input.u32()? })
+    }
+
+    #[inline(never)]
+    fn decode_unlinked(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Unlinked {
+            link: input.u32()?,
+            ended: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_slotted(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Slotted {
+            op: input.u32()?,
+            secret: input.option(&mut |input| input.bytes())?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_filled(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Filled {
+            op: input.u32()?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_emptied(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Emptied {
+            op: input.u32()?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
         })
     }
 
@@ -3185,93 +4120,199 @@ pub enum CoreAnswer {
 impl CoreAnswer {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Done => {
-                out.u64(0);
-            }
-            Self::Fenced { fence } => {
-                out.u64(1);
-                out.str(fence);
-            }
-            Self::Canceled { canceled } => {
-                out.u64(2);
-                out.bool(*canceled);
-            }
-            Self::Committed { at } => {
-                out.u64(3);
-                out.i64(*at);
-            }
-            Self::Returned { value } => {
-                out.u64(4);
-                out.bytes(value);
-            }
-            Self::Threw { failure } => {
-                out.u64(5);
-                failure.encode(out);
-            }
-            Self::Left => {
-                out.u64(6);
-            }
-            Self::Provider { provider } => {
-                out.u64(7);
-                out.u32(*provider);
-            }
-            Self::Attached { provider, fates } => {
-                out.u64(8);
-                out.u32(*provider);
-                out.list(fates, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Transfer { transfer } => {
-                out.u64(9);
-                out.option(transfer.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Written { file } => {
-                out.u64(10);
-                file.encode(out);
-            }
-            Self::Failed { failure } => {
-                out.u64(11);
-                failure.encode(out);
-            }
+            Self::Done => out.u64(0),
+            Self::Fenced { .. } => self.encode_fenced(out),
+            Self::Canceled { .. } => self.encode_canceled(out),
+            Self::Committed { .. } => self.encode_committed(out),
+            Self::Returned { .. } => self.encode_returned(out),
+            Self::Threw { .. } => self.encode_threw(out),
+            Self::Left => out.u64(6),
+            Self::Provider { .. } => self.encode_provider(out),
+            Self::Attached { .. } => self.encode_attached(out),
+            Self::Transfer { .. } => self.encode_transfer(out),
+            Self::Written { .. } => self.encode_written(out),
+            Self::Failed { .. } => self.encode_failed(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_fenced(&self, out: &mut Writer) {
+        let Self::Fenced { fence } = self else {
+            return;
+        };
+        out.u64(1);
+        out.str(fence);
+    }
+
+    #[inline(never)]
+    fn encode_canceled(&self, out: &mut Writer) {
+        let Self::Canceled { canceled } = self else {
+            return;
+        };
+        out.u64(2);
+        out.bool(*canceled);
+    }
+
+    #[inline(never)]
+    fn encode_committed(&self, out: &mut Writer) {
+        let Self::Committed { at } = self else {
+            return;
+        };
+        out.u64(3);
+        out.i64(*at);
+    }
+
+    #[inline(never)]
+    fn encode_returned(&self, out: &mut Writer) {
+        let Self::Returned { value } = self else {
+            return;
+        };
+        out.u64(4);
+        out.bytes(value);
+    }
+
+    #[inline(never)]
+    fn encode_threw(&self, out: &mut Writer) {
+        let Self::Threw { failure } = self else {
+            return;
+        };
+        out.u64(5);
+        failure.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_provider(&self, out: &mut Writer) {
+        let Self::Provider { provider } = self else {
+            return;
+        };
+        out.u64(7);
+        out.u32(*provider);
+    }
+
+    #[inline(never)]
+    fn encode_attached(&self, out: &mut Writer) {
+        let Self::Attached { provider, fates } = self else {
+            return;
+        };
+        out.u64(8);
+        out.u32(*provider);
+        out.list(fates, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_transfer(&self, out: &mut Writer) {
+        let Self::Transfer { transfer } = self else {
+            return;
+        };
+        out.u64(9);
+        out.option(transfer.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_written(&self, out: &mut Writer) {
+        let Self::Written { file } = self else {
+            return;
+        };
+        out.u64(10);
+        file.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_failed(&self, out: &mut Writer) {
+        let Self::Failed { failure } = self else {
+            return;
+        };
+        out.u64(11);
+        failure.encode(out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(12)? {
             0 => Self::Done,
-            1 => Self::Fenced {
-                fence: input.str()?,
-            },
-            2 => Self::Canceled {
-                canceled: input.bool()?,
-            },
-            3 => Self::Committed { at: input.i64()? },
-            4 => Self::Returned {
-                value: input.bytes()?,
-            },
-            5 => Self::Threw {
-                failure: Failure::decode(input)?,
-            },
+            1 => Self::decode_fenced(input)?,
+            2 => Self::decode_canceled(input)?,
+            3 => Self::decode_committed(input)?,
+            4 => Self::decode_returned(input)?,
+            5 => Self::decode_threw(input)?,
             6 => Self::Left,
-            7 => Self::Provider {
-                provider: input.u32()?,
-            },
-            8 => Self::Attached {
-                provider: input.u32()?,
-                fates: input.list(&mut |input| Fate::decode(input))?,
-            },
-            9 => Self::Transfer {
-                transfer: input.option(&mut |input| Transfer::decode(input))?,
-            },
-            10 => Self::Written {
-                file: FileMetadata::decode(input)?,
-            },
-            _ => Self::Failed {
-                failure: Failure::decode(input)?,
-            },
+            7 => Self::decode_provider(input)?,
+            8 => Self::decode_attached(input)?,
+            9 => Self::decode_transfer(input)?,
+            10 => Self::decode_written(input)?,
+            _ => Self::decode_failed(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_fenced(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Fenced {
+            fence: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_canceled(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Canceled {
+            canceled: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_committed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Committed { at: input.i64()? })
+    }
+
+    #[inline(never)]
+    fn decode_returned(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Returned {
+            value: input.bytes()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_threw(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Threw {
+            failure: Failure::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_provider(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Provider {
+            provider: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_attached(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Attached {
+            provider: input.u32()?,
+            fates: input.list(&mut |input| Fate::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_transfer(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Transfer {
+            transfer: input.option(&mut |input| Transfer::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_written(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Written {
+            file: FileMetadata::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_failed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Failed {
+            failure: Failure::decode(input)?,
         })
     }
 }
@@ -3423,380 +4464,769 @@ pub enum CoreEffect {
 impl CoreEffect {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Settle { call, answer } => {
-                out.u64(0);
-                out.u32(*call);
-                answer.encode(out);
-            }
-            Self::Connect {
-                socket,
-                url,
-                convex_client_header,
-            } => {
-                out.u64(1);
-                out.u32(*socket);
-                out.str(url);
-                out.str(convex_client_header);
-            }
-            Self::Send { socket, message } => {
-                out.u64(2);
-                out.u32(*socket);
-                out.str(message);
-            }
-            Self::Taken { socket } => {
-                out.u64(3);
-                out.u32(*socket);
-            }
-            Self::Close { socket } => {
-                out.u64(4);
-                out.u32(*socket);
-            }
-            Self::Auth {
-                op,
-                provider,
-                force_refresh_token,
-            } => {
-                out.u64(5);
-                out.u32(*op);
-                out.u32(*provider);
-                out.bool(*force_refresh_token);
-            }
-            Self::Upload { op, upload } => {
-                out.u64(6);
-                out.u32(*op);
-                upload.encode(out);
-            }
-            Self::Download { op, url, chunk } => {
-                out.u64(7);
-                out.u32(*op);
-                out.str(url);
-                out.u32(*chunk);
-            }
-            Self::Cancel { op } => {
-                out.u64(8);
-                out.u32(*op);
-            }
-            Self::Identity {
-                provider,
-                authenticated,
-            } => {
-                out.u64(9);
-                out.u32(*provider);
-                out.bool(*authenticated);
-            }
-            Self::Holder { provider } => {
-                out.u64(10);
-                out.option(provider.as_ref(), &mut |out, v0| {
-                    out.u32(*v0);
-                });
-            }
-            Self::Attend { client } => {
-                out.u64(11);
-                out.str(client);
-            }
-            Self::Deposed { failure } => {
-                out.u64(12);
-                failure.encode(out);
-            }
-            Self::Moved { key } => {
-                out.u64(13);
-                out.str(key);
-            }
-            Self::Trace { span, error } => {
-                out.u64(14);
-                out.str(span);
-                out.str(error);
-            }
-            Self::Landed { at } => {
-                out.u64(15);
-                out.i64(*at);
-            }
-            Self::Publish {
-                watch,
-                subscribers,
-                at,
-                answer,
-                edits,
-                puts,
-                dropped,
-            } => {
-                out.u64(16);
-                out.u32(*watch);
-                out.list(subscribers, &mut |out, v0| {
-                    out.u32(*v0);
-                });
-                out.i64(*at);
-                out.option(answer.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.option(edits.as_ref(), &mut |out, v0| {
-                    out.list(v0, &mut |out, v1| {
-                        v1.encode(out);
-                    });
-                });
-                out.option(puts.as_ref(), &mut |out, v0| {
-                    out.bytes(v0);
-                });
-                out.option(dropped.as_ref(), &mut |out, v0| {
-                    out.list(v0, &mut |out, v1| {
-                        out.str(v1);
-                    });
-                });
-            }
-            Self::Fetch { op, request } => {
-                out.u64(17);
-                out.u32(*op);
-                request.encode(out);
-            }
-            Self::Log { provider, logged } => {
-                out.u64(18);
-                out.option(provider.as_ref(), &mut |out, v0| {
-                    out.u32(*v0);
-                });
-                logged.encode(out);
-            }
-            Self::Tick { tick } => {
-                out.u64(19);
-                tick.encode(out);
-            }
-            Self::Status { status } => {
-                out.u64(20);
-                status.encode(out);
-            }
-            Self::Migrated { phase, records } => {
-                out.u64(21);
-                out.str(phase);
-                out.u32(*records);
-            }
-            Self::Ended { failure } => {
-                out.u64(22);
-                failure.encode(out);
-            }
-            Self::Took { writes } => {
-                out.u64(23);
-                out.u32(*writes);
-            }
-            Self::Browse { add, drop } => {
-                out.u64(24);
-                out.bytes(add);
-                out.bytes(drop);
-            }
-            Self::Slot { op, name } => {
-                out.u64(25);
-                out.u32(*op);
-                out.str(name);
-            }
-            Self::Fill { op, name, secret } => {
-                out.u64(26);
-                out.u32(*op);
-                out.str(name);
-                out.bytes(secret);
-            }
-            Self::Empty { op, name } => {
-                out.u64(27);
-                out.u32(*op);
-                out.str(name);
-            }
-            Self::Keyed { key } => {
-                out.u64(28);
-                out.option(key.as_ref(), &mut |out, v0| {
-                    out.bytes(v0);
-                });
-            }
-            Self::Listen {
-                contract,
-                schema,
-                relay,
-            } => {
-                out.u64(29);
-                out.str(contract);
-                out.str(schema);
-                out.option(relay.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Unlisten => {
-                out.u64(30);
-            }
-            Self::Dial {
-                key,
-                addresses,
-                relay,
-            } => {
-                out.u64(31);
-                out.bytes(key);
-                out.bytes(addresses);
-                out.bool(*relay);
-            }
-            Self::Transmit { link, bytes } => {
-                out.u64(32);
-                out.u32(*link);
-                out.bytes(bytes);
-            }
-            Self::Unlink { link, refusal } => {
-                out.u64(33);
-                out.u32(*link);
-                out.option(refusal.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Shared {
-                open,
-                links,
-                refused,
-            } => {
-                out.u64(34);
-                out.bool(*open);
-                out.u32(*links);
-                out.option(refused.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Advertise { key, port } => {
-                out.u64(35);
-                out.bytes(key);
-                out.u32(*port);
-            }
+            Self::Settle { .. } => self.encode_settle(out),
+            Self::Connect { .. } => self.encode_connect(out),
+            Self::Send { .. } => self.encode_send(out),
+            Self::Taken { .. } => self.encode_taken(out),
+            Self::Close { .. } => self.encode_close(out),
+            Self::Auth { .. } => self.encode_auth(out),
+            Self::Upload { .. } => self.encode_upload(out),
+            Self::Download { .. } => self.encode_download(out),
+            Self::Cancel { .. } => self.encode_cancel(out),
+            Self::Identity { .. } => self.encode_identity(out),
+            Self::Holder { .. } => self.encode_holder(out),
+            Self::Attend { .. } => self.encode_attend(out),
+            Self::Deposed { .. } => self.encode_deposed(out),
+            Self::Moved { .. } => self.encode_moved(out),
+            Self::Trace { .. } => self.encode_trace(out),
+            Self::Landed { .. } => self.encode_landed(out),
+            Self::Publish { .. } => self.encode_publish(out),
+            Self::Fetch { .. } => self.encode_fetch(out),
+            Self::Log { .. } => self.encode_log(out),
+            Self::Tick { .. } => self.encode_tick(out),
+            Self::Status { .. } => self.encode_status(out),
+            Self::Migrated { .. } => self.encode_migrated(out),
+            Self::Ended { .. } => self.encode_ended(out),
+            Self::Took { .. } => self.encode_took(out),
+            Self::Browse { .. } => self.encode_browse(out),
+            Self::Slot { .. } => self.encode_slot(out),
+            Self::Fill { .. } => self.encode_fill(out),
+            Self::Empty { .. } => self.encode_empty(out),
+            Self::Keyed { .. } => self.encode_keyed(out),
+            Self::Listen { .. } => self.encode_listen(out),
+            Self::Unlisten => out.u64(30),
+            Self::Dial { .. } => self.encode_dial(out),
+            Self::Transmit { .. } => self.encode_transmit(out),
+            Self::Unlink { .. } => self.encode_unlink(out),
+            Self::Shared { .. } => self.encode_shared(out),
+            Self::Advertise { .. } => self.encode_advertise(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_settle(&self, out: &mut Writer) {
+        let Self::Settle { call, answer } = self else {
+            return;
+        };
+        out.u64(0);
+        out.u32(*call);
+        answer.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_connect(&self, out: &mut Writer) {
+        let Self::Connect {
+            socket,
+            url,
+            convex_client_header,
+        } = self
+        else {
+            return;
+        };
+        out.u64(1);
+        out.u32(*socket);
+        out.str(url);
+        out.str(convex_client_header);
+    }
+
+    #[inline(never)]
+    fn encode_send(&self, out: &mut Writer) {
+        let Self::Send { socket, message } = self else {
+            return;
+        };
+        out.u64(2);
+        out.u32(*socket);
+        out.str(message);
+    }
+
+    #[inline(never)]
+    fn encode_taken(&self, out: &mut Writer) {
+        let Self::Taken { socket } = self else {
+            return;
+        };
+        out.u64(3);
+        out.u32(*socket);
+    }
+
+    #[inline(never)]
+    fn encode_close(&self, out: &mut Writer) {
+        let Self::Close { socket } = self else {
+            return;
+        };
+        out.u64(4);
+        out.u32(*socket);
+    }
+
+    #[inline(never)]
+    fn encode_auth(&self, out: &mut Writer) {
+        let Self::Auth {
+            op,
+            provider,
+            force_refresh_token,
+        } = self
+        else {
+            return;
+        };
+        out.u64(5);
+        out.u32(*op);
+        out.u32(*provider);
+        out.bool(*force_refresh_token);
+    }
+
+    #[inline(never)]
+    fn encode_upload(&self, out: &mut Writer) {
+        let Self::Upload { op, upload } = self else {
+            return;
+        };
+        out.u64(6);
+        out.u32(*op);
+        upload.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_download(&self, out: &mut Writer) {
+        let Self::Download { op, url, chunk } = self else {
+            return;
+        };
+        out.u64(7);
+        out.u32(*op);
+        out.str(url);
+        out.u32(*chunk);
+    }
+
+    #[inline(never)]
+    fn encode_cancel(&self, out: &mut Writer) {
+        let Self::Cancel { op } = self else {
+            return;
+        };
+        out.u64(8);
+        out.u32(*op);
+    }
+
+    #[inline(never)]
+    fn encode_identity(&self, out: &mut Writer) {
+        let Self::Identity {
+            provider,
+            authenticated,
+        } = self
+        else {
+            return;
+        };
+        out.u64(9);
+        out.u32(*provider);
+        out.bool(*authenticated);
+    }
+
+    #[inline(never)]
+    fn encode_holder(&self, out: &mut Writer) {
+        let Self::Holder { provider } = self else {
+            return;
+        };
+        out.u64(10);
+        out.option(provider.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_attend(&self, out: &mut Writer) {
+        let Self::Attend { client } = self else {
+            return;
+        };
+        out.u64(11);
+        out.str(client);
+    }
+
+    #[inline(never)]
+    fn encode_deposed(&self, out: &mut Writer) {
+        let Self::Deposed { failure } = self else {
+            return;
+        };
+        out.u64(12);
+        failure.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_moved(&self, out: &mut Writer) {
+        let Self::Moved { key } = self else {
+            return;
+        };
+        out.u64(13);
+        out.str(key);
+    }
+
+    #[inline(never)]
+    fn encode_trace(&self, out: &mut Writer) {
+        let Self::Trace { span, error } = self else {
+            return;
+        };
+        out.u64(14);
+        out.str(span);
+        out.str(error);
+    }
+
+    #[inline(never)]
+    fn encode_landed(&self, out: &mut Writer) {
+        let Self::Landed { at } = self else {
+            return;
+        };
+        out.u64(15);
+        out.i64(*at);
+    }
+
+    #[inline(never)]
+    fn encode_publish(&self, out: &mut Writer) {
+        let Self::Publish {
+            watch,
+            subscribers,
+            at,
+            answer,
+            edits,
+            puts,
+            dropped,
+        } = self
+        else {
+            return;
+        };
+        out.u64(16);
+        out.u32(*watch);
+        out.list(subscribers, &mut |out, v0| {
+            out.u32(*v0);
+        });
+        out.i64(*at);
+        out.option(answer.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(edits.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                v1.encode(out);
+            });
+        });
+        out.option(puts.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
+        });
+        out.option(dropped.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                out.str(v1);
+            });
+        });
+    }
+
+    #[inline(never)]
+    fn encode_fetch(&self, out: &mut Writer) {
+        let Self::Fetch { op, request } = self else {
+            return;
+        };
+        out.u64(17);
+        out.u32(*op);
+        request.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_log(&self, out: &mut Writer) {
+        let Self::Log { provider, logged } = self else {
+            return;
+        };
+        out.u64(18);
+        out.option(provider.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+        logged.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_tick(&self, out: &mut Writer) {
+        let Self::Tick { tick } = self else {
+            return;
+        };
+        out.u64(19);
+        tick.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_status(&self, out: &mut Writer) {
+        let Self::Status { status } = self else {
+            return;
+        };
+        out.u64(20);
+        status.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_migrated(&self, out: &mut Writer) {
+        let Self::Migrated { phase, records } = self else {
+            return;
+        };
+        out.u64(21);
+        out.str(phase);
+        out.u32(*records);
+    }
+
+    #[inline(never)]
+    fn encode_ended(&self, out: &mut Writer) {
+        let Self::Ended { failure } = self else {
+            return;
+        };
+        out.u64(22);
+        failure.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_took(&self, out: &mut Writer) {
+        let Self::Took { writes } = self else {
+            return;
+        };
+        out.u64(23);
+        out.u32(*writes);
+    }
+
+    #[inline(never)]
+    fn encode_browse(&self, out: &mut Writer) {
+        let Self::Browse { add, drop } = self else {
+            return;
+        };
+        out.u64(24);
+        out.bytes(add);
+        out.bytes(drop);
+    }
+
+    #[inline(never)]
+    fn encode_slot(&self, out: &mut Writer) {
+        let Self::Slot { op, name } = self else {
+            return;
+        };
+        out.u64(25);
+        out.u32(*op);
+        out.str(name);
+    }
+
+    #[inline(never)]
+    fn encode_fill(&self, out: &mut Writer) {
+        let Self::Fill { op, name, secret } = self else {
+            return;
+        };
+        out.u64(26);
+        out.u32(*op);
+        out.str(name);
+        out.bytes(secret);
+    }
+
+    #[inline(never)]
+    fn encode_empty(&self, out: &mut Writer) {
+        let Self::Empty { op, name } = self else {
+            return;
+        };
+        out.u64(27);
+        out.u32(*op);
+        out.str(name);
+    }
+
+    #[inline(never)]
+    fn encode_keyed(&self, out: &mut Writer) {
+        let Self::Keyed { key } = self else {
+            return;
+        };
+        out.u64(28);
+        out.option(key.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_listen(&self, out: &mut Writer) {
+        let Self::Listen {
+            contract,
+            schema,
+            relay,
+        } = self
+        else {
+            return;
+        };
+        out.u64(29);
+        out.str(contract);
+        out.str(schema);
+        out.option(relay.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_dial(&self, out: &mut Writer) {
+        let Self::Dial {
+            key,
+            addresses,
+            relay,
+        } = self
+        else {
+            return;
+        };
+        out.u64(31);
+        out.bytes(key);
+        out.bytes(addresses);
+        out.bool(*relay);
+    }
+
+    #[inline(never)]
+    fn encode_transmit(&self, out: &mut Writer) {
+        let Self::Transmit { link, bytes } = self else {
+            return;
+        };
+        out.u64(32);
+        out.u32(*link);
+        out.bytes(bytes);
+    }
+
+    #[inline(never)]
+    fn encode_unlink(&self, out: &mut Writer) {
+        let Self::Unlink { link, refusal } = self else {
+            return;
+        };
+        out.u64(33);
+        out.u32(*link);
+        out.option(refusal.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_shared(&self, out: &mut Writer) {
+        let Self::Shared {
+            open,
+            links,
+            refused,
+        } = self
+        else {
+            return;
+        };
+        out.u64(34);
+        out.bool(*open);
+        out.u32(*links);
+        out.option(refused.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_advertise(&self, out: &mut Writer) {
+        let Self::Advertise { key, port } = self else {
+            return;
+        };
+        out.u64(35);
+        out.bytes(key);
+        out.u32(*port);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(36)? {
-            0 => Self::Settle {
-                call: input.u32()?,
-                answer: CoreAnswer::decode(input)?,
-            },
-            1 => Self::Connect {
-                socket: input.u32()?,
-                url: input.str()?,
-                convex_client_header: input.str()?,
-            },
-            2 => Self::Send {
-                socket: input.u32()?,
-                message: input.str()?,
-            },
-            3 => Self::Taken {
-                socket: input.u32()?,
-            },
-            4 => Self::Close {
-                socket: input.u32()?,
-            },
-            5 => Self::Auth {
-                op: input.u32()?,
-                provider: input.u32()?,
-                force_refresh_token: input.bool()?,
-            },
-            6 => Self::Upload {
-                op: input.u32()?,
-                upload: Upload::decode(input)?,
-            },
-            7 => Self::Download {
-                op: input.u32()?,
-                url: input.str()?,
-                chunk: input.u32()?,
-            },
-            8 => Self::Cancel { op: input.u32()? },
-            9 => Self::Identity {
-                provider: input.u32()?,
-                authenticated: input.bool()?,
-            },
-            10 => Self::Holder {
-                provider: input.option(&mut |input| input.u32())?,
-            },
-            11 => Self::Attend {
-                client: input.str()?,
-            },
-            12 => Self::Deposed {
-                failure: Failure::decode(input)?,
-            },
-            13 => Self::Moved { key: input.str()? },
-            14 => Self::Trace {
-                span: input.str()?,
-                error: input.str()?,
-            },
-            15 => Self::Landed { at: input.i64()? },
-            16 => Self::Publish {
-                watch: input.u32()?,
-                subscribers: input.list(&mut |input| input.u32())?,
-                at: input.i64()?,
-                answer: input.option(&mut |input| CoreAnswer::decode(input))?,
-                edits: input
-                    .option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
-                puts: input.option(&mut |input| input.bytes())?,
-                dropped: input.option(&mut |input| input.list(&mut |input| input.str()))?,
-            },
-            17 => Self::Fetch {
-                op: input.u32()?,
-                request: FetchRequest::decode(input)?,
-            },
-            18 => Self::Log {
-                provider: input.option(&mut |input| input.u32())?,
-                logged: Logged::decode(input)?,
-            },
-            19 => Self::Tick {
-                tick: Tick::decode(input)?,
-            },
-            20 => Self::Status {
-                status: Status::decode(input)?,
-            },
-            21 => Self::Migrated {
-                phase: input.str()?,
-                records: input.u32()?,
-            },
-            22 => Self::Ended {
-                failure: Failure::decode(input)?,
-            },
-            23 => Self::Took {
-                writes: input.u32()?,
-            },
-            24 => Self::Browse {
-                add: input.bytes()?,
-                drop: input.bytes()?,
-            },
-            25 => Self::Slot {
-                op: input.u32()?,
-                name: input.str()?,
-            },
-            26 => Self::Fill {
-                op: input.u32()?,
-                name: input.str()?,
-                secret: input.bytes()?,
-            },
-            27 => Self::Empty {
-                op: input.u32()?,
-                name: input.str()?,
-            },
-            28 => Self::Keyed {
-                key: input.option(&mut |input| input.bytes())?,
-            },
-            29 => Self::Listen {
-                contract: input.str()?,
-                schema: input.str()?,
-                relay: input.option(&mut |input| input.str())?,
-            },
+            0 => Self::decode_settle(input)?,
+            1 => Self::decode_connect(input)?,
+            2 => Self::decode_send(input)?,
+            3 => Self::decode_taken(input)?,
+            4 => Self::decode_close(input)?,
+            5 => Self::decode_auth(input)?,
+            6 => Self::decode_upload(input)?,
+            7 => Self::decode_download(input)?,
+            8 => Self::decode_cancel(input)?,
+            9 => Self::decode_identity(input)?,
+            10 => Self::decode_holder(input)?,
+            11 => Self::decode_attend(input)?,
+            12 => Self::decode_deposed(input)?,
+            13 => Self::decode_moved(input)?,
+            14 => Self::decode_trace(input)?,
+            15 => Self::decode_landed(input)?,
+            16 => Self::decode_publish(input)?,
+            17 => Self::decode_fetch(input)?,
+            18 => Self::decode_log(input)?,
+            19 => Self::decode_tick(input)?,
+            20 => Self::decode_status(input)?,
+            21 => Self::decode_migrated(input)?,
+            22 => Self::decode_ended(input)?,
+            23 => Self::decode_took(input)?,
+            24 => Self::decode_browse(input)?,
+            25 => Self::decode_slot(input)?,
+            26 => Self::decode_fill(input)?,
+            27 => Self::decode_empty(input)?,
+            28 => Self::decode_keyed(input)?,
+            29 => Self::decode_listen(input)?,
             30 => Self::Unlisten,
-            31 => Self::Dial {
-                key: input.bytes()?,
-                addresses: input.bytes()?,
-                relay: input.bool()?,
-            },
-            32 => Self::Transmit {
-                link: input.u32()?,
-                bytes: input.bytes()?,
-            },
-            33 => Self::Unlink {
-                link: input.u32()?,
-                refusal: input.option(&mut |input| input.str())?,
-            },
-            34 => Self::Shared {
-                open: input.bool()?,
-                links: input.u32()?,
-                refused: input.option(&mut |input| input.str())?,
-            },
-            _ => Self::Advertise {
-                key: input.bytes()?,
-                port: input.u32()?,
-            },
+            31 => Self::decode_dial(input)?,
+            32 => Self::decode_transmit(input)?,
+            33 => Self::decode_unlink(input)?,
+            34 => Self::decode_shared(input)?,
+            _ => Self::decode_advertise(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_settle(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Settle {
+            call: input.u32()?,
+            answer: CoreAnswer::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_connect(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Connect {
+            socket: input.u32()?,
+            url: input.str()?,
+            convex_client_header: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_send(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Send {
+            socket: input.u32()?,
+            message: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_taken(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Taken {
+            socket: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_close(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Close {
+            socket: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_auth(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Auth {
+            op: input.u32()?,
+            provider: input.u32()?,
+            force_refresh_token: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_upload(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Upload {
+            op: input.u32()?,
+            upload: Upload::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_download(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Download {
+            op: input.u32()?,
+            url: input.str()?,
+            chunk: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_cancel(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Cancel { op: input.u32()? })
+    }
+
+    #[inline(never)]
+    fn decode_identity(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Identity {
+            provider: input.u32()?,
+            authenticated: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_holder(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Holder {
+            provider: input.option(&mut |input| input.u32())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_attend(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Attend {
+            client: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_deposed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Deposed {
+            failure: Failure::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_moved(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Moved { key: input.str()? })
+    }
+
+    #[inline(never)]
+    fn decode_trace(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Trace {
+            span: input.str()?,
+            error: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_landed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Landed { at: input.i64()? })
+    }
+
+    #[inline(never)]
+    fn decode_publish(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Publish {
+            watch: input.u32()?,
+            subscribers: input.list(&mut |input| input.u32())?,
+            at: input.i64()?,
+            answer: input.option(&mut |input| CoreAnswer::decode(input))?,
+            edits: input.option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
+            puts: input.option(&mut |input| input.bytes())?,
+            dropped: input.option(&mut |input| input.list(&mut |input| input.str()))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_fetch(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Fetch {
+            op: input.u32()?,
+            request: FetchRequest::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_log(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Log {
+            provider: input.option(&mut |input| input.u32())?,
+            logged: Logged::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_tick(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Tick {
+            tick: Tick::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_status(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Status {
+            status: Status::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_migrated(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Migrated {
+            phase: input.str()?,
+            records: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_ended(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Ended {
+            failure: Failure::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_took(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Took {
+            writes: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_browse(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Browse {
+            add: input.bytes()?,
+            drop: input.bytes()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_slot(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Slot {
+            op: input.u32()?,
+            name: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_fill(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Fill {
+            op: input.u32()?,
+            name: input.str()?,
+            secret: input.bytes()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_empty(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Empty {
+            op: input.u32()?,
+            name: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_keyed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Keyed {
+            key: input.option(&mut |input| input.bytes())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_listen(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Listen {
+            contract: input.str()?,
+            schema: input.str()?,
+            relay: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_dial(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Dial {
+            key: input.bytes()?,
+            addresses: input.bytes()?,
+            relay: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_transmit(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Transmit {
+            link: input.u32()?,
+            bytes: input.bytes()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_unlink(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Unlink {
+            link: input.u32()?,
+            refusal: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_shared(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Shared {
+            open: input.bool()?,
+            links: input.u32()?,
+            refused: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_advertise(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Advertise {
+            key: input.bytes()?,
+            port: input.u32()?,
         })
     }
 }

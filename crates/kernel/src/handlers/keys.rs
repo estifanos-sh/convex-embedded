@@ -10,6 +10,7 @@ use super::session::{Fault, Session, fault, text, typed};
 use crate::sealer::{self, Listed, Moved, Status};
 
 impl Session<'_, '_> {
+    #[inline(never)]
     pub(super) fn keys(&mut self, argument: &Value) -> Result<Value, Fault> {
         let local = self
             .state

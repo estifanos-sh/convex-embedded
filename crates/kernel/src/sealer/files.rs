@@ -338,6 +338,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached: each file a plain argument names by the id this
     /// device minted is named plain if no call named it yet, and refused if this device holds it
     /// sealed.
+    #[inline(never)]
     pub(crate) fn name(
         &mut self,
         store: &EmbeddedStore,

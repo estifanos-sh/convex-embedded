@@ -120,6 +120,7 @@ impl Replication {
 impl Core {
     /// Takes the host's `start`, answered once taken: options that differ from the running
     /// session's restart it under them, and a start after a terminal end replicates again.
+    #[inline(never)]
     pub(crate) fn start(&mut self, call: u32, options: RemoteOptions) {
         if !self.is_open() {
             return self
@@ -168,6 +169,7 @@ impl Core {
     }
 
     /// Takes the host's `stop`, answered once the client has ended.
+    #[inline(never)]
     pub(crate) fn stop(&mut self, call: u32) {
         self.replication.options = None;
         self.hosted.stir();
@@ -261,6 +263,7 @@ impl Core {
     /// Before the client's run: lets an ended client go, starts one when replication is wanted
     /// and the reconnect clock lets it, restarts one the store moved partition under, and hands
     /// the session the pull it owes, from its start (docs/spec/sync/auth/switch.yaml, Paused).
+    #[inline(never)]
     pub(crate) fn supervise(&mut self, now: Time) {
         self.retire();
         if self.startable(now) {

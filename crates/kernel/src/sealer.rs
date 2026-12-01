@@ -290,6 +290,14 @@ impl Sealer {
         let Some(seed) = seed else {
             return false;
         };
+        self.load(store, partition, seed)
+    }
+
+    /// The keys of `partition` loaded from what `store` holds, every log verified and every
+    /// generation opened under `seed`: once a partition, so out of line from the turn's check
+    /// (docs/engineering/size.yaml, Compiles).
+    #[inline(never)]
+    fn load(&mut self, store: &Arc<EmbeddedStore>, partition: String, seed: &seal::Seed) -> bool {
         let Ok(Some(user)) = principal(store) else {
             return false;
         };
@@ -331,6 +339,7 @@ impl Sealer {
     /// in place, each `(argument, audience argument, table and field)`, refusing the call
     /// `EMBEDDED_PENDING` when the audience's keyring, its newest generation or this device's
     /// sender key is not held, loading while a session runs and an answer is still to come.
+    #[inline(never)]
     pub(crate) fn seal(
         &mut self,
         store: &EmbeddedStore,
@@ -937,6 +946,7 @@ impl Sealer {
 
     /// One keyring turn: the deployment's answers taken, what they let this device append signed,
     /// and whether a key moved.
+    #[inline(never)]
     pub(crate) fn turn(
         &mut self,
         entropy: &mut Entropy,

@@ -666,6 +666,7 @@ impl Run {
     /// The push the run queues, when its mutation is replicated: what it names beside what the
     /// store derives from the commit (its bases, the fields its images' records change), and of
     /// `effects`, the jobs and files it made and the revision checkpoints it takes.
+    #[inline(never)]
     fn envelope(
         &mut self,
         effects: &mut RunEffects,
@@ -738,6 +739,7 @@ impl EmbeddedStore {
 impl Txn<'_> {
     /// docs/spec/fields/log.yaml, Reads: of the rows a run's handler `read`, those of tables
     /// holding a held field, but each row the run inserted, which no record before it names.
+    #[inline(never)]
     fn run_reads(
         &self,
         read: &BTreeMap<String, std::collections::BTreeSet<Arc<str>>>,
@@ -923,6 +925,7 @@ impl Txn<'_> {
 
     /// Stages one write of the run's handler, its value encoded as `value`, unless it costs more
     /// than `room` leaves: the meter refuses that write, so it stages nothing.
+    #[inline(never)]
     pub(super) fn run_write(
         &self,
         write: &RunWrite,
@@ -964,6 +967,7 @@ impl Txn<'_> {
         Ok(written)
     }
 
+    #[inline(never)]
     fn run_insert(
         &self,
         run: &mut Run,
@@ -1017,6 +1021,7 @@ impl Txn<'_> {
         })
     }
 
+    #[inline(never)]
     fn run_patch(
         &self,
         run: &mut Run,
@@ -1124,6 +1129,7 @@ impl Txn<'_> {
         Ok(answer)
     }
 
+    #[inline(never)]
     fn run_replace(
         &self,
         run: &mut Run,
@@ -1206,6 +1212,7 @@ impl Txn<'_> {
         Ok(answer)
     }
 
+    #[inline(never)]
     fn run_delete(&self, run: &mut Run, target: &Target<'_>) -> Result<RunWritten, StorageError> {
         let (table, id) = (target.table, target.id);
         let Some((current, creation_time)) = self.run_current(run, target.runtime, id)? else {
@@ -1382,6 +1389,7 @@ impl Txn<'_> {
 
     /// The batch the run's rows commit as, with what its push and its answer name of them; the
     /// run's rows move into it.
+    #[inline(never)]
     fn run_batch(&self, run: &mut Run, changes: bool) -> Result<Built, StorageError> {
         let pushed = run.push.is_some();
         let mut built = Built {
@@ -1472,6 +1480,7 @@ impl Txn<'_> {
     /// What a row the run left written adds to its commit's batch, its push (when `pushed`) and,
     /// when the commit answers its changes, its answer: `edited` holds the collaborative fields
     /// each row's patches wrote. An inserted row's collaborative values move into its field writes.
+    #[inline(never)]
     fn run_staged(
         &self,
         row: &Touched,

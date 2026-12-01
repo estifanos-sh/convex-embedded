@@ -835,6 +835,7 @@ impl Txn<'_> {
     /// docs/spec/fields/kinds.yaml, Opaque; docs/spec/fields/base.yaml, Shown: the document
     /// shows what the fold renders, which is the written value itself unless it names unnamed
     /// items or was diffed, as `based` says, against a base short of head at a landing.
+    #[inline(never)]
     fn fields_landed_render(
         &self,
         place: &FieldPlace,
@@ -853,6 +854,7 @@ impl Txn<'_> {
         Ok(Some((place.clone(), value)))
     }
 
+    #[inline(never)]
     fn fields_typed_render(
         &self,
         place: FieldPlace,
@@ -901,6 +903,7 @@ impl Txn<'_> {
     /// field as the caller's client was handed it at the landing `handed`, with this writer's own
     /// rows; any other against the field as it stands. Answers the row and whether its base fell
     /// short of head.
+    #[inline(never)]
     fn fields_landed_row(
         &self,
         place: &FieldPlace,
@@ -1015,6 +1018,7 @@ impl Txn<'_> {
     /// docs/spec/fields/log.yaml, Unlanded: a write of a field whose log the device does not hold
     /// stands in the row at once and is kept as a row of a local fold, which holds its value at a
     /// cost of what it changed, until the log lands.
+    #[inline(never)]
     fn fields_typed(
         &self,
         place: &FieldPlace,

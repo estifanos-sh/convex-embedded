@@ -219,11 +219,18 @@ class Chromium {
     process.once("SIGTERM", ended);
     const endpoint = await new Promise<string>((listening, failed) => {
       let text = "";
-      browser.stderr?.on("data", (chunk: Buffer) => {
+      // A `--js-flags` trace writes to both streams from every renderer: once the endpoint is
+      // heard they pass through, so neither pipe fills and stalls the renderer writing to it.
+      const heard = (chunk: Buffer) => {
         text += String(chunk);
         const found = /DevTools listening on (ws:\/\/\S+)/.exec(text);
-        if (found?.[1] !== undefined) listening(found[1]);
-      });
+        if (found?.[1] === undefined) return;
+        browser.stderr?.off("data", heard);
+        browser.stderr?.pipe(process.stderr);
+        listening(found[1]);
+      };
+      browser.stdout?.pipe(process.stdout);
+      browser.stderr?.on("data", heard);
       browser.once("exit", () => failed(new Error(`the browser exited: ${text.slice(-400)}`)));
     });
     const devtools = await Devtools.open(endpoint);

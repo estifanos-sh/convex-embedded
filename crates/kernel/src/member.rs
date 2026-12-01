@@ -13,6 +13,7 @@ use super::{Core, Phase, Stored, done, failed, provider_of, scope, signed, stage
 impl Core {
     /// A client of the store arrived: the core numbers its provider, which its calls and watches
     /// are made as.
+    #[inline(never)]
     pub(super) fn arrive(&mut self, call: u32, hosted: bool) {
         let provider = self.number(hosted);
         self.outbox.settle(call, CoreAnswer::Provider { provider });
@@ -35,6 +36,7 @@ impl Core {
     /// An input of the scope's workers (docs/spec/runtime/tabs.yaml, Judge): a worker attached to this
     /// term, so its client arrives and each request it carried is judged; a client acknowledged
     /// answers or ended; a worker ended; a term was heard.
+    #[inline(never)]
     pub(super) fn coordinated(&mut self, input: CoreInput) {
         match input {
             CoreInput::Attach {
@@ -149,6 +151,7 @@ impl Core {
 
     /// The client of `provider` left: what waited on it is left, and with no client that
     /// replicates left, replication stops.
+    #[inline(never)]
     pub(super) fn leave(&mut self, provider: u32) {
         self.journal.retired(provider);
         self.acked(provider, None);
@@ -195,6 +198,7 @@ impl Core {
         }
     }
 
+    #[inline(never)]
     pub(super) fn called(&mut self, call: u32, mut request: binding::CallRequest) {
         self.coordinate();
         if let (Some(client), Some(landed)) = (provider_of(&request.stand), request.landed) {
@@ -304,21 +308,25 @@ impl Core {
                 });
             }
             CoreInput::Reset { call } => self.asked.stored.push_back(Stored::Reset { call }),
-            CoreInput::Close { call } => {
-                #[cfg(unix)]
-                self.pack_close();
-                self.setup_close();
-                self.closed = true;
-                self.asked.closes.push(call);
-                self.receipts(&mut |store| store.mutation().receipt().flush());
-                self.hosted.stir();
-                if self.phase == Phase::Open {
-                    self.phase = Phase::Stopping;
-                    self.end_firsts();
-                    self.close_client();
-                }
-            }
+            CoreInput::Close { call } => self.closes(call),
             input => self.give(input),
+        }
+    }
+
+    /// The host's close: the store stops once what it holds is answered.
+    #[inline(never)]
+    fn closes(&mut self, call: u32) {
+        #[cfg(unix)]
+        self.pack_close();
+        self.setup_close();
+        self.closed = true;
+        self.asked.closes.push(call);
+        self.receipts(&mut |store| store.mutation().receipt().flush());
+        self.hosted.stir();
+        if self.phase == Phase::Open {
+            self.phase = Phase::Stopping;
+            self.end_firsts();
+            self.close_client();
         }
     }
 

@@ -417,32 +417,68 @@ export class Rust {
     );
   }
 
+  /**
+   * A union's codec: one thin match whose arm for a variant that carries fields calls that
+   * variant's own `#[inline(never)]` reader or writer, so no one function holds every variant's
+   * body (docs/engineering/size.yaml, Compiles).
+   */
   union(shape: Shape, writes: boolean, reads: boolean): string {
     const variants = shape.variants.map(([name, fields]): [string, Fields] => [
       pascal(name),
       fields,
     ]);
     const declared = variants.map(([name, fields]) => this.declared(name, fields)).join("");
+    const recursive = this.#recursive.has(shape.name);
+    const reader = this.#lent.has(shape.name) ? "Reader<'a>" : "Reader<'_>";
+    const method = (name: string): string => snake(name.slice(0, 1).toLowerCase() + name.slice(1));
     const encodes = variants
-      .map(
-        ([name, fields], index) =>
-          `            Self::${name}${this.bind(fields)} => {\n` +
-          `                out.u64(${index});\n` +
-          fields.map(([f, e]) => `                ${this.write(e, this.field(f))};\n`).join("") +
-          "            }\n",
+      .map(([name, fields], index) =>
+        fields.length === 0
+          ? `            Self::${name} => out.u64(${index}),\n`
+          : `            Self::${name} { .. } => self.encode_${method(name)}(out),\n`,
+      )
+      .join("");
+    const writers = variants
+      .flatMap(([name, fields], index) =>
+        fields.length === 0
+          ? []
+          : [
+              `\n    #[inline(never)]\n    fn encode_${method(name)}(&self, out: &mut Writer) {\n` +
+                `        let Self::${name}${this.bind(fields)} = self else {\n            return;\n        };\n` +
+                `        out.u64(${index});\n` +
+                fields.map(([f, e]) => `        ${this.write(e, this.field(f))};\n`).join("") +
+                "    }\n",
+            ],
       )
       .join("");
     const render = this.render(shape);
-    const decodes = Rust.arms(
-      variants.map(([name, fields]) => [name, this.literal(fields, render)]),
-    );
+    const last = variants.length - 1;
+    const decodes = variants
+      .map(([name, fields], index) => {
+        const read =
+          fields.length === 0
+            ? `Self::${name}`
+            : `Self::decode_${method(name)}(input${recursive ? ", depth" : ""})?`;
+        return `            ${index === last ? "_" : index} => ${read},\n`;
+      })
+      .join("");
+    const readers = variants
+      .filter(([, fields]) => fields.length > 0)
+      .map(
+        ([name, fields]) =>
+          `\n    #[inline(never)]\n    fn decode_${method(name)}(input: &mut ${reader}` +
+          `${recursive ? ", depth: usize" : ""}) -> Result<Self, Refusal> {\n` +
+          `        Ok(Self::${name}${this.literal(fields, render)})\n    }\n`,
+      )
+      .join("");
     return (
       `#[derive(Clone, Debug, PartialEq)]\npub enum ${shape.name}${this.lifetime(shape.name)} {\n${declared}}\n\n` +
       `impl${this.lifetime(shape.name)} ${shape.name}${this.lifetime(shape.name)} {\n` +
       Rust.codec(
         `    pub fn encode(&self, out: &mut Writer) {\n        match self {\n${encodes}` +
-          "        }\n    }\n",
-        this.decoder(shape, `match input.tag(${variants.length})? {\n${decodes}        }`),
+          `        }\n    }\n${writers}`,
+        this.decoder(shape, `match input.tag(${variants.length})? {\n${decodes}        }`) +
+          readers,
         writes,
         reads,
       ) +

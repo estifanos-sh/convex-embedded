@@ -638,6 +638,7 @@ impl Outbox {
 
     /// Everything released since the last exchange, encoded in order.
     #[must_use]
+    #[inline(never)]
     pub fn release(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.released).finish()
     }

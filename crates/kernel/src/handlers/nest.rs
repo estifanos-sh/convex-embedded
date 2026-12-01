@@ -111,6 +111,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn nest(&mut self, argument: &Value) -> Result<Value, Fault> {
         let call = self.count(argument)?;
         if text(argument, "reference") == Some(SESSION) {
@@ -414,6 +415,7 @@ impl Session<'_, '_> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn unnest(&mut self, argument: &Value) -> Result<Value, Fault> {
         let result = argument.get("result").cloned().unwrap_or(Value::Null);
         let Some(frame) = self.state.frames.pop() else {
@@ -458,6 +460,7 @@ impl Session<'_, '_> {
         Ok(result)
     }
 
+    #[inline(never)]
     pub(super) fn rewind(&mut self) -> Result<Value, Fault> {
         let Some(frame) = self.state.frames.pop() else {
             return Ok(Value::Null);

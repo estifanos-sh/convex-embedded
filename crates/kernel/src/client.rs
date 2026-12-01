@@ -230,6 +230,7 @@ impl Client {
         self.driver.carried()
     }
 
+    #[inline(never)]
     pub(crate) fn report(&mut self) -> Report {
         std::mem::take(&mut self.report)
     }
@@ -506,6 +507,7 @@ impl Client {
     /// frames this turn brought are lent from the buffer they arrived in: one the driver has
     /// granted no credit for waits, copied out when the turn ends, and what arrived after it goes
     /// first.
+    #[inline(never)]
     pub(crate) fn run(
         &mut self,
         now: Time,

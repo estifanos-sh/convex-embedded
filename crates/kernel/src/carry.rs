@@ -76,6 +76,7 @@ impl Core {
     }
 
     /// Takes one of the application's calls.
+    #[inline(never)]
     pub(super) fn order(&mut self, input: CoreInput) {
         if let CoreInput::Abandon { call } = &input {
             self.hosted.abandon(*call);

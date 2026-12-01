@@ -100,6 +100,7 @@ impl Core {
     }
 
     /// The download `op` ended: its file is sealed and the next one starts, or the placing ends.
+    #[inline(never)]
     pub(crate) fn pack_fetched(
         &mut self,
         now: Time,

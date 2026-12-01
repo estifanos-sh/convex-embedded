@@ -61,6 +61,7 @@ impl Txn<'_> {
     /// completed (a hosted file's alias stays): a stale id an application kept, or a deployment's
     /// row that names one, is never stored. A collaborative value keeps its ids as written
     /// (docs/spec/fields/lineage.yaml, Row), so only what it holds still filed is recorded.
+    #[inline(never)]
     pub(super) fn refs_note(&self, batch: &mut WriteBatch<'_>) -> Result<(), StorageError> {
         let mut held = Vec::new();
         for write in &mut batch.doc_writes {

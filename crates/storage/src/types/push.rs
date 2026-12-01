@@ -137,43 +137,66 @@ pub enum Image {
 impl Image {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Value {
-                table,
-                row_id,
-                value,
-                collaborative,
-                creation_time,
-            } => {
-                out.u64(0);
-                out.str(table);
-                out.id(row_id);
-                Value::write(value, out);
-                out.list(collaborative, &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.f64(*creation_time);
-            }
-            Self::Deleted { table, row_id } => {
-                out.u64(1);
-                out.str(table);
-                out.id(row_id);
-            }
+            Self::Value { .. } => self.encode_value(out),
+            Self::Deleted { .. } => self.encode_deleted(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_value(&self, out: &mut Writer) {
+        let Self::Value {
+            table,
+            row_id,
+            value,
+            collaborative,
+            creation_time,
+        } = self
+        else {
+            return;
+        };
+        out.u64(0);
+        out.str(table);
+        out.id(row_id);
+        Value::write(value, out);
+        out.list(collaborative, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.f64(*creation_time);
+    }
+
+    #[inline(never)]
+    fn encode_deleted(&self, out: &mut Writer) {
+        let Self::Deleted { table, row_id } = self else {
+            return;
+        };
+        out.u64(1);
+        out.str(table);
+        out.id(row_id);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
-            0 => Self::Value {
-                table: input.str()?,
-                row_id: input.id()?,
-                value: Value::read(input)?,
-                collaborative: input.list(&mut |input| input.str())?,
-                creation_time: input.f64()?,
-            },
-            _ => Self::Deleted {
-                table: input.str()?,
-                row_id: input.id()?,
-            },
+            0 => Self::decode_value(input)?,
+            _ => Self::decode_deleted(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_value(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Value {
+            table: input.str()?,
+            row_id: input.id()?,
+            value: Value::read(input)?,
+            collaborative: input.list(&mut |input| input.str())?,
+            creation_time: input.f64()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_deleted(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Deleted {
+            table: input.str()?,
+            row_id: input.id()?,
         })
     }
 }

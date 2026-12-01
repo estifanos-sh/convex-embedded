@@ -75,25 +75,47 @@ pub enum Name {
 impl Name {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Account { user } => {
-                out.u64(0);
-                out.str(user);
-            }
-            Self::Audience { table, row } => {
-                out.u64(1);
-                out.str(table);
-                out.str(row);
-            }
+            Self::Account { .. } => self.encode_account(out),
+            Self::Audience { .. } => self.encode_audience(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_account(&self, out: &mut Writer) {
+        let Self::Account { user } = self else {
+            return;
+        };
+        out.u64(0);
+        out.str(user);
+    }
+
+    #[inline(never)]
+    fn encode_audience(&self, out: &mut Writer) {
+        let Self::Audience { table, row } = self else {
+            return;
+        };
+        out.u64(1);
+        out.str(table);
+        out.str(row);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
-            0 => Self::Account { user: input.str()? },
-            _ => Self::Audience {
-                table: input.str()?,
-                row: input.str()?,
-            },
+            0 => Self::decode_account(input)?,
+            _ => Self::decode_audience(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_account(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Account { user: input.str()? })
+    }
+
+    #[inline(never)]
+    fn decode_audience(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Audience {
+            table: input.str()?,
+            row: input.str()?,
         })
     }
 }
@@ -165,108 +187,219 @@ pub enum Op {
 impl Op {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Root { name, member } => {
-                out.u64(0);
-                name.encode(out);
-                member.encode(out);
-            }
-            Self::Add { member, recipient } => {
-                out.u64(1);
-                member.encode(out);
-                out.option(recipient.as_ref(), &mut |out, v0| {
-                    out.raw(v0);
-                });
-            }
-            Self::Remove { member } => {
-                out.u64(2);
-                member.encode(out);
-            }
-            Self::Key {
-                id,
-                recipient,
-                members,
-                prev,
-            } => {
-                out.u64(3);
-                out.raw(id);
-                out.raw(recipient);
-                out.raw(members);
-                out.option(prev.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Pin { root } => {
-                out.u64(4);
-                out.raw(root);
-            }
-            Self::Reset { keep } => {
-                out.u64(5);
-                out.raw(keep);
-            }
-            Self::Named { row } => {
-                out.u64(6);
-                out.str(row);
-            }
-            Self::Linked { key, nonce, sealed } => {
-                out.u64(7);
-                out.raw(key);
-                out.raw(nonce);
-                out.raw(sealed);
-            }
-            Self::Labeled { nonce, sealed } => {
-                out.u64(8);
-                out.raw(nonce);
-                out.bytes(sealed);
-            }
-            Self::Succeeds { root, length, tip } => {
-                out.u64(9);
-                out.raw(root);
-                out.u32(*length);
-                out.raw(tip);
-            }
+            Self::Root { .. } => self.encode_root(out),
+            Self::Add { .. } => self.encode_add(out),
+            Self::Remove { .. } => self.encode_remove(out),
+            Self::Key { .. } => self.encode_key(out),
+            Self::Pin { .. } => self.encode_pin(out),
+            Self::Reset { .. } => self.encode_reset(out),
+            Self::Named { .. } => self.encode_named(out),
+            Self::Linked { .. } => self.encode_linked(out),
+            Self::Labeled { .. } => self.encode_labeled(out),
+            Self::Succeeds { .. } => self.encode_succeeds(out),
         }
+    }
+
+    #[inline(never)]
+    fn encode_root(&self, out: &mut Writer) {
+        let Self::Root { name, member } = self else {
+            return;
+        };
+        out.u64(0);
+        name.encode(out);
+        member.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_add(&self, out: &mut Writer) {
+        let Self::Add { member, recipient } = self else {
+            return;
+        };
+        out.u64(1);
+        member.encode(out);
+        out.option(recipient.as_ref(), &mut |out, v0| {
+            out.raw(v0);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_remove(&self, out: &mut Writer) {
+        let Self::Remove { member } = self else {
+            return;
+        };
+        out.u64(2);
+        member.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_key(&self, out: &mut Writer) {
+        let Self::Key {
+            id,
+            recipient,
+            members,
+            prev,
+        } = self
+        else {
+            return;
+        };
+        out.u64(3);
+        out.raw(id);
+        out.raw(recipient);
+        out.raw(members);
+        out.option(prev.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_pin(&self, out: &mut Writer) {
+        let Self::Pin { root } = self else {
+            return;
+        };
+        out.u64(4);
+        out.raw(root);
+    }
+
+    #[inline(never)]
+    fn encode_reset(&self, out: &mut Writer) {
+        let Self::Reset { keep } = self else {
+            return;
+        };
+        out.u64(5);
+        out.raw(keep);
+    }
+
+    #[inline(never)]
+    fn encode_named(&self, out: &mut Writer) {
+        let Self::Named { row } = self else {
+            return;
+        };
+        out.u64(6);
+        out.str(row);
+    }
+
+    #[inline(never)]
+    fn encode_linked(&self, out: &mut Writer) {
+        let Self::Linked { key, nonce, sealed } = self else {
+            return;
+        };
+        out.u64(7);
+        out.raw(key);
+        out.raw(nonce);
+        out.raw(sealed);
+    }
+
+    #[inline(never)]
+    fn encode_labeled(&self, out: &mut Writer) {
+        let Self::Labeled { nonce, sealed } = self else {
+            return;
+        };
+        out.u64(8);
+        out.raw(nonce);
+        out.bytes(sealed);
+    }
+
+    #[inline(never)]
+    fn encode_succeeds(&self, out: &mut Writer) {
+        let Self::Succeeds { root, length, tip } = self else {
+            return;
+        };
+        out.u64(9);
+        out.raw(root);
+        out.u32(*length);
+        out.raw(tip);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(10)? {
-            0 => Self::Root {
-                name: Name::decode(input)?,
-                member: Member::decode(input)?,
-            },
-            1 => Self::Add {
-                member: Member::decode(input)?,
-                recipient: input.option(&mut |input| input.array::<32>())?,
-            },
-            2 => Self::Remove {
-                member: Member::decode(input)?,
-            },
-            3 => Self::Key {
-                id: input.array::<16>()?,
-                recipient: input.array::<32>()?,
-                members: input.array::<32>()?,
-                prev: input.option(&mut |input| Link::decode(input))?,
-            },
-            4 => Self::Pin {
-                root: input.array::<32>()?,
-            },
-            5 => Self::Reset {
-                keep: input.array::<32>()?,
-            },
-            6 => Self::Named { row: input.str()? },
-            7 => Self::Linked {
-                key: input.array::<32>()?,
-                nonce: input.array::<12>()?,
-                sealed: input.array::<32>()?,
-            },
-            8 => Self::Labeled {
-                nonce: input.array::<12>()?,
-                sealed: input.bytes()?,
-            },
-            _ => Self::Succeeds {
-                root: input.array::<32>()?,
-                length: input.u32()?,
-                tip: input.array::<32>()?,
-            },
+            0 => Self::decode_root(input)?,
+            1 => Self::decode_add(input)?,
+            2 => Self::decode_remove(input)?,
+            3 => Self::decode_key(input)?,
+            4 => Self::decode_pin(input)?,
+            5 => Self::decode_reset(input)?,
+            6 => Self::decode_named(input)?,
+            7 => Self::decode_linked(input)?,
+            8 => Self::decode_labeled(input)?,
+            _ => Self::decode_succeeds(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_root(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Root {
+            name: Name::decode(input)?,
+            member: Member::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_add(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Add {
+            member: Member::decode(input)?,
+            recipient: input.option(&mut |input| input.array::<32>())?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_remove(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Remove {
+            member: Member::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_key(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Key {
+            id: input.array::<16>()?,
+            recipient: input.array::<32>()?,
+            members: input.array::<32>()?,
+            prev: input.option(&mut |input| Link::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_pin(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Pin {
+            root: input.array::<32>()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_reset(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Reset {
+            keep: input.array::<32>()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_named(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Named { row: input.str()? })
+    }
+
+    #[inline(never)]
+    fn decode_linked(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Linked {
+            key: input.array::<32>()?,
+            nonce: input.array::<12>()?,
+            sealed: input.array::<32>()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_labeled(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Labeled {
+            nonce: input.array::<12>()?,
+            sealed: input.bytes()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_succeeds(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Succeeds {
+            root: input.array::<32>()?,
+            length: input.u32()?,
+            tip: input.array::<32>()?,
         })
     }
 }

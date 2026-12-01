@@ -456,6 +456,7 @@ impl Core {
     /// Sends each waiting action whose ids map on the running session, refusing the ones that
     /// cannot run. One waiting for a session about to start waits for its start. Then the
     /// mutations and the watches' queries the session may now carry.
+    #[inline(never)]
     pub(crate) fn send_hosted(&mut self, now: Time) {
         // A carrying stop leaves the stir for the reopened instance, or for the close that ends
         // the carry.

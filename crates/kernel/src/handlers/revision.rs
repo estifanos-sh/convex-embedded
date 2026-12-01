@@ -110,6 +110,7 @@ impl Session<'_, '_> {
     }
 
     /// The port's `revision` operation, the steps of a restore the shim runs between calls.
+    #[inline(never)]
     pub(super) fn revision(&mut self, argument: &Value) -> Result<Value, Fault> {
         match text(argument, "step") {
             // The revision a restore targets was read: when it differs from the row it overwrites,

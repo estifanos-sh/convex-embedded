@@ -31,6 +31,19 @@ Browser:
     cross-origin isolation.
   from: []
 
+Compiles:
+  rule: >-
+    A function the browser runs hot stays small enough that V8's optimizing tier compiles it in a
+    few MiB: TurboFan's scratch for one function grows with its body, about 300 bytes a byte, and
+    the browser keeps what it frees charged, so the largest compiles are the worker's memory peak.
+    Fat LTO inlines every function with one caller, so a turn's stages, a dispatch's arms, a check's
+    once-a-partition tail and each variant of a generated union's codec are `#[inline(never)]`
+    units, each compiled only once it runs hot. Before this the core's turn was one 97 KB function
+    whose compile took 28.1 MiB, and the floor's rows stage peaked 35 to 40 MiB over its footprint;
+    after it no Rust compile there passes 5 MiB, TurboFan's scratch fell from 389 to 251 MiB, and
+    the rows peak fell to the open peak, which QuickJS's interpreter loop (18.4 MiB) sets.
+  from: [principles.Cost]
+
 Generics:
   rule: >-
     A generic function is a thin shell over one non-generic body, which closures reach as `&mut dyn

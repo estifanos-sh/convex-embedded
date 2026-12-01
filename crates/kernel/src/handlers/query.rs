@@ -486,6 +486,7 @@ impl Session<'_, '_> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn stream(&mut self, argument: &Value) -> Result<Value, Fault> {
         let query = argument
             .get("query")
@@ -504,6 +505,7 @@ impl Session<'_, '_> {
     /// The stream's next rows: every row it holds read, a chunk read first when it holds none,
     /// and whether it has ended. With `all`, the chunk is the rest of the stream, as a `collect`
     /// consumes it.
+    #[inline(never)]
     pub(super) fn next(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         let id = count(argument.get("stream")).ok_or_else(|| invalid("names its stream"))? as u64;
         let mut stream = self
@@ -543,6 +545,7 @@ impl Session<'_, '_> {
         answer
     }
 
+    #[inline(never)]
     pub(super) fn cleanup(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = count(argument.get("stream")).ok_or_else(|| invalid("names its stream"))? as u64;
         if let Some(stream) = self.state.streams.remove(&id) {
@@ -697,6 +700,7 @@ impl Session<'_, '_> {
     }
 
     /// The count of a table's rows, which a read charges nothing for.
+    #[inline(never)]
     pub(super) fn count_rows(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let def = self.def(table)?;
@@ -905,6 +909,7 @@ impl Session<'_, '_> {
         clippy::too_many_lines,
         reason = "one pass from cursor to answer, its steps in Convex's order"
     )]
+    #[inline(never)]
     pub(super) fn page(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("page");

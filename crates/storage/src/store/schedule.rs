@@ -15,6 +15,7 @@ impl Txn<'_> {
     /// Cancels a job of a device-only function before it runs. A device-only function's scheduler
     /// holds no other job: one of the deployment would still run there, so cancelling it, or an
     /// id the device holds no job for, is refused.
+    #[inline(never)]
     pub(super) fn schedule_cancel_local(
         &self,
         job_id: &str,
@@ -36,6 +37,7 @@ impl Txn<'_> {
 
     /// Cancels a job before it runs, or a hosted one the device holds complete: the deployment
     /// runs it, and the cancel's replay cancels it there. Any other job is left as it is.
+    #[inline(never)]
     pub(super) fn schedule_cancel(
         &self,
         job_id: &str,
@@ -68,6 +70,7 @@ impl Txn<'_> {
     /// Completes the job a commit is the mutation of. It must be running under this stay's lease:
     /// a job another stay took is not this commit's to complete, and running it would run it
     /// twice.
+    #[inline(never)]
     pub(super) fn schedule_complete_held(
         &self,
         completion: &crate::types::JobCompletion,
@@ -108,6 +111,7 @@ impl Txn<'_> {
         self.schedule_transition(job_id, ScheduledState::RUNNING, state, now_ms, error)
     }
 
+    #[inline(never)]
     pub(super) fn schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver

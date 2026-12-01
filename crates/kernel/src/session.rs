@@ -65,6 +65,7 @@ pub(crate) struct Session {
 impl Session {
     /// The link machine of the member whose seed is `seed`, whose author index the directory
     /// assigned is `me`, over the store's session, which frames under `me` already.
+    #[inline(never)]
     pub(crate) fn open(
         store: &EmbeddedStore,
         seed: seal::Seed,
@@ -103,6 +104,7 @@ impl Session {
     }
 
     /// The session closes, and the endpoint's links with it.
+    #[inline(never)]
     pub(crate) fn close(mut self, outbox: &mut Outbox) {
         let links: Vec<u32> = self.lives.keys().copied().collect();
         for link in links {
@@ -257,6 +259,7 @@ impl Session {
     /// docs/spec/sync/peers.yaml, Dialed: dials each of `wanted` this end holds no link and no
     /// dial to, at its book addresses, and through the relay when its home relay is this
     /// endpoint's.
+    #[inline(never)]
     pub(crate) fn dial(
         &mut self,
         store: &EmbeddedStore,

@@ -872,6 +872,7 @@ impl Txn<'_> {
 
     /// Keeps, before a local write first stands on a synced row, the row the deployment last
     /// accepted for it, which the write is about to replace.
+    #[inline(never)]
     fn origin_bases_capture(
         &self,
         batch: &WriteBatch,

@@ -10,6 +10,7 @@ impl Txn<'_> {
     /// Deletes a file. One whose upload is still held keeps its bytes and its upload: the
     /// mutations queued before this delete replay against the hosted file, and the delete's own
     /// replay removes it there. The upload's completion drops the bytes.
+    #[inline(never)]
     pub(super) fn file_delete(&self, storage_id: &str) -> Result<(), StorageError> {
         let now = self.store().clock.lock().reading.now_ms();
         let existing = self.id_read("_storage", storage_id)?;

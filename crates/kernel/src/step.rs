@@ -1,5 +1,6 @@
 //! One run of the core's loop, and its reply.
 
+use crate::client::Arrived;
 use crate::handlers::Handlers;
 use binding::{CoreInput, Reply};
 use value::Time;
@@ -9,11 +10,8 @@ use super::{
 };
 
 impl Core {
-    /// `exchange` for inputs the host already holds decoded.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one turn in its order: each step reads what the one before it wrote"
-    )]
+    /// `exchange` for inputs the host already holds decoded. Each stage of the turn is its own
+    /// function, compiled apart (docs/engineering/size.yaml, Compiles).
     pub fn run(&mut self, now: Time, decoded: Vec<CoreInput<'_>>) -> Vec<u8> {
         self.slot.sealed = false;
         self.store.clock().write(now);
@@ -21,6 +19,28 @@ impl Core {
         for input in decoded {
             self.input(now, input, &mut frames);
         }
+        self.prepare(now);
+        let step = if self.store.gate().held() || self.phase == Phase::Closed {
+            self.keep(frames);
+            IDLE
+        } else {
+            self.supervise(now);
+            self.send_hosted(now);
+            if matches!(self.client, ClientState::Active(_)) {
+                self.online(now, frames);
+            } else {
+                self.offline(now, frames);
+            }
+            self.conclude(now)
+        };
+        // The turn that notices the end owes the next, which stops the instance.
+        let step = if self.notice() { Step::Busy } else { step };
+        self.reply(step)
+    }
+
+    /// The turn's work before the client's: what the inputs placed, admitted, held and served.
+    #[inline(never)]
+    fn prepare(&mut self, now: Time) {
         let placed = self.peers.placed(&mut self.outbox);
         self.watches.placed(&placed, &mut self.outbox);
         if let Err(error) = self.admit() {
@@ -36,123 +56,127 @@ impl Core {
             self.failure.get_or_insert_with(|| error.into());
         }
         self.linked_keys();
-        let step = if self.store.gate().held() || self.phase == Phase::Closed {
-            self.keep(frames);
-            IDLE
-        } else {
-            self.supervise(now);
-            self.send_hosted(now);
-            match &mut self.client {
-                ClientState::Idle(operations) => {
-                    if let Err(error) = self.peers.lane(&self.store, false, &mut self.outbox) {
-                        self.failure.get_or_insert_with(|| error.into());
-                    }
-                    self.peers.dropped(&mut self.outbox);
-                    if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
-                    {
-                        self.failure.get_or_insert_with(|| error.into());
-                    }
-                    self.keep(frames);
-                }
-                ClientState::Active(client) => {
-                    let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
-                    self.watches.write(&lens, client);
-                    client.list(now, self.peers.listing());
-                    if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
-                        self.failure.get_or_insert_with(|| error.into());
-                    }
-                    match self
-                        .peers
-                        .below(&self.store)
-                        .and_then(|below| Ok((below, self.peers.asked(&self.store)?)))
-                    {
-                        Ok((below, asked)) => client.share(now, below, asked),
-                        Err(error) => {
-                            self.failure.get_or_insert_with(|| error.into());
-                        }
-                    }
-                    client.resolve(now, self.peers.resolving(&mut self.outbox));
-                    client.placed(now, self.peers.pending(&mut self.outbox));
-                    let (reads, appends) = self.outbox.sealer.wanted();
-                    client.keyrings(now, reads, appends);
-                    client.run(now, &mut self.outbox, &mut self.watches, frames);
-                    self.peers.moved(client.listed());
-                    if let Err(error) =
-                        self.peers
-                            .lane(&self.store, client.connected(), &mut self.outbox)
-                    {
-                        self.failure.get_or_insert_with(|| error.into());
-                    }
-                    let placed = self.peers.placed(&mut self.outbox);
-                    self.watches.placed(&placed, &mut self.outbox);
-                    // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
-                    // landed; what that lets this device sign leaves in the turn this one owes.
-                    let answers = client.keyring_answers();
-                    let turned = self.outbox.sealer.turn(&mut self.sealing, answers);
-                    let linked = turned.and_then(|turned| {
-                        let linked = self.peers.keyrings(&mut self.sealing, &mut self.outbox)?;
-                        Ok(turned || linked)
-                    });
-                    match linked {
-                        Ok(true) => {
-                            self.outbox.unsealed();
-                            self.calls.landed();
-                            // docs/spec/fields/sealed.yaml, Served: a sealed file's URL waited on
-                            // a key, which no commit lands, so the answer runs the watches again.
-                            if self.outbox.sealer.file_waited() {
-                                let rereads = self.watches.reread(None, &mut self.outbox);
-                                self.tally.reread(rereads);
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            self.failure.get_or_insert_with(|| error.into());
-                        }
-                    }
-                    let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
-                    self.watches.took(&lens, &mut self.outbox);
-                    self.watches.report(&mut self.outbox);
-                    if let Err(error) = self.peers.carry(
-                        now,
-                        &self.store,
-                        client,
-                        &mut self.outbox,
-                        &mut self.watches,
-                    ) {
-                        self.failure.get_or_insert_with(|| error.into());
-                    }
-                    let report = client.report();
-                    self.reported(report);
-                }
-            }
-            if let Err(error) = self.admit() {
+    }
+
+    /// The turn with no client: the peers' lane, and the operations it holds settled.
+    #[inline(never)]
+    fn offline(&mut self, now: Time, frames: Vec<Arrived<'_>>) {
+        let ClientState::Idle(operations) = &mut self.client else {
+            return;
+        };
+        if let Err(error) = self.peers.lane(&self.store, false, &mut self.outbox) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+        self.peers.dropped(&mut self.outbox);
+        if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+        self.keep(frames);
+    }
+
+    /// The client's run, with what the peers and the keys hand it and take from it.
+    #[inline(never)]
+    fn online(&mut self, now: Time, frames: Vec<Arrived<'_>>) {
+        let ClientState::Active(client) = &mut self.client else {
+            return;
+        };
+        let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
+        self.watches.write(&lens, client);
+        client.list(now, self.peers.listing());
+        if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+        match self
+            .peers
+            .below(&self.store)
+            .and_then(|below| Ok((below, self.peers.asked(&self.store)?)))
+        {
+            Ok((below, asked)) => client.share(now, below, asked),
+            Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
             }
-            self.settled_turn();
-            self.serve();
-            if self.phase == Phase::Open {
-                self.expire_jobs(now);
-                self.run_job(now);
-                self.run_watches(now);
-            }
-            // The store closes only once every POST the client left has kept its receipt: the
-            // answer is the event that ends the wait (docs/spec/files/upload.yaml, Answer).
-            if self.phase == Phase::Stopping
-                && self.calls.quiet()
-                && (self.hosted.quiet() || self.carrying())
-                && !self.handlers.as_ref().is_some_and(Handlers::running)
-                && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
-            {
-                self.phase = Phase::Closing;
-                if self.closed {
-                    self.outbox.end_replays(&failed(&indeterminate().into()));
+        }
+        client.resolve(now, self.peers.resolving(&mut self.outbox));
+        client.placed(now, self.peers.pending(&mut self.outbox));
+        let (reads, appends) = self.outbox.sealer.wanted();
+        client.keyrings(now, reads, appends);
+        client.run(now, &mut self.outbox, &mut self.watches, frames);
+        self.peers.moved(client.listed());
+        if let Err(error) = self
+            .peers
+            .lane(&self.store, client.connected(), &mut self.outbox)
+        {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+        let placed = self.peers.placed(&mut self.outbox);
+        self.watches.placed(&placed, &mut self.outbox);
+        // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
+        // landed; what that lets this device sign leaves in the turn this one owes.
+        let answers = client.keyring_answers();
+        let turned = self.outbox.sealer.turn(&mut self.sealing, answers);
+        let linked = turned.and_then(|turned| {
+            let linked = self.peers.keyrings(&mut self.sealing, &mut self.outbox)?;
+            Ok(turned || linked)
+        });
+        match linked {
+            Ok(true) => {
+                self.outbox.unsealed();
+                self.calls.landed();
+                // docs/spec/fields/sealed.yaml, Served: a sealed file's URL waited on a key,
+                // which no commit lands, so the answer runs the watches again.
+                if self.outbox.sealer.file_waited() {
+                    let rereads = self.watches.reread(None, &mut self.outbox);
+                    self.tally.reread(rereads);
                 }
             }
-            self.step(now)
-        };
-        // The turn that notices the end owes the next, which stops the instance.
-        let step = if self.notice() { Step::Busy } else { step };
-        self.reply(step)
+            Ok(false) => {}
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+            }
+        }
+        let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
+        self.watches.took(&lens, &mut self.outbox);
+        self.watches.report(&mut self.outbox);
+        if let Err(error) = self.peers.carry(
+            now,
+            &self.store,
+            client,
+            &mut self.outbox,
+            &mut self.watches,
+        ) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+        let report = client.report();
+        self.reported(report);
+    }
+
+    /// The turn's work after the client's, and the step it owes.
+    #[inline(never)]
+    fn conclude(&mut self, now: Time) -> Step {
+        if let Err(error) = self.admit() {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+        self.settled_turn();
+        self.serve();
+        if self.phase == Phase::Open {
+            self.expire_jobs(now);
+            self.run_job(now);
+            self.run_watches(now);
+        }
+        // The store closes only once every POST the client left has kept its receipt: the
+        // answer is the event that ends the wait (docs/spec/files/upload.yaml, Answer).
+        if self.phase == Phase::Stopping
+            && self.calls.quiet()
+            && (self.hosted.quiet() || self.carrying())
+            && !self.handlers.as_ref().is_some_and(Handlers::running)
+            && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
+        {
+            self.phase = Phase::Closing;
+            if self.closed {
+                self.outbox.end_replays(&failed(&indeterminate().into()));
+            }
+        }
+        self.step(now)
     }
 
     /// The sealed keys of the partition the store stands in, loaded once the device key's slot
@@ -197,6 +221,7 @@ impl Core {
     /// What the recovery slot is asked this turn, asked, and what it holds handed to the keys; a
     /// move of what `_embedded/keys` reads runs its watches and its waiting calls again, and owes
     /// the next turn (docs/spec/sync/keys.yaml, Recovery, Unlocked).
+    #[inline(never)]
     pub(super) fn recovery(&mut self) -> bool {
         match self.outbox.sealer.recovery_wanted() {
             Some(wanted @ (sealer::Wanted::Mint(root) | sealer::Wanted::Show(root))) => {
@@ -229,6 +254,7 @@ impl Core {
 
     /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
     /// device key's slot asked or told last, and its owed `fill` after them.
+    #[inline(never)]
     pub(super) fn reply(&mut self, mut step: Step) -> Vec<u8> {
         if self.reopening {
             // The instance's end is what every failure it raised says; the reopen answers it.
@@ -306,6 +332,7 @@ impl Core {
 
     /// What the core owes after its turn: the watches' runs and scope writes, a unit of the
     /// store's maintenance or close, or the wake of its earliest scheduled job.
+    #[inline(never)]
     pub(super) fn step(&mut self, now: Time) -> Step {
         // An ending instance runs no watch: its queue is the reopened instance's to run.
         let unwritten = self.watches.owing() && !self.reopening

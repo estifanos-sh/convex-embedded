@@ -85,6 +85,7 @@ impl Core {
     }
 
     /// One input of a turn, before the turn's work: a socket's frame joins `frames`.
+    #[inline(never)]
     pub(super) fn input<'a>(
         &mut self,
         now: Time,

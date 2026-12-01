@@ -158,6 +158,7 @@ impl Core {
     }
 
     /// A token the host read: the core's own read of a provider, or the session's.
+    #[inline(never)]
     pub(super) fn token(&mut self, input: CoreInput) {
         let CoreInput::Token { op, token, failure } = input else {
             return;
@@ -186,6 +187,7 @@ impl Core {
 
     /// Hands the client an input that answers one of its own effects, or keeps what a client that
     /// ended left behind: a POST's answer is kept for its receipt, the rest is stale.
+    #[inline(never)]
     pub(super) fn give(&mut self, input: CoreInput<'_>) {
         if let CoreInput::Network { online } = input {
             self.network(online);

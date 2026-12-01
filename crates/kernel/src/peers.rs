@@ -209,6 +209,7 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Return: offers the session the records queued since it was
     /// last offered one, before the driver is told what it may push, so no record the machine
     /// would hold back reaches a push first.
+    #[inline(never)]
     pub(crate) fn offer(
         &mut self,
         store: &EmbeddedStore,
@@ -223,6 +224,7 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Carried: at a turn's end, the deployment's answers to carried
     /// records go to the session, and the other members' records it released to push since, those
     /// answers' among them, go to the driver.
+    #[inline(never)]
     pub(crate) fn carry(
         &mut self,
         now: Time,
@@ -282,6 +284,7 @@ impl Peers {
 
     /// Takes the endpoint's relay and the slot as they stand at the end of the turn; answers
     /// whether the listing moved.
+    #[inline(never)]
     fn list(&mut self, slot: &Slot) -> bool {
         let listed = match (&self.endpoint, slot.listed()) {
             (Endpoint::Open { relay }, Some((principal, key, proof))) => {
@@ -319,6 +322,7 @@ impl Peers {
     /// once, so a handle's open never waits on the directory or the network; and the host's
     /// endpoint is held open while a handle is and the key held, once replication names the
     /// runtime its links speak.
+    #[inline(never)]
     fn stand(
         &mut self,
         store: &EmbeddedStore,
@@ -394,6 +398,7 @@ impl Peers {
     /// the session this device's newly queued records, dials the wanted members it has no link
     /// to when an event made one worth having, and tells the host where the session stands.
     /// Answers whether the listing moved, which the next turn hands the driver.
+    #[inline(never)]
     pub(crate) fn turn(
         &mut self,
         store: &EmbeddedStore,
@@ -439,6 +444,7 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Members: the members of the listed principal less this device,
     /// and this device's own author index; an endpoint open at another relay than the first the
     /// directory names is opened again at it.
+    #[inline(never)]
     fn derive(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) -> Result<(), StorageError> {
         if let Endpoint::Open { relay: listened } = &self.listening {
             let relay = store.book().relays()?.into_iter().next();

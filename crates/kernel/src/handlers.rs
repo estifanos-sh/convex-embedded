@@ -525,6 +525,7 @@ fn prefix(entropy: &mut Entropy) -> u64 {
 /// Holds a run that pushes a record to its replay, by whether the store's pushes name an epoch and
 /// whether the deployment answered a record of its replica
 /// (docs/spec/runtime/limits/transactions.yaml, Replay).
+#[inline(never)]
 fn replays(
     store: &EmbeddedStore,
     state: &mut State,
@@ -1033,6 +1034,7 @@ impl Handlers {
     }
 
     /// Opens a mutation's run in the store, answering a replay it already settled.
+    #[inline(never)]
     fn start(
         store: &EmbeddedStore,
         state: &mut State,
@@ -1125,6 +1127,7 @@ impl Handlers {
         Ok(std::mem::take(&mut session.requests))
     }
 
+    #[inline(never)]
     fn finish_query(
         &mut self,
         store: &EmbeddedStore,
@@ -1250,6 +1253,7 @@ impl Handlers {
         clippy::too_many_lines,
         reason = "one commit: its rows, effects, push, timestamp and the memberships it removed"
     )]
+    #[inline(never)]
     fn finish_mutation(
         &mut self,
         cx: &mut Context<'_>,

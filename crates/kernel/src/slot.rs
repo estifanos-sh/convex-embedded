@@ -196,6 +196,7 @@ impl Slot {
     /// read or being read, and tells the host the key the store holds there whenever that differs
     /// from what it was last told. A seed being written is let finish first, so no slot is ever
     /// filled twice. Run at the end of every turn, after everything that can move the store.
+    #[inline(never)]
     pub(crate) fn stand(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) {
         if let Some(deployment) = &self.deployment
             && !matches!(self.state, State::Filling { .. } | State::Leaving { .. })

@@ -124,6 +124,7 @@ impl Urls {
 
 impl Core {
     /// Takes one of the host's file calls, answering it at once.
+    #[inline(never)]
     pub(crate) fn files(&mut self, now: Time, input: CoreInput) {
         match input {
             CoreInput::Stage { call, url } => {

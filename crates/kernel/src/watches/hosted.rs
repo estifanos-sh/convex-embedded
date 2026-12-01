@@ -506,6 +506,7 @@ impl Watches {
     /// Takes up what remote turns changed, once the watches' subscriptions are formed: a
     /// subscription filed under a changed table is formed again, and every watch answering into
     /// a rewritten or refused result answers again.
+    #[inline(never)]
     pub(crate) fn took(&mut self, lens: &Lens<'_>, outbox: &mut Outbox) {
         if self.hosts.moved.is_empty()
             && self.hosts.results.is_empty()
