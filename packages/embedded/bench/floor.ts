@@ -1,9 +1,9 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { extname, join, normalize } from "node:path";
+import { basename, extname, join, normalize } from "node:path";
 
 import { chromium } from "playwright";
 
@@ -20,6 +20,7 @@ const INDEX = '<!doctype html><meta charset="utf-8"><script type="module" src="/
 const ROWS = 1_000;
 const WATCHES = 50;
 const MIB = 1_048_576;
+const PATHS = ["keystroke", "land", "read", "scan", "write"];
 
 /** A CDP message's fields, read without trusting their shape. */
 class Fields {
@@ -161,6 +162,195 @@ interface Stage {
   readonly targets: string;
 }
 
+/** The headless shell, launched here and driven over its own DevTools socket. */
+class Chromium {
+  readonly devtools: Devtools;
+  private readonly browser: ChildProcess;
+  private readonly profile: string;
+  private blank: string | undefined;
+
+  // Plain fields, not parameter properties: Node runs this file with its type stripping.
+  constructor(devtools: Devtools, browser: ChildProcess, profile: string, blank?: string) {
+    this.devtools = devtools;
+    this.browser = browser;
+    this.profile = profile;
+    this.blank = blank;
+  }
+
+  static async open(flags: string[]): Promise<Chromium> {
+    const profile = mkdtempSync(join(tmpdir(), "floor-profile-"));
+    // The headless shell, as Playwright's headless launch runs it: one renderer a site, none of
+    // the full browser's own pages.
+    const shell = chromium
+      .executablePath()
+      .replace(
+        /chromium-(\d+)\/.*$/,
+        "chromium_headless_shell-$1/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      );
+    const browser = spawn(
+      shell,
+      [
+        "--remote-debugging-port=0",
+        `--user-data-dir=${profile}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        ...flags,
+        "about:blank",
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const ended = () => {
+      browser.kill();
+      process.exit(1);
+    };
+    process.once("SIGINT", ended);
+    process.once("SIGTERM", ended);
+    const endpoint = await new Promise<string>((listening, failed) => {
+      let text = "";
+      browser.stderr?.on("data", (chunk: Buffer) => {
+        text += String(chunk);
+        const found = /DevTools listening on (ws:\/\/\S+)/.exec(text);
+        if (found?.[1] !== undefined) listening(found[1]);
+      });
+      browser.once("exit", () => failed(new Error(`the browser exited: ${text.slice(-400)}`)));
+    });
+    const devtools = await Devtools.open(endpoint);
+    const blank = (await devtools.send("Target.getTargets"))
+      .list("targetInfos")
+      .find((info) => info.string("type") === "page");
+    return new Chromium(devtools, browser, profile, blank?.string("targetId"));
+  }
+
+  /**
+   * A tab of `origin` once its page has set `tab`, by its session: the browser's first blank page,
+   * then new ones. A watch's answers go to the function `heard` holds under its id.
+   */
+  async tab(origin: string): Promise<string> {
+    const devtools = this.devtools;
+    const targetId =
+      this.blank ??
+      (await devtools.send("Target.createTarget", { url: "about:blank" })).string("targetId");
+    this.blank = undefined;
+    const attached = await devtools.send("Target.attachToTarget", { targetId, flatten: true });
+    const session = attached.string("sessionId");
+    await devtools.send("Page.enable", {}, session);
+    await devtools.send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
+    // As Playwright does: a dedicated worker the page starts with no session attached to it
+    // never ran its open in this browser.
+    await devtools.send(
+      "Target.setAutoAttach",
+      { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+      session,
+    );
+    const loaded = devtools.event("Page.loadEventFired", session);
+    await devtools.send("Page.navigate", { url: origin }, session);
+    await loaded;
+    if ((await devtools.evaluate(session, "globalThis.tab !== undefined")) !== true)
+      throw new Error("the page loaded without its tab");
+    await devtools.evaluate(
+      session,
+      `{
+        const heard = async () => {};
+        globalThis.heard = new Map();
+        Object.assign(globalThis, {
+          tabState: heard,
+          tabConvex: heard,
+          tabAnswered: async (watch, value) => globalThis.heard.get(watch)?.(value),
+          tabRefused: heard,
+          tabShared: heard,
+        });
+        undefined;
+      }`,
+    );
+    return session;
+  }
+
+  async close(): Promise<void> {
+    this.devtools.close();
+    const exited = new Promise((done) => this.browser.once("exit", done));
+    this.browser.kill();
+    await exited;
+    rmSync(this.profile, { recursive: true, force: true });
+  }
+}
+
+/** A build of the tabs page served on its own origin, so each build holds its own store. */
+class Site {
+  readonly built: string;
+  private readonly shell: boolean;
+  private server: Server | undefined;
+
+  constructor(built: string, shell: boolean) {
+    this.built = built;
+    this.shell = shell;
+  }
+
+  get name(): string {
+    return basename(normalize(this.built));
+  }
+
+  /** The packaged modules as the build serves them. */
+  get wasm(): string[] {
+    const listed = execFileSync("find", [this.built, "-name", "*.wasm", "-o", "-name", "*.dat"], {
+      encoding: "utf8",
+    });
+    return listed
+      .split("\n")
+      .filter((file) => file !== "")
+      .sort((a, b) => (a.includes("icu") ? 1 : 0) - (b.includes("icu") ? 1 : 0))
+      .map((file) => file.slice(normalize(this.built).length));
+  }
+
+  async open(): Promise<string> {
+    const root = normalize(this.built);
+    const server = createServer((request, response) => {
+      const path = (request.url ?? "/").split("?")[0] ?? "/";
+      response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+      response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      if (!this.shell && path.endsWith("/convex-embedded-sw.js")) {
+        response.statusCode = 404;
+        response.end();
+        return;
+      }
+      if (path === "/") {
+        response.setHeader("Content-Type", "text/html");
+        response.end(INDEX);
+        return;
+      }
+      const file = normalize(join(root, path));
+      if (!file.startsWith(root)) {
+        response.statusCode = 404;
+        response.end();
+        return;
+      }
+      readFile(file).then(
+        (body) => {
+          response.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
+          response.end(body);
+        },
+        () => {
+          response.statusCode = 404;
+          response.end();
+        },
+      );
+    });
+    this.server = server;
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+    const address = server.address();
+    if (typeof address !== "object" || address === null) throw new Error("no port");
+    return `http://127.0.0.1:${address.port}/`;
+  }
+
+  close(): void {
+    this.server?.close();
+  }
+}
+
 /**
  * `node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N]`:
  * what a Chromium tab of the bench application is charged for its store, stage by stage, as
@@ -183,126 +373,38 @@ interface Stage {
  * is answered 404 unless `shell` lets it run. Reported, never gated.
  */
 class Floor {
-  private server: Server | undefined;
   private devtools: Devtools | undefined;
   private readonly stages: Stage[] = [];
-  private readonly built: string;
+  private readonly site: Site;
   private readonly flags: string[];
   private readonly compile: string | undefined;
-  private readonly shell: boolean;
   private readonly tabs: number;
 
   // Plain fields, not parameter properties: Node runs this file with its type stripping, which
   // erases types but transforms nothing.
-  constructor(
-    built: string,
-    flags: string[],
-    compile: string | undefined,
-    shell: boolean,
-    tabs: number,
-  ) {
-    this.built = built;
+  constructor(site: Site, flags: string[], compile: string | undefined, tabs: number) {
+    this.site = site;
     this.flags = flags;
     this.compile = compile;
-    this.shell = shell;
     this.tabs = tabs;
   }
 
   async run(): Promise<Stage[]> {
-    const origin = await this.serve();
-    const profile = mkdtempSync(join(tmpdir(), "floor-profile-"));
-    // The headless shell, as Playwright's headless launch runs it: one renderer a site, none of
-    // the full browser's own pages.
-    const shell = chromium
-      .executablePath()
-      .replace(
-        /chromium-(\d+)\/.*$/,
-        "chromium_headless_shell-$1/chrome-headless-shell-mac-arm64/chrome-headless-shell",
-      );
-    const browser = spawn(
-      shell,
-      [
-        "--remote-debugging-port=0",
-        `--user-data-dir=${profile}`,
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-extensions",
-        "--disable-background-networking",
-        "--disable-component-update",
-        "--disable-sync",
-        ...this.flags,
-        "about:blank",
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    const ended = () => {
-      browser.kill();
-      process.exit(1);
-    };
-    process.once("SIGINT", ended);
-    process.once("SIGTERM", ended);
-    const endpoint = await new Promise<string>((listening, failed) => {
-      let text = "";
-      browser.stderr.on("data", (chunk: Buffer) => {
-        text += String(chunk);
-        const found = /DevTools listening on (ws:\/\/\S+)/.exec(text);
-        if (found?.[1] !== undefined) listening(found[1]);
-      });
-      browser.once("exit", () => failed(new Error(`the browser exited: ${text.slice(-400)}`)));
-    });
+    const origin = await this.site.open();
+    const browser = await Chromium.open(this.flags);
     try {
-      const devtools = await Devtools.open(endpoint);
+      const devtools = browser.devtools;
       this.devtools = devtools;
       const sessions: string[] = [];
-      const blank = (await devtools.send("Target.getTargets"))
-        .list("targetInfos")
-        .find((info) => info.string("type") === "page");
-      for (let at = 0; at < Math.max(1, this.tabs); at += 1) {
-        const targetId =
-          at === 0 && blank !== undefined
-            ? blank.string("targetId")
-            : (await devtools.send("Target.createTarget", { url: "about:blank" })).string(
-                "targetId",
-              );
-        const attached = await devtools.send("Target.attachToTarget", { targetId, flatten: true });
-        const session = attached.string("sessionId");
-        await devtools.send("Page.enable", {}, session);
-        await devtools.send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
-        // As Playwright does: a dedicated worker the page starts with no session attached to it
-        // never ran its open in this browser.
-        await devtools.send(
-          "Target.setAutoAttach",
-          { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
-          session,
-        );
-        const loaded = devtools.event("Page.loadEventFired", session);
-        await devtools.send("Page.navigate", { url: origin }, session);
-        await loaded;
-        if ((await devtools.evaluate(session, "globalThis.tab !== undefined")) !== true)
-          throw new Error("the page loaded without its tab");
-        await devtools.evaluate(
-          session,
-          `{
-            const heard = async () => {};
-            Object.assign(globalThis, {
-              tabState: heard,
-              tabConvex: heard,
-              tabAnswered: heard,
-              tabRefused: heard,
-              tabShared: heard,
-            });
-            undefined;
-          }`,
-        );
-        sessions.push(session);
-      }
+      for (let at = 0; at < Math.max(1, this.tabs); at += 1)
+        sessions.push(await browser.tab(origin));
       const [first] = sessions;
       if (first === undefined) throw new Error("no tab");
       const evaluate = (expression: string) => devtools.evaluate(first, expression);
       await this.mark("page");
       if (this.compile !== undefined) {
         const [how, which = ""] = this.compile.split(":");
-        const names = this.wasm().filter((name) => which === "" || name.includes(which));
+        const names = this.site.wasm.filter((name) => which === "" || name.includes(which));
         await evaluate(`(async () => {
           const held = [];
           for (const name of ${JSON.stringify(names)}) {
@@ -352,66 +454,9 @@ class Floor {
       await this.mark("watches");
       return this.stages;
     } finally {
-      this.devtools?.close();
-      const exited = new Promise((done) => browser.once("exit", done));
-      browser.kill();
-      await exited;
-      rmSync(profile, { recursive: true, force: true });
-      this.server?.close();
+      await browser.close();
+      this.site.close();
     }
-  }
-
-  /** The packaged modules as the build serves them. */
-  private wasm(): string[] {
-    const listed = execFileSync("find", [this.built, "-name", "*.wasm", "-o", "-name", "*.dat"], {
-      encoding: "utf8",
-    });
-    return listed
-      .split("\n")
-      .filter((file) => file !== "")
-      .sort((a, b) => (a.includes("icu") ? 1 : 0) - (b.includes("icu") ? 1 : 0))
-      .map((file) => file.slice(normalize(this.built).length));
-  }
-
-  private async serve(): Promise<string> {
-    const root = normalize(this.built);
-    const server = createServer((request, response) => {
-      const path = (request.url ?? "/").split("?")[0] ?? "/";
-      response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
-      response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
-      response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-      if (!this.shell && path.endsWith("/convex-embedded-sw.js")) {
-        response.statusCode = 404;
-        response.end();
-        return;
-      }
-      if (path === "/") {
-        response.setHeader("Content-Type", "text/html");
-        response.end(INDEX);
-        return;
-      }
-      const file = normalize(join(root, path));
-      if (!file.startsWith(root)) {
-        response.statusCode = 404;
-        response.end();
-        return;
-      }
-      readFile(file).then(
-        (body) => {
-          response.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
-          response.end(body);
-        },
-        () => {
-          response.statusCode = 404;
-          response.end();
-        },
-      );
-    });
-    this.server = server;
-    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no port");
-    return `http://127.0.0.1:${address.port}/`;
   }
 
   private async mark(name: string): Promise<void> {
@@ -591,18 +636,204 @@ class Floor {
   }
 }
 
-const [built, ...rest] = process.argv.slice(2);
-if (built === undefined) {
+/**
+ * The in-page work of one round: keystrokes into a note a watch holds (each the call until the
+ * watch answers the new text), page landings (a watch of a page of cards until its first answer,
+ * each with its own limit so no held answer serves it), reads of 100 cards and of all 1,000, and
+ * rows written.
+ */
+const ROUND = `(async (keystrokes, lands, reads, scans, writes) => {
+  const times = { keystroke: [], land: [], read: [], scan: [], write: [] };
+  const state = globalThis.speed;
+  for (let at = 0; at < keystrokes; at += 1) {
+    state.text += "a";
+    const want = state.text.length;
+    const start = performance.now();
+    const answered = new Promise((done) =>
+      heard.set(0, (value) => { if (typeof value === "string" && value.length === want) done(); }));
+    await tab.mutation("notes:type", JSON.stringify({ id: state.note, text: "a" }));
+    await answered;
+    times.keystroke.push(performance.now() - start);
+  }
+  for (let at = 0; at < lands; at += 1) {
+    state.watch += 1;
+    const watch = state.watch;
+    const start = performance.now();
+    await new Promise((done) => {
+      heard.set(watch, () => { heard.delete(watch); done(); });
+      tab.watch(watch, "cards:page", JSON.stringify({ limit: 20 + (watch % 200) }));
+    });
+    times.land.push(performance.now() - start);
+    tab.unwatch(watch);
+  }
+  for (let at = 0; at < reads; at += 1) {
+    const start = performance.now();
+    await tab.query("cards:page", JSON.stringify({ limit: 100 }));
+    times.read.push(performance.now() - start);
+  }
+  for (let at = 0; at < scans; at += 1) {
+    const start = performance.now();
+    await tab.query("cards:page", JSON.stringify({ limit: ${ROWS} }));
+    times.scan.push(performance.now() - start);
+  }
+  for (let at = 0; at < writes; at += 1) {
+    state.n += 1;
+    const start = performance.now();
+    await tab.mutation("cards:seed", JSON.stringify({ n: state.n }));
+    times.write.push(performance.now() - start);
+  }
+  return times;
+})`;
+
+/**
+ * `node bench/floor.ts speed <rounds> <built>... [--js-flags=...]`: the hot paths' wall time in an
+ * interleaved A/B of several builds of the tabs page in one Chromium, each served on its own
+ * origin and so holding its own store. First each store's creation and then its reopen (the
+ * worker started, the module compiled and instantiated, the store opened, the pack installed),
+ * each in a fresh tab; then, on one tab per build holding 1,000 rows and a watched note, a warm-up
+ * round and `rounds` rounds of 50 keystrokes, 10 page landings, 20 reads of 100 cards, 5 of all
+ * 1,000 and 20 writes, the builds' order rotated each round. Each path's median over the rounds of
+ * each round's median, its spread, and its ratio to the first build. Run it under
+ * `lockf /tmp/heavy.lock`: wall time is its number.
+ */
+class Speed {
+  private readonly sites: Site[];
+  private readonly rounds: number;
+  private readonly flags: string[];
+  private readonly times = new Map<string, Map<string, number[]>>();
+
+  constructor(sites: Site[], rounds: number, flags: string[]) {
+    this.sites = sites;
+    this.rounds = rounds;
+    this.flags = flags;
+  }
+
+  async run(): Promise<void> {
+    const origins = await Promise.all(this.sites.map((site) => site.open()));
+    const browser = await Chromium.open(this.flags);
+    const devtools = browser.devtools;
+    try {
+      for (let round = 0; round <= this.rounds; round += 1) {
+        for (const at of this.order(round)) {
+          const session = await browser.tab(origins[at] ?? "");
+          const took = await devtools.evaluate(
+            session,
+            `(async () => {
+              const start = performance.now();
+              await tab.open(null);
+              const took = performance.now() - start;
+              await tab.close();
+              return took;
+            })()`,
+          );
+          const target = (await devtools.send("Target.getTargetInfo", {}, session))
+            .field("targetInfo")
+            ?.string("targetId");
+          await devtools.send("Target.closeTarget", { targetId: target });
+          this.record(at, round === 0 ? "create" : "reopen", Number(took));
+        }
+      }
+      const sessions: string[] = [];
+      for (const origin of origins) {
+        const session = await browser.tab(origin);
+        await devtools.evaluate(
+          session,
+          `(async () => {
+            await tab.open(null);
+            for (let n = 0; n < ${ROWS}; n += 1) await tab.mutation("cards:seed", JSON.stringify({ n }));
+            const note = await tab.mutation("notes:create", "{}");
+            globalThis.speed = { note, text: "", watch: 0, n: ${ROWS} };
+            await new Promise((done) => {
+              heard.set(0, () => done());
+              tab.watch(0, "notes:text", JSON.stringify({ id: note }));
+            });
+          })()`,
+        );
+        sessions.push(session);
+      }
+      // Round -1 is unrecorded: V8 tiers the module's hot functions up as they first run.
+      for (let round = -1; round < this.rounds; round += 1) {
+        for (const at of this.order(round + 1)) {
+          const times = Fields.decode(
+            await devtools.evaluate(sessions[at] ?? "", `${ROUND}(50, 10, 20, 5, 20)`),
+          );
+          if (round < 0) continue;
+          for (const path of PATHS) {
+            const found = times?.read(path);
+            const values = Array.isArray(found)
+              ? found.filter((value): value is number => typeof value === "number")
+              : [];
+            this.record(at, path, Speed.median(values));
+          }
+        }
+        if (round >= 0) console.log(`round ${round + 1}/${this.rounds}`);
+      }
+      this.report();
+    } finally {
+      await browser.close();
+      for (const site of this.sites) site.close();
+    }
+  }
+
+  private order(round: number): number[] {
+    const count = this.sites.length;
+    return Array.from({ length: count }, (_, at) => (at + round) % count);
+  }
+
+  private record(at: number, path: string, value: number): void {
+    const name = this.sites[at]?.name ?? String(at);
+    const paths = this.times.get(name) ?? new Map<string, number[]>();
+    this.times.set(name, paths);
+    paths.set(path, [...(paths.get(path) ?? []), value]);
+  }
+
+  private report(): void {
+    const base = this.sites[0]?.name ?? "";
+    console.log(
+      `speed: ${this.rounds} rounds; per path the median over rounds of each round's median (ms), [min, max], ratio to ${base}`,
+    );
+    for (const site of this.sites) {
+      const cells = ["create", "reopen", ...PATHS].map((path) => {
+        const values = this.times.get(site.name)?.get(path) ?? [];
+        const median = Speed.median(values);
+        const reference = Speed.median(this.times.get(base)?.get(path) ?? []);
+        return `${path} ${median.toFixed(3)} [${Math.min(...values).toFixed(3)}, ${Math.max(...values).toFixed(3)}] x${(median / reference).toFixed(3)}`;
+      });
+      console.log(`${site.name.padEnd(6)} ${cells.join("  ")}`);
+    }
+    const raw = [...this.times].map(([name, paths]) => [name, Object.fromEntries(paths)]);
+    console.log(JSON.stringify(Object.fromEntries(raw)));
+  }
+
+  private static median(values: number[]): number {
+    const sorted = [...values].sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    if (sorted.length === 0) return Number.NaN;
+    if (sorted.length % 2 === 1) return sorted[middle] ?? Number.NaN;
+    return ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
+  }
+}
+
+const [first, ...rest] = process.argv.slice(2);
+const flags = rest.filter((arg) => arg.startsWith("--"));
+if (first === "speed") {
+  const [rounds = "10", ...builts] = rest.filter((arg) => !arg.startsWith("--"));
+  await new Speed(
+    builts.map((built) => new Site(built, false)),
+    Number(rounds),
+    flags,
+  ).run();
+} else if (first === undefined) {
   console.error(
-    "usage: node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N]",
+    "usage: node bench/floor.ts <built> [--js-flags=...] [compile[:how[:which]]] [shell] [tabs=N]\n" +
+      "       node bench/floor.ts speed <rounds> <built>... [--js-flags=...]",
   );
   process.exitCode = 1;
 } else {
   await new Floor(
-    built,
-    rest.filter((arg) => arg.startsWith("--")),
+    new Site(first, rest.includes("shell")),
+    flags,
     rest.find((arg) => arg.startsWith("compile"))?.slice("compile".length + 1),
-    rest.includes("shell"),
     Number(rest.find((arg) => arg.startsWith("tabs="))?.slice("tabs=".length) ?? 1),
   ).run();
 }
