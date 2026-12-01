@@ -240,7 +240,7 @@ impl Peer {
                 out.count(owed.ends.len());
                 let mut start = 0;
                 for &end in owed.ends.iter() {
-                    out.bytes(owed.bytes.get(start..end).unwrap_or_default());
+                    out.bytes(owed.bytes.owed().get(start..end).unwrap_or_default());
                     start = end;
                 }
                 owed.bytes.clear();

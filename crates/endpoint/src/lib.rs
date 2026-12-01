@@ -24,6 +24,7 @@
 //! - no keep-alive: an idle link ends at QUIC's idle deadline, and a peer's keep-alive keeps it.
 
 mod backoff;
+mod owed;
 pub mod peer;
 mod relay;
 mod socket;
@@ -44,6 +45,7 @@ use noq_proto::{
 };
 
 pub use backoff::Backoff;
+pub use owed::Owed;
 pub use relay::{MESSAGE, Outbound};
 pub use socket::{Held, PROTOCOL, Socket, Told};
 pub use unsent::Unsent;

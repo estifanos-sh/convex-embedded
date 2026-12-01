@@ -406,12 +406,12 @@ impl Session {
     /// docs/spec/sync/peers.yaml, Stamp: offers the machine each push queued since it was last
     /// offered one, stopping at one whose frame waits on its gate, offered again at the next turn;
     /// a push queued before the session opened carries no frame, and the machine takes none of
-    /// it. Answers whether it took one, a frame to send.
+    /// it.
     pub(crate) fn queued(
         &mut self,
         store: &EmbeddedStore,
         outbox: &mut Outbox,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(), StorageError> {
         let queue = store.remote().envelope();
         // A record leaves the queue once the deployment decided it, so every frame below the
         // front's is decided: the machine's own floor, which a record framed after earlier ones
@@ -420,7 +420,6 @@ impl Session {
             let floor = store.session().framed(front.push.counter)? - 1;
             self.links.admitted(self.me, floor);
         }
-        let mut took = false;
         while let Some(queued) =
             queue.after(self.cursor.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
         {
@@ -435,12 +434,11 @@ impl Session {
             if self.links.held(self.me, counter).is_some() {
                 self.held.insert(counter);
                 self.ids.insert(id, counter);
-                took = true;
             }
         }
         self.links.answered(store)?;
         self.drain(outbox);
-        Ok(took)
+        Ok(())
     }
 
     /// The deployment decided this member's record `mutation_id`: its verdict goes to the

@@ -276,4 +276,131 @@ theorem undial_dialer (s : State) (e : Event) (h : Effect.undial ∈ (step s e).
     (try rename_i x; cases x) <;>
     simp_all [step, connected, gone, admitted, Ended.report, Fault.effect]
 
+/-! ## Tree
+
+docs/spec/sync/peers.yaml, Tree: the link set's minimum spanning forest, recomputed whole
+(`kruskal`) or kept as one link joins or leaves the set (`Forest.toggle`): a joining link that
+closes a cycle replaces the heaviest tree link on it when it is lighter (the cycle rule), a
+leaving tree link is replaced by the lightest set link across the cut it opens (the cut rule).
+A note moves at most one link of the set, so a kept forest equal to the recomputed one before a
+toggle is equal after it, over every link set of four members, every link and three weight
+orders (`kept_kruskal`), and by induction over every sequence of notes from the empty set. The
+weight order breaks ties by the link's ends, as the port's `(fnv, low, high)` does, so it is total
+and the forest is unique.
+-/
+
+namespace Tree
+
+/-- A link by its two members, the lesser first. -/
+abbrev Edge := Nat × Nat
+
+/-- The order of a link under a weight `w`: the weight first, then its ends (each below 100). -/
+def rank (w : Edge → Nat) (e : Edge) : Nat := w e * 10000 + e.1 * 100 + e.2
+
+def insertBy (k : Edge → Nat) (e : Edge) : List Edge → List Edge
+  | [] => [e]
+  | f :: fs => if k e ≤ k f then e :: f :: fs else f :: insertBy k e fs
+
+def sortBy (k : Edge → Nat) : List Edge → List Edge
+  | [] => []
+  | e :: es => insertBy k e (sortBy k es)
+
+/-- One round of the walk over `es`: each link with one end seen adds the other. -/
+def grow (es : List Edge) (seen : List Nat) : List Nat :=
+  es.foldl (fun s e =>
+    if s.contains e.1 && !s.contains e.2 then e.2 :: s
+    else if s.contains e.2 && !s.contains e.1 then e.1 :: s
+    else s) seen
+
+/-- The members `a` reaches over `es`, itself among them. -/
+def reach (es : List Edge) (a : Nat) : List Nat := Nat.repeat (grow es) (es.length + 1) [a]
+
+def connected (es : List Edge) (a b : Nat) : Bool := (reach es a).contains b
+
+/-- Kruskal's: the links in order, each kept that joins two parts. -/
+def kruskal (w : Edge → Nat) (set : List Edge) : List Edge :=
+  (sortBy (rank w) set).foldl (fun t e => if connected t e.1 e.2 then t else e :: t) []
+
+/-- The lightest of `es`, the first under the order. -/
+def least (w : Edge → Nat) (es : List Edge) : Option Edge := (sortBy (rank w) es).head?
+
+/-- The heaviest of `es`. -/
+def most (w : Edge → Nat) (es : List Edge) : Option Edge := (sortBy (rank w) es).getLast?
+
+structure Forest where
+  set : List Edge
+  tree : List Edge
+
+/-- The cycle rule: `e` joins the set; across two parts it joins the tree, else it replaces the
+heaviest tree link on its path when it is lighter. -/
+def Forest.insert (w : Edge → Nat) (f : Forest) (e : Edge) : Forest :=
+  let set := e :: f.set
+  if !connected f.tree e.1 e.2 then ⟨set, e :: f.tree⟩
+  else
+    let path := f.tree.filter (fun g => !connected (f.tree.erase g) e.1 e.2)
+    match most w path with
+    | some g => if rank w e < rank w g then ⟨set, e :: f.tree.erase g⟩ else ⟨set, f.tree⟩
+    | none => ⟨set, f.tree⟩
+
+/-- The cut rule: `e` leaves the set; a tree link is replaced by the lightest set link with one end
+on its first end's side of the cut. -/
+def Forest.remove (w : Edge → Nat) (f : Forest) (e : Edge) : Forest :=
+  let set := f.set.erase e
+  if !f.tree.contains e then ⟨set, f.tree⟩
+  else
+    let tree := f.tree.erase e
+    let side := reach tree e.1
+    match least w (set.filter (fun g => side.contains g.1 != side.contains g.2)) with
+    | some g => ⟨set, g :: tree⟩
+    | none => ⟨set, tree⟩
+
+/-- One note moves link `e` into or out of the set. -/
+def Forest.toggle (w : Edge → Nat) (f : Forest) (e : Edge) : Forest :=
+  if f.set.contains e then f.remove w e else f.insert w e
+
+def flip (set : List Edge) (e : Edge) : List Edge :=
+  if set.contains e then set.erase e else e :: set
+
+def same (xs ys : List Edge) : Bool :=
+  xs.length == ys.length && xs.all ys.contains && ys.all xs.contains
+
+def subsets : List Edge → List (List Edge)
+  | [] => [[]]
+  | e :: es => let rest := subsets es; rest ++ rest.map (e :: ·)
+
+/-- Every link among four members. -/
+def links : List Edge := [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+
+/-- Three weight orders: the ends' order, its reverse, and a scramble. -/
+def weights : List (Edge → Nat) :=
+  [fun _ => 0, fun e => 10 - e.1 - e.2 * 2, fun e => (e.1 * 7 + e.2 * 13) % 5]
+
+/-- A kept forest stays the recomputed one through any note. -/
+theorem kept_kruskal :
+    weights.all (fun w => (subsets links).all (fun s => links.all (fun e =>
+      same (Forest.toggle w ⟨s, kruskal w s⟩ e).tree (kruskal w (flip s e))))) = true := by
+  decide
+
+/-- The member next to `a` toward `b` on the forest `t`: the neighbour from which `b` is reached
+without crossing back. -/
+def toward (t : List Edge) (a b : Nat) : Option Nat :=
+  (t.filterMap (fun e => if e.1 == a then some e.2 else if e.2 == a then some e.1 else none)).find?
+    (fun n => n == b || connected (t.erase (min a n, max a n)) n b)
+
+/-- One walk from `a`: each member it reaches with the neighbour of `a` its path leaves by. -/
+def hops (t : List Edge) (a : Nat) : List (Nat × Nat) :=
+  let first := t.filterMap (fun e => if e.1 == a then some e.2 else if e.2 == a then some e.1 else none)
+  first.foldl (fun out n =>
+    out ++ ((reach (t.erase (min a n, max a n)) n).map (fun m => (m, n)))) []
+
+def forests : List (List Edge) := (subsets links).filter (fun s => same (kruskal (fun _ => 0) s) s)
+
+/-- One walk from an end gives each member's first hop, as a walk toward each does. -/
+theorem hops_toward :
+    forests.all (fun t => [0, 1, 2, 3].all (fun a => [0, 1, 2, 3].all (fun b =>
+      b == a || toward t a b == ((hops t a).find? (·.1 == b)).map (·.2)))) = true := by
+  decide
+
+end Tree
+
 end Embedded.Peer

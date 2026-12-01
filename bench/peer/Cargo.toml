@@ -14,7 +14,9 @@ endpoint = { workspace = true }
 iroh = { workspace = true }
 iroh-relay = { workspace = true }
 kernel = { workspace = true }
+remote = { workspace = true }
 rustls = { workspace = true }
+seal = { workspace = true }
 storage = { workspace = true }
 tokio = { workspace = true }
 value = { workspace = true }

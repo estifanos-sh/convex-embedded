@@ -301,10 +301,12 @@ Dialed:
     holds no address, and TLS with raw Ed25519 keys proves the key, so a wrong or stale address costs a
     failed path, never trust; a key the book holds nothing for and no relay reaches is not dialed, and
     there is no other discovery path and no discovery server. A wanted member this end holds no link
-    and no dial to is dialed on each event that can make it reachable or worth reaching: it joins the
-    wanted set, a directory answer moves its row (its home relay above all, which a device first
-    lists before its endpoint is open at the relay), the book finds addresses for it, the endpoint
-    opens, a link ends, or this end queues a frame. A browser has no UDP and no local
+    and no dial to is dialed on each event that can make it reachable: it joins the wanted set, a
+    directory answer moves its row (its home relay above all, which a device first lists before its
+    endpoint is open at the relay), the book finds addresses for it, the endpoint opens, or a link
+    ends. A frame this end queues is no such event: a member away stays undialed through every
+    keystroke until one arrives, and a member that returns opens its endpoint, which dials this
+    end, so a session's writes cost no book read or dial for the members it lacks. A browser has no UDP and no local
     discovery, so its book holds no address and every link it dials or accepts is relayed, the relay's
     frames each one message of a WebSocket its worker opens, by the same endpoint. A relay that admits
     by token takes it as an `Authorization: Bearer` header from a native host and as the `token` query

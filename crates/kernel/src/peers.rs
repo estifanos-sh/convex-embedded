@@ -62,7 +62,8 @@ pub(crate) struct Peers {
     /// The lane to the deployment is up.
     lane: bool,
     /// A wanted member may now be dialed: it joined the set or its directory row moved its home
-    /// relay, the book found it, a link ended, or this end queued a frame.
+    /// relay, the book found it, the endpoint opened, the session opened or a link ended
+    /// (docs/spec/sync/peers.yaml, Dialed), never a frame this end queued.
     redial: bool,
     /// The store's session closed, so every watch reads its rows again.
     pub(crate) closed: bool,
@@ -214,7 +215,7 @@ impl Peers {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         if let Some(session) = &mut self.session {
-            self.redial |= session.queued(store, outbox)?;
+            session.queued(store, outbox)?;
         }
         Ok(())
     }
@@ -410,7 +411,7 @@ impl Peers {
         }
         self.stand(store, slot, runtime, outbox)?;
         if let Some(session) = &mut self.session {
-            self.redial |= session.queued(store, outbox)?;
+            session.queued(store, outbox)?;
             if let Endpoint::Open { relay } = &self.endpoint
                 && std::mem::take(&mut self.redial)
             {

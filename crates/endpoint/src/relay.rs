@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use bytes::{Buf as _, BytesMut};
 
+use super::owed::Owed;
 use super::tls::Signer;
 use super::{Down, Key};
 #[cfg(feature = "stream")]
@@ -61,9 +62,10 @@ pub(crate) enum Received {
 }
 
 /// What the relay's socket owes: `bytes`, and over a WebSocket the host opened the end of each
-/// binary message in it, one message a relay frame; both drained by the socket's writer.
+/// binary message in it, counted from the first byte owed, one message a relay frame; both
+/// drained by the socket's writer.
 pub struct Outbound<'a> {
-    pub bytes: &'a mut Vec<u8>,
+    pub bytes: &'a mut Owed,
     pub ends: &'a mut Vec<usize>,
 }
 
@@ -88,7 +90,7 @@ pub(crate) struct Relay {
     signer: Arc<Signer>,
     carried: Carried,
     /// Bytes for the relay's socket, written by its owner and drained by it.
-    out: Vec<u8>,
+    out: Owed,
     /// Over the host's WebSocket, where each message queued in `out` ends.
     ends: Vec<usize>,
     pub(crate) copied: u64,
@@ -124,7 +126,7 @@ impl Relay {
                 plain: Vec::new(),
                 opened: BytesMut::new(),
             },
-            out: Vec::new(),
+            out: Owed::default(),
             ends: Vec::new(),
             copied: 0,
             served: false,
@@ -147,12 +149,12 @@ impl Relay {
 
     /// The relay over the host's WebSocket, already upgraded under `iroh-relay-v2`: the relay's
     /// challenge is its first frame.
-    pub(crate) const fn socket(signer: Arc<Signer>) -> Self {
+    pub(crate) fn socket(signer: Arc<Signer>) -> Self {
         Self {
             state: State::Challenged,
             signer,
             carried: Carried::Socket,
-            out: Vec::new(),
+            out: Owed::default(),
             ends: Vec::new(),
             copied: 0,
             served: false,
@@ -175,7 +177,7 @@ impl Relay {
                 plain,
                 ..
             } => plain.extend_from_slice(bytes),
-            _ => self.out.extend_from_slice(bytes),
+            _ => self.out.extend(bytes),
         }
     }
 
@@ -194,7 +196,7 @@ impl Relay {
         let mut sealed = 0;
         loop {
             while tls.wants_write() {
-                tls.write_tls(&mut self.out).map_err(|_| Down::Tls)?;
+                tls.write_tls(self.out.tail()).map_err(|_| Down::Tls)?;
             }
             let rest = &plain[sealed..];
             if rest.is_empty() {
@@ -235,8 +237,8 @@ impl Relay {
     /// WebSocket the message itself, its end noted.
     fn message(&mut self, opcode: u8, head: &[u8], body: &[u8]) {
         if matches!(self.carried, Carried::Socket) {
-            self.out.extend_from_slice(head);
-            self.out.extend_from_slice(body);
+            self.out.extend(head);
+            self.out.extend(body);
             self.ends.push(self.out.len());
             self.copied += body.len() as u64;
             return;

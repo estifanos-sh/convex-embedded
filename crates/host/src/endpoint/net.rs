@@ -414,15 +414,14 @@ impl Net {
             return;
         };
         let out = out.bytes;
-        let mut written = 0;
         let mut failed = false;
-        while written < out.len() {
-            match stream.write(&out[written..]) {
+        while !out.is_empty() {
+            match stream.write(out.owed()) {
                 Ok(0) => {
                     failed = true;
                     break;
                 }
-                Ok(wrote) => written += wrote,
+                Ok(wrote) => out.wrote(wrote),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(_) => {
@@ -431,7 +430,6 @@ impl Net {
                 }
             }
         }
-        out.drain(..written);
         if failed {
             self.lost(registry, now, Down::Socket);
         }

@@ -95,6 +95,8 @@ pub struct Counts {
     /// Records a far end's `Undecided` named that this end looked up.
     pub answer_reads: u64,
     pub notes: u64,
+    /// Notes taken as newer than the one held of their link.
+    pub heard: u64,
     pub refused: u64,
     pub pushed: u64,
     /// Frames of a device the account log removed, dropped as they arrived.
@@ -118,6 +120,12 @@ pub struct Counts {
     pub tips: u64,
     pub keys: u64,
     pub key_bytes: u64,
+    /// The members and links the tree's walks visited (docs/spec/principles.yaml, Cost).
+    pub tree_visits: u64,
+    /// Waiting frames a release tested.
+    pub release_visits: u64,
+    /// Bytes of a link's stream moved inside its buffer.
+    pub copied: u64,
 }
 
 /// What an own record stands on: the least other member's row of its fields the store holds
@@ -265,18 +273,63 @@ struct Link {
     owed: Vec<u32>,
     /// Frames that arrived and wait for their barrier, or for a frame before them on the link
     /// that precedes them, in arrival order.
-    waiting: Vec<Waiting>,
+    waiting: Waits,
     /// What the far end holds or dropped as superseded, an author's last counter.
     far: BTreeMap<u32, u64>,
     /// The last counter of each author this end wrote to the stream.
     sent: BTreeMap<u32, u64>,
     queue: Queue,
     writable: bool,
+    /// The stream's bytes not yet read as whole messages: those from `read` on.
     buffer: Vec<u8>,
+    read: usize,
     /// Records this end sent it to push.
     carried: BTreeSet<(u32, u64)>,
     /// The far end takes records to push for this member while its lane is down, as it last told.
     carrier: bool,
+}
+
+impl Link {
+    /// The whole messages the stream holds with `bytes` behind what it held, and the fault that
+    /// ends the reading: a partial message stays where it lies, and the read prefix goes once it
+    /// is at least half the buffer, so each byte moves at most once more than it arrived, its
+    /// moves counted in `copied` (docs/spec/principles.yaml, Cost).
+    fn read(&mut self, bytes: &[u8], copied: &mut u64) -> (Vec<Message>, Option<Fault>) {
+        self.buffer.extend_from_slice(bytes);
+        let mut at = self.read;
+        let mut messages = Vec::new();
+        let mut fault = None;
+        while at < self.buffer.len() {
+            let mut reader = value::Reader::new(self.buffer.get(at..).unwrap_or_default());
+            let Ok(length) = reader.count() else {
+                break;
+            };
+            if length > BOUND {
+                fault = Some(Fault::Oversize);
+                break;
+            }
+            let start = at + reader.at();
+            let Some(body) = self.buffer.get(start..start + length) else {
+                break;
+            };
+            let Ok(message) = Message::decode(body) else {
+                fault = Some(Fault::Garbled);
+                break;
+            };
+            messages.push(message);
+            at = start + length;
+        }
+        if at == self.buffer.len() {
+            self.buffer.clear();
+            at = 0;
+        } else if at * 2 >= self.buffer.len() {
+            *copied += (self.buffer.len() - at) as u64;
+            self.buffer.drain(..at);
+            at = 0;
+        }
+        self.read = at;
+        (messages, fault)
+    }
 }
 
 /// Where this end takes an author's frames from (docs/spec/sync/peers.yaml, Link).
@@ -294,6 +347,18 @@ impl Up {
             Self::Taking(link) | Self::Leaving(link) => link,
         }
     }
+}
+
+/// Frames waiting in arrival order, of which the first `scanned` were tested against what this
+/// end held at `epoch` and kept, the least stamp among them `lowest`: a frame that arrives while
+/// nothing placed is tested alone, since what the earlier ones wait on has not moved
+/// (docs/spec/principles.yaml, Cost).
+#[derive(Default)]
+struct Waits {
+    frames: Vec<Waiting>,
+    scanned: usize,
+    lowest: u64,
+    epoch: u64,
 }
 
 /// A frame that arrived over a link and is not yet placed.
@@ -333,16 +398,28 @@ pub struct Links {
     removed: BTreeSet<Key>,
     /// Frames that waited on a link that closed, in arrival order: a `left` may have named them,
     /// so the next upstream of their author starts past them and they place from here.
-    stranded: Vec<Waiting>,
+    stranded: Waits,
+    /// Moves on each change to what a waiting frame waits on: the frames this end holds, or the
+    /// authors the account log removed.
+    epoch: u64,
     /// The member each author index names, from the notes.
     authors: BTreeMap<u32, Key>,
     /// The authors whose frames the session holds: each is known, though no note has named it
     /// since this end began, so one no link reaches has left (docs/spec/sync/peers.yaml, Return).
     framed: BTreeSet<u32>,
     tree: BTreeSet<u32>,
-    /// The spanning tree this end holds, each link as its two keys in order.
-    spanning: BTreeSet<(Key, Key)>,
-    reached: BTreeSet<Key>,
+    /// The link set and its spanning forest, kept as each note moves one link
+    /// (docs/spec/sync/peers.yaml, Tree).
+    forest: tree::Forest,
+    /// The forest's version `hops` was walked at.
+    walked: u64,
+    /// Each member the forest's part holding this end reaches, with the neighbour its path leaves
+    /// by, and this end's tree link to each such neighbour.
+    hops: BTreeMap<Key, Key>,
+    toward: BTreeMap<Key, u32>,
+    /// Every author a note, a frame, an upstream or a link's vector named: the authors an upstream
+    /// is chosen for, kept as each is named rather than gathered on each choice.
+    known: BTreeSet<u32>,
     /// The link each author's frames come over, and the counter a `left` brought each author's
     /// frames through, which the next `take` starts past.
     upstreams: BTreeMap<u32, Up>,
@@ -432,12 +509,16 @@ impl Links {
             ends: BTreeMap::new(),
             notes: BTreeMap::new(),
             removed: BTreeSet::new(),
-            stranded: Vec::new(),
+            stranded: Waits::default(),
+            epoch: 1,
             authors: BTreeMap::from([(me, key)]),
             framed: vector.iter().map(|(author, _)| *author).collect(),
             tree: BTreeSet::new(),
-            spanning: BTreeSet::new(),
-            reached: BTreeSet::from([key]),
+            forest: tree::Forest::default(),
+            walked: 0,
+            hops: BTreeMap::new(),
+            toward: BTreeMap::new(),
+            known: vector.iter().map(|(author, _)| *author).collect(),
             upstreams: BTreeMap::new(),
             floors: BTreeMap::new(),
             held,
@@ -580,12 +661,13 @@ impl Links {
                 hello: false,
                 takes: BTreeSet::new(),
                 owed: Vec::new(),
-                waiting: Vec::new(),
+                waiting: Waits::default(),
                 far: BTreeMap::new(),
                 sent: BTreeMap::new(),
                 queue: Queue::default(),
                 writable: true,
                 buffer: Vec::new(),
+                read: 0,
                 carried: BTreeSet::new(),
                 carrier: false,
             },
@@ -635,6 +717,10 @@ impl Links {
             .collect();
         self.notes
             .retain(|(from, to), _| *from != key && *to != key);
+        for near in self.forest.near(&key) {
+            self.forest.remove(&key, &near);
+        }
+        self.counts.tree_visits = self.forest.visits;
         let gone: BTreeSet<u32> = self
             .authors
             .iter()
@@ -643,11 +729,14 @@ impl Links {
             .collect();
         for open in self.ends.values_mut() {
             open.waiting
+                .frames
                 .retain(|waiting| !gone.contains(&waiting.frame.author));
             open.takes.retain(|author| !gone.contains(author));
         }
         self.stranded
+            .frames
             .retain(|waiting| !gone.contains(&waiting.frame.author));
+        self.epoch += 1;
         self.records.retain(|(author, _), _| !gone.contains(author));
         self.pushing.retain(|(author, _)| !gone.contains(author));
         self.released.retain(|author, _| !gone.contains(author));
@@ -691,7 +780,7 @@ impl Links {
             return Ok(());
         };
         self.restand = true;
-        self.stranded.extend(gone.waiting);
+        self.stranded.frames.extend(gone.waiting.frames);
         self.upstreams.retain(|_, up| up.link() != link);
         self.note(store, gone.peer, false)?;
         self.unhand(store, link)?;
@@ -787,6 +876,7 @@ impl Links {
         let held = self.held.entry(self.me).or_default();
         if frame.counter >= held.0 {
             *held = (frame.counter, frame.stamp);
+            self.epoch += 1;
         }
         self.forward(store, &frame, None)?;
         let needs = if frame.needs.is_empty() {
@@ -953,34 +1043,7 @@ impl Links {
         let Some(open) = self.ends.get_mut(&link) else {
             return Ok(());
         };
-        open.buffer.extend_from_slice(bytes);
-        let buffer = std::mem::take(&mut open.buffer);
-        let mut at = 0;
-        let mut messages = Vec::new();
-        let mut fault = None;
-        while at < buffer.len() {
-            let mut reader = value::Reader::new(buffer.get(at..).unwrap_or_default());
-            let Ok(length) = reader.count() else {
-                break;
-            };
-            if length > BOUND {
-                fault = Some(Fault::Oversize);
-                break;
-            }
-            let start = at + reader.at();
-            let Some(body) = buffer.get(start..start + length) else {
-                break;
-            };
-            let Ok(message) = Message::decode(body) else {
-                fault = Some(Fault::Garbled);
-                break;
-            };
-            messages.push(message);
-            at = start + length;
-        }
-        if let Some(open) = self.ends.get_mut(&link) {
-            open.buffer = buffer.get(at..).unwrap_or_default().to_vec();
-        }
+        let (messages, mut fault) = open.read(bytes, &mut self.counts.copied);
         let mut arrived = false;
         for message in messages {
             match message {
@@ -1013,7 +1076,7 @@ impl Links {
                         self.counts.off_tree += 1;
                     }
                     if let Some(open) = self.ends.get_mut(&link) {
-                        open.waiting.push(Waiting {
+                        open.waiting.frames.push(Waiting {
                             frame,
                             given,
                             signature,
@@ -1085,6 +1148,7 @@ impl Links {
             Message::Holds(holds) => {
                 if let Some(open) = self.ends.get_mut(&link) {
                     for (author, counter) in holds {
+                        self.known.insert(author);
                         let far = open.far.entry(author).or_default();
                         *far = (*far).max(counter);
                     }
@@ -1212,6 +1276,7 @@ impl Links {
             return Ok(false);
         };
         for entry in vector {
+            self.known.insert(entry.author);
             let far = open.far.entry(entry.author).or_default();
             *far = (*far).max(entry.counter);
             let sent = open.sent.entry(entry.author).or_default();
@@ -1229,27 +1294,22 @@ impl Links {
                 let Some(open) = self.ends.get_mut(&link) else {
                     continue;
                 };
-                if open.waiting.is_empty() {
-                    continue;
-                }
-                let arrived = std::mem::take(&mut open.waiting);
-                let (ready, kept) = self.ready(arrived);
+                let mut waits = std::mem::take(&mut open.waiting);
+                let ready = self.ready(&mut waits);
                 if let Some(open) = self.ends.get_mut(&link) {
-                    open.waiting = kept;
+                    open.waiting = waits;
                 }
                 if !ready.is_empty() {
                     moved = true;
                     self.place(store, Some(link), ready)?;
                 }
             }
-            if !self.stranded.is_empty() {
-                let arrived = std::mem::take(&mut self.stranded);
-                let (ready, kept) = self.ready(arrived);
-                self.stranded = kept;
-                if !ready.is_empty() {
-                    moved = true;
-                    self.place(store, None, ready)?;
-                }
+            let mut waits = std::mem::take(&mut self.stranded);
+            let ready = self.ready(&mut waits);
+            self.stranded = waits;
+            if !ready.is_empty() {
+                moved = true;
+                self.place(store, None, ready)?;
             }
             if !moved {
                 return Ok(());
@@ -1257,14 +1317,25 @@ impl Links {
         }
     }
 
-    /// Splits frames that arrived in order into those that may be placed and those that wait: a
+    /// Takes from frames that arrived in order those that may be placed, the rest kept waiting: a
     /// frame waits until this end holds its barrier and every frame before it with a lesser
     /// stamp, so each wait is on a frame of a lesser stamp and none is circular.
-    fn ready(&self, arrived: Vec<Waiting>) -> (Vec<Waiting>, Vec<Waiting>) {
-        let mut lowest = u64::MAX;
+    fn ready(&mut self, waits: &mut Waits) -> Vec<Waiting> {
+        if waits.epoch != self.epoch {
+            *waits = Waits {
+                frames: std::mem::take(&mut waits.frames),
+                scanned: 0,
+                lowest: u64::MAX,
+                epoch: self.epoch,
+            };
+        }
         let mut ready = Vec::new();
-        let mut kept = Vec::new();
+        if waits.scanned == waits.frames.len() {
+            return ready;
+        }
+        let arrived = waits.frames.split_off(waits.scanned);
         for waiting in arrived {
+            self.counts.release_visits += 1;
             let stamp = waiting.frame.stamp;
             let holds = waiting.past.iter().all(|(author, counter)| {
                 self.held
@@ -1272,14 +1343,15 @@ impl Links {
                     .is_some_and(|(through, _)| through >= counter)
                     || self.exiled(*author)
             });
-            if holds && stamp < lowest {
+            if holds && stamp < waits.lowest {
                 ready.push(waiting);
             } else {
-                lowest = lowest.min(stamp);
-                kept.push(waiting);
+                waits.lowest = waits.lowest.min(stamp);
+                waits.frames.push(waiting);
             }
         }
-        (ready, kept)
+        waits.scanned = waits.frames.len();
+        ready
     }
 
     /// Places the frames `ready` in one commit, refusing the link on a fork, and sends each on
@@ -1294,6 +1366,7 @@ impl Links {
         let signatures: Vec<Signature> = ready.iter().map(|waiting| waiting.signature).collect();
         let taken: Vec<Frame> = ready.into_iter().map(|waiting| waiting.frame).collect();
         let placed = store.session().place(&taken, &given, &signatures)?;
+        self.epoch += 1;
         self.counts.duplicates += placed.skipped as u64;
         for (author, counter) in &placed.forked {
             self.equivocated(store, *author, *counter)?;
@@ -1312,13 +1385,14 @@ impl Links {
                 self.via.insert(frame.author, link);
             }
             known |= self.framed.insert(frame.author);
+            self.known.insert(frame.author);
             let held = self.held.entry(frame.author).or_default();
             if frame.counter > held.0 {
                 *held = (frame.counter, frame.stamp);
                 if self
                     .authors
                     .get(&frame.author)
-                    .is_none_or(|key| !self.reached.contains(key))
+                    .is_none_or(|key| !self.reaches(key))
                 {
                     rose.insert(frame.author, frame.counter);
                 }
@@ -1681,7 +1755,7 @@ impl Links {
             && self
                 .authors
                 .get(&author)
-                .is_none_or(|key| !self.reached.contains(key))
+                .is_none_or(|key| !self.reaches(key))
     }
 
     fn admit(&mut self, author: u32, counter: u64) -> bool {
@@ -1834,6 +1908,7 @@ impl Links {
             return Ok(());
         };
         for (author, after) in take {
+            self.known.insert(*author);
             open.takes.insert(*author);
             let far = open.far.entry(*author).or_default();
             *far = (*far).max(*after);
@@ -2058,7 +2133,10 @@ impl Links {
     /// Takes `note` where it is newer than the one held of its link and names no removed device;
     /// answers whether it was.
     fn heard(&mut self, note: Note) -> bool {
-        self.authors.insert(note.author, note.from);
+        if self.authors.insert(note.author, note.from) != Some(note.from) {
+            self.epoch += 1;
+        }
+        self.known.insert(note.author);
         if self.removed.contains(&note.from) || self.removed.contains(&note.to) {
             return false;
         }
@@ -2070,39 +2148,56 @@ impl Links {
         {
             return false;
         }
+        let (from, to) = (note.from, note.to);
+        let open = note.open && self.notes.get(&(to, from)).is_some_and(|back| back.open);
         self.notes.insert(key, note);
+        self.counts.heard += 1;
+        if open {
+            self.forest.insert(&from, &to);
+        } else {
+            self.forest.remove(&from, &to);
+        }
+        self.counts.tree_visits = self.forest.visits;
         true
     }
 
+    /// Whether the forest's part holding this end reaches `key`.
+    fn reaches(&self, key: &Key) -> bool {
+        *key == self.key || self.hops.contains_key(key)
+    }
+
     /// docs/spec/sync/peers.yaml, Tree: the link set is every link both its ends' notes say is
-    /// open; a link of this end that joins the tree streams the far end's lack.
+    /// open, its forest kept as each note moved it; a link of this end that joins the tree streams
+    /// the far end's lack.
     fn retree(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        let set = self.set();
-        self.spanning = tree::span(&set);
-        let before = std::mem::replace(&mut self.reached, tree::reached(&set, &self.key));
+        let moved = std::mem::replace(&mut self.walked, self.forest.version) != self.forest.version;
+        let before = moved.then(|| {
+            let hops = self.forest.hops(&self.key);
+            self.counts.tree_visits = self.forest.visits;
+            std::mem::replace(&mut self.hops, hops)
+        });
         let was = std::mem::take(&mut self.tree);
+        self.toward.clear();
         for (link, open) in &self.ends {
-            let pair = if self.key < open.peer {
-                (self.key, open.peer)
-            } else {
-                (open.peer, self.key)
-            };
-            if self.spanning.contains(&pair) {
+            if self.forest.spans(&self.key, &open.peer) {
                 self.tree.insert(*link);
+                self.toward.entry(open.peer).or_insert(*link);
             }
         }
-        self.tell(&before, &was);
+        self.tell(before.as_ref(), &was);
         self.push();
         self.rechoose();
         self.flush_all(store)
     }
 
     /// Tells each tree neighbour what this end holds of each author who left the link set: of
-    /// those who left since `reached`, every neighbour, and of all of them, each link that joined
-    /// the tree since `tree`, so an end choosing where to take a left author's frames knows what
-    /// each neighbour holds of it.
-    fn tell(&mut self, reached: &BTreeSet<Key>, tree: &BTreeSet<u32>) {
-        let left = |key: Option<&Key>| key.is_none_or(|key| !self.reached.contains(key));
+    /// those who left since `hops` was walked, every neighbour, and of all of them, each link that
+    /// joined the tree since `tree`, so an end choosing where to take a left author's frames knows
+    /// what each neighbour holds of it.
+    fn tell(&mut self, hops: Option<&BTreeMap<Key, Key>>, tree: &BTreeSet<u32>) {
+        let left = |key: Option<&Key>| key.is_none_or(|key| !self.reaches(key));
+        let reached =
+            |key: &Key| *key == self.key || hops.is_some_and(|hops| hops.contains_key(key));
         let mut all = Vec::new();
         let mut since = Vec::new();
         for (author, (counter, _)) in &self.held {
@@ -2111,7 +2206,7 @@ impl Links {
                 continue;
             }
             all.push((*author, *counter));
-            if key.is_some_and(|key| reached.contains(key)) {
+            if key.is_some_and(reached) {
                 since.push((*author, *counter));
             }
         }
@@ -2127,14 +2222,13 @@ impl Links {
     /// link still open first left and answered, a closed one at once; each `take` starts past
     /// what this end holds of the author and what the old link's `left` brought.
     fn rechoose(&mut self) {
-        let mut authors: BTreeSet<u32> = self.authors.keys().copied().collect();
-        authors.extend(self.framed.iter().copied());
-        authors.extend(self.upstreams.keys().copied());
-        for open in self.ends.values() {
-            authors.extend(open.far.keys().copied());
-        }
-        authors.remove(&self.me);
-        authors.retain(|author| !self.exiled(*author));
+        let authors: Vec<u32> = self
+            .known
+            .iter()
+            .copied()
+            .filter(|author| *author != self.me && !self.exiled(*author))
+            .collect();
+        self.counts.tree_visits += authors.len() as u64;
         let mut takes: BTreeMap<u32, Vec<(u32, u64)>> = BTreeMap::new();
         let mut leaves: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for author in authors {
@@ -2176,16 +2270,14 @@ impl Links {
     /// more of it than that link and this end, then the one that holds the most (the least key
     /// of those).
     fn choose(&self, author: u32) -> Option<u32> {
-        let toward = |key: Key| {
-            self.tree
-                .iter()
-                .copied()
-                .find(|link| self.ends.get(link).is_some_and(|open| open.peer == key))
-        };
         if let Some(key) = self.authors.get(&author)
-            && self.reached.contains(key)
+            && self.reaches(key)
         {
-            return tree::toward(&self.spanning, &self.key, key).and_then(toward);
+            return self
+                .hops
+                .get(key)
+                .and_then(|hop| self.toward.get(hop))
+                .copied();
         }
         let mine = self
             .held
@@ -2215,19 +2307,6 @@ impl Links {
                 )
             });
         best.or(current)
-    }
-
-    /// The open links both ends' notes name, each as its two keys in order.
-    fn set(&self) -> BTreeSet<(Key, Key)> {
-        self.notes
-            .iter()
-            .filter(|((from, to), note)| {
-                from < to
-                    && note.open
-                    && self.notes.get(&(*to, *from)).is_some_and(|back| back.open)
-            })
-            .map(|(pair, _)| *pair)
-            .collect()
     }
 
     fn vector(store: &EmbeddedStore) -> Result<Vec<Entry>, StorageError> {
