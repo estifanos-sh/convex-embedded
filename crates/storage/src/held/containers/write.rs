@@ -7,6 +7,7 @@ use crate::held::record::{Mutation, Phase};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
+use sequence::chunk::items::ItemId;
 use sequence::chunk::key::{Author, Inc, Tie, Who};
 use sequence::chunk::map::Map;
 use sequence::chunk::values::Valued;
@@ -14,7 +15,7 @@ use std::collections::VecDeque;
 use value::Value;
 
 use super::rekey::{Rekey, Theirs};
-use super::{Containers, Docs, Draft, Head, Landed, Seed, Traces, undeclared};
+use super::{Containers, Docs, Draft, Head, Landed, Seed, Traces, UNINDEXED, undeclared};
 use crate::held::align::Snakes;
 
 impl Containers {
@@ -128,6 +129,17 @@ impl Containers {
         own: Option<u32>,
         foreign: bool,
     ) -> Result<Vec<Unkeyed>, StorageError> {
+        self.rekeyed(heads, own, (foreign, None))
+    }
+
+    /// [`Containers::reseed`]; `bare`, the index a bare hold named this writer's items under,
+    /// which the log's ids spell where the head's spell [`UNINDEXED`].
+    fn rekeyed(
+        &mut self,
+        heads: Vec<(Vec<String>, Head)>,
+        own: Option<u32>,
+        (foreign, bare): (bool, Option<u32>),
+    ) -> Result<Vec<Unkeyed>, StorageError> {
         self.stand();
         let unsent: Vec<i64> = self
             .records
@@ -153,6 +165,7 @@ impl Containers {
         let theirs = Theirs {
             heads: &heads,
             foreign,
+            bare,
         };
         #[cfg(feature = "counters")]
         let mapping = crate::Phase::enter("reseed: map");
@@ -255,16 +268,18 @@ impl Containers {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: a push's answer that a field it held is bare names the
-    /// digest of `value`, the head's render once the push's records folded, while records the
-    /// device wrote since stand unsent, keyed on the head. The deployment's first state is the
-    /// seed of `value` (fields/merge.yaml, Born), which the head becomes, each unsent record keyed
-    /// again onto it item for item ([`Containers::reseed`]), so its next push is keyed on the
-    /// value its row holds and applies, never run at head. Answers the records the re-key refused.
+    /// digest of `value`, the head's render once the push's records folded, spelled as the row
+    /// holds it ([`Containers::spell`]), while records the device wrote since stand unsent, keyed
+    /// on the head. The deployment's first state is the seed of `value` (fields/merge.yaml, Born),
+    /// keeping its `_id`s, which the head becomes, each unsent record keyed again onto it by item
+    /// id, each of the head's items pairing with the seed's of its id as `bare` spells it
+    /// ([`Containers::reseed`]), so its next push is keyed on the value its row holds and applies,
+    /// never run at head. Answers the records the re-key refused.
     pub fn reborn(
         &mut self,
         value: &Value,
         field: &str,
-        own: Option<u32>,
+        (own, bare): (Option<u32>, Option<u32>),
     ) -> Result<Vec<Unkeyed>, StorageError> {
         let first = Self::seed(self.kind.clone(), value, field)?;
         if first.raw.is_some() {
@@ -274,9 +289,33 @@ impl Containers {
         let addresses = first.addresses.clone();
         let maps = vec![Vec::new(); addresses.len()];
         let heads = first.answered(addresses, maps)?;
-        let unkeyed = self.reseed(heads, own, true)?;
+        let unkeyed = self.rekeyed(heads, own, (false, bare))?;
         self.origin = origin;
         Ok(unkeyed)
+    }
+
+    /// docs/spec/fields/log.yaml, Born: `value`, a render of this field's view, its items this
+    /// writer minted before the field's dictionary gave it an index named under `index`, the one
+    /// the deployment's judge gave it at a bare hold, as the row the hold wrote names them.
+    pub fn spell(&self, value: &mut Value, index: u32) {
+        for (address, _) in self.sequences() {
+            let Some(Value::Array(items)) = reached_mut(value, address) else {
+                continue;
+            };
+            for item in items {
+                let Value::Object(fields) = item else {
+                    continue;
+                };
+                for key in ["_id", "parent"] {
+                    if let Some(Value::String(text)) = fields.get_mut(key)
+                        && let Some(id) = ItemId::decode(text)
+                        && let Some(spelled) = spelled(id, index)
+                    {
+                        *text = spelled.text();
+                    }
+                }
+            }
+        }
     }
 
     /// Whether `value` names an item of one of the lists and trees by `_id`.
@@ -673,6 +712,15 @@ fn unnamed(item: &Value) -> Value {
         fields.remove("_id");
     }
     out
+}
+
+/// `id` under `index` where this writer minted it before the field's dictionary gave it an index
+/// ([`UNINDEXED`]), none otherwise.
+pub(super) fn spelled(id: ItemId, index: u32) -> Option<ItemId> {
+    (id.author.who() == Who::Index(UNINDEXED)).then(|| ItemId {
+        author: Author::new(Who::Index(index), id.author.minter()),
+        counter: id.counter,
+    })
 }
 
 fn reached_mut<'a>(value: &'a mut Value, address: &[String]) -> Option<&'a mut Value> {

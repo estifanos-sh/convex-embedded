@@ -9,7 +9,7 @@
  */
 import type { Value } from "convex/values";
 
-import type { Edited } from "../../sequence/chunk/fold";
+import { type Edited, Fold } from "../../sequence/chunk/fold";
 import { Author, Runs } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
@@ -73,7 +73,11 @@ export class Head {
    * past the check's reads `further`'s documents at `S`'s control version, or rolls the call back
    * whole ({@link Snapshot}). An
    * unstarted field stands at its first state, its adoption finished under the bound as the fold
-   * that starts it finishes it, the state a device seeding it keys against ({@link Born}). */
+   * that starts it finishes it, the state a device seeding it keys against ({@link Born}). A
+   * writer the field's dictionary does not index is judged at `PENDING`; on a field born in the
+   * call ({@link Asked.born}), which no dictionary will hold, at one past the index its first
+   * state adopts the row's value under, so the bare row's `_id`s name an index its start reserves
+   * and every writer after it passes ({@link Born}). */
   static async open(
     this: void,
     snap: Snap,
@@ -90,7 +94,7 @@ export class Head {
     const place = { field: asked.field, table: "", rowId: "", name: "" };
     const field = stored ?? Field.seeded(reads, Field.first(place, kind, value), kind, value);
     const named = await reads.name(asked.field, asked.writer);
-    const own = named?.index ?? PENDING;
+    const own = named?.index ?? (asked.born === true ? Fold.reserve(kind, value) + 1 : PENDING);
     let adopted = value;
     if (kept !== undefined) {
       await field.stand(kept);

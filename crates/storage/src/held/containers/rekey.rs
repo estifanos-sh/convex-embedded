@@ -19,6 +19,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text, count};
 use value::Value;
 
+use super::write::spelled;
 use super::{Containers, Docs, Draft, Head};
 use crate::error::StorageError;
 use crate::held::align::Snakes;
@@ -149,6 +150,8 @@ pub(super) struct Rekey {
 pub(super) struct Theirs<'a> {
     pub(super) heads: &'a [(Vec<String>, Head)],
     pub(super) foreign: bool,
+    /// The index a bare hold named the writer's own items under (docs/spec/fields/log.yaml, Born).
+    pub(super) bare: Option<u32>,
 }
 
 /// A container's chunks in its router's order, and that router.
@@ -243,7 +246,7 @@ impl Rekey {
                     #[cfg(feature = "counters")]
                     let _pairing = crate::Phase::enter("rekey: items");
                     snakes.counted.aligned += 1;
-                    Lane::items((&mine, &now), foreign)
+                    Lane::items((&mine, &now), foreign, theirs.bare)
                 }
                 Content::Keyed => Lane::new(Cells::default(), Cells::default(), Vec::new()),
             };
@@ -377,7 +380,7 @@ impl Lane {
     /// items by the `_id`s the log placed, an item pairs with the log's of its id, read as the
     /// items stream past, none collected; on one born from another value, by [`paired`]. The
     /// pairs the longest run of them in order keeps anchor an insert, the rest move.
-    fn items((ours, now): (&Laid<'_>, &Laid<'_>), foreign: bool) -> Self {
+    fn items((ours, now): (&Laid<'_>, &Laid<'_>), foreign: bool, bare: Option<u32>) -> Self {
         let held = |laid: &Laid<'_>| {
             laid.chunks
                 .iter()
@@ -409,10 +412,20 @@ impl Lane {
         for (cell, (span, item)) in list::forward(&ours.chunks, 0).enumerate() {
             seed.push(&span.run, span.off, 1);
             ids.insert(item.id, cell);
+            let spelled = bare.and_then(|index| spelled(item.id, index));
+            // The head holds an unindexed writer's items under `UNINDEXED`; its records name them
+            // `Who::OWN`.
+            if spelled.is_some() {
+                let own = ItemId {
+                    author: Author::new(Who::OWN, item.id.author.minter()),
+                    counter: item.id.counter,
+                };
+                ids.insert(own, cell);
+            }
             if foreign {
                 mine.push(item);
             } else {
-                image.push(at.get(&item.id).copied());
+                image.push(at.get(&spelled.unwrap_or(item.id)).copied());
             }
         }
         drop(at);

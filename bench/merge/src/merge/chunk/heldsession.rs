@@ -1128,6 +1128,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
                     row: None,
                     digest: 0,
                 },
+                own: None,
             },
         )],
         ..Transition::default()
@@ -1427,6 +1428,7 @@ fn pushed(indexed: bool) -> Out<Json> {
                     row: None,
                     digest: 0,
                 },
+                own: None,
             },
         )],
         ..Transition::default()

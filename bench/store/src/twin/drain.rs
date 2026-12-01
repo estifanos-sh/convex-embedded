@@ -17,7 +17,7 @@
 
 use std::collections::BTreeSet;
 
-use remote::held::{Answer, Call, Code, Settled, Transition};
+use remote::held::{Answer, Call, Chunks, Code, Settled, Transition};
 use storage::held::Mutation;
 use value::Value;
 
@@ -32,10 +32,6 @@ const CALL: usize = 64;
 const BULK: usize = 4096;
 
 const MARKS: u32 = 0xf_0000;
-
-/// The index the deployment's judge gives a writer the field has not indexed, as a bare field's
-/// is (`packages/embedded/src/component/chunked/field.ts`, `PENDING`).
-const PENDING: u32 = 1 << 30;
 
 fn chars(value: &Value) -> Vec<char> {
     match value {
@@ -227,7 +223,10 @@ pub(super) fn bare() -> Out<String> {
         &mut |_, expected| expected.clone(),
     )?;
     deployment.bare()?;
-    let chunks = deployment.chunks(device.writer, index, since(&device))?;
+    let chunks = Chunks::Unstarted {
+        page: deployment.page(),
+        own: Some(index),
+    };
     let settled = device
         .held
         .answer(
@@ -296,14 +295,19 @@ pub(super) fn reborn(kind: Kind, named: bool, writes: &[(f64, f64)]) -> Out<Stri
     }
     let meant = observe(kind, &device.read()?);
     let index = device.index;
+    let unnamed = deployment.unnamed();
+    deployment.name(unnamed, device.writer.tie());
     let verdicts = deployment.push(
-        (PENDING, device.writer.tie()),
+        (unnamed, device.writer.tie()),
         (call.records.as_slice(), call.pairs.as_slice()),
         (&BTreeSet::new(), &|_| Ran::As),
         &mut |_, expected| expected.clone(),
     )?;
     deployment.bare()?;
-    let chunks = deployment.chunks(device.writer, index, since(&device))?;
+    let chunks = Chunks::Unstarted {
+        page: deployment.page(),
+        own: Some(unnamed),
+    };
     let settled = device
         .held
         .answer(

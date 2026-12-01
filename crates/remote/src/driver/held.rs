@@ -652,8 +652,12 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
         ],
     )?;
     let page = page(wire.required("row")?)?;
+    let own = wire
+        .optional_count("own")?
+        .map(|own| u32::try_from(own).map_err(|_| undecoded("own")))
+        .transpose()?;
     match wire.string("kind")?.as_str() {
-        "unstarted" => Ok(Chunks::Unstarted { page }),
+        "unstarted" => Ok(Chunks::Unstarted { page, own }),
         "started" => {
             let control = version(wire.required("control")?)?;
             let seed =
@@ -674,10 +678,6 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                     maps.push(Map::read(&mut Reader::new(&bytes)).map_err(|_| undecoded("map"))?);
                 }
             }
-            let own = wire
-                .optional_count("own")?
-                .map(|own| u32::try_from(own).map_err(|_| undecoded("own")))
-                .transpose()?;
             let members = members(&wire)?;
             let status = counted(wire.required("status")?)?;
             let admitted = wire

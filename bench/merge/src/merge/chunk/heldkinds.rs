@@ -1447,6 +1447,7 @@ fn counted(landing: Landing) -> Out<Value> {
                     row: None,
                     digest: 0,
                 },
+                own: None,
             },
         )],
         ..Transition::default()
@@ -1543,6 +1544,7 @@ fn rawed() -> Out<Value> {
             row: None,
             digest: 0,
         },
+        own: None,
     };
     device
         .transition(
@@ -1808,6 +1810,7 @@ fn large(name: &str, kind: &Kind, value: &value::Value, added: &value::Value) ->
             row: None,
             digest: 0,
         },
+        own: None,
     };
     device
         .transition(
@@ -2502,7 +2505,13 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         let first = Transition {
             ts: 1,
             pages: vec![(NAME.to_owned(), unstarted)],
-            chunks: vec![(NAME.to_owned(), Chunks::Unstarted { page: unstarted })],
+            chunks: vec![(
+                NAME.to_owned(),
+                Chunks::Unstarted {
+                    page: unstarted,
+                    own: None,
+                },
+            )],
             ..Transition::default()
         };
         device

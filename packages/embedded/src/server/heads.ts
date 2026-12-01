@@ -376,6 +376,7 @@ export class Heads {
       writer: this.call.writer,
       digest: digest(at),
       ops: this.#ops.get(held.field) ?? [],
+      ...(this.#born(place) ? { born: true } : {}),
     };
     const head = await Head.open(checked.snap, asked, kind, at, await this.#further());
     return {
@@ -404,6 +405,7 @@ export class Heads {
       writer: this.call.writer,
       digest: digest(checked.value),
       ops: [],
+      ...(this.#born(place) ? { born: true } : {}),
     };
     const head = await Head.open(
       checked.snap,
@@ -1004,7 +1006,11 @@ export class Heads {
       ...folded.landed,
       ...bare.map(({ holding }) => ({
         field: holding.place.field,
-        chunks: { kind: "unstarted" as const, row: { digest: holding.row } },
+        chunks: {
+          kind: "unstarted" as const,
+          row: { digest: holding.row },
+          own: holding.head.own,
+        },
       })),
     ];
     const left = logged.filter(({ holding }) => !held.has(holding.place.field));

@@ -617,16 +617,17 @@ Born:
     row its transaction inserted counts no index range. A field of a row the call inserts and deletes is dropped: no transaction
     reads it before the commit and none can after, so the hold folds none of its rows, the log
     writes and wakes none, and its records count as logged (Behind); where the hold rolls back they
-    are logged for the settle, which collects them (Settled). So the call folds those rows itself, the fold a settle runs (Root), once
-    after its last record, and logs and wakes none of them (Woken). The fold reads the field's rows unbounded, for
-    no bound at its snapshot reads its own transaction (Snapshot), and it is one slice, so it takes
-    what a record rendered and stops before the first row not shown (Slice): it raises nothing shown,
-    moves no value and reads no other writer's row, and a deferred or refused row after it, or the
-    rest of a slice cut, is that wake's to fold. A deferred record that starts a field folds
-    nothing, for its row is not yet in the application's row, and a field an adoption started has its
-    settle. The cursor and a list's stored rows take the placeholder of the transaction's commit
-    timestamp, which is what the rows themselves hold and which a later read in the transaction reads
-    back unusable, so the fold runs last and once. It moves no list seed (Listed). Before each record the call holds back what folding the rows it names
+    are logged for the settle, which collects them (Settled). The judge gives the pusher, which no
+    dictionary of the field indexes, one past the index the field's first state adopts the inserted
+    value under (fields/merge.yaml, Born), never the index it gives an unindexed writer of a field
+    that has a dictionary, so the `_id`s of the items its records insert name in the row an index
+    the start reserves, every writer after it indexing past them, and the start reserves at most
+    two indices past those the inserted value's ids name, so the index an unindexed writer is
+    judged at stays past every one a head holds (`lean/Embedded/Bare.lean`, `bare_below`). The push answers the field
+    unstarted with the row's digest and that index (`own`); the device names its own items under it,
+    so the render it digests is the row's (`bare_spelled`), and keys each record it wrote since
+    again onto the seed of the row's value by item id, its items pairing with the row's of the ids
+    the index spells, never by value (Unlanded; `rekey_spelled`). Before each record the call holds back what folding the rows it names
     spends: the fold's call once, each field's reads, and each list or tree its kind declares, a few
     documents, the rows' bytes read and twice them written, each field's as the device predicts
     (runtime/limits/transactions.yaml, Predicted), so a record past that is cut
@@ -1842,12 +1843,14 @@ Unlanded:
     Each record keyed on the seed carries in its pair the 16 B digest of the value the seed was
     taken from, never an answer's, so a plain write that moved the row before the first answer
     leaves the record naming the value it was keyed on. A push that held a field born in its call
-    answers it unstarted with the digest of what its row holds, the field bare (Born): its own
-    records that push judged fold into the device's head then, as no status will show them folded,
-    and an answer naming the digest of the view as the last of them left it makes the head that
-    value's seed, the first state the field's next write starts from: at once where records the
-    device wrote since stand unsent, each keyed again onto that seed by the alignment of two equal
-    values, so their push is keyed on the row's value and applies, never run at head; another
+    answers it unstarted with the digest of what its row holds and the index its judge gave the
+    pusher, the field bare (Born): its own records that push judged fold into the device's head
+    then, as no status will show them folded, and an answer naming the digest of the view as the
+    last of them left it, its own items named under that index, makes the head that value's seed,
+    the first state the field's next write starts from: at once where records the device wrote
+    since stand unsent, each keyed again onto that seed by item id, each of its items the item of
+    the id that index spells, so their push is keyed on the row's value and applies, never run at
+    head; another
     digest, a record replaced, leaves the head to the row's page as below. An answer that the field is unstarted
     naming that digest, while the page agrees with it or landed after the page last moved (the
     row deleted, or no page holding it since), confirms the seed as the deployment's first state

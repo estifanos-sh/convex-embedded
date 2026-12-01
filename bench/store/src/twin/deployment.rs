@@ -256,6 +256,13 @@ impl Deployment {
         Ok(())
     }
 
+    /// The index the deployment's judge gives the pusher of a field born in its call, which no
+    /// dictionary indexes: one past the first state's adoption, itself past every index the row's
+    /// `_id`s name (`chunked/head.ts`, `Head.open`; docs/spec/fields/log.yaml, Born).
+    pub(super) fn unnamed(&self) -> u32 {
+        sequence::chunk::fold::reserve(&self.kind, &self.value) + 1
+    }
+
     /// The dictionary gives `index` to the writer of tie `tie`.
     pub(super) fn name(&mut self, index: u32, tie: Tie) {
         self.ties.insert(index, tie);
@@ -283,7 +290,10 @@ impl Deployment {
     /// all at the current version, as the component's `Answers.chunks` does.
     pub(super) fn chunks(&self, writer: Writer, index: u32, since: Option<u32>) -> Out<Chunks> {
         if !self.started {
-            return Ok(Chunks::Unstarted { page: self.page() });
+            return Ok(Chunks::Unstarted {
+                page: self.page(),
+                own: None,
+            });
         }
         let mut containers = Vec::with_capacity(self.docs.len());
         let mut encoded = Vec::new();

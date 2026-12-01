@@ -59,6 +59,9 @@ pub struct Page {
 pub enum Chunks {
     Unstarted {
         page: Page,
+        /// On a push's answer of a field it held bare (docs/spec/fields/log.yaml, Born), the index
+        /// the deployment's judge gave the pusher, which the `_id`s of the items it inserted name.
+        own: Option<u32>,
     },
     Started {
         control: Version,
@@ -1394,7 +1397,7 @@ impl Held {
         let at = self.seen;
         for (name, chunks) in chunks {
             mark(&mut self.dirty, &name);
-            if let (Chunks::Unstarted { page }, Some(holding)) =
+            if let (Chunks::Unstarted { page, own }, Some(holding)) =
                 (&chunks, self.fields.get_mut(&name))
             {
                 let (folded, unkeyed) = bare(
@@ -1402,7 +1405,7 @@ impl Held {
                     field(fields, &name)?,
                     &name,
                     (self.writer, ts),
-                    page.digest,
+                    (page.digest, *own),
                 )?;
                 settled.extend(folded);
                 settled.extend(self.unkeyed(&name, unkeyed));
@@ -1877,7 +1880,7 @@ fn land(
 ) -> Out<Vec<Unkeyed>> {
     let mut unkeyed = Vec::new();
     match chunks {
-        Chunks::Unstarted { page } => {
+        Chunks::Unstarted { page, .. } => {
             holding.answered = Some((None, page));
         }
         Chunks::Started {
@@ -1958,16 +1961,18 @@ fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
 /// field bare (docs/spec/fields/log.yaml, Born): the row holds what the call's records left and the
 /// field keeps no document, so no status will show them folded. Each own record that push judged
 /// folds into the head here. Where the answer names the digest of the view as the last of them
-/// left it, the head's render now, the head becomes that value's seed, the deployment's first
-/// state: at once over the records written since, each keyed again onto it, so their push applies
-/// on the row rather than running at head; through [`rebirth`] once none is left. Another digest,
-/// a record replaced, leaves the head to the row's page. Answers the records the re-key refused.
+/// left it, the head's render now with this writer's items under the index `own` the answer names
+/// (the one the deployment's judge gave it, which the row's `_id`s name), the head becomes that
+/// value's seed, the deployment's first state: at once over the records written since, each keyed
+/// again onto it by item id, so their push applies on the row rather than running at head; through
+/// [`rebirth`] once none is left. Another digest, a record replaced, leaves the head to the row's
+/// page. Answers the records the re-key refused.
 fn bare(
     holding: &mut Holding,
     field: &mut Field,
     name: &str,
     (writer, ts): (Writer, u64),
-    digest: u128,
+    (digest, bare): (u128, Option<u32>),
 ) -> Out<(Vec<Settled>, Vec<Unkeyed>)> {
     let done: Vec<Dot> = holding
         .pending
@@ -1990,9 +1995,12 @@ fn bare(
             });
         }
     }
-    let Some(left) = left else {
+    let Some(mut left) = left else {
         return Ok((settled, Vec::new()));
     };
+    if let (Field::Kinds(containers), Some(index)) = (&*field, bare) {
+        containers.spell(&mut left, index);
+    }
     let mut hasher = value::Hasher::new(value::Domain::PLAIN);
     hasher.value(&left);
     let rendered = u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default());
@@ -2015,7 +2023,7 @@ fn bare(
             chars.origin = Some(digest);
             Vec::new()
         }
-        Field::Kinds(containers) => containers.reborn(&left, name, own)?,
+        Field::Kinds(containers) => containers.reborn(&left, name, (own, bare))?,
     };
     Ok((settled, unkeyed))
 }

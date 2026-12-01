@@ -3,7 +3,7 @@
  * `S` is built from, read on the check query's snapshot and carried to the push, which builds `S`
  * from them ({@link Head}).
  */
-import type { Adopted, Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Applied, Behind, Born } from "../../../../../docs/spec/fields/log.yaml";
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Field, PENDING } from "./field";
@@ -28,6 +28,8 @@ export interface Asked {
   /** Unstarted on the stale snapshot the call trusts, whose writer's rows and kept state stand:
    * only its control is read again ({@link Behind}). */
   readonly unstarted?: boolean;
+  /** A field of a row a record of the call inserts ({@link Born}), held bare. */
+  readonly born?: boolean;
 }
 
 /** {@link Asked}'s documents, read on the check's stale snapshot. */

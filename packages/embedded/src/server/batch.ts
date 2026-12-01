@@ -459,11 +459,14 @@ export const startedValidator = () =>
   });
 
 /** A held field holding no control: its row's version entry and its value's digest, the value a
- * first state would be born from ({@link Unlanded}). */
+ * first state would be born from ({@link Unlanded}); on a push's answer of a field it held bare,
+ * `own`, the index its judge gave the pusher, which the row's `_id`s of its items name
+ * ({@link Born}). */
 export const unstartedValidator = () =>
   v.object({
     kind: v.literal("unstarted"),
     row: v.object({ version: v.optional(versionValidator()), digest: v.string() }),
+    own: v.optional(v.number()),
   });
 
 /** A held field the call folded in its write, and its chunks at the call's commit
