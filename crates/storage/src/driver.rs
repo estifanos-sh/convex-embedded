@@ -41,43 +41,35 @@ const UNSET: u8 = 0;
 const SETTING: u8 = 1;
 const LAID: u8 = 2;
 
-// The engine's blocks as they lie are held within `CACHE` bytes, evicted by CLOCK, one whose
-// reference bit is clear first (`lsm` `Cache`); beside them the engine's memtables, the keys and
-// values of the current log and of one frozen while it folds, with some 45 bytes an entry beside
-// them, at most three `BACKLOG`s of log between them. The field store caches no decoded
-// field: each is decoded for the operation that reads it (`store/fields.rs`, `Residents`).
-// Maintenance scales with the backlog and holds its laws at any size: a store of `S` bytes keeps
-// `log3(S / BACKLOG) + 1` levels and rewrites each byte once a level, and a commit accrues the
-// share of the work owed that its bytes take of the room left before the backlog, so each
-// threefold shrink of the backlog costs one more rewrite of each byte; a 200 MB store keeps 4
-// levels at 4 MiB, 3 at 8 MiB, and the browser's 48 file handles hold a store of ten levels either
-// way. Every budget is a whole number of pages: 64 KiB in WebAssembly, 16 KiB on iOS, 4 or 16 KiB
-// on Android.
+// The engine's blocks and the partitions of its segments' block indexes and filters are held
+// within `CACHE` bytes, evicted by CLOCK, one whose reference bit is clear first (`lsm` `Cache`),
+// and only a query's reads admit them (docs/spec/storage/segments.md, Admission); beside them the
+// engine's memtables, the keys and values of the current log and of one frozen while it folds,
+// with some 45 bytes an entry beside them, at most three `BACKLOG`s of log between them, and each
+// segment's table, some 20 bytes and a key for each 4 KiB of index and filter. The field store
+// caches no decoded field: each is decoded for the operation that reads it (`store/fields.rs`,
+// `Residents`). Maintenance scales with the backlog and holds its laws at any size: a store of
+// `S` bytes keeps `log3(S / BACKLOG) + 1` levels and rewrites each byte once a level, and a commit
+// accrues the share of the work owed that its bytes take of the room left before the backlog, so
+// each threefold shrink of the backlog costs one more rewrite of each byte; a 200 MB store keeps 4
+// levels, and the browser's 48 file handles hold a store of ten. Every budget is a whole number of
+// pages: 64 KiB in WebAssembly, 16 KiB on iOS, 4 or 16 KiB on Android.
 //
-// The browser: linear memory only grows (WebAssembly `Memory.grow`, MDN), so every byte the
-// engine ever holds stays the worker's until the page goes, in a renderer the OS reclaims under
-// pressure (iOS Safari's WebContent process runs under jetsam). iOS: jetsam ends an app whose
-// footprint passes a limit Apple does not publish, far lower for extensions and in the background
-// ("Identifying high-memory use with jetsam event reports", "Reducing your app's memory use",
-// Apple Developer Documentation). Android: the low-memory killer ends processes by
-// `oom_score_adj` under pressure, background and cached first, native heap counted in their PSS,
-// and `ActivityManager.getMemoryClass` grants as little as a 16 MiB heap on the smallest devices
-// ("Overview of memory management", "Manage your app's memory", Android Developers). On each the
-// store is one library inside an application that owns the rest of the memory: a quarter of the
-// desktop cache and half its backlog.
-cfg_select! {
-    any(target_arch = "wasm32", target_os = "ios", target_os = "android") => {
-        const BACKLOG: u64 = 4 * 1024 * 1024;
-        const CACHE: usize = 8 * 1024 * 1024;
-    }
-    // Desktop and Node: memory backed by swap or compression, in a process the OS does not end
-    // for its footprint; a deeper cache and backlog buy fewer reads and one level less of
-    // rewriting.
-    _ => {
-        const BACKLOG: u64 = 8 * 1024 * 1024;
-        const CACHE: usize = 32 * 1024 * 1024;
-    }
-}
+// One budget on every host (owner, 2026-11-30). The browser: linear memory only grows
+// (WebAssembly `Memory.grow`, MDN), so every byte the engine ever holds stays the worker's until
+// the page goes, in a renderer the OS reclaims under pressure (iOS Safari's WebContent process
+// runs under jetsam). iOS: jetsam ends an app whose footprint passes a limit Apple does not
+// publish, far lower for extensions and in the background ("Identifying high-memory use with
+// jetsam event reports", "Reducing your app's memory use", Apple Developer Documentation), and
+// Apple's malloc keeps the pages a peak dirtied charged to the footprint after they are freed.
+// Android: the low-memory killer ends processes by `oom_score_adj` under pressure, background and
+// cached first, native heap counted in their PSS, and `ActivityManager.getMemoryClass` grants as
+// little as a 16 MiB heap on the smallest devices ("Overview of memory management", "Manage your
+// app's memory", Android Developers). Desktop and Node hold the same: a store is one library
+// inside an application that owns the rest of the memory, and a deeper cache or backlog there
+// saved 7% of the segment writes for some 9.6 MiB of footprint at 100,000 rows.
+const BACKLOG: u64 = 4 * 1024 * 1024;
+const CACHE: usize = 8 * 1024 * 1024;
 
 /// Files a store's pool holds, on every host: the browser worker opens as many OPFS sync access
 /// handles, enough for a store of ten levels, where `WebKit` refuses one past about 250.
@@ -431,7 +423,7 @@ impl Driver {
         })
     }
 
-    /// The engine's memory budgets on this host ([`BACKLOG`], [`CACHE`]).
+    /// The engine's memory budgets ([`BACKLOG`], [`CACHE`]).
     fn options() -> lsm::Options {
         lsm::Options {
             backlog: BACKLOG,
@@ -770,7 +762,7 @@ impl Driver {
                 "cannot start a transaction within a transaction".into(),
             ));
         }
-        open.txn = Some(self.engine.transaction());
+        open.txn = Some(self.engine.writing());
         open.creation_time = 0.0;
         open.commit_seq = 0;
         if setup {

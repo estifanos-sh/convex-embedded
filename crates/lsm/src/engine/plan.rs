@@ -7,7 +7,7 @@ use crate::maintenance::Phase;
 use crate::manifest::Manifest;
 use crate::merge::{Member, Merge};
 use crate::range::Ranges;
-use crate::segment::{self, Builder, Lane, Segment};
+use crate::segment::{Builder, Lane, Near, Segment};
 use crate::version::{Mem, Version};
 use std::ops::Bound;
 use std::sync::Arc;
@@ -116,13 +116,10 @@ impl Engine {
                 ranges.extend(segment.ranges());
             }
         }
-        let keys = mem.as_ref().map_or_default(|mem| mem.memtable.len())
-            + members.iter().map(|segment| segment.keys()).sum::<usize>();
         let builder = match Builder::open(
             self.io.as_ref(),
             &self.name,
             id,
-            keys,
             self.options.filtered,
             &self.cipher,
         ) {
@@ -280,7 +277,7 @@ impl Engine {
         };
         let spans = job.spans.take();
         let shadowed = if spans.is_some() { &run[..] } else { older };
-        let mut held = vec![None; shadowed.len()];
+        let mut held: Vec<Near> = shadowed.iter().map(|_| Near::default()).collect();
         let mut slice = Slice {
             budget,
             written: 0,
@@ -341,11 +338,9 @@ impl Engine {
         if !finished {
             return Ok((written, false));
         }
-        let (sealed, whole) = job
-            .builder
-            .seal(&job.ranges, budget.saturating_sub(written))?;
+        let sealed = job.builder.seal(&job.ranges)?;
         self.carry(&mut job.builder, &members)?;
-        Ok((written + sealed, whole))
+        Ok((written + sealed, true))
     }
 
     /// Writes the run's entries within `bounds` until the slice's budget is spent, each deletion
@@ -358,7 +353,7 @@ impl Engine {
         (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
         slice: &mut Slice,
     ) -> Result<bool, Error> {
-        let mut held = vec![None; older.len()];
+        let mut held: Vec<Near> = older.iter().map(|_| Near::default()).collect();
         let mut sources = Vec::with_capacity(members.len() + 1);
         if let Some(mem) = &job.mem {
             sources.push(Member::new(
@@ -430,7 +425,7 @@ impl Engine {
         older: &[Arc<Segment>],
         key: &[u8],
         filtered: fn(&[u8]) -> bool,
-        held: &mut [Option<(usize, Arc<segment::Block>)>],
+        held: &mut [Near],
     ) -> Result<u64, Error> {
         let hash = filter::probe(key, filtered);
         for (segment, block) in older.iter().zip(held) {

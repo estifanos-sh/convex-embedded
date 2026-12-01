@@ -3,14 +3,21 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::index::Part;
 use crate::segment::Block;
 
-/// Segment blocks as they lie in their files, shared by every segment of one engine, bounded
-/// together by the bytes they hold, evicted by CLOCK: the ring's front is next to go, a block hit since it was
+/// Where a partition is cached among its segment's blocks: past every block number.
+const PART: usize = 1 << (usize::BITS - 1);
+
+/// Segment blocks as they lie in their files, and the partitions of their block indexes and
+/// filters (docs/spec/storage/segments.md, Partitions), shared by every segment of one engine,
+/// bounded together by the bytes they hold, evicted by CLOCK: the ring's front is next to go, a block hit since it was
 /// last passed goes to the back instead, and a block a long scan read goes in at the front. With room, a scan's blocks
 /// stay for a scan that repeats; when full, a scan evicts only what it read itself, never the
-/// blocks that point reads keep hitting. A read of bytes read once and in sequence passes the cache by
-/// ([`crate::Admit::Pass`]).
+/// blocks that point reads keep hitting. Only a query's reads admit blocks: a write's admit only
+/// partitions ([`crate::Admit::Index`]), and a merge's and a read of bytes read once and in
+/// sequence nothing ([`crate::Admit::Pass`]), a hit of theirs leaving the reference bit as it
+/// was (docs/spec/storage/segments.md, Admission).
 pub(crate) struct Cache {
     budget: usize,
     state: Mutex<Held>,
@@ -20,8 +27,23 @@ pub(crate) struct Cache {
     decoded: AtomicU64,
 }
 
+/// What the cache holds for one key: a block, or a partition.
+enum Unit {
+    Block(Arc<Block>),
+    Part(Arc<Part>),
+}
+
+impl Unit {
+    fn size(&self) -> usize {
+        match self {
+            Self::Block(block) => block.size(),
+            Self::Part(part) => part.held(),
+        }
+    }
+}
+
 struct Entry {
-    block: Arc<Block>,
+    unit: Unit,
     referenced: bool,
 }
 
@@ -90,22 +112,43 @@ impl Cache {
         }
     }
 
-    /// The block, if cached, counted as a hit.
-    pub(crate) fn read(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
-        let block = self.peek(segment, block)?;
+    /// The block, if cached, counted as a hit; `touch` marks it hit for the ring.
+    pub(crate) fn read(&self, segment: u64, block: usize, touch: bool) -> Option<Arc<Block>> {
+        let Unit::Block(block) = self.find((segment, block), touch)? else {
+            return None;
+        };
         self.hits.fetch_add(1, Ordering::Relaxed);
         Some(block)
     }
 
-    /// The block, if cached, without counting a hit: a look at what a read need not fetch.
-    pub(crate) fn peek(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
-        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = held.entry((segment, block))?;
-        entry.referenced = true;
-        Some(Arc::clone(&entry.block))
+    /// Whether the block is cached, neither counted nor marked: a look at what a read need not
+    /// fetch.
+    pub(crate) fn peek(&self, segment: u64, block: usize) -> bool {
+        self.find((segment, block), false).is_some()
     }
 
-    /// Counts a block a read decoded from its file.
+    /// Partition `part` of `segment`, if cached, counted as a hit; `touch` marks it hit.
+    pub(crate) fn part(&self, segment: u64, part: usize, touch: bool) -> Option<Arc<Part>> {
+        let Unit::Part(part) = self.find((segment, PART | part), touch)? else {
+            return None;
+        };
+        if touch {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(part)
+    }
+
+    fn find(&self, key: (u64, usize), touch: bool) -> Option<Unit> {
+        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = held.entry(key)?;
+        entry.referenced |= touch;
+        Some(match &entry.unit {
+            Unit::Block(block) => Unit::Block(Arc::clone(block)),
+            Unit::Part(part) => Unit::Part(Arc::clone(part)),
+        })
+    }
+
+    /// Counts a block or partition a read decoded from its file.
     pub(crate) fn missed(&self) {
         self.misses.fetch_add(1, Ordering::Relaxed);
     }
@@ -152,33 +195,51 @@ impl Cache {
     /// Caches a block a merge carries forward from hot blocks it replaces: hit already, so it
     /// outlasts one pass of the ring as they would have.
     pub(crate) fn warm(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
-        self.insert((segment, block), decoded, false, true);
+        self.insert(
+            (segment, block),
+            Unit::Block(Arc::clone(decoded)),
+            false,
+            true,
+        );
     }
 
     /// Caches a block: `cold` when a long scan read it, so it is the first to go.
     pub(crate) fn write(&self, segment: u64, block: usize, decoded: &Arc<Block>, cold: bool) {
-        self.insert((segment, block), decoded, cold, false);
+        self.insert(
+            (segment, block),
+            Unit::Block(Arc::clone(decoded)),
+            cold,
+            false,
+        );
     }
 
-    fn insert(&self, key: (u64, usize), decoded: &Arc<Block>, cold: bool, referenced: bool) {
+    /// Caches partition `part` of `segment`.
+    pub(crate) fn write_part(&self, segment: u64, part: usize, decoded: &Arc<Part>) {
+        self.insert(
+            (segment, PART | part),
+            Unit::Part(Arc::clone(decoded)),
+            false,
+            false,
+        );
+    }
+
+    fn insert(&self, key: (u64, usize), unit: Unit, cold: bool, referenced: bool) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = held.entry(key) {
             entry.referenced |= referenced;
             return;
         }
-        held.blocks.entry(key.0).or_default().insert(
-            key.1,
-            Entry {
-                block: Arc::clone(decoded),
-                referenced,
-            },
-        );
+        let size = unit.size();
+        held.blocks
+            .entry(key.0)
+            .or_default()
+            .insert(key.1, Entry { unit, referenced });
         if cold {
             held.ring.push_front(key);
         } else {
             held.ring.push_back(key);
         }
-        held.bytes += decoded.size();
+        held.bytes += size;
         self.room(&mut held);
     }
 
@@ -196,7 +257,7 @@ impl Cache {
                 entry.referenced = false;
                 held.ring.push_back(oldest);
             } else if let Some(dropped) = held.remove(oldest) {
-                held.bytes -= dropped.block.size();
+                held.bytes -= dropped.unit.size();
             }
         }
     }
@@ -214,7 +275,7 @@ impl Cache {
         };
         held.bytes -= blocks
             .values()
-            .map(|entry| entry.block.size())
+            .map(|entry| entry.unit.size())
             .sum::<usize>();
         held.stale += blocks.len();
         if held.stale * 2 > held.ring.len() {

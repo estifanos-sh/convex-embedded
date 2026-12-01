@@ -77,6 +77,27 @@ refuses past about 250), two of them the file arenas (`Options::reserved`).
 The file bound is four segments and merge outputs per level, which the pool holds for ten levels, so
 files stay bounded and replayed logs within three backlogs at any depth.
 
+## Partitions
+
+A segment's block index and Bloom filter are cut into partitions, each the index of a run of
+consecutive blocks and the filter of their keys, closed once it reaches 4 KiB and written right
+after its run (as RocksDB partitions its index and filters, wiki "Partitioned Index/Filters",
+`metadata_block_size`). A segment keeps resident only its table: each partition's first key and
+place, its range deletions and its counts, some 20 bytes and a key a partition: 7 KB at 100,000
+rows of 100 bytes, where the whole index and filter took 0.9 MiB. A
+read finds the partition by the table, then its block by the partition, both read through the
+block cache; a scan's read of blocks ahead stays within one partition. A builder holds the open
+block, the open partition's index and its keys' hashes, and the partitions' first keys and
+places: a fold or merge never holds a whole segment's index or filter.
+
+## Admission
+
+Only a query's reads admit blocks to the cache. A write's reads admit the partitions their lookups
+go through and never a block, and a merge's reads, and bytes read once in sequence, admit
+neither, so neither evicts what queries keep reading nor raises the cache past the blocks queries
+hold. A block or partition already cached is read from the cache whatever the read admits, and a
+hit that admits nothing leaves the cache's order as it was.
+
 ## Pin
 
 A read pins the engine's version (the live memtable to its last commit, the frozen one, the segments),
@@ -112,4 +133,5 @@ them in comparisons per entry) and reads each byte once however many steps it sp
 
 ## Hot
 
-A merge caches each block it writes over blocks reads were hitting, keeping the hot set cached.
+A merge caches each block it writes over blocks reads were hitting, keeping the hot set cached. It
+looks only through the partitions the cache holds, so the check reads nothing.

@@ -14,7 +14,7 @@ use crate::memtable::{Entries, Memtable};
 use crate::merge::{Member, Merge};
 use crate::range::Layer;
 use crate::ranged::Ranged;
-use crate::segment::{Lane, RESTART, Reach, Run, Segment};
+use crate::segment::{Lane, Near, RESTART, Reach, Segment};
 
 /// One memtable and its range deletions.
 #[derive(Clone)]
@@ -284,9 +284,10 @@ impl Version {
         &self,
         overlay: &Layer,
         keys: &[&[u8]],
+        admit: Admit,
         visit: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<usize, Error> {
-        let mut held: Vec<Option<Run>> = self.segments.iter().map(|_| None).collect();
+        let mut held: Vec<Near> = self.segments.iter().map(|_| Near::default()).collect();
         let last = keys.last().copied().unwrap_or_default();
         let mut seeks = 0;
         'keys: for (at, &key) in keys.iter().enumerate() {
@@ -315,12 +316,19 @@ impl Version {
             };
             let hash = filter::probe(key, self.filtered);
             for (segment, block) in self.segments.iter().zip(&mut held) {
-                let found =
-                    segment.read_near(key, hash, block, reach, &mut seeks, &mut |value| {
+                let found = segment.read_near(
+                    key,
+                    hash,
+                    block,
+                    reach,
+                    &mut seeks,
+                    admit,
+                    &mut |value| {
                         if let Some(value) = value {
                             visit(at, value);
                         }
-                    })?;
+                    },
+                )?;
                 if found || segment.ranges().covers(key) {
                     break;
                 }

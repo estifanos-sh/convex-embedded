@@ -8,7 +8,8 @@ use crate::range::Layer;
 use std::sync::{Arc, PoisonError};
 
 use super::{
-    Batch, Clear, Engine, PACE, Progress, REPLAYED, STEP, State, Step, Stored, Transaction, Work,
+    Admit, Batch, Clear, Engine, PACE, Progress, REPLAYED, STEP, State, Step, Stored, Transaction,
+    Work,
 };
 
 impl Engine {
@@ -20,6 +21,18 @@ impl Engine {
             overlay: Layer::default(),
             pinned: None,
             scratch: std::cell::Cell::default(),
+            admit: Admit::Cache,
+        }
+    }
+
+    /// A transaction a write runs in: as [`Self::transaction`], but the blocks its reads decode
+    /// pass the cache by, so a write never evicts what queries keep reading
+    /// (docs/spec/storage/segments.md, Admission).
+    #[must_use]
+    pub fn writing(self: &Arc<Self>) -> Transaction {
+        Transaction {
+            admit: Admit::Index,
+            ..self.transaction()
         }
     }
 
@@ -31,6 +44,7 @@ impl Engine {
             overlay: Layer::default(),
             pinned: Some(self.pin()?),
             scratch: std::cell::Cell::default(),
+            admit: Admit::Cache,
         })
     }
 

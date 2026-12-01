@@ -38,10 +38,16 @@ What `crates/lsm` keeps from that lineage, and where it says so:
   TigerBeetle's `src/lsm/compaction.zig` paces compaction (values remaining over beats remaining).
   Before this, maintenance was paced by constants and its debt saturated; with it, a step's p99
   went from 3.4 ms to 63 µs.
-- **A blocked [Bloom filter](https://doi.org/10.1007/978-3-540-72845-0_9)** per segment: every probe of a key falls in one 64-byte cache line.
+- **A blocked [Bloom filter](https://doi.org/10.1007/978-3-540-72845-0_9)** per partition of a segment: every probe of a key falls in one 64-byte cache line.
   A present key reads 0.94 blocks instead of 1.93, and an absent one 0.05 instead of 1.26.
-- **A [CLOCK](https://multicians.org/paging-experiment.pdf) cache** for blocks, the classic one-hand approximation of LRU: 200 point reads after a
-  48 MB scan read no file (133 before).
+- **[RocksDB's partitioned index and filters](https://github.com/facebook/rocksdb/wiki/Partitioned-Index-Filters).** Each run of blocks is
+  followed by its partition of the block index and filter, about 4 KiB, read through the block
+  cache; a segment keeps only its table of partitions resident, and a builder holds one
+  partition, never a whole segment's index and filter. At 100,000 rows the resident tables went
+  from 0.90 MiB to 7 KB.
+- **A [CLOCK](https://multicians.org/paging-experiment.pdf) cache** for blocks and partitions, the classic one-hand approximation of LRU: 200 point reads after a
+  48 MB scan read no file (133 before). Only a query's reads admit blocks; a write's admit
+  partitions, and a merge's nothing.
 
 What it changes:
 
@@ -128,10 +134,11 @@ it is not a torn tail: the open answers `Corrupt`, and the store empties and reo
   salt when the frame is the first sealed under it, then write, delete and range-delete ops,
   sealed at the frame's sequence under that salt, then the tag.
 - **Segment**: 4 KiB blocks with a restart every 16 entries, each stored as one [LZ4 block](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) behind
-  its packed length and size, sealed at its number under the segment's salt, and its tag, then a
-  sealed table of the block index,
-  range deletions, a blocked Bloom filter (10 bits a key, over the keys the owner's
-  `Options::filtered` admits) and the segment's id, then a footer holding the salt.
+  its packed length and size, sealed at its number under the segment's salt, and its tag; each
+  run of blocks followed by its partition of the block index and a blocked Bloom filter (10 bits
+  a key, over the keys the owner's `Options::filtered` admits), sealed at 2^63 past its number;
+  then a sealed table of the partitions, range deletions and the segment's id, then a footer
+  holding the salt.
 - **Manifest**: two 4096-byte slots, each sealed and holding its version, the store's id, the
   generation, the log ids and the segment ids; the newest slot that opens wins.
 
@@ -142,8 +149,7 @@ Natively the store opens a `PoolIo` over 48 files beside the store's path. In th
 before the module started, again as a pool; there `order` is a full sync. The pool is the design of [SQLite's
 `opfs-sahpool` VFS](https://sqlite.org/wasm/doc/trunk/persistence.md): every handle is opened once, up front, so every read and write after that is
 synchronous, and files are reused by name rather than created and deleted. A `:memory:` path uses
-`MemoryIo`. The store's options are smaller on the browser, iOS and Android (4 MiB of backlog,
-8 MiB of cache) than on desktop (8 MiB and 32 MiB).
+`MemoryIo`. The store's options are the same on every host: 4 MiB of backlog and 8 MiB of cache.
 
 ## Invariants
 
@@ -159,15 +165,17 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
 ## Where the cost lives
 
 - **Commit:** one frame append and a skip-list insert, O(log n) in the memtable.
-- **Point read:** the memtables, then each segment newest first: a Bloom probe (one 64-byte
-  line; none for a key the filters leave out), a binary search of the block index, and a walk of at most 16 entries in one block.
-  Blocks come through a CLOCK cache. `read_many` shares block lookups across ascending keys.
+- **Point read:** the memtables, then each segment newest first: a binary search of its table,
+  the partition holding the key, a Bloom probe (one 64-byte line; none for a key the filters leave
+  out), a binary search of the partition's block index, and a walk of at most 16 entries in one
+  block. Blocks and partitions come through a CLOCK cache. `read_many` shares block lookups
+  across ascending keys.
 - **Segments:** about log₃(stored bytes / backlog) + 1 of them, so a read touches a logarithmic
   number of files.
 - **Merge:** a k-way merge, O(log sources) per entry; range deletions are swept through an
   ordered set, and memtable range deletions live in a [treap](https://doi.org/10.1007/BF01940876).
-- **Resident memory:** each segment's block index and filter (`Engine::resident`), the memtables
-  up to `backlog`, and the cache.
+- **Resident memory:** each segment's table, some 20 bytes and a key a partition
+  (`Engine::resident`), the memtables up to `backlog`, and the cache.
 
 ## Further reading
 

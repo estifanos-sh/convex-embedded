@@ -28,7 +28,8 @@ exit from a slot no read will ever take whole; a delete the platform refuses lea
 ## Units
 
 Every unit the engine and the arenas lay down is one AES-256-GCM message (NIST SP 800-38D) under the
-store's key: a segment block, a segment's table, a manifest slot, an arena record. Its
+store's key: a segment block, a partition of a segment's index and filter, a segment's table, a
+manifest slot, an arena record. Its
 16-byte tag is the unit's one integrity check, in place of the checksum it replaces; a unit is
 sealed and opened in place, in the buffer it is written from or read into, so sealing copies no
 unit and allocates nothing a unit. The outbox's headers and frames are sealed under the same key in
@@ -52,13 +53,14 @@ with block counter 0, with the unit's position added into its last eight bytes. 
 from 1 under every nonce, so no salt is a keystream or tag-mask block. A salt is a pseudorandom
 96-bit value, and the open's random salt keeps the salts of different opens apart.
 
-- A segment block is sealed at its number, and a segment's table at 2^64 − 1, past every block,
-  under the segment's salt, which its footer stores in place of the table's nonce.
+- A segment block is sealed at its number, a segment's partition at 2^63 plus its number, and a
+  segment's table at 2^64 − 1, past every block and partition, under the segment's salt, which its
+  footer stores in place of the table's nonce.
 
 Each salt seals each position at most once:
 
 - A segment's salt is drawn when its builder opens and truncates the file, and no other builder
-  seals under it. A builder writes each block number once. A failed write is retried with the same
+  seals under it. A builder writes each block and partition number once. A failed write is retried with the same
   ciphertext, and a retried fold or merge opens a new builder.
 - A log's batches are sealed by the outbox, in its frames (storage/outbox.md, Batch), never by the
   engine.
@@ -71,7 +73,7 @@ about N·T·2^-96. That is the bound of counted nonces alone, below random 96-bi
 ## Data
 
 A unit's additional data is its kind, the store's 16-byte id and where it lies: a frame's header (its
-length, sequence, the sync it records and the salt it carries, if any), a block's segment, offset and header, a table's
+length, sequence, the sync it records and the salt it carries, if any), a block's segment, offset and header, a partition's or a table's
 segment and offset, an arena record's arena and offset, a manifest slot's slot and length. No unit
 reads in another's place, at another offset, in another segment or in another store sealed under the
 same key.

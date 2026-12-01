@@ -1,6 +1,6 @@
 //! A growing list kept in fixed-size pages: a push allocates at most one page and never moves
-//! what the list holds, so a segment's block index, filter and key hashes grow by a bounded
-//! amount in any one step, however large the segment.
+//! what the list holds, so a builder's block and partition lists grow by a bounded amount in any
+//! one step, however large the segment.
 
 use std::ops::{Index, IndexMut};
 
@@ -38,6 +38,15 @@ impl<T> Pages<T> {
 
     pub(crate) fn len(&self) -> usize {
         self.len
+    }
+
+    /// Empties it, keeping its first page.
+    pub(crate) fn clear(&mut self) {
+        self.pages.truncate(1);
+        if let Some(page) = self.pages.first_mut() {
+            page.clear();
+        }
+        self.len = 0;
     }
 }
 

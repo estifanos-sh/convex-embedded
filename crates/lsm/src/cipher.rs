@@ -40,6 +40,8 @@ pub enum Kind {
     Arena = 5,
     /// docs/spec/storage/outbox.md, Key
     Outbox = 6,
+    /// docs/spec/storage/segments.md, Partitions
+    Part = 7,
 }
 
 /// The store's key and the fresh bytes of this open: what an engine opens under.

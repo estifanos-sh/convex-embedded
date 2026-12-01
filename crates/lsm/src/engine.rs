@@ -99,14 +99,18 @@ impl Batch {
     }
 }
 
-/// Whether a read keeps the segment blocks it decodes in the block cache.
+/// What of the segment blocks and index and filter partitions a read decodes the block cache
+/// keeps (docs/spec/storage/segments.md, Admission). A block or partition the cache already holds
+/// is read from it whatever the read admits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admit {
-    /// The cache keeps them, as reads that come back to them want.
+    /// The cache keeps both, as a query's reads, which come back to them, want.
     Cache,
-    /// The caller reads these bytes once and in sequence (a file's chunks, an image's): the
-    /// cache passes them by, so streaming them evicts nothing reads keep hitting. A block the
-    /// cache already holds is still read from it.
+    /// The cache keeps the partitions, never the blocks: a write's reads, which look up keys
+    /// queries may never read, each through a partition's filter.
+    Index,
+    /// The cache keeps neither: a merge's reads, and bytes the caller reads once and in sequence
+    /// (a file's chunks, an image's), so streaming them evicts nothing reads keep hitting.
     Pass,
 }
 
@@ -597,9 +601,9 @@ impl Engine {
 
     /// The live value of `key` in `version`, copied once out of the memtable or the segment's
     /// block that holds it.
-    fn owned(version: &Version, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    fn owned(version: &Version, key: &[u8], admit: Admit) -> Result<Option<Vec<u8>>, Error> {
         let mut found = None;
-        version.read_with(key, Admit::Cache, &mut |held| {
+        version.read_with(key, admit, &mut |held| {
             found = Some(held.to_vec());
         })?;
         Ok(found)
@@ -651,15 +655,16 @@ impl Engine {
         Ok([live[0] + frozen[0], live[1] + frozen[1]])
     }
 
-    /// Drops every cached block, for the bench's probe of what letting the cache go returns.
+    /// Drops every cached block and partition, for the bench's probe of what letting the cache go returns.
     #[cfg(feature = "counters")]
     pub fn uncache(&self) {
         self.cache.clear();
     }
 
     /// What the engine holds in memory, for the bench's floor: its memtables as filled, the
-    /// blocks its cache holds, its segments' tables (block indexes, filters and range
-    /// deletions), its segments, and the bytes of the values its memtables hold.
+    /// blocks and partitions its cache holds, its segments' tables (their partitions' first keys
+    /// and places, and range deletions), its segments, and the bytes of the values its memtables
+    /// hold.
     #[cfg(feature = "counters")]
     pub fn resident(&self) -> Result<[u64; 5], Error> {
         let memtables = self.tally()?[1];
@@ -763,9 +768,20 @@ pub struct Transaction {
     pinned: Option<Arc<Version>>,
     /// What its scans keep from one to the next; a scan inside another's visit takes none.
     scratch: std::cell::Cell<crate::version::Scratch>,
+    /// What its reads may cache of what they decode: a write's, no block.
+    admit: Admit,
 }
 
 impl Transaction {
+    /// What a read asking `admit` admits: no block in a write's transaction.
+    fn admitted(&self, admit: Admit) -> Admit {
+        match (self.admit, admit) {
+            (_, Admit::Pass) => Admit::Pass,
+            (Admit::Cache, admit) => admit,
+            _ => Admit::Index,
+        }
+    }
+
     fn version(&self) -> Result<Arc<Version>, Error> {
         match &self.pinned {
             Some(version) => Ok(Arc::clone(version)),
@@ -780,7 +796,7 @@ impl Transaction {
         match self.overlay.points.get(key) {
             Some(value) => Ok(value.as_deref().map(<[u8]>::to_vec)),
             None if self.overlay.ranges.covers(key) => Ok(None),
-            None => Engine::owned(&*self.version()?, key),
+            None => Engine::owned(&*self.version()?, key, self.admit),
         }
     }
 
@@ -788,7 +804,7 @@ impl Transaction {
     /// a cached block; answers whether there was one.
     #[cfg(feature = "counters")]
     pub fn read_with(&self, key: &[u8], visit: &mut dyn FnMut(&[u8])) -> Result<bool, Error> {
-        self.read_as(key, Admit::Cache, visit)
+        self.read_as(key, self.admit, visit)
     }
 
     /// [`Self::read_with`], keeping the blocks it decodes in the cache as `admit` says.
@@ -808,7 +824,7 @@ impl Transaction {
             }
             Some(None) => Ok(false),
             None if self.overlay.ranges.covers(key) => Ok(false),
-            None => self.version()?.read_with(key, admit, visit),
+            None => self.version()?.read_with(key, self.admitted(admit), visit),
         }
     }
 
@@ -826,7 +842,8 @@ impl Transaction {
         for key in keys {
             crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
         }
-        self.version()?.read_many(&self.overlay, keys, visit)
+        self.version()?
+            .read_many(&self.overlay, keys, self.admit, visit)
     }
 
     pub fn scan(
@@ -855,7 +872,7 @@ impl Transaction {
         limit: usize,
         visit: &mut Visit<'_>,
     ) -> Result<(), Error> {
-        self.visit_as(lower, upper, order, limit, Admit::Cache, visit)
+        self.visit_as(lower, upper, order, limit, self.admit, visit)
     }
 
     /// [`Self::visit`], keeping the blocks it decodes in the cache as `admit` says.
@@ -884,7 +901,7 @@ impl Transaction {
             (lower, upper),
             order,
             limit,
-            admit,
+            self.admitted(admit),
             visit,
         );
         self.scratch.set(scratch);
