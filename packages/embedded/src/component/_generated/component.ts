@@ -181,90 +181,94 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          fields: Array<{
-            adoption?: {
-              digest: string;
-              index: number;
-              value: any;
-              writer: string;
-            };
-            answer?: {
-              cap?: string;
-              identity?: string;
-              members: Array<string>;
-              upTo?: bigint;
-              version?: { counter: number; nonce: string };
-              writer: string;
-            };
-            entry?: { counter: number; nonce: string };
-            field: string;
-            job?: string;
-            kind: any;
-            level?: number;
-            name: string;
-            own?: Array<{
-              principal?: string;
-              records: ArrayBuffer;
-              seed?: string;
-              writer: string;
-            }>;
-            rest: number;
-            rowId: string;
-            stood?: number;
-            table: string;
-            unstarted?: true;
-            value?: any;
-          }>;
+          fields: Array<
+            Array<{
+              adoption?: {
+                digest: string;
+                index: number;
+                value: any;
+                writer: string;
+              };
+              answer?: {
+                cap?: string;
+                identity?: string;
+                members: Array<string>;
+                upTo?: bigint;
+                version?: { counter: number; nonce: string };
+                writer: string;
+              };
+              entry?: { counter: number; nonce: string };
+              field: string;
+              job?: string;
+              kind: any;
+              level?: number;
+              name: string;
+              own?: Array<{
+                principal?: string;
+                records: ArrayBuffer;
+                seed?: string;
+                writer: string;
+              }>;
+              rest: number;
+              rowId: string;
+              stood?: number;
+              table: string;
+              unstarted?: true;
+              value?: any;
+            }>
+          >;
         },
-        Array<{
-          chunks?: {
-            chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
-            control: { counter: number; nonce: string };
-            directory?: ArrayBuffer;
-            kind: "started";
-            maps: Array<ArrayBuffer>;
-            members?: Array<{
-              index?: number;
-              next?: {
-                from: number;
+        Array<
+          Array<{
+            chunks?: {
+              chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+              control: { counter: number; nonce: string };
+              directory?: ArrayBuffer;
+              kind: "started";
+              maps: Array<ArrayBuffer>;
+              members?: Array<{
                 index?: number;
+                next?: {
+                  from: number;
+                  index?: number;
+                  ready?: number;
+                  status: null | { counter: number; through?: number };
+                  writer: string;
+                };
                 ready?: number;
                 status: null | { counter: number; through?: number };
                 writer: string;
-              };
-              ready?: number;
-              status: null | { counter: number; through?: number };
-              writer: string;
-            }>;
-            nested: Array<{
-              address: Array<string>;
-              directory?: ArrayBuffer;
+              }>;
+              nested: Array<{
+                address: Array<string>;
+                directory?: ArrayBuffer;
+                router: ArrayBuffer;
+              }>;
+              own?: number;
+              raw?: any;
               router: ArrayBuffer;
-            }>;
-            own?: number;
-            raw?: any;
-            router: ArrayBuffer;
-            row: {
-              digest: string;
-              version?: { counter: number; nonce: string };
+              row: {
+                digest: string;
+                version?: { counter: number; nonce: string };
+              };
+              seed: string;
+              status: null | { counter: number; through?: number };
             };
-            seed: string;
-            status: null | { counter: number; through?: number };
-          };
-          folded:
-            | { kind: "idle" }
-            | {
-                flipped: number;
-                kind: "folded";
-                more: boolean;
-                records: number;
-                shown: boolean;
-                value: any;
-                version: { counter: number; nonce: string };
-              }
-            | { flipped: number; kind: "collected"; more: boolean };
-          held: boolean;
-        }>,
+            folded:
+              | { kind: "idle" }
+              | {
+                  flipped: number;
+                  kind: "folded";
+                  more: boolean;
+                  records: number;
+                  shown: boolean;
+                  value: any;
+                  version: { counter: number; nonce: string };
+                }
+              | { flipped: number; kind: "collected"; more: boolean };
+            held: boolean;
+          }>
+        >,
         Name
       >;
       hosted: FunctionReference<
@@ -296,53 +300,59 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           deployed?: number;
-          forget: Array<string>;
+          forget: Array<Array<string>>;
           held?: number;
-          rows: Array<{
-            adoption?: {
-              digest: string;
-              index: number;
-              value: any;
-              writer: string;
-            };
-            field: string;
-            kept?: {
-              bytes: number;
-              docs: Array<{
-                address: Array<string>;
-                bytes: ArrayBuffer;
-                holding: "chunk" | "ids" | "slots";
-                inc: number;
-              }>;
-              seed: string;
-              version: { counter: number; nonce: string };
-            };
-            last: number;
-            level?: number;
-            pair?: {
-              control?: { counter: number; nonce: string };
-              row?: { counter: number; nonce: string };
+          rows: Array<
+            Array<{
+              adoption?: {
+                digest: string;
+                index: number;
+                value: any;
+                writer: string;
+              };
+              field: string;
+              kept?: {
+                bytes: number;
+                docs: Array<{
+                  address: Array<string>;
+                  bytes: ArrayBuffer;
+                  holding: "chunk" | "ids" | "slots";
+                  inc: number;
+                }>;
+                seed: string;
+                version: { counter: number; nonce: string };
+              };
+              last: number;
+              level?: number;
+              pair?: {
+                control?: { counter: number; nonce: string };
+                row?: { counter: number; nonce: string };
+                seed?: string;
+              };
+              principal?: string;
+              records: ArrayBuffer;
+              rowId: string;
               seed?: string;
-            };
-            principal?: string;
-            records: ArrayBuffer;
-            rowId: string;
-            seed?: string;
-            stood?: number;
-            wake: string;
-          }>;
+              stood?: number;
+              wake: string;
+            }>
+          >;
           trusted?: { logged: null | number; stamp: string };
-          verdicts?: Array<{
-            counter: number;
-            held: Array<{
-              code?: string;
-              correction?: ArrayBuffer;
-              verdict: "applied" | "replaced" | "refused";
-            }>;
-          }>;
+          verdicts?: Array<
+            Array<{
+              counter: number;
+              held: {
+                code?: string;
+                corrections?: Array<
+                  Array<{ at: number; correction: ArrayBuffer }>
+                >;
+                each: string;
+              };
+            }>
+          >;
           writer: string;
         },
-        Array<string>,
+        Array<Array<string>>,
         Name
       >;
       markers: FunctionReference<
@@ -410,34 +420,38 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          fields: Array<{
-            digest: string;
-            field: string;
-            kind: any;
-            ops: Array<ArrayBuffer>;
-            rowId: string;
-            unstarted?: boolean;
-          }>;
+          fields: Array<
+            Array<{
+              digest: string;
+              field: string;
+              kind: any;
+              ops: Array<ArrayBuffer>;
+              rowId: string;
+              unstarted?: boolean;
+            }>
+          >;
           whole: boolean;
           writer: string;
         },
         {
-          snaps: Array<{
-            admissions: Array<any>;
-            adoptions?: Array<any>;
-            applied?: Array<any>;
-            asked: Array<string>;
-            behind?: true;
-            bodies: Array<any>;
-            counters?: Array<any>;
-            heads: Array<any>;
-            kept?: true;
-            maps: Array<any>;
-            markers: Array<any>;
-            names: Array<any>;
-            rows: Array<any>;
-            snapshot: bigint;
-          }>;
+          snaps: Array<
+            Array<{
+              admissions: Array<any>;
+              adoptions?: Array<any>;
+              applied?: Array<any>;
+              asked: Array<string>;
+              behind?: true;
+              bodies: Array<any>;
+              counters?: Array<any>;
+              heads: Array<any>;
+              kept?: true;
+              maps: Array<any>;
+              markers: Array<any>;
+              names: Array<any>;
+              rows: Array<any>;
+              snapshot: bigint;
+            }>
+          >;
           stamp: string;
           writer: {
             admissions: Array<any>;
@@ -518,7 +532,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           answers: Array<{
             clock?: number;
             effects?: {
-              inserts?: Array<{ id: string; ordinal: number; table: string }>;
+              inserts?: string;
               revisions?: Array<{ ordinal: number; revId: string }>;
               schedules?: Array<{ id: string; ordinal: number }>;
               uploads?: Array<{ ordinal: number; url: string }>;
@@ -535,11 +549,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               row?: ArrayBuffer;
               spent?: Array<{ counter: number; writer: ArrayBuffer }>;
             }>;
-            held?: Array<{
+            held?: {
               code?: string;
-              correction?: ArrayBuffer;
-              verdict: "applied" | "replaced" | "refused";
-            }>;
+              corrections?: Array<
+                Array<{ at: number; correction: ArrayBuffer }>
+              >;
+              each: string;
+            };
             outcome:
               | "merge"
               | "head"
@@ -830,11 +846,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               owner: { name: string; rowId: string; table: string };
               step: { digest: string; row?: ArrayBuffer };
             }>;
-            bump: Array<{ rowId: string; table: string }>;
+            bump: Array<Array<{ rowId: string; table: string }>>;
             chain?: ArrayBuffer;
             clock: number;
             effects?: {
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
+              inserts: string;
               revisions: Array<{ ordinal: number; revId: string }>;
               schedules: Array<{ id: string; ordinal: number }>;
               uploads: Array<{ ordinal: number; url: string }>;
@@ -855,7 +871,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               uploads: any;
             };
             epoch: string | null;
-            fence: Array<{ rowId: string; table: string }>;
+            fence: Array<Array<{ rowId: string; table: string }>>;
             fields: Array<{
               at?: number;
               cap?: string;
@@ -932,13 +948,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             from?: number;
             identity?: string;
-            inserted: Array<{
-              id: string;
-              lineage: string;
-              named: boolean;
-              ordinal: number;
-              table: string;
-            }>;
+            inserted: Array<
+              Array<{
+                id: string;
+                lineage: string;
+                named: boolean;
+                ordinal: number;
+                table: string;
+              }>
+            >;
             low?: number;
             minted: number;
             outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
@@ -1003,10 +1021,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               root?: string;
               writer: string;
             };
-            born: Array<string>;
+            born: Array<Array<string>>;
             clock?: number;
             effects?: {
-              inserts?: Array<{ id: string; ordinal: number; table: string }>;
+              inserts?: string;
               revisions?: Array<{ ordinal: number; revId: string }>;
               schedules?: Array<{ id: string; ordinal: number }>;
               uploads?: Array<{ ordinal: number; url: string }>;
@@ -1023,11 +1041,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               row?: ArrayBuffer;
               spent?: Array<{ counter: number; writer: ArrayBuffer }>;
             }>;
-            held?: Array<{
+            held?: {
               code?: string;
-              correction?: ArrayBuffer;
-              verdict: "applied" | "replaced" | "refused";
-            }>;
+              corrections?: Array<
+                Array<{ at: number; correction: ArrayBuffer }>
+              >;
+              each: string;
+            };
             outcome:
               | "merge"
               | "head"
@@ -1178,11 +1198,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           from?: number;
           gone: Array<{ fields: Array<string>; rowId: string; table: string }>;
-          held?: Array<{
+          held?: {
             code?: string;
-            correction?: ArrayBuffer;
-            verdict: "applied" | "replaced" | "refused";
-          }>;
+            corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
+            each: string;
+          };
           identity?: string;
           low?: number;
           minted: number;
@@ -1206,7 +1226,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           admitted: boolean;
           clock?: number;
           effects?: {
-            inserts?: Array<{ id: string; ordinal: number; table: string }>;
+            inserts?: string;
             revisions?: Array<{ ordinal: number; revId: string }>;
             schedules?: Array<{ id: string; ordinal: number }>;
             uploads?: Array<{ ordinal: number; url: string }>;
@@ -1223,11 +1243,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             row?: ArrayBuffer;
             spent?: Array<{ counter: number; writer: ArrayBuffer }>;
           }>;
-          held?: Array<{
+          held?: {
             code?: string;
-            correction?: ArrayBuffer;
-            verdict: "applied" | "replaced" | "refused";
-          }>;
+            corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
+            each: string;
+          };
           outcome:
             | "merge"
             | "head"
@@ -1299,7 +1319,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{
           clock?: number;
           effects?: {
-            inserts?: Array<{ id: string; ordinal: number; table: string }>;
+            inserts?: string;
             revisions?: Array<{ ordinal: number; revId: string }>;
             schedules?: Array<{ id: string; ordinal: number }>;
             uploads?: Array<{ ordinal: number; url: string }>;
@@ -1316,11 +1336,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             row?: ArrayBuffer;
             spent?: Array<{ counter: number; writer: ArrayBuffer }>;
           }>;
-          held?: Array<{
+          held?: {
             code?: string;
-            correction?: ArrayBuffer;
-            verdict: "applied" | "replaced" | "refused";
-          }>;
+            corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
+            each: string;
+          };
           outcome:
             | "merge"
             | "head"
