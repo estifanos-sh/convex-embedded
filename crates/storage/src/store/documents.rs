@@ -37,7 +37,7 @@ pub(super) struct TableRuntime {
 pub(super) struct Tables {
     declared: FxHashMap<String, Table>,
     /// docs/spec/fields/lineage.yaml, Filed: the tables a collaborative field of a replicated table
-    /// types an id of, read from those tables' walks at the first question.
+    /// types an id of, read from their declared validators at the first question.
     named: Option<FxHashSet<String>>,
 }
 
@@ -112,7 +112,8 @@ impl Tables {
     }
 
     /// docs/spec/fields/lineage.yaml, Filed: whether a collaborative field of any replicated table
-    /// types an id of `table`, which touches each replicated table holding collaborative fields.
+    /// types an id of `table`, read from each such table's declared validator, so no table's
+    /// runtime is built for the answer.
     pub(super) fn named(&mut self, table: &str) -> Result<bool, StorageError> {
         if !self.declared.contains_key(table) {
             return Ok(false);
@@ -120,27 +121,23 @@ impl Tables {
         if let Some(named) = &self.named {
             return Ok(named.contains(table));
         }
-        let naming: Vec<String> = self
-            .declared
-            .iter()
-            .filter(|(_, held)| {
-                let def = held.def();
-                def.placement == crate::types::TablePlacement::Replicated
-                    && !def.merge_fields.is_empty()
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
         let mut named = FxHashSet::default();
-        for name in naming {
-            let Some(runtime) = self.runtime(&name)? else {
+        for held in self.declared.values() {
+            let def = held.def();
+            if def.placement != crate::types::TablePlacement::Replicated
+                || def.merge_fields.is_empty()
+            {
+                continue;
+            }
+            let Some(document) = def.validator()? else {
                 continue;
             };
-            let Some(walk) = &runtime.walk else {
+            let Some(walk) = Walk::compile(&document, None) else {
                 continue;
             };
             let mut tables = Vec::new();
-            for field in &runtime.merged {
-                if let Some(inside) = walk.field(field) {
+            for field in &def.merge_fields {
+                if let Some(inside) = walk.field(&field.field) {
                     inside.every(&mut tables);
                 }
             }

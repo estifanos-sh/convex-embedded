@@ -499,7 +499,7 @@ impl EmbeddedStore {
     /// the schema does not declare (a system one) is never named.
     ///
     /// # Errors
-    /// A collaborative table whose runtime does not build at this first touch.
+    /// A collaborative table whose declared validator does not parse.
     pub fn named(&self, table: &str) -> Result<bool, StorageError> {
         self.tables.lock().named(table)
     }
