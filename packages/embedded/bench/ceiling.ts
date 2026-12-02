@@ -178,8 +178,10 @@ type Verdicts = {
  *
  * The `plain` stage runs the same shape as plain Convex (`plain:nests`): its spend and most calls.
  *
- * The run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.ceiling.json`
- * and exits 1 when red.
+ * Each wait it names, one device run, push, watch or deployment call, is bounded by
+ * `EMBEDDED_BENCH_GUARD_MS` from when it was named, and a stall names that wait and the device's
+ * connection: its sequential pushes run past one such bound live (about 620 s at 200, `plain`
+ * alone 413 s, 2026-12-02). It writes `PREFIX.backend.SCALE.ceiling.json` and exits 1 when red.
  */
 export class CeilingCheck {
   constructor(private readonly setting: Setting) {}
@@ -193,32 +195,54 @@ export class CeilingCheck {
     const { url, scale, out, stores, guardMs } = this.setting;
     const started = performance.now();
     let stage = "start";
-    let entered = started;
+    let pending = "the device's open";
+    let since = started;
+    let opened = false;
+    let guard: ReturnType<typeof setTimeout> | undefined;
     const seconds = (from: number) => Math.round((performance.now() - from) / 1000);
-    // The guard bounds the whole check, so the stage it fires in names where the time ran out,
-    // not what stalled: each stage's start and the guard's line carry the seconds that tell them
-    // apart.
-    const enter = (next: string) => {
-      stage = next;
-      entered = performance.now();
-      console.log(`ceiling: ${next} at ${seconds(started)} s`);
-    };
     const verdict = new Verdict(out, scale, "ceiling");
-    const guard = setTimeout(
-      () =>
-        verdict.fail(
-          `the check stalled past its guard at ${stage}, ${seconds(entered)} s into it, ${seconds(started)} s into the check`,
-        ),
-      guardMs,
-    );
     const failures: string[] = [];
     const untyped: string[] = [];
     const device = new Replica(join(stores, `ceiling-${crypto.randomUUID().slice(0, 8)}.db`), url);
+    const connection = (): string =>
+      opened ? `${device.fault ?? "no fault"}; ${JSON.stringify(device.state())}` : "not open";
+    /**
+     * The one wait the check stands at. The guard counts from the last one named, so it fires on a
+     * wait that never ended, never on a check whose many sequential pushes each ended in turn.
+     */
+    const waiting = (wait: string) => {
+      pending = wait;
+      since = performance.now();
+      clearTimeout(guard);
+      guard = setTimeout(
+        () =>
+          verdict.fail(
+            `the check stalled past its guard at ${stage}: ${pending}, ${seconds(since)} s into that wait, ${seconds(started)} s into the check; the device: ${connection()}`,
+          ),
+        guardMs,
+      );
+    };
+    const enter = (next: string) => {
+      stage = next;
+      console.log(`ceiling: ${next} at ${seconds(started)} s`);
+    };
+    /** `work`, named the pending wait while it runs. */
+    const named = async <T>(wait: string, work: () => Promise<T>): Promise<T> => {
+      waiting(wait);
+      return await work();
+    };
+    const idle = (after: string) =>
+      named(`${after}: the device's replication online and idle`, () => device.idle());
+    waiting(pending);
     await device.open(true);
+    opened = true;
     const hosted = new ConvexHttpClient(url);
     const tried = async (size: Size, dry: boolean): Promise<string> => {
       try {
-        await device.mutation(fill, { run: crypto.randomUUID(), ...size, dry });
+        await named(
+          `ceilings:fill of ${size.rows} rows${dry ? ", dry" : ""}: the device's run`,
+          () => device.mutation(fill, { run: crypto.randomUUID(), ...size, dry }),
+        );
         return "fits";
       } catch (error) {
         const text = String(error);
@@ -229,7 +253,7 @@ export class CeilingCheck {
     const pushed = async (size: Size): Promise<string> => {
       const ran = await tried(size, false);
       if (ran !== "fits") return `device: ${ran}`;
-      await device.idle();
+      await idle(`ceilings:fill of ${size.rows} rows pushed`);
       const settled = device.settled.findLast((held) => held.function === "ceilings:fill");
       return Settled.outcome(settled);
     };
@@ -283,26 +307,34 @@ export class CeilingCheck {
     enter("nested device");
     const held = `held-${crypto.randomUUID().slice(0, 8)}`;
     for (let from = 0; from < NESTED; from += SEEDED)
-      await device.mutation(seed, { run: held, from, count: SEEDED, body: "a" });
+      await named(`nests:seed from ${from}: the device's run`, () =>
+        device.mutation(seed, { run: held, from, count: SEEDED, body: "a" }),
+      );
     for (let from = 0; from < NESTED; from += SEEDED)
-      await device.mutation(own, { run: held, from, count: SEEDED });
+      await named(`ceilings:own from ${from}: the device's run`, () =>
+        device.mutation(own, { run: held, from, count: SEEDED }),
+      );
     let unown = () => {};
+    waiting(`ceilings:owners: the device's watch answering ${NESTED} parents`);
     await new Promise<void>((resolve) => {
       unown = device.watch(owners, { run: held }, (rows) => {
         if (Array.isArray(rows) && rows.length === NESTED) resolve();
       });
     });
     let unwatch = () => {};
+    waiting(`nests:list: the device's watch answering ${NESTED} rows`);
     await new Promise<void>((resolve) => {
       unwatch = device.watch(list, { run: held }, (rows) => {
         if (Array.isArray(rows) && rows.length === NESTED) resolve();
       });
     });
-    await device.idle();
+    await idle("the run's rows seeded");
     const ran = async (calls: number): Promise<string> => {
       console.log(`ceiling: nested dry ${calls} at ${seconds(started)} s`);
       try {
-        await device.mutation(saves, { run: held, calls, checkpoints: true, dry: true });
+        await named(`ceilings:saves of ${calls} calls, dry: the device's run`, () =>
+          device.mutation(saves, { run: held, calls, checkpoints: true, dry: true }),
+        );
         return "fits";
       } catch (error) {
         const text = String(error);
@@ -316,15 +348,20 @@ export class CeilingCheck {
     const saved = async (calls: number, checkpoints = true) => {
       let predicted: unknown;
       try {
-        predicted = await device.mutation(saves, { run: held, calls, checkpoints, dry: false });
+        predicted = await named(`ceilings:saves of ${calls} calls: the device's run`, () =>
+          device.mutation(saves, { run: held, calls, checkpoints, dry: false }),
+        );
       } catch (error) {
         const text = String(error);
         const outcome = /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
         return { calls, checkpoints, outcome, predicted: undefined, replay: undefined };
       }
-      await device.idle();
+      await idle(`ceilings:saves of ${calls} calls pushed`);
       const settled = device.settled.findLast((write) => write.function === "ceilings:saves");
-      const first: { spent?: Spent } | null = await hosted.query(got, { run: held, n: 0 });
+      const first: { spent?: Spent } | null = await named(
+        `ceilings:saves of ${calls} calls: the deployment's nests:get`,
+        () => hosted.query(got, { run: held, n: 0 }),
+      );
       const outcome = Settled.outcome(settled);
       return { calls, checkpoints, outcome, predicted, replay: first?.spent };
     };
@@ -383,7 +420,9 @@ export class CeilingCheck {
       this.setting.plain === undefined ? hosted : new ConvexHttpClient(this.setting.plain);
     const control = `plain-${crypto.randomUUID().slice(0, 8)}`;
     for (let from = 0; from < PLAIN; from += PLAIN_SEEDED)
-      await plain.mutation(plainSeed, { run: control, from, count: PLAIN_SEEDED });
+      await named(`controls:seed from ${from}: the plain deployment's run`, () =>
+        plain.mutation(plainSeed, { run: control, from, count: PLAIN_SEEDED }),
+      );
     const controlled = async (
       calls: number,
       checkpoints: boolean,
@@ -391,13 +430,10 @@ export class CeilingCheck {
       callee: "plain" | "controls" | "reused" | "heavy" = "plain",
     ) => {
       try {
-        const replay: Spent = await plain.mutation(plainNests, {
-          run: control,
-          calls,
-          checkpoints,
-          callee,
-          dry,
-        });
+        const replay: Spent = await named(
+          `plain:nests of ${calls} calls${dry ? ", dry" : ""}: the plain deployment's run`,
+          () => plain.mutation(plainNests, { run: control, calls, checkpoints, callee, dry }),
+        );
         return { plain: true, calls, checkpoints, callee, outcome: "applied", replay };
       } catch (error) {
         const text = String(error);
@@ -434,19 +470,26 @@ export class CeilingCheck {
 
     enter("ends device");
     const sent = async (reference: typeof ends, args: Record<string, unknown>) => {
+      const revIds = Array.isArray(args.revIds) ? args.revIds.length : undefined;
+      const name = `${getFunctionName(reference)} ${JSON.stringify({ ...args, revIds })}`;
       let predicted: unknown;
       try {
-        predicted = await device.mutation(reference, { run: held, ...args });
+        predicted = await named(`${name}: the device's run`, () =>
+          device.mutation(reference, { run: held, ...args }),
+        );
       } catch (error) {
         const text = String(error);
         const outcome = /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
         return { ...args, outcome, predicted: undefined, replay: undefined };
       }
-      await device.idle();
+      await idle(`${name} pushed`);
       const settled = device.settled.findLast(
         (write) => write.function === getFunctionName(reference),
       );
-      const first: { spent?: Spent } | null = await hosted.query(got, { run: held, n: 0 });
+      const first: { spent?: Spent } | null = await named(
+        `${name}: the deployment's nests:get`,
+        () => hosted.query(got, { run: held, n: 0 }),
+      );
       return {
         ...args,
         outcome: Settled.outcome(settled),
@@ -456,7 +499,9 @@ export class CeilingCheck {
     };
     const reached = async (reads: number): Promise<string> => {
       try {
-        await device.mutation(ends, { run: held, reads, dry: true });
+        await named(`ceilings:ends of ${reads} reads, dry: the device's run`, () =>
+          device.mutation(ends, { run: held, reads, dry: true }),
+        );
         return "fits";
       } catch (error) {
         const text = String(error);
@@ -504,12 +549,13 @@ export class CeilingCheck {
     const sorted = `kinds-${crypto.randomUUID().slice(0, 8)}`;
     await sent(sorts, { run: sorted, rows: MIXED });
     let unlist = () => {};
+    waiting(`kinds:listed: the device's watch answering ${MIXED} rows`);
     await new Promise<void>((resolve) => {
       unlist = device.watch(listed, { run: sorted }, (rows) => {
         if (Array.isArray(rows) && rows.length === MIXED) resolve();
       });
     });
-    await device.idle();
+    await idle("the kinds rows sorted");
     for (const fields of [["text"], ...KINDS.map((kind) => [kind]), ["text", ...KINDS]])
       spends.push(await sent(mixes, { kinds: sorted, calls: MIXED, fields }));
     unlist();
@@ -519,12 +565,13 @@ export class CeilingCheck {
       const deep = `deep-${crypto.randomUUID().slice(0, 8)}`;
       await sent(sorts, { run: deep, rows: MIXED });
       let undeep = () => {};
+      waiting(`kinds:listed of ${deep}: the device's watch answering ${MIXED} rows`);
       await new Promise<void>((resolve) => {
         undeep = device.watch(listed, { run: deep }, (rows) => {
           if (Array.isArray(rows) && rows.length === MIXED) resolve();
         });
       });
-      await device.idle();
+      await idle(`the ${field} rows sorted`);
       spends.push(await sent(mixes, { kinds: deep, calls: MIXED, fields: [field], width }));
       undeep();
     }
@@ -590,6 +637,7 @@ export class CeilingCheck {
     }
     unwatch();
     unown();
+    waiting("the device's destroy");
     await device.destroy();
     const ended = performance.now();
     clearTimeout(guard);

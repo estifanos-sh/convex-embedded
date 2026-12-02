@@ -1,7 +1,7 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `notes`, `history`, `joined`, `nests`,
+ * application's own (`bench/linear/convex`: the `reads`, `ceilings`, `notes`, `history`, `joined`, `nests`,
  * `papers`, `parts` and `settled` modules, their transports and run, the settle module, `embedded:push` and
  * `embedded:pull`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -31,6 +31,7 @@ import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/v
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import * as ceilings from "../linear/convex/ceilings";
 import * as history from "../linear/convex/history";
 import * as joined from "../linear/convex/joined";
 import * as nests from "../linear/convex/nests";
@@ -38,6 +39,7 @@ import * as notes from "../linear/convex/notes";
 import * as papers from "../linear/convex/papers";
 import * as parts from "../linear/convex/parts";
 import * as reads from "../linear/convex/reads";
+import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
 import * as joinedTransport from "../linear/convex/_embedded/transport/joined";
 import * as nestsTransport from "../linear/convex/_embedded/transport/nests";
@@ -99,6 +101,7 @@ class Socket {
     this.#registry.add("embedded:pull", pull);
     for (const [module, app, transport] of [
       ["reads", reads, readsTransport],
+      ["ceilings", ceilings, ceilingsTransport],
       ["notes", notes, notesTransport],
       ["history", history, historyTransport],
       ["joined", joined, joinedTransport],
