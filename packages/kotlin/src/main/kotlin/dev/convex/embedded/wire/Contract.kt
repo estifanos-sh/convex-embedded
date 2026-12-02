@@ -5,6 +5,6 @@ package dev.convex.embedded.wire
 
 internal object Contract {
   const val BRIDGE: String = "sha256:c9804a5e117ef0e526b3cdd285a6101bf22644ee089708a1db9b9aff45c11348"
-  const val WIRE: String = "sha256:a71e234a29a5fa896b5234fa4fe642ba487416d37b1977bc209cab2da1f9c227"
-  const val STORAGE: String = "sha256:3ffd0936c27ab141c45e67b54f86f8fb7c05a710a60a31f05ed05808abb57333"
+  const val WIRE: String = "sha256:03c5b0e5cee918de54cf86d41cbda8beadebeb270a8c9853822e9fe142a0934b"
+  const val STORAGE: String = "sha256:07c33c82d10e917e976926aefe9a9c9481a6a68f9ecdd6d043f6385e8cb57f41"
 }
