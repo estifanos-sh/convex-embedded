@@ -956,17 +956,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               upTo?: bigint;
               wake?: string;
             }>;
+            filed: Array<string>;
             from?: number;
             identity?: string;
-            inserted: Array<
-              Array<{
-                id: string;
-                lineage: string;
-                named: boolean;
-                ordinal: number;
-                table: string;
-              }>
-            >;
             low?: number;
             minted: number;
             outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
