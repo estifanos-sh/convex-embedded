@@ -2,7 +2,7 @@
 //! kernel and driver and the bench application's deployment in process (`heavy.rs`,
 //! `packages/embedded/bench/oracle/socket.ts`) (docs/spec/fields/log.yaml, Born). The insert
 //! sends no row of them: the row is their only copy, and the device holds each on the seed every
-//! start of the unmoved row writes (docs/spec/fields/log.yaml, Seeded). Five cases:
+//! start of the unmoved row writes (docs/spec/fields/log.yaml, Seeded). Six cases:
 //!
 //! - `bulk`: `NOTES` notes of `SIZE` characters each, inserted online one call each: the bytes the
 //!   deployment wrote, at most `BULK` times the texts' own, as a plain Convex insert writes the
@@ -19,10 +19,16 @@
 //! - `split`: a note inserted empty and rewritten whole by a later call in the same push, as an
 //!   editor's split inserts a block and types into it: the empty value seeds no row on either side,
 //!   so the later record names no seed the deployment never logs (docs/spec/fields/log.yaml,
-//!   Stated).
+//!   Stated);
+//! - `refiled`: a note inserted offline and its plain text typed into by a later call, both sent
+//!   in one call, the deployment refusing the typing (`notes:edit`'s `fail` mode, its run's flag
+//!   written by another client): the insert's settlement refiles the held field under the hosted
+//!   id before the call's held answer is taken up, which must find the refused record under that
+//!   name (docs/spec/storage/ids.md, Settled) rather than end the driver.
 //!
-//! In every case each record lands: none is refused, the device's queue ends, and the deployment's
-//! text holds every keystroke. In `fed` and `same` the row's list items, inserted without `_id`s,
+//! In every case but `refiled` each record lands: none is refused, the device's queue ends, and the
+//! deployment's text holds every keystroke. In `refiled` the typing alone is refused, the queue
+//! ends with no failure, and the deployment holds the inserted text and no typing. In `fed` and `same` the row's list items, inserted without `_id`s,
 //! each hold the one its commit assigned, the same on the deployment as on the device
 //! (docs/spec/fields/merge.yaml, Assigned).
 
@@ -51,6 +57,7 @@ enum Case {
     Same,
     Moved,
     Split,
+    Refiled,
 }
 
 impl Case {
@@ -61,6 +68,7 @@ impl Case {
             Self::Same => "same",
             Self::Moved => "moved",
             Self::Split => "split",
+            Self::Refiled => "refiled",
         }
     }
 
@@ -73,6 +81,7 @@ impl Case {
             Self::Same => ("zQhello", 0, 0),
             Self::Moved => ("zworld", 0, 1),
             Self::Split => ("z", 0, 0),
+            Self::Refiled => ("hello", 0, 0),
         }
     }
 }
@@ -90,6 +99,7 @@ struct Seeded {
     written: u64,
     data: u64,
     text: String,
+    plain: String,
     items: usize,
     /// The row's list items each name an `_id`, the device's read of them the same ones.
     named: bool,
@@ -106,8 +116,10 @@ struct Seeded {
 impl Seeded {
     fn pass(&self, case: Case) -> bool {
         let (text, sown, let_go) = case.expected();
-        let landed = self.queued == Some(false) && self.refused == 0 && self.failures.is_empty();
-        landed
+        let ended = self.queued == Some(false) && self.failures.is_empty();
+        let refused = usize::from(matches!(case, Case::Refiled));
+        ended
+            && self.refused == refused
             && match case {
                 Case::Bulk => self.ratio() <= BULK,
                 Case::Fed | Case::Same => {
@@ -120,6 +132,7 @@ impl Seeded {
                 }
                 Case::Moved => self.text == text && self.sown == sown && self.let_go == let_go,
                 Case::Split => self.text == text && self.replaced == 0 && self.let_go == let_go,
+                Case::Refiled => self.text == text && self.plain.is_empty(),
             }
     }
 
@@ -165,13 +178,15 @@ fn query(
     Ok(value.clone())
 }
 
-/// The rich text the deployment holds of note `id`, and its list items' `_id`s.
-fn held(socket: &mut Socket, id: &str) -> Result<(String, Vec<Option<String>>), String> {
+/// The rich text and the plain text the deployment holds of note `id`, and its list items' `_id`s.
+fn held(socket: &mut Socket, id: &str) -> Result<(String, String, Vec<Option<String>>), String> {
     let whole = query(socket, "notes:whole", &serde_json::json!({ "id": id }))?;
-    let text = whole["body"]["text"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| format!("notes:whole answered {whole}"))?;
+    let text = |field: &serde_json::Value| {
+        field
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("notes:whole answered {whole}"))
+    };
     let items = whole["doc"]["items"]
         .as_array()
         .map_or_else(Vec::new, |items| {
@@ -180,7 +195,7 @@ fn held(socket: &mut Socket, id: &str) -> Result<(String, Vec<Option<String>>), 
                 .map(|item| item["_id"].as_str().map(str::to_owned))
                 .collect()
         });
-    Ok((text, items))
+    Ok((text(&whole["body"]["text"])?, text(&whole["plain"])?, items))
 }
 
 /// The `_id`s of note `id`'s list items as the device's store holds them, read offline, where the
@@ -286,6 +301,10 @@ fn counted(driven: &Driven) -> (u64, u64) {
 
 /// Drives `case` to its end, its counts filed in `seeded`: the hosted id of the note it typed into,
 /// none for `bulk`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm a case, each driving the core and the deployment in its own order"
+)]
 fn drove(
     case: Case,
     driven: &mut Driven,
@@ -378,6 +397,29 @@ fn drove(
             socket.answer(driven)?;
             id = Some(hosted(socket, run)?);
         }
+        Case::Refiled => {
+            socket.write("notes:flag", &serde_json::json!({ "run": run }))?;
+            driven.drive(vec![CoreInput::Network { online: false }])?;
+            socket.answer(driven)?;
+            let note = born(driven, run, "hello", 0, None)?;
+            driven.call(
+                CallKind::Mutation,
+                "notes:edit",
+                &object(&[
+                    ("id", note),
+                    ("pos", Value::Float64(0.0)),
+                    ("remove", Value::Float64(0.0)),
+                    ("text", Value::String("z".to_owned())),
+                    ("plain", Value::Boolean(true)),
+                    ("mode", Value::String("fail".to_owned())),
+                ]),
+            )?;
+            socket.heard = Some(Vec::new());
+            driven.heard = Some(Vec::new());
+            driven.drive(vec![CoreInput::Network { online: true }])?;
+            socket.answer(driven)?;
+            id = Some(hosted(socket, run)?);
+        }
     }
     Ok(id)
 }
@@ -414,8 +456,9 @@ fn seeded(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Seeded, S
         }
         (seeded.sown, seeded.let_go) = counted(&driven);
         if let Some(id) = id {
-            let (text, items) = held(&mut socket, &id)?;
+            let (text, plain, items) = held(&mut socket, &id)?;
             seeded.text = text;
+            seeded.plain = plain;
             seeded.items = items.len();
             seeded.named = items.iter().all(Option::is_some) && items == seeded.device;
             if !seeded.named {
@@ -442,7 +485,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let mut red = Vec::new();
-    for case in [Case::Bulk, Case::Fed, Case::Same, Case::Moved, Case::Split] {
+    for case in [
+        Case::Bulk,
+        Case::Fed,
+        Case::Same,
+        Case::Moved,
+        Case::Split,
+        Case::Refiled,
+    ] {
         match seeded(pack, program, &dir, case) {
             Ok(seeded) => {
                 println!(
@@ -453,6 +503,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "data": seeded.data,
                         "ratio": format!("{:.2}", seeded.ratio()),
                         "text": seeded.text,
+                        "plain": seeded.plain,
                         "items": seeded.items,
                         "named": seeded.named,
                         "sown": seeded.sown,
@@ -477,7 +528,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a device's insert sends no row of its log-kind fields: its later records start them from the row's seed, byte for byte the deployment's, an empty row seeds none, and a moved row runs them at head",
+            "gate": "a device's insert sends no row of its log-kind fields: its later records start them from the row's seed, byte for byte the deployment's, an empty row seeds none, a moved row runs them at head, and a record refused in its row's inserting call is found where the settlement refiled it",
             "red": red,
             "pass": red.is_empty(),
         })

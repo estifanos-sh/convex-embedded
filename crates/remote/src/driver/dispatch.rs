@@ -812,11 +812,14 @@ impl PushLane {
     /// from the store.
     fn held_of<'h>(
         slot: &'h mut Option<Held>,
-        watch: &super::held::Watch,
+        watch: &mut super::held::Watch,
         session: &Session,
         writer: Writer,
     ) -> RemoteResult<(&'h mut Held, HeldCall)> {
-        let mut held = match slot.take() {
+        if let Some(held) = slot.as_mut() {
+            Self::refiled(held, watch, session)?;
+        }
+        let held = match slot.take() {
             Some(held) if held.writer == writer => held,
             Some(mut held) if held.succeeds(writer) => {
                 session.store.write(|store| {
@@ -831,7 +834,6 @@ impl PushLane {
             }
             _ => Self::resumed(session, writer)?,
         };
-        held.renamed(session.store.read(|store| Ok(store.fields().renamed()?))?);
         let bound = HeldCall::new(
             value::Hex::encode(&writer.0),
             watch.marked(&held.revised()),
@@ -839,6 +841,19 @@ impl PushLane {
             Vec::new(),
         );
         Ok((slot.insert(held), bound))
+    }
+
+    /// docs/spec/storage/ids.md, Settled: the held fields the store refiled since the held state
+    /// last took them, taken up by it and by its reads' wire references before either names one.
+    fn refiled(
+        held: &mut Held,
+        watch: &mut super::held::Watch,
+        session: &Session,
+    ) -> RemoteResult<()> {
+        let renamed = session.store.read(|store| Ok(store.fields().renamed()?))?;
+        watch.renamed(&renamed);
+        held.renamed(renamed);
+        Ok(())
     }
 
     /// The held state the store holds under `writer` as it opened: each held record whose push
@@ -930,7 +945,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
         };
-        held.renamed(session.store.read(|store| Ok(store.fields().renamed()?))?);
+        Self::refiled(held, &mut self.watch, session)?;
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));
         }
@@ -987,6 +1002,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut().filter(|held| carried && held.busy()) else {
             return Ok(Taken::default());
         };
+        Self::refiled(held, &mut self.watch, session)?;
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         session.store.write(|store| {
             Ok(store.fields().held(&held.flying(), |holds| {
@@ -1008,6 +1024,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(Taken::default());
         };
+        Self::refiled(held, &mut self.watch, session)?;
         let deferring = held.deferring();
         if deferring.is_empty() {
             return Ok(Taken::default());
@@ -1028,7 +1045,7 @@ impl PushLane {
     /// writer over ([`Self::held_of`]) before the answers held back land ([`Self::held_heard`]).
     fn rotated(&mut self, session: &Session) -> RemoteResult<Taken> {
         let writer = Writer::replica(session.replica()?.as_str());
-        let (held, _) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
+        let (held, _) = Self::held_of(&mut self.held, &mut self.watch, session, writer)?;
         if held.writer != writer {
             return Ok(Taken::default());
         }
@@ -1187,6 +1204,9 @@ impl PushLane {
         tick: &mut RemoteTick,
         reclaimed: Option<u64>,
     ) -> RemoteResult<()> {
+        if let Some(held) = self.held.as_mut() {
+            Self::refiled(held, &mut self.watch, session)?;
+        }
         let mut call = self.call.take();
         if let Some(call) = &mut call
             && let Some(verdicts) = &call.held
@@ -1520,7 +1540,7 @@ impl PushLane {
         let carries = self.window.map_or(carries, |window| carries.min(window));
         let limit = self.limit(&failed, carries, retired);
         let batch = Writer::replica(replica.as_str());
-        let (held, bound) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
+        let (held, bound) = Self::held_of(&mut self.held, &mut self.watch, session, writer)?;
         if held.writer != writer {
             return Ok(tick);
         }

@@ -223,6 +223,17 @@ impl Watch {
             .collect()
     }
 
+    /// docs/spec/storage/ids.md, Settled: each held field the store refiled, `(minted, hosted)`,
+    /// keeps its wire reference under the hosted name unless that name holds its own, so an
+    /// answer naming the reference finds the field where the held state holds it.
+    pub(crate) fn renamed(&mut self, renamed: &[(String, String)]) {
+        for (from, to) in renamed {
+            if let Some(wire) = self.wired.remove(from) {
+                self.wired.entry(to.clone()).or_insert(wire);
+            }
+        }
+    }
+
     /// The chunks a push answered for the held fields it folded in its write, each by the held
     /// name its wire reference was asked under; a reference no read named is no field held here.
     pub(crate) fn landed(

@@ -22,8 +22,10 @@ are records of one field, keeps the minted id
 as lineage, and rewrites the rows naming it, in a plain or a collaborative value, through their
 `[Refs]` entries, never a scan: each such row changes for every read of it, its collaborative values
 now rendering the hosted id by lineage. The replica's feed and snapshot install of each field the
-settlement refiled take the hosted id as it lands, before the next answer settles, so a let-go, pin or
-answer of the field names where the store files it.
+settlement refiled take the hosted id as it lands, before the next answer settles, and the driver's
+held state and its reads' wire references take it before the answer of the call that carried the
+settlement is taken up, so a let-go, pin or answer of the field, a record of that same call refused,
+replaced or left unrun among them, names where the store files it and never ends the driver.
 
 ## Files
 
