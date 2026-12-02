@@ -427,8 +427,15 @@ export class Replays {
     const prepared = replay.run;
     const viewed = await this.#viewed(rendering, verdicts, run);
     const fresh = new Map<string, string>();
+    const born = new Set(
+      rendering
+        ? verdicts.flatMap((verdict) =>
+            verdict.verdict === "merge" && verdict.inserted ? [verdict.ref] : [],
+          )
+        : [],
+    );
     for (const { ref } of [...verdicts, ...(run.source?.adopted ?? [])])
-      if (!replay.woken.has(ref) && !fresh.has(ref))
+      if (!replay.woken.has(ref) && !fresh.has(ref) && !born.has(ref))
         fresh.set(ref, await new Settles(ctx.scheduler).field(ref));
     const woken = (ref: string): string | undefined => replay.woken.get(ref) ?? fresh.get(ref);
     const args: Logging = {

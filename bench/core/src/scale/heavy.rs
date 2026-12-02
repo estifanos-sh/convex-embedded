@@ -54,14 +54,28 @@ impl Socket {
         })
     }
 
-    fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
+    fn line(&mut self, line: &str) -> Result<serde_json::Value, String> {
         writeln!(self.input, "{line}").map_err(|error| error.to_string())?;
         let mut answer = String::new();
         self.output
             .read_line(&mut answer)
             .map_err(|error| error.to_string())?;
-        let answer: serde_json::Value = serde_json::from_str(&answer)
-            .map_err(|error| format!("the socket answered {error}"))?;
+        serde_json::from_str(&answer).map_err(|error| format!("the socket answered {error}"))
+    }
+
+    /// The scheduled jobs the deployment ran so far, by function name.
+    pub(super) fn ran(&mut self) -> Result<BTreeMap<String, u64>, String> {
+        let answer = self.line(r#"{"ran":true}"#)?;
+        Ok(answer["ran"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, runs)| runs.as_u64().map(|runs| (name.clone(), runs)))
+            .collect())
+    }
+
+    fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
+        let answer = self.line(line)?;
         Ok(answer["frames"]
             .as_array()
             .into_iter()

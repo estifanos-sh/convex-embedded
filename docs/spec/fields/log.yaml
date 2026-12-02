@@ -1525,7 +1525,10 @@ Woken:
     schedules at most two functions besides a settle's link, and a row's name travels once a level
     of a tree as deep as the logarithm of the call's rows. A job of the tree is not the job its rows name, which has ended, so a later wake
     of the field does not exit for it and may fold the row first; the tree's job then finds it
-    folded. A field whose rows the push folded itself (Holding, Born) logs none and is not woken. A
+    folded. A field whose rows the push folded itself (Holding, Born) is not woken: a held one logs
+    none, and one of the log a rendering record's own insert starts logs that record's one row,
+    which its call folds before it commits (Born), a later record of the call writing it waking it
+    as any write does. A
     run no device made wakes every row whose fields it started or logged a row to in one such wake
     (Hosted), and an open each field it seeded (Seeded); their rows name no wake. The job names the row and the refs
     and names of the fields it wakes; a settle decides each field apart (Exit), folds each that does

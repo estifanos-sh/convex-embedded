@@ -104,10 +104,14 @@ Calls:
     a Head's digest again only for a minted id its cuts place that no replay inserted; a row holding
     an id whose hosting moves is handed nothing, and its run stamps it. A record whose handler calls
     another replicated function seats its values in its rows for the call to read
-    (mutations/nested.yaml, Seated), so a nested call makes no call of the component's.
+    (mutations/nested.yaml, Seated), so a nested call makes no call of the component's. A held
+    field has no field log (fields/merge.yaml, Unlogged), so `fields/view` names none: a record
+    writing only held fields, at head or not, makes `fields/push` alone, its fields judged on their
+    chunks.
   from:
     [
       Admitted,
+      fields/merge.Unlogged,
       fields/log.Hosted,
       fields/log.Snapshot,
       fields/log.Rendered,

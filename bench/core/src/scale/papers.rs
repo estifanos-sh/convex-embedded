@@ -7,8 +7,11 @@
 //! chunk's bound at about 130 blocks, so the deployment's folds re-key the nested list as the
 //! device's records land (docs/spec/fields/log.yaml, Repointed). Judged: the deployment holds
 //! every block in the device's order, the device's watch is handed the deployment's outline, and
-//! the replication driver never ends (principles.NoLoss).
+//! the replication driver never ends (principles.NoLoss), and the deployment runs fewer settle jobs
+//! than blocks inserted, for a field a push starts and folds itself is not woken
+//! (docs/spec/fields/log.yaml, Woken; the `inserts` check's settle jobs).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -68,8 +71,24 @@ fn deployed(socket: &mut Socket, paper: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// The deployment's settle functions, as its scheduler names their jobs.
+const SETTLE: &str = "_embedded/transport/_settle:";
+
+/// The settle jobs `ran` holds past `before`, by function.
+fn settles(ran: &BTreeMap<String, u64>, before: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
+    ran.iter()
+        .filter(|(name, _)| name.starts_with(SETTLE))
+        .map(|(name, runs)| {
+            let past = before.get(name).copied().unwrap_or(0);
+            (name.clone(), runs.saturating_sub(past))
+        })
+        .filter(|(_, runs)| *runs > 0)
+        .collect()
+}
+
 struct Papers {
     every: usize,
+    settles: BTreeMap<String, u64>,
     deployed: usize,
     watched: Option<usize>,
     ordered: bool,
@@ -82,6 +101,8 @@ impl Papers {
             && self.watched == Some(inserts)
             && self.ordered
             && self.failures.is_empty()
+            && usize::try_from(self.settles.values().sum::<u64>())
+                .is_ok_and(|settles| settles < inserts)
     }
 }
 
@@ -126,6 +147,7 @@ fn papers(
             },
         ])?;
         socket.answer(&mut driven)?;
+        let before = socket.ran()?;
         let mut after = Value::Null;
         for index in 0..inserts {
             let id = driven
@@ -145,6 +167,7 @@ fn papers(
             }
         }
         socket.answer(&mut driven)?;
+        let settled = settles(&socket.ran()?, &before);
         let watched = driven
             .shown(1)
             .map(|bytes| Value::decode(bytes).map_err(|_| "an undecodable outline".to_owned()))
@@ -164,6 +187,7 @@ fn papers(
             .collect::<Vec<_>>();
         Ok(Papers {
             every,
+            settles: settled,
             deployed: deployed.len(),
             ordered: watched.as_ref() == Some(&deployed),
             watched: watched.map(|watched| watched.len()),
@@ -209,6 +233,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "deployed": papers.deployed,
                         "watched": papers.watched,
                         "ordered": papers.ordered,
+                        "settles": papers.settles,
                         "failures": papers.failures,
                     })
                 );
@@ -226,7 +251,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": format!("{inserts} blocks inserted online one after another into a paper's nested list all land, the driver never ending"),
+            "gate": format!("{inserts} blocks inserted online one after another into a paper's nested list all land, the driver never ending, with fewer settle jobs than blocks"),
             "red": red,
             "pass": red.is_empty(),
         })

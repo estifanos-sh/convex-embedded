@@ -30,8 +30,8 @@ const LINEAR = 1.5;
 const BORN = 1;
 /** The record of a push held to its second: its component calls carry what the second's do and a tail row more for each record between ({@link Tail}). */
 const RECORD = 40;
-/** The component calls of a record whose run writes at head: its view and its push ({@link CallsLaw}). */
-const HEAD = ["embedded/fields/view", "embedded/fields/push"];
+/** The component calls of a record whose run writes the paper's held body at head: its push alone, a held field naming no view ({@link CallsLaw}). */
+const HEAD = ["embedded/fields/push"];
 /** The settle function, as the deployment's log names it. */
 const SETTLE = "/_embedded/transport/_settle:run";
 /** Convex's inactivity close of a socket that never answers (`serverInactivityThreshold`). */

@@ -17,7 +17,8 @@
  * true}`: every waiting job run, each answered to the core's session with a transition), or a new
  * connection (`{"connect": true}`, which clears the query set as a new session's); one JSON line
  * out the frames it answers (`{"frames": [text]}`): to another client's mutation its response
- * alone. As Convex's sync worker
+ * alone; `{"ran": true}` is answered the scheduled jobs run so far by name (`{"frames": [], "ran":
+ * {name: runs}}`). As Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
  * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
@@ -291,6 +292,11 @@ class Socket {
     const frame: unknown = JSON.parse(text);
     return await this.#mutation(Object(frame), false);
   }
+
+  /** The scheduled jobs run so far, by function name. */
+  get ran(): Record<string, number> {
+    return Object.fromEntries(this.#registry.ran);
+  }
 }
 
 const socket = new Socket();
@@ -305,6 +311,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   const asked: unknown = JSON.parse(line);
   const frame: unknown = Reflect.get(Object(asked), "frame");
   const other: unknown = Reflect.get(Object(asked), "other");
+  if (Reflect.get(Object(asked), "ran") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran })}\n`);
+    continue;
+  }
   const frames =
     typeof frame === "string"
       ? await socket.frame(frame)
