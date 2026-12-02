@@ -61,7 +61,7 @@ impl Keys<'_> {
         let keys = &*self;
         let mut out = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -108,7 +108,7 @@ impl Keys<'_> {
             },
         )?;
         if !out.is_empty() {
-            self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
+            self.delete_range(prefix.as_bytes(), prefix.end());
             for (holder, row) in &out {
                 let key = self.rowed(Table::RefsByHolder, identity, holder, row)?;
                 let key = self.row_named(key, table, id)?;

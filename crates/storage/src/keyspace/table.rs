@@ -448,7 +448,7 @@ impl Keys<'_> {
         if entries.is_empty() {
             return Ok(());
         }
-        self.delete_range(from.as_bytes().to_vec(), from.end());
+        self.delete_range(from.as_bytes(), from.end());
         for (rest, value) in entries {
             let value = moved(&rest, value)?;
             let mut key = to.as_bytes().to_vec();
@@ -572,14 +572,15 @@ impl Keys<'_> {
 
     /// Deletes every entry under `prefix`.
     pub(crate) fn clear(&mut self, prefix: &Key) {
-        self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
+        self.delete_range(prefix.as_bytes(), prefix.end());
     }
 
     /// [`Self::clear`] only when an entry lies under `prefix`, so a prefix that holds nothing
     /// leaves no range deletion, which a memtable would paint into its ranges and every later scan
     /// of its log would merge past.
     pub(crate) fn clear_held(&mut self, prefix: &Key) -> Result<(), StorageError> {
-        let end = prefix.end();
+        let mut end = self.spare_take();
+        key::end(prefix.as_bytes(), &mut end);
         let mut held = false;
         self.visit(
             Bound::Included(prefix.as_bytes()),
@@ -592,7 +593,9 @@ impl Keys<'_> {
             },
         )?;
         if held {
-            self.delete_range(prefix.as_bytes().to_vec(), end);
+            self.delete_range(prefix.as_bytes(), end);
+        } else {
+            self.spare_keep(end);
         }
         Ok(())
     }
@@ -643,7 +646,7 @@ impl Keys<'_> {
 
     /// Deletes every table of every generation.
     pub(crate) fn tables_drop_all(&mut self) {
-        self.delete_range(vec![TABLES], vec![TABLES + 1]);
+        self.delete_range([TABLES].as_slice(), [TABLES + 1].as_slice());
     }
 
     /// Every entry the engine holds, labelled by keyspace, or by table under [`TABLES`].

@@ -161,7 +161,9 @@ impl Keys<'_> {
         let prefix = self
             .origin_identity(generation, identity)?
             .ordinal(kind.cast_unsigned());
-        self.clear_held(&prefix)
+        let cleared = self.clear_held(&prefix);
+        self.done(prefix.into());
+        cleared
     }
 
     pub(crate) fn origin_read(
@@ -171,10 +173,10 @@ impl Keys<'_> {
         kind: i64,
         record_key: &[u8],
     ) -> Result<Option<OriginRecord>, StorageError> {
-        let key = self.origin_key(generation, identity, kind, record_key);
-        self.read(key?)?
-            .map(|bytes| record_decode(identity.to_owned(), kind, record_key.to_vec(), &bytes))
-            .transpose()
+        let key = self.origin_key(generation, identity, kind, record_key)?;
+        self.decoded(key, |bytes| {
+            record_decode(identity.to_owned(), kind, record_key.to_vec(), bytes)
+        })
     }
 
     /// Whether a record is held, read without copying its payload.

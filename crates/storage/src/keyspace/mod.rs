@@ -38,7 +38,7 @@ use std::ops::{Bound, ControlFlow};
 
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use key::{Key, Owned, Spelled};
+use key::{Key, Spelled};
 
 /// An engine failure as the store answers it: a failed durable sync is indeterminate, and an
 /// engine it ended answers every later call as ended.
@@ -111,10 +111,17 @@ impl<'t> Keys<'t> {
         Key::within(self.spare_take(), space)
     }
 
+    /// A copy of `key` in a buffer an earlier key left, for fields built after it.
+    pub(crate) fn copy(&self, key: &Key) -> Key {
+        Key::copied(self.spare_take(), key)
+    }
+
     /// Keeps `key`'s buffer for the next key, once the operation it names is done.
     pub(crate) fn done(&self, key: Spelled<'_>) {
-        if let Spelled::Built(key) = key {
-            self.spare_keep(key.into_bytes());
+        match key {
+            Spelled::Built(key) => self.spare_keep(key.into_bytes()),
+            Spelled::Owned(bytes) => self.spare_keep(bytes),
+            Spelled::Bytes(_) => {}
         }
     }
 
@@ -234,40 +241,27 @@ impl<'t> Keys<'t> {
         Ok(())
     }
 
-    pub(crate) fn write(&mut self, key: impl Into<Owned>, value: Vec<u8>) {
-        self.write_owned(key.into(), value);
+    /// Stages `value` under `key`, copied to a block of its length, so the key's buffer serves
+    /// the next key.
+    pub(crate) fn write<'k>(&mut self, key: impl Into<Spelled<'k>>, value: Vec<u8>) {
+        self.write_spelled(key.into(), value);
     }
 
-    fn write_owned(&mut self, key: Owned, value: Vec<u8>) {
-        match key {
-            Owned::Built(key) => {
-                self.kept_write(key.as_bytes(), Some(&value));
-                self.txn.write(key.as_bytes(), value);
-                self.done(Spelled::Built(key));
-            }
-            Owned::Bytes(key) => {
-                self.kept_write(&key, Some(&value));
-                self.txn.write(key, value);
-            }
-        }
+    fn write_spelled(&mut self, key: Spelled<'_>, value: Vec<u8>) {
+        self.kept_write(key.as_bytes(), Some(&value));
+        self.txn.write(key.as_bytes(), value);
+        self.done(key);
     }
 
-    pub(crate) fn delete(&mut self, key: impl Into<Owned>) {
-        self.delete_owned(key.into());
+    /// Stages the deletion of `key`, copied as [`Self::write`] copies it.
+    pub(crate) fn delete<'k>(&mut self, key: impl Into<Spelled<'k>>) {
+        self.delete_spelled(key.into());
     }
 
-    fn delete_owned(&mut self, key: Owned) {
-        match key {
-            Owned::Built(key) => {
-                self.kept_write(key.as_bytes(), None);
-                self.txn.delete(key.as_bytes());
-                self.done(Spelled::Built(key));
-            }
-            Owned::Bytes(key) => {
-                self.kept_write(&key, None);
-                self.txn.delete(key);
-            }
-        }
+    fn delete_spelled(&mut self, key: Spelled<'_>) {
+        self.kept_write(key.as_bytes(), None);
+        self.txn.delete(key.as_bytes());
+        self.done(key);
     }
 
     /// Deletes `key` only when it holds a value, so a key never written leaves no tombstone.
@@ -278,9 +272,16 @@ impl<'t> Keys<'t> {
         Ok(())
     }
 
-    pub(crate) fn delete_range(&mut self, lower: Vec<u8>, upper: Vec<u8>) {
-        self.kept_range(&lower, &upper);
-        self.txn.delete_range(lower, upper);
+    pub(crate) fn delete_range<'k, 'u>(
+        &mut self,
+        lower: impl Into<Spelled<'k>>,
+        upper: impl Into<Spelled<'u>>,
+    ) {
+        let (lower, upper) = (lower.into(), upper.into());
+        self.kept_range(lower.as_bytes(), upper.as_bytes());
+        self.txn.delete_range(lower.as_bytes(), upper.as_bytes());
+        self.done(lower);
+        self.done(upper);
     }
 
     /// Hands up to `limit` entries within the bounds to `visit`, borrowed from where the engine

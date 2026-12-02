@@ -48,8 +48,6 @@ impl Keys<'_> {
             .table_in_generation(Table::Lineages, generation)
             .ordinal(self.ordinal(Kind::Identity, identity)?);
         let key = self.row_named(scoped, table, id)?;
-        self.read(key)?
-            .map(|bytes| Values::new(&bytes).packed())
-            .transpose()
+        self.decoded(key, |bytes| Values::new(bytes).packed())
     }
 }

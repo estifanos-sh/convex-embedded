@@ -50,8 +50,17 @@ fn client_id(text: &str) -> Option<([u8; 16], u64)> {
 }
 
 /// A key being built, field by field.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key(Vec<u8>);
+
+/// A copy keeps the room a key starts with, so the fields built after it fit without growing.
+impl Clone for Key {
+    fn clone(&self) -> Self {
+        let mut bytes = Vec::with_capacity(self.0.len().max(ROOM));
+        bytes.extend_from_slice(&self.0);
+        Self(bytes)
+    }
+}
 
 impl Key {
     /// The key past every key `prefix` starts.
@@ -76,6 +85,14 @@ impl Key {
         bytes.clear();
         bytes.reserve(ROOM);
         bytes.push(space);
+        Self(bytes)
+    }
+
+    /// `key`, built in `bytes`, a buffer a key held before.
+    pub(crate) fn copied(mut bytes: Vec<u8>, key: &Self) -> Self {
+        bytes.clear();
+        bytes.reserve(key.0.len().max(ROOM));
+        bytes.extend_from_slice(&key.0);
         Self(bytes)
     }
 
@@ -175,7 +192,7 @@ impl Key {
 
     /// The first key after every key that starts with this one.
     pub(crate) fn end(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.0.len() + 1);
+        let mut out = Vec::with_capacity(self.0.len());
         end(&self.0, &mut out);
         out
     }
@@ -194,10 +211,11 @@ pub(crate) fn end(prefix: &[u8], out: &mut Vec<u8>) {
     out.resize(prefix.len() + 1, 0xFF);
 }
 
-/// A key a keyspace operation reads: one its [`super::Keys`] built, whose buffer it keeps for
-/// the next key, or bytes held elsewhere.
+/// A key a keyspace operation reads: one its [`super::Keys`] built or a key's bytes it takes,
+/// whose buffer it keeps for the next key, or bytes held elsewhere.
 pub(crate) enum Spelled<'k> {
     Built(Key),
+    Owned(Vec<u8>),
     Bytes(&'k [u8]),
 }
 
@@ -205,8 +223,15 @@ impl Spelled<'_> {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Built(key) => key.as_bytes(),
+            Self::Owned(bytes) => bytes,
             Self::Bytes(bytes) => bytes,
         }
+    }
+}
+
+impl From<Vec<u8>> for Spelled<'_> {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Owned(bytes)
     }
 }
 
@@ -230,25 +255,6 @@ impl<'k> From<&'k Key> for Spelled<'k> {
 
 impl<'k> From<&'k Vec<u8>> for Spelled<'k> {
     fn from(bytes: &'k Vec<u8>) -> Self {
-        Self::Bytes(bytes)
-    }
-}
-
-/// A key a keyspace operation writes: one its [`super::Keys`] built, copied to a block of its
-/// length so the buffer serves the next key, or bytes the write takes.
-pub(crate) enum Owned {
-    Built(Key),
-    Bytes(Vec<u8>),
-}
-
-impl From<Key> for Owned {
-    fn from(key: Key) -> Self {
-        Self::Built(key)
-    }
-}
-
-impl From<Vec<u8>> for Owned {
-    fn from(bytes: Vec<u8>) -> Self {
         Self::Bytes(bytes)
     }
 }

@@ -23,7 +23,17 @@ pub(crate) struct Queue {
 impl Keys<'_> {
     /// The queue of the entries under `prefix`, its front kept in the active generation.
     pub(crate) fn queue(&self, prefix: Key) -> Queue {
-        Self::queue_at(prefix, self.generation)
+        let front = self
+            .table_in_generation(Table::Fronts, self.generation)
+            .bytes(prefix.as_bytes())
+            .into_bytes();
+        Queue { prefix, front }
+    }
+
+    /// Keeps `queue`'s buffers for the next keys, once the operation it served is done.
+    pub(crate) fn queue_done(&self, queue: Queue) {
+        self.spare_keep(queue.prefix.into_bytes());
+        self.spare_keep(queue.front);
     }
 
     /// The queue of the entries under `prefix`, its front kept in `generation`, which its
@@ -50,7 +60,7 @@ impl Keys<'_> {
         value: Vec<u8>,
     ) -> Result<(), StorageError> {
         if key < self.queue_front(queue)? {
-            self.write(queue.front.clone(), key.clone());
+            self.write(queue.front.as_slice(), key.clone());
         }
         self.write(key, value);
         Ok(())
@@ -76,7 +86,7 @@ impl Keys<'_> {
             )?;
             let first = first.unwrap_or(end);
             if first != front {
-                self.write(queue.front.clone(), first);
+                self.write(queue.front.as_slice(), first);
             }
         }
         Ok(())
@@ -86,7 +96,7 @@ impl Keys<'_> {
     /// its prefix's end without a read for the next entry.
     pub(crate) fn queue_emptied(&mut self, queue: &Queue, key: Vec<u8>) {
         self.delete(key);
-        self.write(queue.front.clone(), queue.prefix.end());
+        self.write(queue.front.as_slice(), queue.prefix.end());
     }
 
     /// Moves `queue`'s front past `key`, every entry up to which the caller deleted: a queue
@@ -94,7 +104,7 @@ impl Keys<'_> {
     pub(crate) fn queue_past(&mut self, queue: &Queue, key: &[u8]) {
         let mut past = key.to_vec();
         past.push(0);
-        self.write(queue.front.clone(), past);
+        self.write(queue.front.as_slice(), past);
     }
 
     /// [`Self::range`] over `queue`, from its front.

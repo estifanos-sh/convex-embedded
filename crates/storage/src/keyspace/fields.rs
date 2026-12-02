@@ -805,7 +805,7 @@ impl Keys<'_> {
         ] {
             let prefix = self.place(space, place)?;
             let end = prefix.end();
-            self.delete_range(prefix.as_bytes().to_vec(), end);
+            self.delete_range(prefix.as_bytes(), end);
         }
         Ok(())
     }
@@ -866,7 +866,7 @@ impl Keys<'_> {
         );
         let mut kept = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -896,7 +896,7 @@ impl Keys<'_> {
             return Ok(());
         }
         let end = prefix.end();
-        self.delete_range(prefix.as_bytes().to_vec(), end);
+        self.delete_range(prefix.as_bytes(), end);
         Ok(())
     }
 
@@ -922,7 +922,7 @@ impl Keys<'_> {
                 row,
             );
             let end = prefix.end();
-            self.delete_range(prefix.as_bytes().to_vec(), end);
+            self.delete_range(prefix.as_bytes(), end);
         }
         Ok(())
     }

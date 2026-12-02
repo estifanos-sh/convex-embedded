@@ -760,7 +760,7 @@ impl<'t> Keys<'t> {
             let prefix = generation_key(self.generation)
                 .ordinal(ordinal)
                 .ordinal(owner);
-            self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
+            self.delete_range(prefix.as_bytes(), prefix.end());
         }
         self.rows_count_clear(identity, table)
     }
@@ -783,7 +783,7 @@ impl<'t> Keys<'t> {
     /// Deletes every document of every table in `generation`.
     pub(crate) fn documents_drop_generation(&mut self, generation: i64) {
         let prefix = generation_key(generation);
-        self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
+        self.delete_range(prefix.as_bytes(), prefix.end());
     }
 
     /// The documents of `table` in `generation`, whose rows `codec` encodes, past `after`, the key
@@ -900,7 +900,7 @@ impl<'t> Keys<'t> {
     /// Deletes every document in every generation.
     pub(crate) fn documents_drop_all(&mut self) {
         let prefix = Key::new(DOCUMENTS);
-        self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
+        self.delete_range(prefix.as_bytes(), prefix.end());
     }
 }
 
@@ -922,7 +922,7 @@ impl Documents<'_, '_> {
     /// its names assigned ordinals.
     fn partition(&mut self, create: bool) -> Result<Option<Key>, StorageError> {
         if let Some(prefix) = &self.prefix {
-            return Ok(Some(prefix.clone()));
+            return Ok(Some(self.keys.copy(prefix)));
         }
         let (table, identity) = if create {
             (
@@ -941,16 +941,21 @@ impl Documents<'_, '_> {
         let prefix = generation_key(self.keys.generation)
             .ordinal(table)
             .ordinal(identity);
-        self.prefix = Some(prefix.clone());
-        Ok(Some(prefix))
+        let copy = self.keys.copy(&prefix);
+        self.prefix = Some(prefix);
+        Ok(Some(copy))
     }
 
     fn row_key(&self, prefix: &Key, id: &str) -> Key {
-        id_field(prefix.clone().tag(ROWS), self.table, id)
+        id_field(self.keys.copy(prefix).tag(ROWS), self.table, id)
     }
 
     fn order_key(&self, prefix: &Key, creation_time: f64, id: &str) -> Key {
-        let key = prefix.clone().tag(ORDER).fixed(&time(creation_time));
+        let key = self
+            .keys
+            .copy(prefix)
+            .tag(ORDER)
+            .fixed(&time(creation_time));
         id_field(key, self.table, id)
     }
 
@@ -1232,8 +1237,8 @@ impl Documents<'_, '_> {
         self.search_write(&prefix, id, &written)?;
         let order = self.order_key(&prefix, old.creation_time(), id);
         self.keys.delete(order);
-        let row = self.row_key(&prefix, id);
         self.keys.delete(row);
+        self.keys.done(prefix.into());
         self.keys.rows_count_add(self.identity, self.table, -1)?;
         Ok(true)
     }

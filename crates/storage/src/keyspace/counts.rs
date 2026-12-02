@@ -56,7 +56,9 @@ impl Keys<'_> {
         count: Count,
     ) -> Result<usize, StorageError> {
         let key = self.count_key(identity, count)?;
-        self.count_held(&key)
+        let held = self.count_held(&key);
+        self.done(key.into());
+        held
     }
 
     pub(crate) fn count_add(
@@ -82,7 +84,9 @@ impl Keys<'_> {
         table: &str,
     ) -> Result<usize, StorageError> {
         let key = self.rows_key(identity, table)?;
-        self.count_held(&key)
+        let held = self.count_held(&key);
+        self.done(key.into());
+        held
     }
 
     /// The rows the count at `key` holds, and the number its table's last inserted row took.
