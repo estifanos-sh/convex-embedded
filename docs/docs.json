@@ -7,6 +7,12 @@
   "installCommand": "pnpm add @estifanos-sh/convex-embedded",
   "startSlug": "/start/quickstart",
   "llmsDescription": "Local-first storage and replication for Convex applications using @estifanos-sh/convex-embedded.",
+  "specification": {
+    "path": "docs/spec",
+    "lean": "lean",
+    "title": "Specification",
+    "description": "The rules Convex Embedded's device and deployment keep, each beside the Lean model that checks it."
+  },
   "hero": {
     "eyebrow": "Local-first runtime for Convex",
     "status": "Open source",
