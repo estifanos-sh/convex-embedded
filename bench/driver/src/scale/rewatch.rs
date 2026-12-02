@@ -748,7 +748,7 @@ fn change(put: &[&str], gone: &[&str], rows: &[&str], hash: &str) -> String {
         .map(|(at, row)| format!(r#"{{"path":"/page/{at}","table":"notes","rowId":"{row}"}}"#))
         .collect::<Vec<_>>();
     format!(
-        r#"{{"pageId":"pg0","removed":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":true,"continueCursor":"c"}},"resultRows":[{}],"resultHash":"{hash}"}}"#,
+        r#"{{"pageId":"pg0","removed":[{}],"changes":[[{}]],"files":[],"result":{{"page":[{}],"isDone":true,"continueCursor":"c"}},"resultRows":[{}],"resultHash":"{hash}"}}"#,
         gone.iter().map(named).collect::<Vec<_>>().join(","),
         puts.join(","),
         vec!["null"; rows.len()].join(","),
@@ -1109,7 +1109,7 @@ fn beside(dir: &Path, first: bool) -> Result<Beside, String> {
         return Err("the pages are not watched".to_owned());
     };
     let foreign = format!(
-        r#"{{"pageId":"pg0","removed":[],"changes":[{{"table":"foreign","rowId":"f0","fields":{{"body":"a"}}}}],"files":[],"result":{{"page":[null,null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{refused}"}},{{"path":"/page/1","table":"foreign","rowId":"f0"}}],"resultHash":"f"}}"#
+        r#"{{"pageId":"pg0","removed":[],"changes":[[{{"table":"foreign","rowId":"f0","fields":{{"body":"a"}}}}]],"files":[],"result":{{"page":[null,null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{refused}"}},{{"path":"/page/1","table":"foreign","rowId":"f0"}}],"resultHash":"f"}}"#
     );
     let row = format!("r{other}");
     deployment.refusals = 0;

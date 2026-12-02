@@ -16,7 +16,9 @@ import { Budget } from "../../src/server/budget";
 import { referencePath } from "../../src/server/hosted";
 import type { Installation } from "../../src/server/installation";
 import { Page } from "../../src/server/page";
-import type { QueryRow } from "../../src/server/query";
+import { Crossed } from "../../src/server/crossed";
+import { Paged } from "../../src/server/paged";
+import { type QueryRow, transportResultValidator } from "../../src/server/query";
 import { Transport } from "../../src/server/transport";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 
@@ -132,11 +134,11 @@ export class SplitCost {
             used.documentsRead - start.documentsRead > (limits.documentsRead ?? Infinity)
           ) {
             counted.refused += 1;
-            return {
+            return Crossed.encode(transportResultValidator(), {
               embeddedResult: "refused",
               message: Limit.text("bytesRead", limits.bytesRead),
               reads: [],
-            };
+            });
           }
           budget.read(size);
           page.push(row);
@@ -178,8 +180,9 @@ export class SplitCost {
           ],
           bytes: DocumentSize.value(answered),
         };
-        counted.run = Math.max(counted.run, DocumentSize.value(returned));
-        return returned;
+        const crossed = Crossed.encode(transportResultValidator(), returned);
+        counted.run = Math.max(counted.run, DocumentSize.value(crossed));
+        return crossed;
       },
     };
     const ctx = fake as unknown as GenericQueryCtx<GenericDataModel>;
@@ -196,7 +199,7 @@ export class SplitCost {
         );
       for (const piece of answer.pages)
         if ("changes" in piece)
-          for (const change of piece.changes)
+          for (const change of Paged.decode(piece.changes))
             if (typeof change !== "string") seen.push(Number(record(change.fields)?.n));
       return answer.spans.filter((span) => span.dirty);
     };

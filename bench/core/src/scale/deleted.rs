@@ -171,7 +171,7 @@ impl Deployment {
     fn note(at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}",{}}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultHash":"notes:text:{at}"}}"#,
+            r#"{{"members":[[{{"table":"notes","rowId":"{id}"}}]],"changes":[[{{"table":"notes","rowId":"{id}",{}}}]],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultHash":"notes:text:{at}"}}"#,
             Self::disclosed(at, "plain"),
         )
     }
@@ -198,7 +198,7 @@ impl Deployment {
             })
             .collect::<Vec<_>>();
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],{}}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],{}}}"#,
             members.join(","),
             changes.join(","),
             Self::result(function, &rows, end)

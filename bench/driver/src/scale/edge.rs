@@ -90,7 +90,7 @@ fn held(n: usize) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(",");
     let value = format!(
-        r#"{{"fingerprints":{{"$bytes":"{}"}},"changes":[{changes}],"files":[]}}"#,
+        r#"{{"fingerprints":{{"$bytes":"{}"}},"changes":[[{changes}]],"files":[]}}"#,
         base64(&prints)
     );
     let text = frame(subscriber.query(), &value);

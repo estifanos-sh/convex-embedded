@@ -45,7 +45,7 @@ impl Deployment {
             changes.push(field(&id, RUN, at, &format!("{at}:x")));
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":1,"resultRows":[],"resultHash":"p"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":1,"resultRows":[],"resultHash":"p"}}"#,
             members.join(","),
             changes.join(",")
         )

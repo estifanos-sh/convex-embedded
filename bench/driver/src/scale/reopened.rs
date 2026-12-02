@@ -331,7 +331,7 @@ impl Played {
             format!(r#"{{"page":[{result}],"isDone":true,"continueCursor":"c"}}"#)
         };
         format!(
-            r#"{{"members":[{members}],"changes":[{}],"files":[],"result":{result},"resultRows":[{rows}],"resultHash":"{hash}"}}"#,
+            r#"{{"members":[[{members}]],"changes":[[{}]],"files":[],"result":{result},"resultRows":[{rows}],"resultHash":"{hash}"}}"#,
             self.changes(function, carried)
         )
     }

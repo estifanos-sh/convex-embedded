@@ -314,7 +314,7 @@ impl Deployment {
             }
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":{},"splitCursor":{}}},"resultRows":[{}],{}"resultHash":"{}:{}:{}:{}"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":{},"splitCursor":{}}},"resultRows":[{}],{}"resultHash":"{}:{}:{}:{}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),
@@ -405,7 +405,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}:{}"}}],"spans":[{{"at":0}}]}}"#,
+            r#"{{"pages":[{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}:{}"}}],"spans":[{{"at":0}}]}}"#,
             members.join(","),
             changes.join(","),
             vec!["null"; spliced.len()].join(","),

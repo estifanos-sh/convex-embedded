@@ -285,7 +285,7 @@ export class RereadCheck {
     if (Array.isArray(value))
       return value.reduce<number>((sum, item) => sum + RereadCheck.bodies(item), 0);
     if (!record(value)) return 0;
-    let sum = Array.isArray(value.changes) ? value.changes.length : 0;
+    let sum = Array.isArray(value.changes) ? value.changes.flat().length : 0;
     for (const [key, item] of Object.entries(value))
       if (key !== "changes") sum += RereadCheck.bodies(item);
     return sum;

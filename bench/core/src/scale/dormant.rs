@@ -72,7 +72,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w:{}"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w:{}"}}"#,
             members.join(","),
             changes.join(","),
             result.join(","),
@@ -84,7 +84,7 @@ impl Deployment {
     fn body(&self, at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"members":[{{"table":"watch","rowId":"{id}"}}],"changes":["watch|{id}"],"files":[],"result":"{}","resultRows":[],"withheld":true,"resultHash":"b:{at}:{}"}}"#,
+            r#"{{"members":[[{{"table":"watch","rowId":"{id}"}}]],"changes":[["watch|{id}"]],"files":[],"result":"{}","resultRows":[],"withheld":true,"resultHash":"b:{at}:{}"}}"#,
             self.bodies[at], self.bodies[at]
         )
     }

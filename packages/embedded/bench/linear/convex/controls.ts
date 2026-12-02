@@ -36,7 +36,7 @@ export const spent = query({
     const rows =
       request === undefined
         ? held(answer, "page")
-        : held(answer, "pages").flatMap((page) => held(page, "changes"));
+        : held(answer, "pages").flatMap((page) => held(page, "changes").flat());
     return {
       ranges: after.databaseQueries.used - before.databaseQueries.used,
       documents: after.documentsRead.used - before.documentsRead.used,

@@ -1096,11 +1096,25 @@ pub fn unbase64(text: &str) -> Vec<u8> {
     out
 }
 
+/// The items of the list `name` of `page`, which goes in pages of at most Convex's 8,192 items an
+/// array (docs/spec/sync/pages.yaml, Lean).
+pub fn items(page: &serde_json::Value, name: &str) -> Vec<serde_json::Value> {
+    page[name]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_array)
+        .flatten()
+        .cloned()
+        .collect()
+}
+
 /// The fingerprints of the rows `page` carries, in its order (docs/spec/sync/pages.yaml,
 /// Fingerprint).
 pub fn printed(page: &serde_json::Value) -> Result<Vec<[u8; 8]>, String> {
     let read = |name: &str| {
-        storage::json::value(&page[name].to_string()).map_err(|error| error.to_string())
+        storage::json::value(&serde_json::Value::Array(items(page, name)).to_string())
+            .map_err(|error| error.to_string())
     };
     let (changes, files) = (read("changes")?, read("files")?);
     remote::pull::fingerprints(&changes.encode(), &files.encode())
@@ -1115,10 +1129,8 @@ pub fn printed(page: &serde_json::Value) -> Result<Vec<[u8; 8]>, String> {
 
 /// The rows `page` holds, sorted by fingerprint, as a device holding it names them.
 fn holding(page: &serde_json::Value) -> Result<Arc<[storage::RemotePrint]>, String> {
-    let mut held = page["changes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mut held = items(page, "changes")
+        .iter()
         .zip(printed(page)?)
         .map(|(row, print)| storage::RemotePrint {
             print,
@@ -1132,7 +1144,7 @@ fn holding(page: &serde_json::Value) -> Result<Arc<[storage::RemotePrint]>, Stri
 
 /// Whether a `rows` answer carries a row.
 fn carries(answer: &str) -> bool {
-    answer.contains(r#""changes":[{"#)
+    answer.contains(r#""changes":[[{"#)
 }
 
 /// A `rows` read of `page`: every fingerprint, the rows the read's `known` does not name, and
@@ -1141,10 +1153,8 @@ pub fn fetched(page: &serde_json::Value, read: &serde_json::Value) -> Result<Str
     let prints = printed(page)?;
     let known = unbase64(read["known"]["$bytes"].as_str().unwrap_or(""));
     let known = known.chunks(8).collect::<std::collections::BTreeSet<_>>();
-    let changes = page["changes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let changes = items(page, "changes")
+        .iter()
         .zip(&prints)
         .filter(|(_, print)| !known.contains(&print[..]))
         .map(|(change, _)| change.to_string())
@@ -1175,7 +1185,7 @@ pub fn fetched(page: &serde_json::Value, read: &serde_json::Value) -> Result<Str
         .get("files")
         .map_or_else(|| "[]".to_owned(), ToString::to_string);
     Ok(format!(
-        r#"{{"fingerprints":{{"$bytes":"{}"}},"changes":[{changes}],"files":{files}{part}}}"#,
+        r#"{{"fingerprints":{{"$bytes":"{}"}},"changes":[[{changes}]],"files":{files}{part}}}"#,
         base64(&prints.concat())
     ))
 }
@@ -1190,15 +1200,15 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
         .flatten()
         .map(named)
         .collect::<Vec<_>>();
-    let mut rows = page["changes"].as_array().cloned().unwrap_or_default();
+    let mut rows = items(page, "changes");
     rows.retain(|row| !gone.contains(&named(row)));
-    for change in changed["changes"].as_array().into_iter().flatten() {
-        match rows.iter_mut().find(|row| named(row) == named(change)) {
-            Some(row) => *row = change.clone(),
-            None => rows.push(change.clone()),
+    for change in items(changed, "changes") {
+        match rows.iter_mut().find(|row| named(row) == named(&change)) {
+            Some(row) => *row = change,
+            None => rows.push(change),
         }
     }
-    page["changes"] = serde_json::Value::Array(rows);
+    page["changes"] = serde_json::json!([rows]);
     if changed.get("result").is_some() {
         for name in [
             "result",
@@ -1733,11 +1743,11 @@ impl Deployment {
 
     fn framed(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
         let named = page_id.map_or_else(
-            || format!(r#""members":[{{"table":"notes","rowId":"r{at}"}}],"#),
+            || format!(r#""members":[[{{"table":"notes","rowId":"r{at}"}}]],"#),
             |id| format!(r#""pageId":"{id}","removed":[],"#),
         );
         format!(
-            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":{body}}}}}],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultHash":"{hash}{at}"}}"#
+            r#"{{{named}"changes":[[{{"table":"notes","rowId":"r{at}","fields":{{"body":{body}}}}}]],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultHash":"{hash}{at}"}}"#
         )
     }
 
@@ -1771,7 +1781,7 @@ impl Deployment {
             )
         });
         format!(
-            r#"{{"members":[{members}],"changes":[{carried}],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}"}}"#
+            r#"{{"members":[[{members}]],"changes":[[{carried}]],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}"}}"#
         )
     }
 
@@ -1964,8 +1974,8 @@ impl Deployment {
                 .replace(r#""table":"notes""#, table);
                 let page = match self.born.take_if(|_| *at == 0) {
                     Some((member, change)) => page
-                        .replacen(r#""members":["#, &format!(r#""members":[{member},"#), 1)
-                        .replacen(r#""changes":["#, &format!(r#""changes":[{change},"#), 1),
+                        .replacen(r#""members":[["#, &format!(r#""members":[[{member},"#), 1)
+                        .replacen(r#""changes":[["#, &format!(r#""changes":[[{change},"#), 1),
                     None => page,
                 };
                 self.keep(*at, &page);
@@ -2056,12 +2066,11 @@ impl Deployment {
     fn served(page: &serde_json::Value, request: &serde_json::Value) -> Result<String, String> {
         let mut served: serde_json::Value =
             serde_json::from_str(&fetched(page, request)?).map_err(|error| error.to_string())?;
-        served["members"] = page["changes"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let members = items(page, "changes")
+            .iter()
             .map(|row| serde_json::json!({ "table": row["table"], "rowId": row["rowId"] }))
-            .collect();
+            .collect::<Vec<_>>();
+        served["members"] = serde_json::json!([members]);
         if let Some(served) = served.as_object_mut() {
             served.remove("fingerprints");
         }
@@ -2252,7 +2261,7 @@ fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> 
     } else {
         String::new()
     };
-    format!(r#"{{"pageId":"{id}","removed":[],"changes":[{puts}],"files":[]{part}}}"#)
+    format!(r#"{{"pageId":"{id}","removed":[],"changes":[[{puts}]],"files":[]{part}}}"#)
 }
 
 fn changed(dir: &Path, n: usize) -> Result<Changed, String> {

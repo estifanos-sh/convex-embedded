@@ -22,7 +22,7 @@ export const envelopeValidator = () =>
     localSchedules: v.any(),
     uploads: v.any(),
     revisionCheckpoints: v.any(),
-    inserts: v.any(),
+    inserts: v.string(),
   });
 export type Envelope = Infer<ReturnType<typeof envelopeValidator>>;
 

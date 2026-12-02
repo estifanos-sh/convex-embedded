@@ -455,7 +455,7 @@ impl PageAnswer {
         ])?;
         let members = fields
             .present("members")
-            .map(PullMember::decode_all)
+            .map(|_| fields.pages("members").and_then(PullMember::decode_all))
             .transpose()?;
         let page = PullPage::fields(fields, answer, Listed::Members(members), seam)?;
         Ok(Self::Rows { page_id, page })

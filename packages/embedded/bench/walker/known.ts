@@ -16,7 +16,9 @@ import type { EmbeddedComponent } from "../../src/server/define";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Page } from "../../src/server/page";
-import type { QueryRow } from "../../src/server/query";
+import { Crossed } from "../../src/server/crossed";
+import { Paged } from "../../src/server/paged";
+import { type QueryRow, transportResultValidator } from "../../src/server/query";
 import { Transport } from "../../src/server/transport";
 import type { Known } from "../../../../docs/spec/sync/pages.yaml";
 
@@ -88,7 +90,7 @@ export class KnownCost {
           [],
           ask,
         );
-        return {
+        return Crossed.encode(transportResultValidator(), {
           embeddedResult: "answered",
           answered,
           continueCursor,
@@ -101,7 +103,7 @@ export class KnownCost {
               page: { order: "asc", edge: position(to), rows: page.length },
             },
           ],
-        };
+        });
       },
     };
     const ctx = fake as never;
@@ -126,7 +128,7 @@ export class KnownCost {
     const page = new Page(installation);
     const answer = await page.read(ctx, { kind: "rerun", ...span });
     for (const piece of "pages" in answer ? answer.pages : [])
-      counted.rows += "changes" in piece ? piece.changes.length : 0;
+      counted.rows += "changes" in piece ? Paged.decode(piece.changes).length : 0;
     const { runs: reran, bytes } = counted;
     await page.rows(ctx, { kind: "rows", ...span });
     return {

@@ -177,17 +177,18 @@ pub fn hashed(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<(String, storage
         .ok_or_else(|| RemoteError::protocol("a page's changes must be an array"))?
         .map(Change::decode)
         .collect::<RemoteResult<Vec<_>>>()?;
-    hashes(&changes, Items::decode(files))
+    let files: Vec<&[u8]> = Items::decode(files).into_iter().flatten().collect();
+    hashes(&changes, &files)
 }
 
 /// docs/spec/sync/pages.yaml, Lean: each change's plain hash and its fingerprint
 /// (docs/spec/sync/pages.yaml, Fingerprint), hashed off the bytes the answer holds.
 fn hashes(
     changes: &[Change<'_>],
-    files: Option<Items<'_>>,
+    files: &[&[u8]],
 ) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
     let mut held = BTreeMap::new();
-    for file in files.into_iter().flatten() {
+    for &file in files {
         let file = Spans::open(file, "page file")?;
         let Ok(id) = file.string("storageId") else {
             return Err(RemoteError::protocol("a page file names no storage id"));
@@ -316,18 +317,18 @@ pub struct PullMember {
 }
 
 impl PullMember {
-    /// Every member a wire array names.
-    pub(crate) fn decode_all(value: &[u8]) -> RemoteResult<Vec<Self>> {
-        let Some(items) = Items::decode(value) else {
-            return Err(RemoteError::protocol("page members must be an array"));
-        };
-        each(items, |value| {
-            let fields = Spans::open(value, "page member")?;
-            Ok(Self {
-                table: fields.string("table")?.into(),
-                id: fields.string("rowId")?.into(),
+    /// Every member the pages of a page's `members` name (docs/spec/sync/pages.yaml, Lean).
+    pub(crate) fn decode_all(items: Vec<&[u8]>) -> RemoteResult<Vec<Self>> {
+        items
+            .into_iter()
+            .map(|value| {
+                let fields = Spans::open(value, "page member")?;
+                Ok(Self {
+                    table: fields.string("table")?.into(),
+                    id: fields.string("rowId")?.into(),
+                })
             })
-        })
+            .collect()
     }
 }
 
@@ -616,10 +617,12 @@ impl PullPage {
         seam: Option<Value>,
     ) -> RemoteResult<Self> {
         let changes = fields
-            .array("changes")?
+            .pages("changes")?
+            .into_iter()
             .map(Change::decode)
             .collect::<RemoteResult<Vec<_>>>()?;
-        let hashes = hashes(&changes, fields.present("files").and_then(Items::decode))?;
+        let files = fields.pages("files")?;
+        let hashes = hashes(&changes, &files)?;
         let changes = changes
             .into_iter()
             .zip(hashes)
@@ -643,7 +646,10 @@ impl PullPage {
                 )
             }
         };
-        let files = each(fields.array("files")?, PullFile::decode)?;
+        let files = files
+            .into_iter()
+            .map(PullFile::decode)
+            .collect::<RemoteResult<Vec<_>>>()?;
         let result = match fields.present("result") {
             Some(skeleton) => {
                 let skeleton =

@@ -110,7 +110,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w"}}"#,
             members.join(","),
             changes.join(","),
             vec!["null"; self.n].join(","),
@@ -146,7 +146,7 @@ impl Deployment {
             r#","withheld":true"#
         };
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}]{withheld},"resultHash":"s:{at}:{}:{}"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}]{withheld},"resultHash":"s:{at}:{}:{}"}}"#,
             members.join(","),
             changes.join(","),
             result.join(","),

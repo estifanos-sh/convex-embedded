@@ -231,7 +231,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}"#,
             members.join(","),
             changes.join(","),
             vec!["null"; spliced.len()].join(","),

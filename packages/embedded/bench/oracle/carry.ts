@@ -31,6 +31,7 @@ import { record as recordOf } from "../../src/lib/record";
 import {
   decodeSent,
   encodeAnswer,
+  Envelopes,
   type HeldCall,
   type HeldField,
   mutationTransportValidator,
@@ -1073,6 +1074,7 @@ export class Carry {
     const fields = inserted.map(({ id }) => Lineage.ref(TABLE, id, "f0"));
     const push = {
       flat: Versions.most({
+        envelope: { inserts: decoded.inserts },
         inserted: lineages,
         effects: { inserts: inserted },
         fence: rowsOf,
@@ -1080,6 +1082,7 @@ export class Carry {
         answer: { born: fields, effects: { inserts: inserted } },
       }),
       sent: Versions.most({
+        envelope: Envelopes.of(WRITER, CURRENT_WIRE_CONTRACT_ID, decoded),
         inserted: Paged.encode(lineages),
         effects: { inserts: Taken.encode(inserted) },
         fence: Paged.encode(rowsOf),

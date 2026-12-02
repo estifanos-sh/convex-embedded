@@ -342,7 +342,7 @@ pub fn staged_away(dir: &Path) -> Result<Away, String> {
     deployment.resolves = Some(Vec::new());
     let watch = deployment.watch("pg0").ok_or("no watch of the page")?;
     let changed = format!(
-        r#"{{"pageId":"pg0","removed":[],"changes":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":{{"text":"x","marks":[]}}}}}}],"files":[]}}"#
+        r#"{{"pageId":"pg0","removed":[],"changes":[[{{"table":"notes","rowId":"{hosted}","fields":{{"body":{{"text":"x","marks":[]}}}}}}]],"files":[]}}"#
     );
     deployment.transition(deployment.version.0, &[(watch, changed)]);
     deployment.drain()?;

@@ -53,7 +53,7 @@ impl Slots {
         }
         let skeleton = vec!["null"; self.rows].join(",");
         serde_json::from_str(&format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{skeleton}],"isDone":false,"continueCursor":"{{\"e\":\"s{}\"}}","pageStatus":null,"splitCursor":null,"notes":{{{}}},"copy":{{"_id":"copy"}}}},"resultRows":[{}],"resultHash":"s"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":{{"page":[{skeleton}],"isDone":false,"continueCursor":"{{\"e\":\"s{}\"}}","pageStatus":null,"splitCursor":null,"notes":{{{}}},"copy":{{"_id":"copy"}}}},"resultRows":[{}],"resultHash":"s"}}"#,
             members.join(","),
             changes.join(","),
             self.rows,

@@ -1188,7 +1188,7 @@ impl Played {
             }
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"r"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"r"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),

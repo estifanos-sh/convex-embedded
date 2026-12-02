@@ -138,7 +138,7 @@ impl Titled {
             })
             .collect();
         format!(
-            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"withheld":true,"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}],"spans":[{{"at":0,"query":"titles:window"}}]}}"#,
+            r#"{{"pages":[{{"members":[[{}]],"changes":[[{}]],"files":[],"withheld":true,"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}],"spans":[{{"at":0,"query":"titles:window"}}]}}"#,
             members.join(","),
             changes.join(","),
             vec!["null"; rows.len()].join(","),
@@ -162,7 +162,7 @@ impl Titled {
         changes.push(self.row(absent));
         let ns: Vec<String> = (0..self.present).map(|at| at.to_string()).collect();
         format!(
-            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"withheld":true,"result":{{"ns":[{}],"shown":null}},"resultRows":[{{"path":"/shown","table":"titles","rowId":"{}"}}],"resultHash":"refs:{}"}}],"spans":[{{"at":0,"query":"titles:refs"}}]}}"#,
+            r#"{{"pages":[{{"members":[[{}]],"changes":[[{}]],"files":[],"withheld":true,"result":{{"ns":[{}],"shown":null}},"resultRows":[{{"path":"/shown","table":"titles","rowId":"{}"}}],"resultHash":"refs:{}"}}],"spans":[{{"at":0,"query":"titles:refs"}}]}}"#,
             members.join(","),
             changes.join(","),
             ns.join(","),

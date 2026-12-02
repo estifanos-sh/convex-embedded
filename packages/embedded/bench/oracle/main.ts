@@ -263,7 +263,7 @@ const carry = async (): Promise<boolean> => {
       Math.max(record.sent, answer.sent, replay.sent, replayed.sent, push.sent, entry.sent) <=
         LIMITS.arrayItems;
     process.stdout.write(
-      `carry: lists, 1 record inserting ${rows} row(s) each holding a held field, the most items an array holds, as the call spelled it before -> as it goes (at most Convex's ${LIMITS.arrayItems}): record ${record.flat} -> ${record.sent} (decoded ${record.decoded}); answer ${answer.flat} -> ${answer.sent}; replay transport ${replay.flat} -> ${replay.sent} (decoded ${replay.decoded}); its answer ${replayed.flat} -> ${replayed.sent} (decoded ${replayed.decoded}); fields/push and fields/collect ${push.flat} -> ${push.sent}; a held field of ${rows} containers ${entry.flat} -> ${entry.sent} (decoded ${entry.decoded}); ${bytes} B (${(bytes / rows).toFixed(1)} a row)\n`,
+      `carry: lists, 1 record inserting ${rows} row(s) each holding a held field, the most items an array holds, as the call spelled it before -> as it goes (at most Convex's ${LIMITS.arrayItems}): record ${record.flat} -> ${record.sent} (decoded ${record.decoded}); answer ${answer.flat} -> ${answer.sent}; replay transport ${replay.flat} -> ${replay.sent} (decoded ${replay.decoded}); its answer ${replayed.flat} -> ${replayed.sent} (decoded ${replayed.decoded}); fields/push, fields/refuse and fields/collect ${push.flat} -> ${push.sent}; a held field of ${rows} containers ${entry.flat} -> ${entry.sent} (decoded ${entry.decoded}); ${bytes} B (${(bytes / rows).toFixed(1)} a row)\n`,
     );
   }
   const split = await new Carry(3, 1, 3).split();

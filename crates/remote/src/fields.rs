@@ -305,6 +305,18 @@ impl<'a> Spans<'a> {
         Items::decode(self.required(name)?).ok_or_else(|| self.invalid(name, "an array"))
     }
 
+    /// A list sent as pages of at most Convex's 8,192 items an array (docs/spec/sync/push.yaml,
+    /// Sent): its items in order.
+    pub(crate) fn pages(&self, name: &str) -> RemoteResult<Vec<&'a [u8]>> {
+        let mut items = Vec::new();
+        for page in self.array(name)? {
+            items.extend(
+                Items::decode(page).ok_or_else(|| self.invalid(name, "an array of pages"))?,
+            );
+        }
+        Ok(items)
+    }
+
     /// An array the result may omit, or spell as `null`.
     pub(crate) fn optional_array(&self, name: &str) -> RemoteResult<Option<Items<'a>>> {
         self.optional(name)

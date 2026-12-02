@@ -773,7 +773,7 @@ export class Envelopes {
       localSchedules: pushed.schedules,
       uploads: pushed.uploads,
       revisionCheckpoints: pushed.revisionCheckpoints,
-      inserts: pushed.inserts,
+      inserts: pushed.inserts.map(({ localId }) => localId).join(","),
     };
   }
 }

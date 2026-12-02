@@ -155,7 +155,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultHash":"{start}"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultHash":"{start}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),

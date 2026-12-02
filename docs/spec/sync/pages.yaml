@@ -6,7 +6,9 @@ Transport:
     (`_embedded/transport/<module>`), the same handler under the reserved `embeddedTransport`
     argument, and the handler cannot tell it from a call: `ctx.meta.getFunctionMetadata()` answers the
     query's own name and visibility, and it answers the rows and reads the run captured, or its
-    refusal.
+    refusal, each list of that answer in pages of at most Convex's 8,192 items an array
+    (sync/push.yaml, Sent), so no count of rows a run reads fails its call untyped where plain
+    Convex answers the query.
   from: [principles.Convex]
 
 Nested:
@@ -204,8 +206,10 @@ Lean:
     changes are not all of them in order, and its result's rows only where they are not its items
     (a `page`'s, or a result that is an array), each its member in order, naming once
     (`resultKeys`) the keys of each where
-    every item is the same projection (Projected). So each fact goes down once, and an open's
-    answer costs its rows' bodies.
+    every item is the same projection (Projected). Its changes, files and members go in pages of
+    at most Convex's 8,192 items an array (sync/push.yaml, Sent), so a page whose run reads more
+    rows than one array holds answers as plain Convex answers its query. So each fact goes down
+    once, and an open's answer costs its rows' bodies.
   from: [Fingerprint, principles.Cost]
 
 Projected:

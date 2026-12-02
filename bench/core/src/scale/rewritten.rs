@@ -41,7 +41,7 @@ impl Rewriting {
         }
         let hash = if self.changed.is_some() { "w" } else { "r" };
         serde_json::from_str(&format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"{hash}"}}"#,
+            r#"{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"{hash}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),

@@ -25,6 +25,7 @@ import {
 } from "./query";
 import { Bounds } from "./bounds";
 import { Budget } from "./budget";
+import { Paged, pagedValidator } from "./paged";
 import { Pages, type Read } from "./pages";
 import { Principal } from "./principal";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -99,8 +100,8 @@ export const pageResultValidator = () =>
   v.union(
     v.object({ pending: v.literal(true) }),
     v.object({
-      /** {@link Lean} */
-      members: v.optional(v.array(rowValidator())),
+      /** {@link Lean}, {@link Paged} */
+      members: v.optional(pagedValidator(rowValidator())),
       ...pageRowsValidator().fields,
       ...resultPartValidator().fields,
     }),
@@ -375,7 +376,7 @@ export class Page {
     if (part === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no part of its result.");
     return {
-      ...(members === undefined ? {} : { members }),
+      ...(members === undefined ? {} : { members: Paged.encode(members) }),
       ...(await this.answer(ctx, bounds, answered)),
       ...part,
     };
@@ -892,16 +893,18 @@ export class Page {
     );
     let at = 0;
     return {
-      changes: changes.map((row) => {
-        if (typeof row === "string") return row;
-        const { merged, ...change } = row;
-        const held = (merged ?? []).flatMap((field) => {
-          const cap = caps[at++];
-          return cap === undefined ? [] : [{ field, cap, upTo }];
-        });
-        return { ...change, ...(held.length === 0 ? {} : { caps: held }) };
-      }),
-      files,
+      changes: Paged.encode(
+        changes.map((row) => {
+          if (typeof row === "string") return row;
+          const { merged, ...change } = row;
+          const held = (merged ?? []).flatMap((field) => {
+            const cap = caps[at++];
+            return cap === undefined ? [] : [{ field, cap, upTo }];
+          });
+          return { ...change, ...(held.length === 0 ? {} : { caps: held }) };
+        }),
+      ),
+      files: Paged.encode(files),
     };
   }
 }

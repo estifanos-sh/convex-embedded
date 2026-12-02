@@ -325,7 +325,7 @@ fn released(
 /// `pg0`'s answer carrying `r0` at version 2 with `body` and `title`.
 fn row(body: &str, title: &str) -> String {
     format!(
-        r#"{{"pageId":"pg0","removed":[],"changes":[{{"table":"notes","rowId":"r0","fields":{{"body":"{body}","title":"{title}"}},"embedded":{{"body":{{"counter":2,"nonce":"0000000000000002"}}}}}}],"files":[]}}"#
+        r#"{{"pageId":"pg0","removed":[],"changes":[[{{"table":"notes","rowId":"r0","fields":{{"body":"{body}","title":"{title}"}},"embedded":{{"body":{{"counter":2,"nonce":"0000000000000002"}}}}}}]],"files":[]}}"#
     )
 }
 

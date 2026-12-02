@@ -278,7 +278,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"{}:{}"}}],"spans":[{{"at":0}}]}}"#,
+            r#"{{"pages":[{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"{}:{}"}}],"spans":[{{"at":0}}]}}"#,
             members.join(","),
             changes.join(","),
             vec!["null"; spliced.len()].join(","),

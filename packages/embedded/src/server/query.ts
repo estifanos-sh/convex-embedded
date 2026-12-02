@@ -27,12 +27,13 @@ import {
 } from "convex/values";
 
 import { Value } from "../client/value";
-import type { Answered, Ask } from "./answer";
+import { answeredValidator, type Answered, type Ask } from "./answer";
+import { Crossed } from "./crossed";
 import type { QueryTransport, QueryTransportResult } from "./queried";
 import { type Keyring } from "./bounds";
 import { Capture } from "./capture";
 import { Lineages } from "./lineage";
-import { boundaryValidator } from "../component/pages";
+import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
@@ -130,6 +131,46 @@ export const trackedRowValidator = () =>
     /** The row's version entries of its collaborative fields, as its settle's fold wrote them. */
     embedded: v.optional(v.any()),
   });
+
+/** A query transport's answer, each list {@link Crossed} as it crosses the call. */
+export const transportResultValidator = () =>
+  v.union(
+    v.object({
+      embeddedResult: v.literal("answered"),
+      answered: v.optional(answeredValidator()),
+      /** `answered` as Convex sizes a return. */
+      bytes: v.optional(v.number()),
+      continueCursor: v.union(v.string(), v.null()),
+      isDone: v.boolean(),
+      reads: v.array(readValidator()),
+      start: v.optional(startValidator()),
+      measured: v.optional(measuredValidator()),
+      journaled: v.optional(v.literal(true)),
+    }),
+    v.object({
+      embeddedResult: v.literal("eligible"),
+      result: v.any(),
+      rows: v.array(trackedRowValidator()),
+      reads: v.array(readValidator()),
+      start: v.optional(startValidator()),
+      measured: v.optional(measuredValidator()),
+      journaled: v.optional(v.literal(true)),
+      minted: v.optional(v.array(mintedValidator())),
+    }),
+    v.object({
+      embeddedResult: v.literal("refused"),
+      message: v.string(),
+      /** A `ConvexError`'s data as its Convex JSON text, which its caller rethrows whole. */
+      data: v.optional(v.string()),
+      reads: v.array(readValidator()),
+      /** The run spent its call's one Convex `paginate` (`Capture.journaled`). */
+      journaled: v.optional(v.literal(true)),
+    }),
+    v.object({
+      embeddedResult: v.literal("ineligible"),
+      reason: v.union(v.literal("foreign"), v.literal("cycle")),
+    }),
+  );
 
 /**
  * Registers one replicated query: the application's function, with exactly the arguments and return
@@ -467,7 +508,7 @@ function nestedRefusal(
     : new ConvexError(Value.convex(Value.parse(refused.data)));
 }
 
-/** A transport's answer, which Convex checked against the transport's return validator. */
+/** A transport's answer, as its {@link Crossed} encoding crossed the call. */
 function transported(value: unknown): QueryTransportResult {
   const answer = record(value);
   if (
@@ -476,7 +517,7 @@ function transported(value: unknown): QueryTransportResult {
     answer?.embeddedResult === "ineligible" ||
     answer?.embeddedResult === "refused"
   )
-    return answer as QueryTransportResult;
+    return Crossed.decode(transportResultValidator(), answer);
   throw hostedError(
     "EMBEDDED_INVARIANT",
     "An Embedded query transport answered no transport result.",

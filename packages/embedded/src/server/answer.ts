@@ -18,6 +18,7 @@ import { refusal } from "../runtime/context/values";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { memberKey } from "./capture";
+import { type Paged, pagedValidator } from "./paged";
 import type { Installation } from "./installation";
 import { KnownPrints } from "./known";
 import { Position } from "./position";
@@ -72,13 +73,13 @@ const pageChangeValidator = () =>
 
 /**
  * The rows a page's answer carries, with the files they name (`files`): what changed of the
- * page's members, never the members it leaves alone, each hash of them the device's to name
- * ({@link Lean}).
+ * page's members, never the members it leaves alone, each hash of them the device's to name,
+ * each list {@link Paged} ({@link Lean}).
  */
 export const pageRowsValidator = () =>
   v.object({
-    changes: v.array(pageChangeValidator()),
-    files: v.array(pageFileValidator()),
+    changes: pagedValidator(pageChangeValidator()),
+    files: pagedValidator(pageFileValidator()),
   });
 
 /** A page's part of its query's result (`resultPart`). */

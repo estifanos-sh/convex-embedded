@@ -201,7 +201,7 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
             deployment.mints.insert(minted, hosted.clone());
             let query = deployment.watch("pg0").ok_or("no watch of the page")?;
             let changed =
-                format!(r#"{{"pageId":"pg0","removed":[],"changes":[{row}],"files":[]}}"#);
+                format!(r#"{{"pageId":"pg0","removed":[],"changes":[[{row}]],"files":[]}}"#);
             deployment.transition(deployment.version.0, &[(query, changed)]);
             deployment.drain()?;
             if matches!(window, Window::Followed) {
