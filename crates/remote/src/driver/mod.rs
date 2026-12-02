@@ -873,6 +873,7 @@ impl RemoteDriver {
                 tick.merge(self.pushes.carried());
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
                 self.observe(tick);
+                self.land();
                 self.waits();
                 self.answer_pulls();
             }
@@ -1663,13 +1664,8 @@ impl RemoteDriver {
 
     /// Takes up what the store reported of followed fields (docs/spec/sync/pages.yaml, Closing).
     fn fields_turn(&mut self) -> RemoteResult<bool> {
+        let through = self.through().map(i64::from);
         let rows = &self.rows;
-        let through = self
-            .session
-            .results_ts
-            .and_then(|latest| self.rows.answered_through(latest))
-            .filter(|_| self.pulls.writes.pending.is_empty() && self.rows.quiet(&self.session))
-            .map(i64::from);
         let followed = self
             .pulls
             .feeds
@@ -1951,18 +1947,12 @@ impl RemoteDriver {
     /// every held page has answered at the deployment time the latest results were read at: a
     /// device keeps a row only while a query it holds lists it or its own write to it is pending.
     fn settled_release(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        let Some(latest) = self.session.results_ts else {
-            return Ok(());
-        };
-        let Some(through) = self.rows.answered_through(latest) else {
-            return Ok(());
-        };
-        if !self.settled_waiting
-            || !self.pulls.writes.pending.is_empty()
-            || !self.rows.quiet(&self.session)
-        {
+        if !self.settled_waiting {
             return Ok(());
         }
+        let Some(through) = self.through() else {
+            return Ok(());
+        };
         let through = i64::from(through);
         loop {
             let (released, remaining, full) = self.session.store.write(move |store| {
@@ -1980,6 +1970,33 @@ impl RemoteDriver {
             if !(remaining && full) {
                 return Ok(());
             }
+        }
+    }
+
+    /// The deployment time every held page has landed an answer read at or after in the store,
+    /// with nothing to land, open or take up: `None` until then (docs/spec/sync/pages.yaml, Quiet).
+    fn through(&self) -> Option<Timestamp> {
+        let latest = self.session.results_ts?;
+        if !self.pulls.writes.pending.is_empty() || !self.rows.quiet(&self.session) {
+            return None;
+        }
+        self.rows.answered_through(latest)
+    }
+
+    /// Answers the deployment's mutations whose commits the device reads, after the tick that
+    /// landed their rows, so the core reruns the watches they moved first; with no scope written
+    /// no page waits, and the transition decides (docs/spec/sync/hosted.yaml, Resolved).
+    fn land(&mut self) {
+        if !self.hosted.landing() {
+            return;
+        }
+        let through = if self.rows.scoped() {
+            self.through()
+        } else {
+            self.session.results_ts
+        };
+        if let Some(through) = through {
+            self.hosted.land(&mut self.session, through);
         }
     }
 

@@ -20,7 +20,7 @@ use storage::EmbeddedStore;
 use value::{Entropy, Time, Value};
 
 use crate::hosted::Asked;
-use crate::outbox::Outbox;
+use crate::outbox::{On, Outbox};
 use crate::watches::Watches;
 
 /// A frame of the host's socket with the order it arrived in, lent from the buffer it was decoded
@@ -713,7 +713,7 @@ impl Client {
                     return self.unaddressable(outbox, watches);
                 };
                 if let Some(asked) = self.mutations.remove(&call) {
-                    return self.mutated(asked, answer, outbox);
+                    return self.mutated(asked, answer, outbox, watches.sequence());
                 }
                 let answer = match (self.actions.remove(&call), answer) {
                     (Some((path, _)), Ok(Answered::Action(end))) => {
@@ -767,12 +767,15 @@ impl Client {
     /// Answers the deployment's mutation `asked`, or keeps it for the next driver when this one
     /// ended before its answer: under the number it was sent with, which the core's session
     /// keeps, so the deployment runs it once. The store's close leaves no next session: one a
-    /// socket took is indeterminate.
+    /// socket took is indeterminate. One that returned waits for every watch of its client's that
+    /// owes an answer for a change up to `at`, the landing that brought its rows among them
+    /// (docs/spec/sync/hosted.yaml, Resolved).
     fn mutated(
         &mut self,
         asked: Asked,
         answer: Result<Answered, RemoteError>,
         outbox: &mut Outbox,
+        at: u64,
     ) {
         let call = asked.call();
         match answer {
@@ -790,7 +793,7 @@ impl Client {
                     value: value.encode(),
                 };
                 self.kept(&asked, &answer);
-                outbox.settle(call, answer);
+                outbox.settle_at(call, answer, at, On::Deployment);
             }
             Ok(Answered::Unanswered { sent, .. }) if self.closing => {
                 let end = if sent {
@@ -806,7 +809,11 @@ impl Client {
             Ok(Answered::Mutation(end)) => {
                 let answer = crate::hosted::answer(asked.path(), Ok(end), true);
                 self.kept(&asked, &answer);
-                outbox.settle(call, answer);
+                if matches!(answer, CoreAnswer::Returned { .. }) {
+                    outbox.settle_at(call, answer, at, On::Deployment);
+                } else {
+                    outbox.settle(call, answer);
+                }
             }
             Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.closing => {
                 self.report.unsent.push(asked);

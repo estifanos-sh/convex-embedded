@@ -2054,6 +2054,11 @@ impl RowsLane {
         )
     }
 
+    /// Whether the scope was ever written.
+    pub(crate) const fn scoped(&self) -> bool {
+        self.scoped
+    }
+
     /// Whether every page the scope holds has landed the latest answer the deployment gave it,
     /// with nothing opening, pending or to be read again (docs/spec/sync/pages.yaml, Quiet).
     #[must_use]

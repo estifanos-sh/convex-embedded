@@ -29,15 +29,16 @@ Paged:
     Online, a row a page of the deployment's copy gives the store its first version of reaches a
     hosted watch whose subscription is formed through a landing, not through what its run read: no
     run read the row's content, only its absence. Its own copy landing in the same turn answers it
-    (Kept, Rewritten), and a page whose end is pinned answers its copy, which a row first written
-    past that end does not move and one first written inside it moves by landing again
-    (queries/pagination.yaml, Pin). So a `loadMore` runs its new page once, as Convex runs one
+    (Kept, Rewritten), an answer it owes as it owes a run (Landed), and a page whose end is pinned
+    answers its copy, which a row first written past that end does not move and one first written
+    inside it moves by landing again (queries/pagination.yaml, Pin). So a `loadMore` runs its new page once, as Convex runs one
     query, and the page before it not at all. A row the store already held, which a run may have
     read at its old content and whose new version moves no address a retained result digests,
     reaches the watch as any other write does, as does every row offline or for a watch the
     deployment does not answer. Each occurrence of a row in a turn reaches the watches on its own,
     so a first disclosure never hides a later rewrite of the row in the same turn.
-  from: [Online, Kept, Rewritten, principles.Convex, principles.Cost, principles.Deterministic]
+  from:
+    [Online, Kept, Rewritten, Landed, principles.Convex, principles.Cost, principles.Deterministic]
 
 Copied:
   rule: >-

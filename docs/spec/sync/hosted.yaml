@@ -28,6 +28,19 @@ Wait:
     Convex's error, and a query the close ends is `EMBEDDED_CLOSED`.
   from: [principles.Convex, principles.Typed]
 
+Resolved:
+  rule: >-
+    A hosted mutation the deployment committed, a forwarded write among them (sync/push.yaml,
+    Forward), resolves only once the device reads its commit, as Convex's client resolves a mutation
+    only once the query results that reflect it are visible: a transition has reached the
+    timestamp it committed at, and every page a scope of this session holds has landed in the store
+    an answer read at or after it, with nothing opening, untaken or to land (sync/pages.yaml,
+    Quiet). Its answer follows the tick that landed those rows, so every watch they moved answers
+    first (mutations/settlement.yaml, Answered). With no scope written no page waits, and the
+    transition alone decides. A collaborative field the deployment renders at the fold may still
+    read its last fold when the call resolves (fields/sequencer.yaml, Lag).
+  from: [principles.Convex, principles.Events, sync/pages.Quiet, mutations/settlement.Answered]
+
 Action:
   rule: >-
     An action goes once on the socket, now or on the connection opening, never resent; with no

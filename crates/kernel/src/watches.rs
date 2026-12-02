@@ -500,13 +500,24 @@ impl Watches {
             self.readers.reach(&change, &mut hit);
         }
         let written = !paged.tables.is_empty() || !paged.rows.is_empty();
+        let mut copied = Vec::new();
         if written {
             let mut reached: BTreeSet<Reader> = BTreeSet::new();
             self.readers.reach(&paged, &mut reached);
-            hit.extend(reached.into_iter().filter(|watch| self.paged(*watch)));
+            for watch in reached {
+                if self.paged(watch) {
+                    hit.insert(watch);
+                } else if self.copies(watch) {
+                    copied.push(watch);
+                }
+            }
         }
         if moved || written || !hit.is_empty() {
-            self.owe(hit, outbox);
+            // docs/spec/queries/watches.yaml, Paged: a watch its landing answers owes that answer.
+            let at = self.owe(hit, outbox);
+            for watch in copied {
+                outbox.owe(watch, at);
+            }
         }
     }
 

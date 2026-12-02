@@ -2,10 +2,11 @@
 //! Convex's client runs them (convex-js `browser/sync/client.ts`, `request_manager.ts`): a query
 //! joins the session's query set and every transition that moves its result hands it on, the
 //! results one transition moved together; a mutation goes in request order, is sent again on each
-//! new connection while unanswered, and is answered only once a transition reaches the timestamp
-//! it committed at, so the queries it changed answer first. The session is the core's one, so a
-//! mutation a driver ended before its answer goes again on the next under the same request id,
-//! and the deployment runs it once (convex-backend `crates/model/src/session_requests`).
+//! new connection while unanswered, and is answered only once the device reads the timestamp it
+//! committed at (docs/spec/sync/hosted.yaml, Resolved), so the queries it changed answer first.
+//! The session is the core's one, so a mutation a driver ended before its answer goes again on the
+//! next under the same request id, and the deployment runs it once (convex-backend
+//! `crates/model/src/session_requests`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -29,7 +30,7 @@ pub(crate) struct Hosted {
     wired: BTreeMap<QueryId, BTreeSet<u64>>,
     /// The newest result stamp handed on.
     stamp: u64,
-    /// Mutations the deployment committed, with their answers, until a transition reaches their
+    /// Mutations the deployment committed, with their answers, until the device reads their
     /// timestamps: Convex's `Completed` requests.
     landing: Vec<(u64, Timestamp, FunctionResult)>,
 }
@@ -116,8 +117,8 @@ impl Hosted {
         session.need()
     }
 
-    /// The deployment answered the mutation `call`: a failure at once, a commit once a transition
-    /// reaches its timestamp.
+    /// The deployment answered the mutation `call`: a failure at once, a commit once the device
+    /// reads its timestamp (`land`).
     pub(crate) fn answered(
         &mut self,
         session: &mut Session,
@@ -126,9 +127,7 @@ impl Hosted {
         ts: Option<Timestamp>,
     ) {
         match ts {
-            Some(ts)
-                if matches!(result, FunctionResult::Value(_)) && session.base.version().ts < ts =>
-            {
+            Some(ts) if matches!(result, FunctionResult::Value(_)) => {
                 self.landing.push((call, ts, result));
             }
             _ => session.effects.push(Effect::Answer {
@@ -138,8 +137,29 @@ impl Hosted {
         }
     }
 
+    /// Whether a mutation the deployment committed waits for the device to read its commit.
+    pub(crate) const fn landing(&self) -> bool {
+        !self.landing.is_empty()
+    }
+
+    /// Answers each mutation whose commit the device reads at `through`
+    /// (docs/spec/sync/hosted.yaml, Resolved).
+    pub(crate) fn land(&mut self, session: &mut Session, through: Timestamp) {
+        let landing = std::mem::take(&mut self.landing);
+        for (call, ts, result) in landing {
+            if ts <= through {
+                session.effects.push(Effect::Answer {
+                    call,
+                    answer: Ok(Answered::Mutation(ActionEnd::Answered(result))),
+                });
+            } else {
+                self.landing.push((call, ts, result));
+            }
+        }
+    }
+
     /// A transition applied: every query of the host's whose result it moved is handed on, all
-    /// together, then each mutation whose commit it reached is answered.
+    /// together.
     pub(crate) fn transitioned(&mut self, session: &mut Session) {
         let results = session.base.latest_results();
         let mut moved = Vec::new();
@@ -164,18 +184,6 @@ impl Hosted {
         self.stamp = results.latest();
         if !moved.is_empty() {
             session.effects.push(Effect::Results(moved));
-        }
-        let reached = session.base.version().ts;
-        let landing = std::mem::take(&mut self.landing);
-        for (call, ts, result) in landing {
-            if ts <= reached {
-                session.effects.push(Effect::Answer {
-                    call,
-                    answer: Ok(Answered::Mutation(ActionEnd::Answered(result))),
-                });
-            } else {
-                self.landing.push((call, ts, result));
-            }
         }
     }
 

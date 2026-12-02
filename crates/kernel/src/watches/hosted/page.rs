@@ -131,6 +131,11 @@ impl Watches {
         view.ends.is_empty()
     }
 
+    /// Whether `watch` is answered from the result a landing rewrote (`paged`).
+    pub(in super::super) fn copies(&self, watch: Watch) -> bool {
+        self.hosts.copied.contains(&watch)
+    }
+
     /// docs/spec/queries/watches.yaml, Kept
     pub(super) fn whole(&mut self, watch: Watch) -> bool {
         let store = Arc::clone(&self.store);

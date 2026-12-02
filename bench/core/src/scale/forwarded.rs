@@ -1,7 +1,7 @@
 //! `forwarded <pack> <socket> [dir]`: a call the deployment runs for the device
 //! (docs/spec/mutations/online.yaml, Deployment) resolves only once the device's watches read its
 //! write, as Convex's client resolves a mutation only once its queries reflect it
-//! (docs/spec/sync/push.yaml, Forward). Over the bench application's deployment behind one sync
+//! (docs/spec/sync/hosted.yaml, Resolved). Over the bench application's deployment behind one sync
 //! socket (`packages/embedded/bench/oracle/socket.ts`), each case watches a query, then calls a
 //! mutation the device does not run, and reads what the core had published for the watch as the
 //! call settled:
@@ -9,7 +9,8 @@
 //! - `held`: `papers:order` names a block another client inserted, which the device holds no row
 //!   of (docs/spec/mutations/online.yaml, Unheld), and appends it to the paper's collaborative body
 //!   the device watches through `papers:outline`, which the deployment renders at the fold
-//!   (docs/spec/fields/sequencer.yaml, Lag).
+//!   (docs/spec/fields/sequencer.yaml, Lag): the call may resolve reading the last fold, and the
+//!   fold must follow.
 //! - `plain`: `papers:insert` of a block into a second paper, after that block, neither of which
 //!   the device holds a row of, inserts the row the device's `papers:page` of that paper lists.
 
@@ -40,6 +41,8 @@ fn text(value: &serde_json::Value, what: &str) -> Result<String, String> {
 /// What a case's watch read before the call, as its call settled, and once the core quieted.
 struct Case {
     name: &'static str,
+    /// docs/spec/fields/sequencer.yaml, Lag
+    lags: bool,
     before: Option<Value>,
     settled: Option<Value>,
     after: Option<Value>,
@@ -48,7 +51,12 @@ struct Case {
 
 impl Case {
     fn pass(&self) -> bool {
-        self.settled.is_some() && self.settled == self.after && self.settled != self.before
+        let read = if self.lags {
+            self.settled == self.before || self.settled == self.after
+        } else {
+            self.settled == self.after
+        };
+        self.settled.is_some() && read && self.after != self.before
     }
 }
 
@@ -61,7 +69,7 @@ fn shown(driven: &Driven, watch: u32) -> Result<Option<Value>, String> {
 
 /// Watches `query` with `args`, then calls `mutation` with `called`: what the watch read.
 fn case(
-    name: &'static str,
+    (name, lags): (&'static str, bool),
     driven: &mut Driven,
     socket: &mut Socket,
     watch: u32,
@@ -98,6 +106,7 @@ fn case(
     };
     Ok(Case {
         name,
+        lags,
         before,
         settled,
         after: shown(driven, watch)?,
@@ -127,7 +136,7 @@ fn forwarded(pack: &str, program: &str, dir: &Path) -> Result<Vec<Case>, String>
             "papers:insert",
         )?;
         let held = case(
-            "held",
+            ("held", true),
             &mut driven,
             &mut socket,
             1,
@@ -158,7 +167,7 @@ fn forwarded(pack: &str, program: &str, dir: &Path) -> Result<Vec<Case>, String>
             ),
         ]);
         let plain = case(
-            "plain",
+            ("plain", false),
             &mut driven,
             &mut socket,
             2,
@@ -202,6 +211,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 .map(|case| {
                     serde_json::json!({
                         "case": case.name,
+                        "lags": case.lags,
                         "answer": case.answer,
                         "before": shown(&case.before),
                         "settled": shown(&case.settled),
