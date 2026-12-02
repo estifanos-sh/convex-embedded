@@ -179,6 +179,21 @@ impl Keys<'_> {
         })
     }
 
+    /// The payload of a record, decoded by `decode` where the engine keeps it, nothing copied.
+    pub(crate) fn origin_decoded<T>(
+        &mut self,
+        generation: i64,
+        (identity, kind, record_key): (&str, i64, &[u8]),
+        decode: &mut dyn FnMut(&[u8]) -> Result<T, StorageError>,
+    ) -> Result<Option<T>, StorageError> {
+        let key = self.origin_key(generation, identity, kind, record_key)?;
+        self.decoded(key, |bytes| {
+            let mut values = Values::new(bytes);
+            values.int()?;
+            decode(values.bytes()?)
+        })
+    }
+
     /// Whether a record is held, read without copying its payload.
     pub(crate) fn origin_held(
         &mut self,

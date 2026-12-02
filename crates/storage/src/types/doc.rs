@@ -290,6 +290,22 @@ impl ColValue {
         }
     }
 
+    /// Rewrites `key`, a column's order key as `write_key_in` keyed it under `ids`, as
+    /// [`Self::write_key`] keys the value. Only an id column's ids and a compound are keyed apart;
+    /// every other key is already the value's.
+    pub(crate) fn rekey(key: &mut Vec<u8>, ids: Option<&str>) -> Option<()> {
+        match (ids, *key.first()?) {
+            (_, 0x00..=TEXT) => Some(()),
+            (None, MINTED | ABOVE) => None,
+            _ => {
+                let value = Self::decode_key_in(key, ids)?;
+                key.clear();
+                value.write_key(key);
+                Some(())
+            }
+        }
+    }
+
     /// The text a key [`Self::write_text_in`] wrote for an id column of `table` holds after its
     /// `MINTED` or `ABOVE` tag.
     fn decode_id(bytes: &[u8], table: &str) -> Option<String> {

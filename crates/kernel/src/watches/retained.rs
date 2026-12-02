@@ -21,7 +21,7 @@ use crate::handlers::tracker::{Copied, Docs};
 /// The local row a hosted id names, and whether the device deleted it.
 #[derive(Clone)]
 struct Local {
-    id: String,
+    id: Arc<str>,
     deleted: bool,
 }
 
@@ -106,7 +106,7 @@ impl Reading {
         self.locals
             .get(place as usize)?
             .as_ref()
-            .map(|local| local.id.as_str())
+            .map(|local| &*local.id)
     }
 
     fn index(&mut self) {
@@ -153,9 +153,9 @@ impl Reading {
             return;
         };
         if !held {
-            self.deleted.remove(&local.id);
+            self.deleted.remove(&*local.id);
         } else if local.deleted {
-            self.deleted.insert(local.id.clone());
+            self.deleted.insert(local.id.to_string());
         }
     }
 
@@ -198,7 +198,7 @@ impl Reading {
         Some(
             self.locals
                 .iter()
-                .filter_map(|local| local.as_ref().map(|local| Arc::from(local.id.as_str())))
+                .filter_map(|local| local.as_ref().map(|local| Arc::clone(&local.id)))
                 .collect(),
         )
     }
@@ -493,10 +493,10 @@ impl<'a> Retained<'a> {
             };
             let read = (row.table.as_str(), row.keys.as_slice());
             let count = occurrences
-                .entry((read.0, read.1, local.id.clone()))
+                .entry((read.0, read.1, local.id.to_string()))
                 .or_default();
             if *count == 0 {
-                by_read.entry(read).or_default().push(local.id.clone());
+                by_read.entry(read).or_default().push(local.id.to_string());
             }
             *count += 1;
             locals.push(local);
@@ -540,7 +540,11 @@ impl<'a> Retained<'a> {
                 spliced.splices.insert(&row.path, splice);
                 continue;
             }
-            let at = (row.table.as_str(), row.keys.as_slice(), local.id);
+            let at = (
+                row.table.as_str(),
+                row.keys.as_slice(),
+                local.id.to_string(),
+            );
             let last = occurrences.get_mut(&at).is_none_or(|count| {
                 *count -= 1;
                 *count == 0
@@ -694,7 +698,7 @@ impl<'a> Retained<'a> {
         };
         Ok(self
             .local(&table, id)?
-            .map(|local| local.id)
+            .map(|local| local.id.to_string())
             .filter(|local| local != id))
     }
 }
@@ -713,11 +717,11 @@ fn mapped(
         .mapping(table, id)?
         .and_then(|mapping| match mapping.mapping {
             IdMappingContent::Mapped { .. } => Some(Local {
-                id: mapping.local_id,
+                id: Arc::from(mapping.local_id),
                 deleted: false,
             }),
             IdMappingContent::Deleted { .. } => Some(Local {
-                id: mapping.local_id,
+                id: Arc::from(mapping.local_id),
                 deleted: true,
             }),
             IdMappingContent::Local => None,

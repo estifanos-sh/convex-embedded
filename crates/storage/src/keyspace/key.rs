@@ -372,6 +372,18 @@ impl<'a> Fields<'a> {
         Ok(())
     }
 
+    /// A field [`Key::bytes`] wrote, appended to `out`.
+    pub(crate) fn bytes_into(&mut self, out: &mut Vec<u8>) -> Result<(), StorageError> {
+        let (field, escapes) = self.field()?;
+        out.reserve(field.len() - escapes);
+        let mut at = 0;
+        while at < field.len() {
+            out.push(field[at]);
+            at += if field[at] == 0 { 2 } else { 1 };
+        }
+        Ok(())
+    }
+
     pub(crate) fn bytes(&mut self) -> Result<Vec<u8>, StorageError> {
         let (field, escapes) = self.field()?;
         let mut out = Vec::with_capacity(field.len() - escapes);

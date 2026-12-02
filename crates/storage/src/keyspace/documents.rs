@@ -148,7 +148,7 @@ impl Found {
             .map(|column| match column {
                 Column::Time => read_time(&mut fields).map(ColValue::Real),
                 Column::Id => {
-                    read_id(&mut fields, "")?;
+                    skip_id(&mut fields)?;
                     Ok(ColValue::Text(self.id(hit).to_owned()))
                 }
                 Column::Value(ids) => ColValue::decode_key_in(&fields.bytes()?, ids.as_deref())
@@ -167,12 +167,14 @@ impl Found {
             match column {
                 Column::Time => ColValue::Real(read_time(&mut fields)?).write_key(key),
                 Column::Id => {
-                    read_id(&mut fields, "")?;
+                    skip_id(&mut fields)?;
                     ColValue::write_text_in(key, self.id(hit).as_bytes(), None);
                 }
-                Column::Value(ids) => ColValue::decode_key_in(&fields.bytes()?, ids.as_deref())
-                    .ok_or_else(|| decoded("a document order key"))?
-                    .write_key(key),
+                Column::Value(ids) => {
+                    fields.bytes_into(key)?;
+                    ColValue::rekey(key, ids.as_deref())
+                        .ok_or_else(|| decoded("a document order key"))?;
+                }
             }
         }
         Ok(())
@@ -509,6 +511,19 @@ fn read_id_into(
                 .map_err(|_| decoded("a document id"))?;
             Hosted { table, internal }.push(out);
             Ok(())
+        }
+        _ => Err(decoded("a document id")),
+    }
+}
+
+/// Steps past the id the field holds.
+fn skip_id(fields: &mut Fields<'_>) -> Result<(), StorageError> {
+    match fields.tag()? {
+        MINTED => fields.fixed(16).map(drop),
+        NAMED => fields.skip(),
+        HOSTED => {
+            fields.ordinal()?;
+            fields.fixed(16).map(drop)
         }
         _ => Err(decoded("a document id")),
     }

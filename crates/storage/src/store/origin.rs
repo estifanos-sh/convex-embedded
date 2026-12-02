@@ -319,8 +319,8 @@ impl Txn<'_> {
     /// runtimes and bases stay until the queue empties ([`Self::queued_drain`]). Answers each base
     /// it kept, by its image's place, for the outbox to lay (docs/spec/storage/outbox.md, Base).
     pub(super) fn queued_hold(&self, push: &mut Push) -> Result<Vec<(usize, Value)>, StorageError> {
-        let mut runtimes =
-            self.queued_runtimes(self.driver.generation(), &self.identity_key.read())?;
+        let generation = self.driver.generation();
+        let identity = self.identity_key.read();
         let runtime = std::mem::replace(
             &mut push.runtime,
             Runtime {
@@ -329,9 +329,17 @@ impl Txn<'_> {
                 contract_id: String::new(),
             },
         );
-        let at = if let Some(at) = runtimes.iter().position(|held| *held == runtime) {
+        let held = self.driver.keys(&mut |keys| {
+            keys.origin_decoded(
+                generation,
+                (&identity, OriginKind::QueuedRuntimes as i64, &[]),
+                &mut |payload| runtime_at(payload, &runtime),
+            )
+        })?;
+        let at = if let Some(at) = held.flatten() {
             at
         } else {
+            let mut runtimes = self.queued_runtimes(generation, &identity)?;
             let at = runtimes.len();
             runtimes.push(runtime);
             self.origin_record_put(&[], &Origin::QueuedRuntimes(runtimes))?;
@@ -345,6 +353,7 @@ impl Txn<'_> {
             .collect();
         let mut unset = Vec::new();
         let mut held = Vec::new();
+        let mut scratch = Vec::new();
         for (at, image) in push.after_images.iter_mut().enumerate() {
             let Image::Value {
                 table,
@@ -359,18 +368,28 @@ impl Txn<'_> {
                 continue;
             }
             let key = origin_key(&[table.as_bytes(), row_id.as_bytes()]);
-            let whole = std::mem::replace(value, Value::Object(Object::new()));
-            match self.queued_base_read(&key)? {
-                None if matches!(whole, Value::Object(_)) => {
+            let mut whole = Some(std::mem::replace(value, Value::Object(Object::new())));
+            let mut compared = None;
+            self.driver.keys(&mut |keys| {
+                keys.origin_payload(
+                    &identity,
+                    OriginKind::QueuedBase as i64,
+                    &key,
+                    &mut |base| {
+                        compared = Some(changed(base, whole.take(), &mut scratch)?);
+                        Ok(())
+                    },
+                )
+            })?;
+            match (compared, whole) {
+                (None, Some(whole @ Value::Object(_))) => {
                     let base = Origin::QueuedBase(whole);
                     self.origin_record_put(&key, &base)?;
                     if let Origin::QueuedBase(whole) = base {
                         held.push((at, whole));
                     }
                 }
-                None => return Err(unheld()),
-                Some(base) => {
-                    let (changed, absent) = changed(&base, whole)?;
+                (Some((changed, absent)), None) => {
                     *value = Value::Object(changed);
                     if !absent.is_empty() {
                         unset.push(Unset {
@@ -379,6 +398,7 @@ impl Txn<'_> {
                         });
                     }
                 }
+                _ => return Err(unheld()),
             }
         }
         push.unset = unset;
@@ -524,48 +544,68 @@ impl Txn<'_> {
             Some(_) => Err(unheld()),
         }
     }
-
-    /// The queued base of the row `key` names in the active partition.
-    fn queued_base_read(&self, key: &[u8]) -> Result<Option<Object>, StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::QueuedBase as i64,
-                key,
-            )
-        })?;
-        drop(identity);
-        match record
-            .map(|record| Origin::decode(record.kind, &record.payload))
-            .transpose()?
-        {
-            None => Ok(None),
-            Some(Origin::QueuedBase(Value::Object(base))) => Ok(Some(base)),
-            Some(_) => Err(unheld()),
-        }
-    }
 }
 
-/// What `whole` holds that differs from `base`, and the fields `base` holds that `whole` lacks:
-/// both objects, their fields in name order, so one pass compares them.
-fn changed(base: &Object, whole: Value) -> Result<(Object, Vec<String>), StorageError> {
-    let Value::Object(whole) = whole else {
+/// The place `runtime` holds among the queue's runtimes `payload` encodes, read in place.
+fn runtime_at(payload: &[u8], runtime: &Runtime) -> Result<Option<usize>, StorageError> {
+    let mut values = crate::keyspace::record::Values::new(payload);
+    for at in 0..values.count()? {
+        let held = (values.text_ref()?, values.text_ref()?, values.text_ref()?);
+        if held
+            == (
+                runtime.schema_hash.as_str(),
+                runtime.module_graph_hash.as_str(),
+                runtime.contract_id.as_str(),
+            )
+        {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
+}
+
+/// What `whole` holds that differs from the queued base `payload` encodes, and the fields the
+/// base holds that `whole` lacks: both objects, their fields in name order, so one pass compares
+/// them, each of `whole`'s values encoded into `scratch` to meet the base's bytes where it lies.
+fn changed(
+    payload: &[u8],
+    whole: Option<Value>,
+    scratch: &mut Vec<u8>,
+) -> Result<(Object, Vec<String>), StorageError> {
+    let (Some(Value::Object(whole)), Ok(base)) = (whole, value::Entries::new(payload)) else {
         return Err(unheld());
     };
     let absent = base
-        .keys()
-        .filter(|field| !whole.contains_key(field))
-        .map(str::to_owned)
+        .clone()
+        .filter(|(field, _)| !whole.contains_key(field))
+        .map(|(field, _)| field.to_owned())
         .collect();
+    let mut base = base.peekable();
     let mut changed = Object::new();
     for (field, value) in whole {
-        if base.get(&field) != Some(&value) {
+        while base.next_if(|(held, _)| *held < &*field).is_some() {}
+        let same = base
+            .next_if(|(held, _)| *held == &*field)
+            .is_some_and(|(_, held)| encodes(&value, held, scratch));
+        if !same {
             changed.insert(field, value);
         }
     }
     Ok((changed, absent))
+}
+
+/// Whether `value`'s canonical encoding is `bytes`.
+fn encodes(value: &Value, bytes: &[u8], scratch: &mut Vec<u8>) -> bool {
+    let mut measured = value::Writer::measure();
+    value.write(&mut measured);
+    if measured.size() != bytes.len() {
+        return false;
+    }
+    scratch.clear();
+    scratch.resize(bytes.len(), 0);
+    let mut out = value::Writer::filling(scratch);
+    value.write(&mut out);
+    out.filled().is_ok_and(|size| size == bytes.len()) && scratch.as_slice() == bytes
 }
 
 #[cold]

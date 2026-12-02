@@ -480,6 +480,18 @@ fn phased(typed: &Typed, keystrokes: u32, of: &dyn Fn(&str) -> bool) -> u64 {
     )
 }
 
+/// The allocations of the keystrokes but the harness's own: its reads of the core's replies and
+/// its decodes of what they settled, which apply each publication to the answer it holds.
+fn product(typed: &Typed) -> u64 {
+    typed.blocks
+        - typed
+            .phases
+            .iter()
+            .filter(|(phase, _)| phase.starts_with("harness"))
+            .map(|(_, counts)| counts[1])
+            .sum::<u64>()
+}
+
 /// The allocations of the store's commit, per keystroke.
 fn committed(typed: &Typed, keystrokes: u32) -> u64 {
     phased(typed, keystrokes, &|phase| COMMIT.contains(&phase))
@@ -511,6 +523,10 @@ fn report(label: &str, size: u32, typed: &Typed, keystrokes: u32) {
         per(typed.blocks, keystrokes),
         committed(typed, keystrokes),
         phased(typed, keystrokes, &|phase| !COMMIT.contains(&phase)),
+    );
+    println!(
+        "typing {size} rows, {label}: {} allocations the product made, the harness's reads and decodes left out",
+        per(product(typed), keystrokes),
     );
     println!(
         "typing {size} rows, {label}: {} allocations, {} bytes, {} store operations, {} watch runs, {} publications of {} bytes, {} us per keystroke",
@@ -737,7 +753,8 @@ fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-/// The keystroke's writes and watch runs at `n` and `10n` rows against 1.6x their floors
+/// The keystroke's writes, watch runs and allocations (the harness's own left out, [`product`])
+/// at `n` and `10n` rows against 1.6x their floors
 /// (`arch/research-1126/floors.md`, B3 and S3), and the operations of a watched page's rerun
 /// beyond the commit's: the rerun reads every row its page returns under Convex's semantics
 /// (docs/spec/queries/pagination.yaml, Reached), one index scan with the key past the pinned end,
@@ -774,11 +791,11 @@ fn floors(
         ("B3", "watch runs", "runs", 1, small.runs, large.runs),
         (
             "B3",
-            "allocations",
+            "product allocations",
             "allocations",
             1040,
-            small.blocks,
-            large.blocks,
+            product(small),
+            product(large),
         ),
     ] {
         pass &= super::within(
