@@ -16,7 +16,8 @@ import { Core, type CoreOptions } from "./core";
 import { Functions } from "./described";
 import { STORAGE_TABLES, Uploads } from "./file";
 import type { FunctionReference } from "./functions";
-import type { Outcome, Runner, RunMutationOptions, RunOptions } from "./runner";
+import type { Outcome, Report, Runner, RunMutationOptions, RunOptions } from "./runner";
+import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Decoded } from "./decoded";
 import type { HostedSource } from "../lib/error";
 import type { Transition } from "../lib/transition";
@@ -56,6 +57,8 @@ export class CoreRunner implements Runner {
    */
   private provider: Promise<number> | undefined;
   private made: number | undefined;
+  /** How many readers observe each report ({@link Observed}). */
+  private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
 
   private constructor(
     private readonly store: StoreBinding,
@@ -103,6 +106,12 @@ export class CoreRunner implements Runner {
       ),
       store.remote.turned((tick) => this.turn(tick)),
       store.session.shared.subscribe((shared) => this.connection.write({ shared })),
+      store.session.peers.subscribe((peers) => {
+        if (peers !== undefined) this.connection.write({ peers });
+      }),
+      store.session.keys.subscribe((keys) => {
+        if (keys !== undefined) this.connection.write({ keys });
+      }),
     ];
   }
 
@@ -169,6 +178,24 @@ export class CoreRunner implements Runner {
 
   share(open: boolean): Promise<void> {
     return this.store.session.share(open);
+  }
+
+  /** The core is told only when a report gains its first reader or loses its last. */
+  report(report: Report, on: boolean): Promise<void> {
+    const before = this.observers.peers > 0 || this.observers.keys > 0;
+    const was = this.observers[report] > 0;
+    this.observers[report] = Math.max(0, this.observers[report] + (on ? 1 : -1));
+    const { observers, store } = this;
+    if (was !== observers[report] > 0 || before !== (observers.peers > 0 || observers.keys > 0))
+      store.session.observe(observers.peers > 0, observers.keys > 0);
+    else if (on && report === "peers") {
+      const peers = store.session.peers.get();
+      if (peers !== undefined) this.connection.write({ peers });
+    } else if (on) {
+      const keys = store.session.keys.get();
+      if (keys !== undefined) this.connection.write({ keys });
+    }
+    return Promise.resolve();
   }
 
   close(): void {

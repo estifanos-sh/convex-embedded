@@ -564,7 +564,7 @@ final class Host: CorePerformer, @unchecked Sendable {
       shared.send(
         open ? .open(links: Int(links), refused: refused.flatMap(PeerRefusal.init(rawValue:))) : .closed)
     case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed,
-      .listen, .unlisten, .dial, .transmit, .unlink, .advertise:
+      .listen, .unlisten, .dial, .transmit, .unlink, .advertise, .peers, .keys:
       return
     }
   }

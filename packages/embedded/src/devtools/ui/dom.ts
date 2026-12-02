@@ -72,6 +72,46 @@ export function segmented(
   );
 }
 
+/** A strip of labelled counters, each flagged `warn` or `alarm` where its value calls for it. */
+export function metrics(
+  items: ReadonlyArray<{ label: string; value: string | number; warn?: boolean; alarm?: boolean }>,
+): HTMLElement {
+  return el(
+    "div",
+    { className: "ce-metrics" },
+    ...items.map(({ label, value, warn, alarm }) =>
+      el(
+        "div",
+        { className: "ce-metric", dataset: { warn, alarm } },
+        el("span", { text: label }),
+        el("strong", { text: value }),
+      ),
+    ),
+  );
+}
+
+/** A table of `rows` under `headings`, each cell a child or its text. */
+export function table(
+  headings: readonly string[],
+  rows: ReadonlyArray<readonly Child[]>,
+): HTMLElement {
+  return el(
+    "table",
+    { className: "ce-table" },
+    el("thead", {}, el("tr", {}, ...headings.map((heading) => el("th", { text: heading })))),
+    el(
+      "tbody",
+      {},
+      ...rows.map((cells) => el("tr", {}, ...cells.map((cell) => el("td", {}, cell)))),
+    ),
+  );
+}
+
+/** A titled section of the panel. */
+export function section(title: string, ...children: Child[]): HTMLElement {
+  return el("div", { className: "ce-section" }, el("h3", { text: title }), ...children);
+}
+
 /** Spans carry epoch milliseconds; the UTC clock keeps rows comparable across a worker boundary. */
 export function time(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value)) return "";

@@ -1,8 +1,8 @@
 import { errorMessage } from "../lib/error";
 import { record } from "../lib/record";
-import type { CoreInput } from "./call";
+import type { CoreInput, PeersReport } from "./call";
 import type { Host } from "./host";
-import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 
 /** The addon's endpoint, open under the device key of the store it was opened over. */
 export interface NativeEndpoint {
@@ -11,7 +11,32 @@ export interface NativeEndpoint {
   closeLink(link: number): void;
   refuse(link: number, reason: string): void;
   browse(add: Uint8Array, drop: Uint8Array): void;
+  /** What the endpoint counted, where its host reads it on the thread that runs it. */
+  counts?(): EndpointCounts;
   close(): void;
+}
+
+/** What an endpoint counted (`endpoint::Counts`): links, datagrams and bytes, and paths. */
+export interface EndpointCounts {
+  readonly opened: number;
+  readonly ended: number;
+  readonly datagramsIn: number;
+  readonly datagramsOut: number;
+  readonly bytesIn: number;
+  readonly bytesOut: number;
+  readonly relayIn: number;
+  readonly relayOut: number;
+  readonly direct: number;
+  readonly rounds: number;
+  readonly reflexive: number;
+}
+
+/**
+ * The `peers` report as its host shows it ({@link Observed}): the core's, with its endpoint's
+ * counts as they stood when the report moved, where the host reads them.
+ */
+export interface Peers extends PeersReport {
+  readonly counts?: EndpointCounts;
 }
 
 /** The artifact's `Endpoint`: what opens an endpoint over one of its stores. */
@@ -84,6 +109,10 @@ function decodeHeard(value: unknown): CoreInput | undefined {
       return link === undefined || typeof heard.ended !== "string"
         ? undefined
         : { kind: "unlinked", link, ended: heard.ended };
+    case "relayed":
+      return { kind: "relay" };
+    case "down":
+      return typeof heard.down === "string" ? { kind: "relay", down: heard.down } : undefined;
     default:
       return undefined;
   }
@@ -144,6 +173,11 @@ export class Peer {
 
   browse(add: Uint8Array, drop: Uint8Array): void {
     if (this.state.kind === "open") this.state.endpoint.browse(add, drop);
+  }
+
+  /** What the open endpoint counted, where the artifact reads it; none while it is closed. */
+  counts(): EndpointCounts | undefined {
+    return this.state.kind === "open" ? this.state.endpoint.counts?.() : undefined;
   }
 
   close(): void {

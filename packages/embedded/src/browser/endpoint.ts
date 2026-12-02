@@ -5,8 +5,8 @@ import type { Reader } from "../lib/reader";
 import { reply } from "../storage/call";
 import type { WasmAddon } from "./addon";
 import type { WasmInstance } from "./instance";
-import type { NativeEndpoint } from "../storage/peer";
-import type { Dialed, Gated } from "../../../../docs/spec/sync/peers.yaml";
+import type { EndpointCounts, NativeEndpoint } from "../storage/peer";
+import type { Dialed, Gated, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 
 /** What the endpoint reported, in order. */
@@ -157,6 +157,26 @@ export class Endpoint implements NativeEndpoint {
   visible(): void {
     this.orders.byte(7);
     this.exchange();
+  }
+
+  /** What the module's endpoint counted, read only when a `peers` report moved ({@link Observed}). */
+  counts(): EndpointCounts {
+    return reply(
+      this.instance.reply(this.instance.exports.endpoint_counts(this.handle)),
+      (input) => ({
+        opened: input.f64(),
+        ended: input.f64(),
+        datagramsIn: input.f64(),
+        datagramsOut: input.f64(),
+        bytesIn: input.f64(),
+        bytesOut: input.f64(),
+        relayIn: input.f64(),
+        relayOut: input.f64(),
+        direct: input.f64(),
+        rounds: input.f64(),
+        reflexive: input.f64(),
+      }),
+    );
   }
 
   /** Ends the endpoint, every link with it, and lets go of its socket. */

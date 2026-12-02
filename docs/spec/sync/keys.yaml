@@ -767,3 +767,13 @@ Retained:
     filed only to members the log names. Sender records are kept for every generation, each opening the values sealed
     under its sender key.
   from: [Keyring, Appended, Staged, principles.Cost]
+
+Observed:
+  rule: >-
+    The core reports the device's keys to its host only while the host observes them, as the
+    `peers` report is (sync/peers.yaml, Observed): the device's state (keyless, loading, pending,
+    locked or unlocked), its account's devices, each keyring held (its principal, log length and
+    tip, generations, member, sealer and sender record counts, whether it is split and whether this
+    device holds its newest generation) and the counts of sealed reads waiting and refused. It
+    never carries a code, a key or a sealed value (fields/sealed.yaml, Recorded).
+  from: [sync/peers.Observed, Unlocked, Split, Codes, fields/sealed.Recorded]

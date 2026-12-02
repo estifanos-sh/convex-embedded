@@ -127,7 +127,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
   in.boolean();
   if (in.boolean()) in.f64();
   while (!in.done()) {
-    switch (in.tag(36)) {
+    switch (in.tag(38)) {
       case 1: {
         auto socket = in.u32();
         auto url = in.str();

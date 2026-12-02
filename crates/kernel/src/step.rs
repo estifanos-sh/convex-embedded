@@ -282,6 +282,12 @@ impl Core {
                 self.tally.reread(rereads);
                 step = Step::Busy;
             }
+            if let Err(error) = self
+                .reports
+                .turn(&self.store, &self.peers, &mut self.outbox)
+            {
+                self.failure.get_or_insert_with(|| error.into());
+            }
             match turned {
                 // The driver takes a moved listing in the turn this one owes.
                 Ok(true) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,

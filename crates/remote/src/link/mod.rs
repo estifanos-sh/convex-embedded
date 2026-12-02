@@ -348,6 +348,14 @@ impl Link {
     }
 }
 
+/// One author's route as the tree chose it (docs/spec/sync/peers.yaml, Tree).
+pub struct Route {
+    pub author: u32,
+    pub link: Option<u32>,
+    pub leaving: bool,
+    pub held: u64,
+}
+
 /// Where this end takes an author's frames from (docs/spec/sync/peers.yaml, Link).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Up {
@@ -662,6 +670,31 @@ impl Links {
             proof: Some(Proof::Forked(Box::new(forked))),
         };
         self.verdict(store, verdict, None)
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: each author named, with the link its frames come over
+    /// and the counter of its last frame held.
+    pub fn routes(&self) -> impl Iterator<Item = Route> + '_ {
+        self.known.iter().map(|author| {
+            let up = self.upstreams.get(author);
+            Route {
+                author: *author,
+                link: up.map(|up| match *up {
+                    Up::Taking(link) | Up::Leaving(link) => link,
+                }),
+                leaving: matches!(up, Some(Up::Leaving(_))),
+                held: self
+                    .held
+                    .get(author)
+                    .map_or_default(|(turn, _)| turn.counter),
+            }
+        })
+    }
+
+    /// The frames waiting at this end on a barrier (docs/spec/sync/peers.yaml, Released).
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.arrived.len()
     }
 
     /// The links in the tree, by their peers' keys.

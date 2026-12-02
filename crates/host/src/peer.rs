@@ -192,16 +192,14 @@ impl Peer {
                 .ok();
         }
         for heard in station.turn(registry, Instant::now()) {
-            if let Some(input) = input(heard) {
-                inputs.push(input);
-            }
+            inputs.push(input(heard));
         }
     }
 }
 
-/// The core's input for one of the station's reports; a relay's handshake is none.
-fn input(heard: Heard) -> Option<CoreInput<'static>> {
-    Some(match heard {
+/// The core's input for one of the station's reports.
+fn input(heard: Heard) -> CoreInput<'static> {
+    match heard {
         Heard::Browsed => CoreInput::Browsed,
         Heard::Found { key, addresses } => CoreInput::Found {
             key: key.0.to_vec(),
@@ -225,8 +223,8 @@ fn input(heard: Heard) -> Option<CoreInput<'static>> {
             link,
             ended: ended.to_owned(),
         },
-        Heard::Relayed => return None,
-    })
+        Heard::Relayed => CoreInput::Relay { down: None },
+    }
 }
 
 /// The keys `bytes` holds, 32 bytes each in turn; a trailing part of one is not a key.

@@ -15,6 +15,7 @@ interface Exports {
   dial: Export;
   endpoint_open: Export;
   endpoint_exchange: Export;
+  endpoint_counts: Export;
   endpoint_close: Export;
   pack_verifier_open: Export;
   pack_verifier_update: Export;
@@ -79,6 +80,7 @@ export class WasmInstance {
         dial: bind("dial"),
         endpoint_open: bind("endpoint_open"),
         endpoint_exchange: bind("endpoint_exchange"),
+        endpoint_counts: bind("endpoint_counts"),
         endpoint_close: bind("endpoint_close"),
         pack_verifier_open: bind("pack_verifier_open"),
         pack_verifier_update: bind("pack_verifier_update"),

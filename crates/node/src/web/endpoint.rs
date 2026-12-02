@@ -386,6 +386,45 @@ pub unsafe extern "C" fn endpoint_exchange(
     })
 }
 
+/// What the endpoint `handle` names counted (`endpoint::Counts`), read by a host that observes its
+/// session (docs/spec/sync/peers.yaml, Observed): links opened and ended, datagrams and bytes each
+/// way with their relayed share, direct paths, rounds and reflexive addresses, each an `f64`.
+#[unsafe(no_mangle)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a count far below 2^53, which JavaScript carries as a number"
+)]
+pub extern "C" fn endpoint_counts(handle: u32) -> *mut u8 {
+    let counted = ENDPOINTS.with_borrow_mut(|endpoints| {
+        slot(endpoints, handle)
+            .and_then(|slot| slot.as_ref())
+            .map(|peer| peer.endpoint.counts)
+    });
+    let Some(counts) = counted else {
+        return memory::reply(Reply::failed(&Failure::coded(
+            "EMBEDDED_CLOSED",
+            "no endpoint is open under this handle",
+        )));
+    };
+    let mut out = Reply::ok(8 * 11);
+    for count in [
+        counts.opened,
+        counts.ended,
+        counts.datagrams_in,
+        counts.datagrams_out,
+        counts.bytes_in,
+        counts.bytes_out,
+        counts.relay_in,
+        counts.relay_out,
+        counts.direct,
+        counts.rounds,
+        counts.reflexive,
+    ] {
+        out.f64(count as f64);
+    }
+    memory::reply(out.message())
+}
+
 /// Closes the endpoint `handle` names and frees its slot; its links end with it.
 #[unsafe(no_mangle)]
 pub extern "C" fn endpoint_close(handle: u32) -> *mut u8 {

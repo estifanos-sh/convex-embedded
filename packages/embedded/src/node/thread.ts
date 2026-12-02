@@ -182,6 +182,7 @@ export class Thread {
       framing: new Map(),
       watches: new Map(),
       sessions: 0,
+      observers: { peers: 0, keys: 0 },
     };
     this.state = { kind: "opening", init };
     let localConfigured: boolean;

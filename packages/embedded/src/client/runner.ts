@@ -134,6 +134,12 @@ export interface Runner {
    * where the session stands, the connection's `shared` frames report.
    */
   share(open: boolean): Promise<void>;
+  /**
+   * One reader of the `peers` or `keys` report begins, or ends, observing it: the core walks a
+   * report only while one does ({@link Observed}); the connection's `peers` and `keys` frames
+   * carry it.
+   */
+  report(report: Report, on: boolean): Promise<void>;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes: Source<Commit>;
@@ -163,6 +169,9 @@ type Paths<T, P extends string = ""> = {
  * What stays behind is local mechanics — subscriptions, lifecycle, and the values a proxy holds
  * itself — which a transport carries as its own few frames.
  */
+/** A report a reader observes ({@link Observed}). */
+export type Report = "peers" | "keys";
+
 export type RunnerPath = Paths<
   Required<
     Omit<

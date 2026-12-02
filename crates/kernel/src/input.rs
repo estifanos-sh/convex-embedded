@@ -97,6 +97,8 @@ impl Core {
             input @ (CoreInput::Found { .. } | CoreInput::Browsed | CoreInput::Endpoint { .. }) => {
                 self.found(&input);
             }
+            CoreInput::Observe { peers, keys } => self.reports.observe(peers, keys),
+            CoreInput::Relay { down } => self.peers.relay(down),
             input @ (CoreInput::Session { .. }
             | CoreInput::Dialed { .. }
             | CoreInput::Linked { .. }

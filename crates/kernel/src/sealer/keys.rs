@@ -9,6 +9,7 @@ mod tips;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use binding::KeysRing;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
@@ -876,6 +877,64 @@ const fn float(number: u64) -> Value {
 }
 
 impl Keys {
+    /// docs/spec/sync/keys.yaml, Observed: each keyring held, the account logs by their user and
+    /// the audiences by their row.
+    pub(crate) fn rings(&self) -> Vec<KeysRing> {
+        let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        let kinds =
+            |log: Option<&Log>, kind: Kind| {
+                count(log.map_or_default(|log| {
+                    log.members().filter(|member| member.kind == kind).count()
+                }))
+            };
+        let generations = |log: Option<&Log>| {
+            log.and_then(Log::newest)
+                .map_or_default(|newest| newest.saturating_add(1))
+        };
+        let mut rings = Vec::new();
+        for (user, roots) in &self.logs {
+            for root in roots {
+                let Some(ring) = self.rings.get(root) else {
+                    continue;
+                };
+                let log = ring.log.as_ref();
+                rings.push(KeysRing {
+                    principal: user.clone(),
+                    table: None,
+                    length: count(ring.entries.len()),
+                    tip: log.map(|log| log.tip().to_vec()),
+                    generations: generations(log),
+                    members: count(log.map_or_default(Log::count)),
+                    sealers: kinds(log, Kind::Sealer),
+                    senders: 0,
+                    split: ring.split,
+                    newest: self
+                        .account
+                        .as_ref()
+                        .is_some_and(|account| account.root == *root && account.opened.is_some()),
+                });
+            }
+        }
+        for ((table, row), audience) in &self.audiences {
+            let log = audience.ring.log.as_ref();
+            rings.push(KeysRing {
+                principal: row.clone(),
+                table: Some(table.clone()),
+                length: count(audience.ring.entries.len()),
+                tip: log.map(|log| log.tip().to_vec()),
+                generations: generations(log),
+                members: kinds(log, Kind::Account),
+                sealers: kinds(log, Kind::Sealer),
+                senders: count(audience.records.values().map(BTreeMap::len).sum()),
+                split: audience.ring.split,
+                newest: log
+                    .and_then(Log::newest)
+                    .is_some_and(|newest| audience.opened.contains_key(&newest)),
+            });
+        }
+        rings
+    }
+
     /// No keys yet: what `load` fills from the store.
     fn new(partition: String, user: String, device: Device) -> Self {
         Self {

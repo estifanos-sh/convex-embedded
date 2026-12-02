@@ -7,8 +7,9 @@
 //! closing, a directory answer that moved the book, or the key or partition changing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
-use binding::{CoreAnswer, CoreEffect, CoreInput};
+use binding::{CoreAnswer, CoreEffect, CoreInput, PeersLink, PeersMember, PeersReport};
 use remote::Listing;
 use storage::{EmbeddedStore, Member, Rank, StorageError};
 
@@ -69,18 +70,30 @@ pub(crate) struct Peers {
     pub(crate) closed: bool,
     /// Where the session stood when the core last told the host.
     shared: Option<(bool, u32, Option<&'static str>)>,
+    /// The endpoint's relay: its handshake completed since the endpoint opened, and the reason
+    /// the link to it last went down, none since it came up.
+    relayed: bool,
+    down: Option<String>,
 }
 
 impl Peers {
     /// The host's endpoint opened at `relay`, or closed.
     pub(crate) fn endpoint(&mut self, open: bool, relay: Option<String>) {
         self.opened |= open;
+        self.relayed = false;
+        self.down = None;
         self.endpoint = if open {
             Endpoint::Open { relay }
         } else {
             Endpoint::Closed
         };
         self.stale = true;
+    }
+
+    /// The endpoint's relay came up, or went down for `down`.
+    pub(crate) fn relay(&mut self, down: Option<String>) {
+        self.relayed = down.is_none();
+        self.down = down;
     }
 
     pub(crate) fn wants(&self, key: &[u8; 32]) -> bool {
@@ -439,6 +452,70 @@ impl Peers {
             });
         }
         Ok(moved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: the session, the endpoint and each wanted member as
+    /// the structures that hold them stand, with the book's addresses counted by family.
+    #[inline(never)]
+    pub(crate) fn report(&self, store: &EmbeddedStore) -> Result<PeersReport, StorageError> {
+        let key = self.listing.as_ref().map(|listing| listing.key);
+        let mut links: BTreeMap<[u8; 32], PeersLink> = BTreeMap::new();
+        let mut strangers = Vec::new();
+        if let Some(session) = &self.session {
+            for link in session.lives() {
+                match <[u8; 32]>::try_from(link.key.as_slice()) {
+                    Ok(peer) if self.wanted.contains_key(&peer) => {
+                        links.insert(peer, link);
+                    }
+                    _ => strangers.push(link),
+                }
+            }
+        }
+        let mut members = Vec::with_capacity(self.wanted.len());
+        for (peer, member) in &self.wanted {
+            let (mut v4, mut v6) = (0u32, 0u32);
+            for address in store.book().read(peer)? {
+                match address.ip() {
+                    IpAddr::V6(ip) if ip.to_ipv4_mapped().is_none() => v6 = v6.saturating_add(1),
+                    _ => v4 = v4.saturating_add(1),
+                }
+            }
+            members.push(PeersMember {
+                key: peer.to_vec(),
+                index: member.index,
+                relay: member.relay.clone(),
+                v4,
+                v6,
+                link: links.remove(peer),
+            });
+        }
+        strangers.extend(links.into_values());
+        let relay = match &self.endpoint {
+            Endpoint::Open { relay } => relay.clone(),
+            Endpoint::Closed => None,
+        };
+        Ok(PeersReport {
+            open: self.handles > 0,
+            endpoint: matches!(self.endpoint, Endpoint::Open { .. }),
+            key: key.map(|key| key.to_vec()),
+            index: self
+                .index
+                .filter(|(held, _)| Some(*held) == key)
+                .map(|(_, index)| index),
+            relay,
+            relayed: self.relayed,
+            down: self.down.clone(),
+            links: self.session.as_ref().map_or_default(Session::links),
+            refused: self
+                .session
+                .as_ref()
+                .and_then(|session| session.refused)
+                .map(str::to_owned),
+            members,
+            strangers,
+            routes: self.session.as_ref().map_or_default(Session::routes),
+            frames: self.session.as_ref().map(Session::frames),
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Members: the members of the listed principal less this device,

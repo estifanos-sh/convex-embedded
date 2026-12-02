@@ -1,4 +1,5 @@
 import type {
+  Report,
   Runner,
   RunnerCall,
   RunnerPath,
@@ -175,6 +176,10 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   share(open: boolean): Promise<void> {
     return this.invoke("share", [open]);
+  }
+
+  report(report: Report, on: boolean): Promise<void> {
+    return this.invoke("report", [report, on]);
   }
 
   abstract hosted(name: string): boolean | undefined;

@@ -420,6 +420,8 @@ internal class Device private constructor(
       is CoreEffect.Dial -> Unit
       is CoreEffect.Transmit -> Unit
       is CoreEffect.Unlink -> Unit
+      is CoreEffect.Peers -> Unit
+      is CoreEffect.Keys -> Unit
       is CoreEffect.Shared ->
         shared.value =
           if (effect.open) SessionState.Open(effect.links.toInt(), PeerRefusal.decode(effect.refused)) else SessionState.Closed

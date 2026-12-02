@@ -5,6 +5,8 @@ import type { Spans } from "../spans";
 import { el, styleText } from "./dom";
 import { ActivityTab } from "./tabs/activity";
 import { DataTab } from "./tabs/data";
+import { KeysTab } from "./tabs/keys";
+import { PeersTab } from "./tabs/peers";
 import { ReplicationTab } from "./tabs/replication";
 
 const ACTIVE_KEY = "convex-embedded-devtools-tab";
@@ -30,7 +32,13 @@ export class App implements Frame {
   private host: HTMLElement | undefined;
 
   constructor(client: PanelClient, spans: Spans) {
-    this.tabs = [new ActivityTab(spans), new DataTab(client), new ReplicationTab(client, spans)];
+    this.tabs = [
+      new ActivityTab(spans),
+      new DataTab(client),
+      new ReplicationTab(client, spans),
+      new PeersTab(client),
+      new KeysTab(client),
+    ];
   }
 
   open(host: HTMLElement): void {

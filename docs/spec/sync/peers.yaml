@@ -922,6 +922,17 @@ Disclosed:
     answer releases it.
   from: [Effects, Released, principles.Authorization]
 
+Observed:
+  rule: >-
+    The core reports a session to its host only while the host observes it: the `peers` report (the
+    endpoint, its relay's state and its counts, each wanted member with its book's addresses counted
+    by family and never listed, its link and that link's state, the links to no member, each author's
+    route and the link machine's counts) is read from the structures that hold each part, sent whole
+    when it moved at the end of a turn, and neither read nor sent while no reader observes it, so a
+    host with no reader pays no walk and no byte; the `shared` effect, which every host shows, is
+    sent as it moves whatever is observed.
+  from: [Members, Book, Tree, principles.Cost, principles.Events]
+
 Frozen:
   rule: >-
     Another version reads the handshake's offers (`ce/<contract>/<schema>`, then `ce/<contract>`)

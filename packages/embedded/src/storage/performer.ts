@@ -335,6 +335,14 @@ export class Performer {
       case "unlink":
         this.peer.unlink(effect.link, effect.refusal);
         return;
+      case "peers": {
+        const counts = this.peer.counts();
+        this.host.peers.write(counts === undefined ? effect.report : { ...effect.report, counts });
+        return;
+      }
+      case "keys":
+        this.host.keys.write(effect.report);
+        return;
       case "shared":
         this.host.shared.write({
           open: effect.open,

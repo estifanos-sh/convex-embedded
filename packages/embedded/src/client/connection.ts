@@ -5,8 +5,9 @@ import {
   embeddedFailure,
   errorMessage,
 } from "../lib/error";
-import type { Logged, Status } from "../storage/call";
-import type { Shared } from "../storage/peer";
+import type { KeysReport, Logged, Status } from "../storage/call";
+import type { Peers, Shared } from "../storage/peer";
+import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Facts, Protocol } from "../../../../docs/spec/sync/status.yaml";
 
 /**
@@ -121,6 +122,9 @@ export interface ConnectionFrame {
   readonly refused?: readonly Refused[];
   readonly logs?: readonly Heard[];
   readonly shared?: Shared;
+  /** The observed reports, framed alone and only while a reader observes them ({@link Observed}). */
+  readonly peers?: Peers;
+  readonly keys?: KeysReport;
 }
 
 /** The frame that reports the local runtime failed with `error`. */

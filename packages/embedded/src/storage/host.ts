@@ -1,6 +1,14 @@
 import { EmbeddedOfflineError } from "../lib/error";
 import { Signal } from "../lib/signal";
-import type { FetchReply, FetchRequest, Logged, Status, Upload, UploadReply } from "./call";
+import type {
+  FetchReply,
+  FetchRequest,
+  KeysReport,
+  Logged,
+  Status,
+  Upload,
+  UploadReply,
+} from "./call";
 import type {
   AuthSource,
   RemoteStartOptions,
@@ -11,7 +19,8 @@ import type {
 } from "./types";
 import type { Slot } from "./slot";
 import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
-import type { NativeEndpoints, Shared } from "./peer";
+import type { NativeEndpoints, Peers, Shared } from "./peer";
+import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 
 /**
  * What a store calls back on its host: the token source each client's provider was set to, the
@@ -45,6 +54,9 @@ export class Host {
   readonly device = new Signal<Uint8Array | undefined>(undefined);
   /** Where the store's session stands, as the core's `shared` effect last named it. */
   readonly shared = new Signal<Shared>({ open: false, links: 0 });
+  /** The observed reports, as the core's `peers` and `keys` effects last sent them ({@link Observed}). */
+  readonly peers = new Signal<Peers | undefined>(undefined);
+  readonly keys = new Signal<KeysReport | undefined>(undefined);
 
   /**
    * `slot` is where this host keeps the device's key, one slot a principal; none where the

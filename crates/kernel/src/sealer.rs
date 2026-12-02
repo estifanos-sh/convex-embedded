@@ -11,7 +11,7 @@ mod keys;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{CoreAnswer, Failure};
+use binding::{CoreAnswer, Failure, KeysDevice, KeysReport};
 use seal::Entropy;
 use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
@@ -136,6 +136,11 @@ pub(crate) struct Sealer {
     /// This device's removal of itself emptied its slots and let its keys go: the call that
     /// asked it is done.
     left: bool,
+    /// docs/spec/sync/keys.yaml, Observed: the sealed reads refused since the store opened,
+    /// `EMBEDDED_SEALED` `forged` and `shape`, and `EMBEDDED_PENDING`.
+    forged: u64,
+    shape: u64,
+    pending: u64,
 }
 
 /// The refusal of a call whose sealed argument to the audience row `row` of `table` stayed
@@ -737,6 +742,7 @@ impl Sealer {
                     *loading = true;
                     continue;
                 }
+                self.pending = self.pending.saturating_add(1);
                 return Err(pending(&format!(
                     "this device holds no key of {table}.{}",
                     field.name
@@ -754,12 +760,14 @@ impl Sealer {
                     continue;
                 }
                 Err(Unopened::Pending(what)) => {
+                    self.pending = self.pending.saturating_add(1);
                     return Err(pending(&format!(
                         "this device holds no {what} of audience {}.{row}",
                         field.table
                     )));
                 }
                 Err(Unopened::Forged) => {
+                    self.forged = self.forged.saturating_add(1);
                     return Err(sealed(
                         "forged",
                         &format!("{table}.{} does not authenticate", field.name),
@@ -768,6 +776,7 @@ impl Sealer {
             };
             let mut input = value::Reader::new(&plain);
             let Ok(opened) = Value::read(&mut input) else {
+                self.shape = self.shape.saturating_add(1);
                 return Err(sealed(
                     "shape",
                     &format!("{table}.{} holds no value", field.name),
@@ -780,6 +789,7 @@ impl Sealer {
                 })
                 .is_some()
             {
+                self.shape = self.shape.saturating_add(1);
                 return Err(sealed(
                     "shape",
                     &format!("{table}.{} is not what its validator declares", field.name),
@@ -984,6 +994,41 @@ impl Sealer {
         match self.keys.as_mut() {
             Some(keys) => Self::read(keys.devices(answerable)),
             None => Self::read(Read::<Vec<Listed>>::of(None, answerable)),
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Observed: the device's state, its account's devices, each
+    /// keyring held, and the sealed reads waiting and refused; never a code.
+    #[inline(never)]
+    pub(crate) fn report(&mut self) -> KeysReport {
+        let state = match self.status() {
+            Err(_) if !self.sealing() => "keyless",
+            Err(_) => "pending",
+            Ok(None) => "loading",
+            Ok(Some(status)) if status.unlocked => "unlocked",
+            Ok(Some(_)) => "locked",
+        };
+        let devices = match self.devices() {
+            Ok(Some(listed)) => listed
+                .into_iter()
+                .map(|listed| KeysDevice {
+                    key: listed.device.to_vec(),
+                    label: listed.name,
+                    current: listed.current,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let count = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
+        KeysReport {
+            state: state.to_owned(),
+            devices,
+            keyrings: self.keys.as_ref().map_or_default(Keys::rings),
+            waiting: u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
+            withheld: u32::try_from(self.refused.len()).unwrap_or(u32::MAX),
+            forged: count(self.forged),
+            shape: count(self.shape),
+            pending: count(self.pending),
         }
     }
 

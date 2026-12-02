@@ -29,6 +29,7 @@ mod outbox;
 mod peers;
 mod reads;
 mod replication;
+mod report;
 mod schedule;
 mod scope;
 mod sealer;
@@ -269,6 +270,8 @@ pub struct Core {
     unrouted: Vec<CoreInput<'static>>,
     /// docs/spec/sync/peers.yaml, Members
     peers: Peers,
+    /// docs/spec/sync/peers.yaml, Observed
+    reports: report::Reports,
     /// The device's key for the partition the store stands in (docs/spec/sync/keys.yaml, Slot).
     slot: Slot,
     /// The sealing stream, one draw of `entropy` at open (docs/spec/sync/keys.yaml, Entropy).
@@ -483,6 +486,7 @@ impl Core {
             closed: false,
             unrouted: Vec::new(),
             peers: Peers::default(),
+            reports: report::Reports::default(),
             slot: Slot::default(),
             sealing,
         })

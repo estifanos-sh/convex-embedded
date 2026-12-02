@@ -198,6 +198,9 @@ export class NativeStore implements StoreBinding {
         await client.ask({ kind: "session", open });
       },
       shared: host.shared,
+      observe: (peers, keys) => client.give({ kind: "observe", peers, keys }),
+      peers: host.peers,
+      keys: host.keys,
     };
     this.functions = functions;
     this.scope = new CoreScope(client, host, lifecycle);

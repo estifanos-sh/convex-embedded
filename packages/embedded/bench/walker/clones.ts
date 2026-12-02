@@ -76,6 +76,7 @@ export class CloneCost {
       },
       provider: 1,
       sessions: 0,
+      observers: { peers: 0, keys: 0 },
       remoteConfigured: false,
       watches: new Map(),
     };

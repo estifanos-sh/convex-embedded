@@ -412,6 +412,8 @@ impl Client {
             CoreInput::Found { .. }
             | CoreInput::Browsed
             | CoreInput::Endpoint { .. }
+            | CoreInput::Observe { .. }
+            | CoreInput::Relay { .. }
             | CoreInput::Session { .. }
             | CoreInput::Dialed { .. }
             | CoreInput::Linked { .. }

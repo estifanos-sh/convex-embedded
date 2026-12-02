@@ -18,7 +18,8 @@ import type {
 import type { ConvexReactClient, MutationOptions, Watch, WatchQueryOptions } from "convex/react";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
-import type { Runner } from "./runner";
+import type { Report, Runner } from "./runner";
+import type { KeysReport } from "../storage/call";
 import type { AuthSource } from "../storage/types";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
@@ -54,7 +55,8 @@ import {
   type ProtocolState,
   type SessionState,
 } from "./connection";
-import type { Shared } from "../storage/peer";
+import type { Peers, Shared } from "../storage/peer";
+import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { KEYS } from "../runtime/keys";
 import { Once } from "../lib/once";
@@ -207,6 +209,10 @@ export class EmbeddedClient implements QuerySource {
   /** Convex's view of the connection, written whenever one of its facts moves. */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
   private readonly shared = new Signal<Shared>({ open: false, links: 0 });
+  /** The observed reports, as the runner last framed them ({@link Observed}). */
+  private readonly peers = new Signal<Peers | undefined>(undefined);
+  private readonly keys = new Signal<KeysReport | undefined>(undefined);
+  private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
   private readonly protocolState = new Signal<ProtocolState>("current", true);
   /** The token the provider set now last returned, as `getAuth` reads it. */
   private held: string | undefined;
@@ -348,7 +354,42 @@ export class EmbeddedClient implements QuerySource {
       subscribe: (listener: (shared: Shared) => void): (() => void) =>
         this.shared.subscribe(listener),
     },
+    /**
+     * The `peers` and `keys` reports, `undefined` until the core first sends one: the core walks
+     * a report only while a listener here is subscribed to it ({@link Observed}).
+     */
+    peers: {
+      get: (): Peers | undefined => this.peers.get(),
+      subscribe: (listener: (peers: Peers | undefined) => void): (() => void) =>
+        this.observe("peers", this.peers.subscribe(listener)),
+    },
+    keys: {
+      get: (): KeysReport | undefined => this.keys.get(),
+      subscribe: (listener: (keys: KeysReport | undefined) => void): (() => void) =>
+        this.observe("keys", this.keys.subscribe(listener)),
+    },
   };
+
+  /**
+   * A listener of `report` subscribed, which `stop` unsubscribes: the runner is told when the
+   * report gains its first listener here and when it loses its last.
+   */
+  private observe(report: Report, stop: () => void): () => void {
+    if (this.ended) {
+      stop();
+      return () => undefined;
+    }
+    let stopped = false;
+    const tell = (on: boolean) =>
+      void this.ready((runner) => runner.report(report, on)).catch(() => undefined);
+    if (this.observers[report]++ === 0) tell(true);
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      stop();
+      if (--this.observers[report] === 0) tell(false);
+    };
+  }
 
   private async ready<T>(call: (runner: Runner) => Promise<T>): Promise<T> {
     const { state } = this;
@@ -1039,6 +1080,8 @@ export class EmbeddedClient implements QuerySource {
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
     for (const { logged } of frame.logs ?? []) this.lines.print(logged);
     if (frame.shared !== undefined) this.shared.write(frame.shared);
+    if (frame.peers !== undefined) this.peers.write(frame.peers);
+    if (frame.keys !== undefined) this.keys.write(frame.keys);
     const current = this.state.get();
     const local = frame.local ?? current.local;
     const replication = frame.replication ?? current.replication;

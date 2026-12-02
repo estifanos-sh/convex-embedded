@@ -1,6 +1,6 @@
 import type { UserIdentity } from "convex/server";
 
-import type { Carried, Fate } from "./call";
+import type { Carried, Fate, KeysReport } from "./call";
 import type {
   AuthSource,
   BlobSurface,
@@ -17,7 +17,8 @@ import type {
 } from "./types";
 import type { Judge } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Signal } from "../lib/signal";
-import type { Shared } from "./peer";
+import type { Peers, Shared } from "./peer";
+import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Decoder } from "./decoder";
 
 /**
@@ -55,6 +56,10 @@ export interface SessionSurface {
   /** Opens one handle, or closes one: answered once the core took it. */
   share(open: boolean): Promise<void>;
   readonly shared: Pick<Signal<Shared>, "get" | "subscribe">;
+  /** Asks the core for the `peers` and `keys` reports, each only while it is asked ({@link Observed}). */
+  observe(peers: boolean, keys: boolean): void;
+  readonly peers: Pick<Signal<Peers | undefined>, "get" | "subscribe">;
+  readonly keys: Pick<Signal<KeysReport | undefined>, "get" | "subscribe">;
 }
 
 export interface IdentitySurface {

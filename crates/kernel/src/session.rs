@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use binding::CoreEffect;
+use binding::{CoreEffect, PeersFrames, PeersLink, PeersRoute};
 use endpoint::Ended;
 use endpoint::peer::{self, Admit, Event, Side, State};
 use remote::link::wire::{Records, Tip};
@@ -116,6 +116,55 @@ impl Session {
     pub(crate) fn links(&self) -> u32 {
         let counted = self.lives.values().filter(|life| life.state.counted());
         u32::try_from(counted.count()).unwrap_or(u32::MAX)
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: each link the endpoint dialed or opened, until it ends.
+    pub(crate) fn lives(&self) -> impl Iterator<Item = PeersLink> + '_ {
+        self.lives.iter().map(|(link, life)| PeersLink {
+            link: *link,
+            key: life.peer.to_vec(),
+            dialed: life.dialed,
+            state: stated(life.state).to_owned(),
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: the link each author's frames come over, from the tree.
+    pub(crate) fn routes(&self) -> Vec<PeersRoute> {
+        self.links
+            .routes()
+            .map(|route| PeersRoute {
+                author: route.author,
+                link: route.link,
+                leaving: route.leaving,
+                held: i64::try_from(route.held).unwrap_or(i64::MAX),
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: what the link machine counted, the frames waiting on
+    /// a barrier, and this member's records held back from the deployment.
+    pub(crate) fn frames(&self) -> PeersFrames {
+        let counts = &self.links.counts;
+        let count = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
+        PeersFrames {
+            frames: count(counts.frames),
+            frame_bytes: count(counts.frame_bytes),
+            duplicates: count(counts.duplicates),
+            coalesced: count(counts.coalesced),
+            carried: count(counts.carried),
+            carried_bytes: count(counts.carried_bytes),
+            verdicts: count(counts.verdicts),
+            unheld: count(counts.unheld),
+            pending: count(counts.pending),
+            refused: count(counts.refused),
+            forged: count(counts.forged),
+            exiled: count(counts.exiled),
+            strangers: count(counts.strangers),
+            tips: count(counts.tips),
+            keys: count(counts.keys),
+            waiting: u32::try_from(self.links.waiting()).unwrap_or(u32::MAX),
+            held: u32::try_from(self.held.len()).unwrap_or(u32::MAX),
+        }
     }
 
     /// Steps `link`'s life and performs the session's effects: the link closed or refused, counted
@@ -605,5 +654,21 @@ const fn admitted(member: bool, exiled: bool) -> Admit {
         (false, _) => Admit::Stranger,
         (true, true) => Admit::Exiled,
         (true, false) => Admit::Member,
+    }
+}
+
+/// A link's life as the `peers` report names it.
+const fn stated(state: State) -> &'static str {
+    match state {
+        State::Handshake(_) => "handshake",
+        State::Withheld => "withheld",
+        State::Opened(_) => "opened",
+        State::Refusing => "refusing",
+        State::Linked => "linked",
+        State::Greeted => "greeted",
+        State::Leaving => "leaving",
+        State::Orphan => "orphan",
+        State::Ended => "ended",
+        State::Dropped => "dropped",
     }
 }

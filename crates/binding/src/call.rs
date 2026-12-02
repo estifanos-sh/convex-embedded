@@ -2174,6 +2174,345 @@ impl TickEvent {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PeersLink {
+    pub link: u32,
+    pub key: Vec<u8>,
+    pub dialed: bool,
+    pub state: String,
+}
+
+impl PeersLink {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.link);
+        out.bytes(&self.key);
+        out.bool(self.dialed);
+        out.str(&self.state);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            link: input.u32()?,
+            key: input.bytes()?,
+            dialed: input.bool()?,
+            state: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeersMember {
+    pub key: Vec<u8>,
+    pub index: u32,
+    pub relay: Option<String>,
+    pub v4: u32,
+    pub v6: u32,
+    pub link: Option<PeersLink>,
+}
+
+impl PeersMember {
+    pub fn encode(&self, out: &mut Writer) {
+        out.bytes(&self.key);
+        out.u32(self.index);
+        out.option(self.relay.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(self.v4);
+        out.u32(self.v6);
+        out.option(self.link.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            key: input.bytes()?,
+            index: input.u32()?,
+            relay: input.option(&mut |input| input.str())?,
+            v4: input.u32()?,
+            v6: input.u32()?,
+            link: input.option(&mut |input| PeersLink::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeersRoute {
+    pub author: u32,
+    pub link: Option<u32>,
+    pub leaving: bool,
+    pub held: i64,
+}
+
+impl PeersRoute {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.author);
+        out.option(self.link.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+        out.bool(self.leaving);
+        out.i64(self.held);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            author: input.u32()?,
+            link: input.option(&mut |input| input.u32())?,
+            leaving: input.bool()?,
+            held: input.i64()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeersFrames {
+    pub frames: i64,
+    pub frame_bytes: i64,
+    pub duplicates: i64,
+    pub coalesced: i64,
+    pub carried: i64,
+    pub carried_bytes: i64,
+    pub verdicts: i64,
+    pub unheld: i64,
+    pub pending: i64,
+    pub refused: i64,
+    pub forged: i64,
+    pub exiled: i64,
+    pub strangers: i64,
+    pub tips: i64,
+    pub keys: i64,
+    pub waiting: u32,
+    pub held: u32,
+}
+
+impl PeersFrames {
+    pub fn encode(&self, out: &mut Writer) {
+        out.i64(self.frames);
+        out.i64(self.frame_bytes);
+        out.i64(self.duplicates);
+        out.i64(self.coalesced);
+        out.i64(self.carried);
+        out.i64(self.carried_bytes);
+        out.i64(self.verdicts);
+        out.i64(self.unheld);
+        out.i64(self.pending);
+        out.i64(self.refused);
+        out.i64(self.forged);
+        out.i64(self.exiled);
+        out.i64(self.strangers);
+        out.i64(self.tips);
+        out.i64(self.keys);
+        out.u32(self.waiting);
+        out.u32(self.held);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            frames: input.i64()?,
+            frame_bytes: input.i64()?,
+            duplicates: input.i64()?,
+            coalesced: input.i64()?,
+            carried: input.i64()?,
+            carried_bytes: input.i64()?,
+            verdicts: input.i64()?,
+            unheld: input.i64()?,
+            pending: input.i64()?,
+            refused: input.i64()?,
+            forged: input.i64()?,
+            exiled: input.i64()?,
+            strangers: input.i64()?,
+            tips: input.i64()?,
+            keys: input.i64()?,
+            waiting: input.u32()?,
+            held: input.u32()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeersReport {
+    pub open: bool,
+    pub endpoint: bool,
+    pub key: Option<Vec<u8>>,
+    pub index: Option<u32>,
+    pub relay: Option<String>,
+    pub relayed: bool,
+    pub down: Option<String>,
+    pub links: u32,
+    pub refused: Option<String>,
+    pub members: Vec<PeersMember>,
+    pub strangers: Vec<PeersLink>,
+    pub routes: Vec<PeersRoute>,
+    pub frames: Option<PeersFrames>,
+}
+
+impl PeersReport {
+    pub fn encode(&self, out: &mut Writer) {
+        out.bool(self.open);
+        out.bool(self.endpoint);
+        out.option(self.key.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
+        });
+        out.option(self.index.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+        out.option(self.relay.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.bool(self.relayed);
+        out.option(self.down.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(self.links);
+        out.option(self.refused.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.list(&self.members, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.strangers, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.routes, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(self.frames.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            open: input.bool()?,
+            endpoint: input.bool()?,
+            key: input.option(&mut |input| input.bytes())?,
+            index: input.option(&mut |input| input.u32())?,
+            relay: input.option(&mut |input| input.str())?,
+            relayed: input.bool()?,
+            down: input.option(&mut |input| input.str())?,
+            links: input.u32()?,
+            refused: input.option(&mut |input| input.str())?,
+            members: input.list(&mut |input| PeersMember::decode(input))?,
+            strangers: input.list(&mut |input| PeersLink::decode(input))?,
+            routes: input.list(&mut |input| PeersRoute::decode(input))?,
+            frames: input.option(&mut |input| PeersFrames::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeysDevice {
+    pub key: Vec<u8>,
+    pub label: String,
+    pub current: bool,
+}
+
+impl KeysDevice {
+    pub fn encode(&self, out: &mut Writer) {
+        out.bytes(&self.key);
+        out.str(&self.label);
+        out.bool(self.current);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            key: input.bytes()?,
+            label: input.str()?,
+            current: input.bool()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeysRing {
+    pub principal: String,
+    pub table: Option<String>,
+    pub length: u32,
+    pub tip: Option<Vec<u8>>,
+    pub generations: u32,
+    pub members: u32,
+    pub sealers: u32,
+    pub senders: u32,
+    pub split: bool,
+    pub newest: bool,
+}
+
+impl KeysRing {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.principal);
+        out.option(self.table.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(self.length);
+        out.option(self.tip.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
+        });
+        out.u32(self.generations);
+        out.u32(self.members);
+        out.u32(self.sealers);
+        out.u32(self.senders);
+        out.bool(self.split);
+        out.bool(self.newest);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            principal: input.str()?,
+            table: input.option(&mut |input| input.str())?,
+            length: input.u32()?,
+            tip: input.option(&mut |input| input.bytes())?,
+            generations: input.u32()?,
+            members: input.u32()?,
+            sealers: input.u32()?,
+            senders: input.u32()?,
+            split: input.bool()?,
+            newest: input.bool()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeysReport {
+    pub state: String,
+    pub devices: Vec<KeysDevice>,
+    pub keyrings: Vec<KeysRing>,
+    pub waiting: u32,
+    pub withheld: u32,
+    pub forged: i64,
+    pub shape: i64,
+    pub pending: i64,
+}
+
+impl KeysReport {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.state);
+        out.list(&self.devices, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.keyrings, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.u32(self.waiting);
+        out.u32(self.withheld);
+        out.i64(self.forged);
+        out.i64(self.shape);
+        out.i64(self.pending);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            state: input.str()?,
+            devices: input.list(&mut |input| KeysDevice::decode(input))?,
+            keyrings: input.list(&mut |input| KeysRing::decode(input))?,
+            waiting: input.u32()?,
+            withheld: input.u32()?,
+            forged: input.i64()?,
+            shape: input.i64()?,
+            pending: input.i64()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tick {
     pub tables: Vec<String>,
     pub rows_changed: u32,
@@ -2900,6 +3239,13 @@ pub enum CoreInput<'a> {
         op: u32,
         failure: Option<HostFailure>,
     },
+    Observe {
+        peers: bool,
+        keys: bool,
+    },
+    Relay {
+        down: Option<String>,
+    },
 }
 
 impl<'a> CoreInput<'a> {
@@ -2952,6 +3298,8 @@ impl<'a> CoreInput<'a> {
             Self::Slotted { .. } => self.encode_slotted(out),
             Self::Filled { .. } => self.encode_filled(out),
             Self::Emptied { .. } => self.encode_emptied(out),
+            Self::Observe { .. } => self.encode_observe(out),
+            Self::Relay { .. } => self.encode_relay(out),
         }
     }
 
@@ -3532,8 +3880,29 @@ impl<'a> CoreInput<'a> {
         });
     }
 
+    #[inline(never)]
+    fn encode_observe(&self, out: &mut Writer) {
+        let Self::Observe { peers, keys } = self else {
+            return;
+        };
+        out.u64(47);
+        out.bool(*peers);
+        out.bool(*keys);
+    }
+
+    #[inline(never)]
+    fn encode_relay(&self, out: &mut Writer) {
+        let Self::Relay { down } = self else {
+            return;
+        };
+        out.u64(48);
+        out.option(down.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(47)? {
+        Ok(match input.tag(49)? {
             0 => Self::decode_start(input)?,
             1 => Self::decode_stop(input)?,
             2 => Self::decode_flush(input)?,
@@ -3580,7 +3949,9 @@ impl<'a> CoreInput<'a> {
             43 => Self::decode_unlinked(input)?,
             44 => Self::decode_slotted(input)?,
             45 => Self::decode_filled(input)?,
-            _ => Self::decode_emptied(input)?,
+            46 => Self::decode_emptied(input)?,
+            47 => Self::decode_observe(input)?,
+            _ => Self::decode_relay(input)?,
         })
     }
 
@@ -3947,6 +4318,21 @@ impl<'a> CoreInput<'a> {
         })
     }
 
+    #[inline(never)]
+    fn decode_observe(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Observe {
+            peers: input.bool()?,
+            keys: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_relay(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Relay {
+            down: input.option(&mut |input| input.str())?,
+        })
+    }
+
     /// This input with what it lends copied out of the buffer it was decoded from.
     #[must_use]
     pub fn owned(self) -> CoreInput<'static> {
@@ -4097,6 +4483,8 @@ impl<'a> CoreInput<'a> {
             },
             Self::Filled { op, failure } => CoreInput::Filled { op, failure },
             Self::Emptied { op, failure } => CoreInput::Emptied { op, failure },
+            Self::Observe { peers, keys } => CoreInput::Observe { peers, keys },
+            Self::Relay { down } => CoreInput::Relay { down },
         }
     }
 }
@@ -4459,6 +4847,12 @@ pub enum CoreEffect {
         key: Vec<u8>,
         port: u32,
     },
+    Peers {
+        report: PeersReport,
+    },
+    Keys {
+        report: KeysReport,
+    },
 }
 
 impl CoreEffect {
@@ -4500,6 +4894,8 @@ impl CoreEffect {
             Self::Unlink { .. } => self.encode_unlink(out),
             Self::Shared { .. } => self.encode_shared(out),
             Self::Advertise { .. } => self.encode_advertise(out),
+            Self::Peers { .. } => self.encode_peers(out),
+            Self::Keys { .. } => self.encode_keys(out),
         }
     }
 
@@ -4916,8 +5312,26 @@ impl CoreEffect {
         out.u32(*port);
     }
 
+    #[inline(never)]
+    fn encode_peers(&self, out: &mut Writer) {
+        let Self::Peers { report } = self else {
+            return;
+        };
+        out.u64(36);
+        report.encode(out);
+    }
+
+    #[inline(never)]
+    fn encode_keys(&self, out: &mut Writer) {
+        let Self::Keys { report } = self else {
+            return;
+        };
+        out.u64(37);
+        report.encode(out);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(36)? {
+        Ok(match input.tag(38)? {
             0 => Self::decode_settle(input)?,
             1 => Self::decode_connect(input)?,
             2 => Self::decode_send(input)?,
@@ -4953,7 +5367,9 @@ impl CoreEffect {
             32 => Self::decode_transmit(input)?,
             33 => Self::decode_unlink(input)?,
             34 => Self::decode_shared(input)?,
-            _ => Self::decode_advertise(input)?,
+            35 => Self::decode_advertise(input)?,
+            36 => Self::decode_peers(input)?,
+            _ => Self::decode_keys(input)?,
         })
     }
 
@@ -5229,6 +5645,20 @@ impl CoreEffect {
             port: input.u32()?,
         })
     }
+
+    #[inline(never)]
+    fn decode_peers(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Peers {
+            report: PeersReport::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_keys(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Keys {
+            report: KeysReport::decode(input)?,
+        })
+    }
 }
 
 /// An effect of a turn a native host's loop did not decode.
@@ -5246,7 +5676,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(36)? {
+        Ok(match input.tag(38)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 | 26 => {
                 input.u32()?;
@@ -5355,6 +5785,11 @@ impl CoreEffect {
                 Status::skip(input)?;
                 Err(Unread::Passed)
             }
+            21 | 35 => {
+                input.slice()?;
+                input.u32()?;
+                Err(Unread::Passed)
+            }
             23 => {
                 input.u32()?;
                 Err(Unread::Passed)
@@ -5396,9 +5831,12 @@ impl CoreEffect {
                 }
                 Err(Unread::Passed)
             }
+            36 => {
+                PeersReport::skip(input)?;
+                Err(Unread::Passed)
+            }
             _ => {
-                input.slice()?;
-                input.u32()?;
+                KeysReport::skip(input)?;
                 Err(Unread::Passed)
             }
         })
@@ -5602,6 +6040,151 @@ impl TickEvent {
                 input.slice()?;
             }
         }
+        Ok(())
+    }
+}
+
+impl PeersLink {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.u32()?;
+        input.slice()?;
+        input.bool()?;
+        input.slice()?;
+        Ok(())
+    }
+}
+
+impl PeersMember {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.u32()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.u32()?;
+        input.u32()?;
+        if input.bool()? {
+            PeersLink::skip(input)?;
+        }
+        Ok(())
+    }
+}
+
+impl PeersRoute {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.u32()?;
+        if input.bool()? {
+            input.u32()?;
+        }
+        input.bool()?;
+        input.i64()?;
+        Ok(())
+    }
+}
+
+impl PeersFrames {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
+        input.u32()?;
+        input.u32()?;
+        Ok(())
+    }
+}
+
+impl PeersReport {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.bool()?;
+        input.bool()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            input.u32()?;
+        }
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.bool()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.u32()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        for _ in 0..input.count()? {
+            PeersMember::skip(input)?;
+        }
+        for _ in 0..input.count()? {
+            PeersLink::skip(input)?;
+        }
+        for _ in 0..input.count()? {
+            PeersRoute::skip(input)?;
+        }
+        if input.bool()? {
+            PeersFrames::skip(input)?;
+        }
+        Ok(())
+    }
+}
+
+impl KeysDevice {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.slice()?;
+        input.bool()?;
+        Ok(())
+    }
+}
+
+impl KeysRing {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.u32()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.bool()?;
+        input.bool()?;
+        Ok(())
+    }
+}
+
+impl KeysReport {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        for _ in 0..input.count()? {
+            KeysDevice::skip(input)?;
+        }
+        for _ in 0..input.count()? {
+            KeysRing::skip(input)?;
+        }
+        input.u32()?;
+        input.u32()?;
+        input.i64()?;
+        input.i64()?;
+        input.i64()?;
         Ok(())
     }
 }

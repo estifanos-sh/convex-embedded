@@ -16,7 +16,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
-import { REPLAY_SAFE, type Outcome, type RunnerPath } from "../client/runner";
+import { REPLAY_SAFE, type Outcome, type Report, type RunnerPath } from "../client/runner";
 import type { StopOnUpdate } from "../client/watch";
 import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
@@ -56,6 +56,8 @@ export interface RunnerState {
   framing: Map<Transition, WorkerResponse[]>;
   /** The session handles the page holds open, each closed for it when the page is gone. */
   sessions: number;
+  /** The readers of each report the page holds, each ended for it when the page is gone. */
+  observers: Record<Report, number>;
 }
 
 /** One watch a page opened, which the leader subscribes to the core as that page's. */
@@ -220,6 +222,7 @@ export class Leader {
       framing: new Map(),
       watches: new Map(),
       sessions: 0,
+      observers: { peers: 0, keys: 0 },
     };
   }
 
@@ -373,6 +376,11 @@ export class Leader {
     let args = request.args;
     if (path === "share")
       runner.sessions = Math.max(0, runner.sessions + (args[0] === true ? 1 : -1));
+    if (path === "report" && (args[0] === "peers" || args[0] === "keys"))
+      runner.observers[args[0]] = Math.max(
+        0,
+        runner.observers[args[0]] + (args[1] === true ? 1 : -1),
+      );
     if (MADE_AS.has(path)) {
       const options: Record<string, unknown> = {
         ...record(args.at(-1)),
@@ -430,6 +438,9 @@ export class Leader {
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     for (; runner.sessions > 0; runner.sessions -= 1)
       void this.runtime.runner.share(false).catch(() => undefined);
+    for (const report of ["peers", "keys"] as const)
+      for (; runner.observers[report] > 0; runner.observers[report] -= 1)
+        void this.runtime.runner.report(report, false).catch(() => undefined);
     if (runner.provider !== undefined) this.providers.delete(runner.provider);
     runner.provider = undefined;
     for (const [id, pending] of this.tokens) {
@@ -592,6 +603,12 @@ export class Leader {
       runner?.post({ frame: { ...frame, logs: [{ logged }] }, op: "connection" });
     }
     if (logs !== undefined) return;
+    if (frame.peers !== undefined || frame.keys !== undefined) {
+      for (const runner of this.runners.values())
+        if (runner.observers.peers + runner.observers.keys > 0)
+          runner.post({ frame, op: "connection" });
+      return;
+    }
     for (const runner of this.runners.values()) {
       if (runner.remoteConfigured || frame.replication === undefined)
         runner.post({ frame, op: "connection" });

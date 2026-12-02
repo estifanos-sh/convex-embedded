@@ -218,6 +218,7 @@ export class Coordinator {
       framing: new Map(),
       watches: new Map(),
       sessions: 0,
+      observers: { peers: 0, keys: 0 },
     };
     this.ready.promise.catch(() => undefined);
     for (const held of init.carried ?? []) {

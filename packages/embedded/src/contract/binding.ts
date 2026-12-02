@@ -348,6 +348,99 @@ export const BINDING_DECLARATION = {
         pushError: { cause: "str" },
       },
     },
+    // The \`peers\` report (docs/spec/sync/peers.yaml, Observed), each part read from the structure
+    // that holds it. A link: its id, whether this end dialed it, and its life's state
+    // (\`endpoint::peer::State\`). A member: its key, author index and home relay, how many of the
+    // book's addresses of it are IPv4 and IPv6 (never the addresses), and its link. A route: the
+    // link an author's frames come over, \`leaving\` while its \`left\` is not yet in, and the
+    // counter of its last frame held. The frames: the link machine's counts, the frames waiting on
+    // a barrier, and this member's records held back from the deployment.
+    PeersLink: { fields: { link: "u32", key: "bytes", dialed: "bool", state: "str" } },
+    PeersMember: {
+      fields: {
+        key: "bytes",
+        index: "u32",
+        relay: "str?",
+        v4: "u32",
+        v6: "u32",
+        link: "PeersLink?",
+      },
+    },
+    PeersRoute: { fields: { author: "u32", link: "u32?", leaving: "bool", held: "i64" } },
+    PeersFrames: {
+      fields: {
+        frames: "i64",
+        frameBytes: "i64",
+        duplicates: "i64",
+        coalesced: "i64",
+        carried: "i64",
+        carriedBytes: "i64",
+        verdicts: "i64",
+        unheld: "i64",
+        pending: "i64",
+        refused: "i64",
+        forged: "i64",
+        exiled: "i64",
+        strangers: "i64",
+        tips: "i64",
+        keys: "i64",
+        waiting: "u32",
+        held: "u32",
+      },
+    },
+    // Where the session and the endpoint stand: \`open\` while a handle is, the endpoint's state
+    // and this device's key, author index and home relay, the relay's state (\`relayed\` once its
+    // handshake completed, \`down\` the reason it last went down, none since), the members wanted,
+    // the links to no member, the routes and the frames, none while no session runs.
+    PeersReport: {
+      fields: {
+        open: "bool",
+        endpoint: "bool",
+        key: "bytes?",
+        index: "u32?",
+        relay: "str?",
+        relayed: "bool",
+        down: "str?",
+        links: "u32",
+        refused: "str?",
+        members: "PeersMember[]",
+        strangers: "PeersLink[]",
+        routes: "PeersRoute[]",
+        frames: "PeersFrames?",
+      },
+    },
+    // The \`keys\` report (docs/spec/sync/keys.yaml, Observed), never a code: the device's state
+    // (\`keyless\`, \`loading\`, \`pending\`, \`locked\` or \`unlocked\`), its account's devices,
+    // each keyring held (an account's, \`principal\` its user, or an audience's, \`table\` and
+    // \`principal\` its row), and the sealed reads waiting on an answer and refused since the store
+    // opened.
+    KeysDevice: { fields: { key: "bytes", label: "str", current: "bool" } },
+    KeysRing: {
+      fields: {
+        principal: "str",
+        table: "str?",
+        length: "u32",
+        tip: "bytes?",
+        generations: "u32",
+        members: "u32",
+        sealers: "u32",
+        senders: "u32",
+        split: "bool",
+        newest: "bool",
+      },
+    },
+    KeysReport: {
+      fields: {
+        state: "str",
+        devices: "KeysDevice[]",
+        keyrings: "KeysRing[]",
+        waiting: "u32",
+        withheld: "u32",
+        forged: "i64",
+        shape: "i64",
+        pending: "i64",
+      },
+    },
     // What one replication turn did, for the host's trace: its events in order, its counters,
     // and what it left pending.
     Tick: {
@@ -612,6 +705,12 @@ export const BINDING_DECLARATION = {
         slotted: { op: "u32", secret: "bytes?", failure: "HostFailure?" },
         filled: { op: "u32", failure: "HostFailure?" },
         emptied: { op: "u32", failure: "HostFailure?" },
+        // The host observes the \`peers\` and \`keys\` reports, each while any reader of it is
+        // subscribed: the core walks and sends one only while it is observed.
+        observe: { peers: "bool", keys: "bool" },
+        // The endpoint's relay: its handshake completed, or, with \`down\`, the link to it went
+        // down for that reason (\`endpoint::Down\`).
+        relay: { down: "str?" },
       },
     },
     CoreAnswer: {
@@ -740,6 +839,9 @@ export const BINDING_DECLARATION = {
         // Advertised); the loop then hands it each \`browse\` it performed and the \`unlisten\`
         // that ends both.
         advertise: { key: "bytes", port: "u32" },
+        // The observed reports, each sent whole when it moved and only while \`observe\` asks it.
+        peers: { report: "PeersReport" },
+        keys: { report: "KeysReport" },
       },
     },
   },

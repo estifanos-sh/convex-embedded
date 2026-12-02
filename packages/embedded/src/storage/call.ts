@@ -290,6 +290,87 @@ export type TickEvent =
   | { kind: "settlement"; settlement: Settlement }
   | { kind: "diagnostic"; cause: Cause }
   | { kind: "pushError"; cause: string };
+export interface PeersLink {
+  link: number;
+  key: Uint8Array;
+  dialed: boolean;
+  state: string;
+}
+export interface PeersMember {
+  key: Uint8Array;
+  index: number;
+  relay?: string;
+  v4: number;
+  v6: number;
+  link?: PeersLink;
+}
+export interface PeersRoute {
+  author: number;
+  link?: number;
+  leaving: boolean;
+  held: number;
+}
+export interface PeersFrames {
+  frames: number;
+  frameBytes: number;
+  duplicates: number;
+  coalesced: number;
+  carried: number;
+  carriedBytes: number;
+  verdicts: number;
+  unheld: number;
+  pending: number;
+  refused: number;
+  forged: number;
+  exiled: number;
+  strangers: number;
+  tips: number;
+  keys: number;
+  waiting: number;
+  held: number;
+}
+export interface PeersReport {
+  open: boolean;
+  endpoint: boolean;
+  key?: Uint8Array;
+  index?: number;
+  relay?: string;
+  relayed: boolean;
+  down?: string;
+  links: number;
+  refused?: string;
+  members: PeersMember[];
+  strangers: PeersLink[];
+  routes: PeersRoute[];
+  frames?: PeersFrames;
+}
+export interface KeysDevice {
+  key: Uint8Array;
+  label: string;
+  current: boolean;
+}
+export interface KeysRing {
+  principal: string;
+  table?: string;
+  length: number;
+  tip?: Uint8Array;
+  generations: number;
+  members: number;
+  sealers: number;
+  senders: number;
+  split: boolean;
+  newest: boolean;
+}
+export interface KeysReport {
+  state: string;
+  devices: KeysDevice[];
+  keyrings: KeysRing[];
+  waiting: number;
+  withheld: number;
+  forged: number;
+  shape: number;
+  pending: number;
+}
 export interface Tick {
   tables: string[];
   rowsChanged: number;
@@ -442,7 +523,9 @@ export type CoreInput =
   | { kind: "unlinked"; link: number; ended: string }
   | { kind: "slotted"; op: number; secret?: Uint8Array; failure?: HostFailure }
   | { kind: "filled"; op: number; failure?: HostFailure }
-  | { kind: "emptied"; op: number; failure?: HostFailure };
+  | { kind: "emptied"; op: number; failure?: HostFailure }
+  | { kind: "observe"; peers: boolean; keys: boolean }
+  | { kind: "relay"; down?: string };
 export type CoreAnswer =
   | { kind: "done" }
   | { kind: "fenced"; fence: string }
@@ -501,7 +584,9 @@ export type CoreEffect =
   | { kind: "transmit"; link: number; bytes: Uint8Array }
   | { kind: "unlink"; link: number; refusal?: string }
   | { kind: "shared"; open: boolean; links: number; refused?: string }
-  | { kind: "advertise"; key: Uint8Array; port: number };
+  | { kind: "advertise"; key: Uint8Array; port: number }
+  | { kind: "peers"; report: PeersReport }
+  | { kind: "keys"; report: KeysReport };
 
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
@@ -1378,6 +1463,158 @@ function readTickEvent(input: Reader): TickEvent {
     }
   }
 }
+function readPeersLink(input: Reader): PeersLink {
+  const $link = input.u32();
+  const $key = input.bytes();
+  const $dialed = input.bool();
+  const $state = input.str();
+  const result: PeersLink = { link: $link, key: $key, dialed: $dialed, state: $state };
+  return result;
+}
+function readPeersMember(input: Reader): PeersMember {
+  const $key = input.bytes();
+  const $index = input.u32();
+  const $relay = input.bool() ? input.str() : undefined;
+  const $v4 = input.u32();
+  const $v6 = input.u32();
+  const $link = input.bool() ? readPeersLink(input) : undefined;
+  const result: PeersMember = { key: $key, index: $index, v4: $v4, v6: $v6 };
+  if ($relay !== undefined) result.relay = $relay;
+  if ($link !== undefined) result.link = $link;
+  return result;
+}
+function readPeersRoute(input: Reader): PeersRoute {
+  const $author = input.u32();
+  const $link = input.bool() ? input.u32() : undefined;
+  const $leaving = input.bool();
+  const $held = input.i64();
+  const result: PeersRoute = { author: $author, leaving: $leaving, held: $held };
+  if ($link !== undefined) result.link = $link;
+  return result;
+}
+function readPeersFrames(input: Reader): PeersFrames {
+  const $frames = input.i64();
+  const $frameBytes = input.i64();
+  const $duplicates = input.i64();
+  const $coalesced = input.i64();
+  const $carried = input.i64();
+  const $carriedBytes = input.i64();
+  const $verdicts = input.i64();
+  const $unheld = input.i64();
+  const $pending = input.i64();
+  const $refused = input.i64();
+  const $forged = input.i64();
+  const $exiled = input.i64();
+  const $strangers = input.i64();
+  const $tips = input.i64();
+  const $keys = input.i64();
+  const $waiting = input.u32();
+  const $held = input.u32();
+  const result: PeersFrames = {
+    frames: $frames,
+    frameBytes: $frameBytes,
+    duplicates: $duplicates,
+    coalesced: $coalesced,
+    carried: $carried,
+    carriedBytes: $carriedBytes,
+    verdicts: $verdicts,
+    unheld: $unheld,
+    pending: $pending,
+    refused: $refused,
+    forged: $forged,
+    exiled: $exiled,
+    strangers: $strangers,
+    tips: $tips,
+    keys: $keys,
+    waiting: $waiting,
+    held: $held,
+  };
+  return result;
+}
+function readPeersReport(input: Reader): PeersReport {
+  const $open = input.bool();
+  const $endpoint = input.bool();
+  const $key = input.bool() ? input.bytes() : undefined;
+  const $index = input.bool() ? input.u32() : undefined;
+  const $relay = input.bool() ? input.str() : undefined;
+  const $relayed = input.bool();
+  const $down = input.bool() ? input.str() : undefined;
+  const $links = input.u32();
+  const $refused = input.bool() ? input.str() : undefined;
+  const $members = input.list(() => readPeersMember(input));
+  const $strangers = input.list(() => readPeersLink(input));
+  const $routes = input.list(() => readPeersRoute(input));
+  const $frames = input.bool() ? readPeersFrames(input) : undefined;
+  const result: PeersReport = {
+    open: $open,
+    endpoint: $endpoint,
+    relayed: $relayed,
+    links: $links,
+    members: $members,
+    strangers: $strangers,
+    routes: $routes,
+  };
+  if ($key !== undefined) result.key = $key;
+  if ($index !== undefined) result.index = $index;
+  if ($relay !== undefined) result.relay = $relay;
+  if ($down !== undefined) result.down = $down;
+  if ($refused !== undefined) result.refused = $refused;
+  if ($frames !== undefined) result.frames = $frames;
+  return result;
+}
+function readKeysDevice(input: Reader): KeysDevice {
+  const $key = input.bytes();
+  const $label = input.str();
+  const $current = input.bool();
+  const result: KeysDevice = { key: $key, label: $label, current: $current };
+  return result;
+}
+function readKeysRing(input: Reader): KeysRing {
+  const $principal = input.str();
+  const $table = input.bool() ? input.str() : undefined;
+  const $length = input.u32();
+  const $tip = input.bool() ? input.bytes() : undefined;
+  const $generations = input.u32();
+  const $members = input.u32();
+  const $sealers = input.u32();
+  const $senders = input.u32();
+  const $split = input.bool();
+  const $newest = input.bool();
+  const result: KeysRing = {
+    principal: $principal,
+    length: $length,
+    generations: $generations,
+    members: $members,
+    sealers: $sealers,
+    senders: $senders,
+    split: $split,
+    newest: $newest,
+  };
+  if ($table !== undefined) result.table = $table;
+  if ($tip !== undefined) result.tip = $tip;
+  return result;
+}
+function readKeysReport(input: Reader): KeysReport {
+  const $state = input.str();
+  const $devices = input.list(() => readKeysDevice(input));
+  const $keyrings = input.list(() => readKeysRing(input));
+  const $waiting = input.u32();
+  const $withheld = input.u32();
+  const $forged = input.i64();
+  const $shape = input.i64();
+  const $pending = input.i64();
+  const result: KeysReport = {
+    state: $state,
+    devices: $devices,
+    keyrings: $keyrings,
+    waiting: $waiting,
+    withheld: $withheld,
+    forged: $forged,
+    shape: $shape,
+    pending: $pending,
+  };
+  return result;
+}
 function readTick(input: Reader): Tick {
   const $tables = input.list(() => input.str());
   const $rowsChanged = input.u32();
@@ -1936,6 +2173,19 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         writeHostFailure(out, value.failure);
       }
       return;
+    case "observe":
+      out.u32(47);
+      out.bool(value.peers);
+      out.bool(value.keys);
+      return;
+    case "relay":
+      out.u32(48);
+      if (value.down === undefined || value.down === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.down);
+      }
+      return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
@@ -2013,7 +2263,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(36)) {
+  switch (input.tag(38)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2312,7 +2562,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($refused !== undefined) result.refused = $refused;
       return result;
     }
-    default: {
+    case 35: {
       const $key = input.bytes();
       const $port = input.u32();
       const result: Extract<CoreEffect, { kind: "advertise" }> = {
@@ -2320,6 +2570,16 @@ function readCoreEffect(input: Reader): CoreEffect {
         key: $key,
         port: $port,
       };
+      return result;
+    }
+    case 36: {
+      const $report = readPeersReport(input);
+      const result: Extract<CoreEffect, { kind: "peers" }> = { kind: "peers", report: $report };
+      return result;
+    }
+    default: {
+      const $report = readKeysReport(input);
+      const result: Extract<CoreEffect, { kind: "keys" }> = { kind: "keys", report: $report };
       return result;
     }
   }
