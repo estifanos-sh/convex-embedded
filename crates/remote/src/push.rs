@@ -123,9 +123,9 @@ impl PushEnvelope {
             .fields
             .into_iter()
             .map(|row| {
-                let grant = fields.grant(&row.table, &row.row_id, &row.field)?;
                 Ok(FieldRow {
-                    grant,
+                    grant: fields.grant(&row.table, &row.row_id, &row.field)?,
+                    seed: fields.born(&row.table, &row.row_id, &row.field)?,
                     table: row.table,
                     row_id: row.row_id,
                     field: row.field,
@@ -459,6 +459,8 @@ pub struct FieldRow {
     pub grant: Option<(String, i64)>,
     pub argument: Option<String>,
     pub expected: Option<Value>,
+    /// docs/spec/fields/log.yaml, Born
+    pub seed: Option<String>,
 }
 
 impl FieldRow {
@@ -476,6 +478,9 @@ impl FieldRow {
         entry.push(("field", Json::Text(&self.field)));
         entry.push(("row", Json::Owned(Value::Bytes(self.row.clone()))));
         entry.push(("rowId", Json::Text(&self.row_id)));
+        if let Some(seed) = &self.seed {
+            entry.push(("seed", Json::Text(seed)));
+        }
         entry.push(("table", Json::Text(&self.table)));
         if let Some((_, up_to)) = &self.grant {
             entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));

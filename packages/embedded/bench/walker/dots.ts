@@ -206,13 +206,7 @@ export class DotReuse {
       );
       const writing: Writing = Reflect.construct(Writing, [ctx.db, snapshot]);
       const row = await Compile.row(opened, "a", written, [Writer.replica(field), 1], 0);
-      await writing.render(
-        { field, kind: KIND, started: true, owner: OWNER },
-        row,
-        1,
-        opened.tail,
-        digest(written),
-      );
+      await writing.render({ field, kind: KIND, started: true, owner: OWNER }, row, 1, opened.tail);
     });
   }
 
@@ -234,7 +228,6 @@ export class DotReuse {
         row,
         2,
         held instanceof Tail ? held : new Tail(),
-        digest("abc"),
       );
       return passed ? 1 : 0;
     });

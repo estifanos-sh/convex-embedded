@@ -251,9 +251,11 @@ const entries = {
     append: { kind: "mutation", placement: "replicated", visibility: "public" },
     archive: { kind: "query", placement: "replicated", visibility: "public" },
     beside: { kind: "mutation", placement: "replicated", visibility: "public" },
+    born: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     dropBeside: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
+    first: { kind: "query", placement: "replicated", visibility: "public" },
     flag: { kind: "mutation", placement: "replicated", visibility: "public" },
     flagged: { kind: "query", placement: "replicated", visibility: "public" },
     ids: { kind: "query", placement: "replicated", visibility: "public" },
@@ -541,9 +543,12 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "3431524d93efabd311a8fe8065a9525c967b4c4d197d6966c07b77495a804308";
+export const moduleGraphHash = "e197fdeee798f3e4d6750d3f98682e3a511976d15cd9d0e9c1c0f2176e879660";
 
 export const schemaHash = "898e59d6955f3eb37b94688c09aa1d85017d4b32f47e2a256dbdbd3440e6c555";
+
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = "3625e39135eeec4c838d0f4f28ab0511254a2861c11173d3312ce83cd87ea9a5";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

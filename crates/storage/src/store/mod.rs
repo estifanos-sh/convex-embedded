@@ -158,6 +158,9 @@ pub struct EmbeddedStore {
     let_go: AtomicU64,
     /// How many merged writes a feed later refused (docs/spec/fields/log.yaml, Flipped).
     flipped: AtomicU64,
+    /// How many seeds a device laid at an insert the feed brought back byte for byte
+    /// (docs/spec/fields/log.yaml, Born).
+    sown: AtomicU64,
     /// Changes to the rows the deployment may not show yet (docs/spec/mutations/online.yaml, Barrier).
     owed: AtomicU64,
     /// How many times a fold rendered a field's value, which the scale gates count.

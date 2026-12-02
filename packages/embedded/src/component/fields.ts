@@ -87,6 +87,7 @@ import type {
   Snapshot,
   Spent as SpentLaw,
   Split,
+  Unlanded,
   Unshown,
   Stated,
   Walk,
@@ -117,6 +118,7 @@ const askValidator = () =>
     holds: v.optional(
       v.object({
         digest: v.string(),
+        seed: v.optional(v.string()),
         carried: v.optional(
           v.object({ value: v.optional(v.any()), ids: v.optional(v.array(positionsValidator())) }),
         ),
@@ -139,10 +141,29 @@ const seenValidator = () =>
     read: v.optional(readValidator()),
     adopted: v.optional(stepValidator()),
     differs: v.optional(v.literal(true)),
+    unseeded: v.optional(v.literal(true)),
     named: v.optional(v.array(namedValidator())),
     handed: v.optional(tailValidator()),
     chained: v.optional(v.literal(true)),
   });
+
+/**
+ * {@link Unlanded}: whether the field's first state is not the seed of the value whose digest
+ * `seed` is, which a device's rows on a field it inserted are keyed on: a log's first row the
+ * deployment's of that digest, or, the log holding none, a field no write started whose row (or
+ * this call's adoption of it) holds that value.
+ */
+const unseeding = async (
+  db: QueryCtx["db"],
+  opened: Field,
+  seed: string,
+  held: string,
+): Promise<{ unseeded?: true }> => {
+  const first = await Log.first(db, opened.ref);
+  const seeded =
+    first === undefined ? opened.root === null && (opened.digest ?? held) === seed : first === seed;
+  return seeded ? {} : { unseeded: true };
+};
 
 export const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
@@ -152,6 +173,8 @@ export const viewed = async (
 ): Promise<Infer<ReturnType<typeof seenValidator>>> => {
   const snapshot = ctx.meta.getSnapshotTs();
   const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
+  const unseeded =
+    holds?.seed === undefined ? {} : await unseeding(ctx.db, opened, holds.seed, holds.digest);
   const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
   if (differs && (!entered || holds.carried === undefined))
     return {
@@ -163,6 +186,7 @@ export const viewed = async (
       lagged: false,
       below: false,
       differs,
+      ...unseeded,
     };
   const placed =
     !differs || holds.carried === undefined
@@ -203,6 +227,7 @@ export const viewed = async (
     decoded !== undefined &&
     View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
   const base = {
+    ...unseeded,
     lagged,
     started: held.root !== null || adopted !== undefined,
     ...(adopted === undefined ? {} : { adopted }),
@@ -648,17 +673,7 @@ const logged = async (
     await writing.apply({ ...named, started: false }, step);
   for (const row of Paged.decode(args.fence)) await writing.fence(row);
   for (const row of Paged.decode(args.bump)) await writing.bump(row);
-  for (const {
-    compile,
-    at,
-    refused,
-    cap,
-    upTo,
-    rendered: cuts,
-    digest,
-    held,
-    ...named
-  } of args.fields) {
+  for (const { compile, at, refused, cap, upTo, rendered: cuts, held, ...named } of args.fields) {
     if (compile !== undefined) {
       const { row, cuts, log, passed } = await writing.head(
         named,
@@ -667,7 +682,6 @@ const logged = async (
         args.seq,
         tailed(named.field),
         at === undefined ? undefined : await closed(at, named.field),
-        digest,
       );
       if (args.rendering) await stamped(named.field, cuts, log, passed, held);
       await tainted(named, row, at, cap, upTo);
@@ -692,7 +706,7 @@ const logged = async (
           message: "a rendering record's write names no rendered view",
         });
       else {
-        const { log, passed } = await writing.render(named, row, args.seq, tail, digest);
+        const { log, passed } = await writing.render(named, row, args.seq, tail);
         await stamped(named.field, cuts, log, passed, held);
       }
       if (!View.of(row.frontier).same(View.of(admitted(at).frontier)))

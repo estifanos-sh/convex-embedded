@@ -49,6 +49,10 @@ pub(crate) struct Meta {
     pub(crate) spent: Vec<(Writer, u64, u64)>,
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub(crate) retired: Option<Retired>,
+    /// docs/spec/fields/log.yaml, Born: the digest of the value a row this device inserted held,
+    /// whose seed the field's log stands on here, carried by each record of the field until an
+    /// answer folds one or the feed brings the deployment's first row.
+    pub(crate) seed: Option<String>,
 }
 
 /// docs/spec/sync/reclaim.yaml, Rotate
@@ -196,6 +200,7 @@ impl Meta {
                 out.u64(*passed);
             }
         });
+        out.option(self.seed.as_ref(), &mut |out, seed| out.str(seed));
         out.finish()
     }
 
@@ -248,6 +253,7 @@ impl Meta {
             }
             Ok(Retired { through, writers })
         })?;
+        let seed = reader.option(&mut |reader| reader.str())?;
         reader.finish()?;
         Ok(Self {
             next,
@@ -261,6 +267,7 @@ impl Meta {
             passed,
             spent,
             retired,
+            seed,
         })
     }
 }

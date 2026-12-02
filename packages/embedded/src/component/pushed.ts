@@ -35,7 +35,6 @@ const writeValidator = () =>
     cap: v.optional(v.string()),
     upTo: v.optional(v.int64()),
     rendered: v.optional(v.array(cutValidator())),
-    digest: v.optional(v.string()),
     held: v.optional(
       v.union(
         v.object({ value: v.optional(v.any()) }),

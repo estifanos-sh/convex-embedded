@@ -89,6 +89,7 @@ export class Plan {
             ? "module"
             : Plan.#unrun(pushed, through, lineages, this.installation.manifest);
         if (unrun !== undefined) return { stop: unrun };
+        if (pushed.fields.some(({ seed }) => seed !== undefined)) return { stop: "seeded" };
         const rows = [...pushed.fields, ...(pushed.held ?? [])].map(({ rowId }) => rowId);
         if (lineages.names([pushed.args, rows], inserted)) return { stop: "inserted" };
         const bindings = await lineages.bindFields(pushed.fields);

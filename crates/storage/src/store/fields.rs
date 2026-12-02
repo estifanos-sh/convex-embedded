@@ -645,10 +645,15 @@ impl Txn<'_> {
     }
 
     /// The record of a pushed mutation: every field it wrote is one row under its dot, authored
-    /// against the field's fold (docs/spec/fields/log.yaml, Dot). A row the commit inserts starts
-    /// its fields empty, and a field its row holds no value of starts empty
+    /// against the field's fold (docs/spec/fields/log.yaml, Dot). A row the commit inserts lays
+    /// each field on the seed of its value and authors no row of it
+    /// (docs/spec/fields/log.yaml, Born); a field its row holds no value of starts empty
     /// (docs/spec/fields/disclosure.yaml, Absent); any other field the device has not landed
     /// refuses, which a run waits on while the deployment is reachable.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one record's fields, each authored in the order the commit wrote them"
+    )]
     pub(super) fn fields_commit(
         &self,
         mutation_id: &str,
@@ -678,16 +683,19 @@ impl Txn<'_> {
                 return Err(too_large(refusal));
             }
             let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
-            let starts = stored.is_none()
-                && (*absent
-                    || fresh.contains(&RowKey {
-                        table: place.0.clone(),
-                        document_id: place.1.clone(),
-                    }));
+            let inserted = fresh.contains(&RowKey {
+                table: place.0.clone(),
+                document_id: place.1.clone(),
+            });
+            let starts = stored.is_none() && (*absent || inserted);
             if starts && matches!(value, Value::Null) {
                 continue;
             }
             named.push(place.clone());
+            if starts && inserted {
+                rendered.extend(self.fields_born(&place, &value, &mut replica)?);
+                continue;
+            }
             let mut meta = match stored {
                 Some(meta) if meta.landed => meta,
                 None if starts => Meta {
@@ -758,6 +766,106 @@ impl Txn<'_> {
             shown: unshown,
             rendered,
         })
+    }
+
+    /// docs/spec/fields/log.yaml, Born: a field of a row the commit inserts holds, as its first
+    /// landed row, the seed every start of the unmoved row writes, the deployment's first row
+    /// taking the empty value to `value` (docs/spec/fields/log.yaml, Seeded), so the record that
+    /// inserts it carries no row of it and every later record is an ordinary row on that seed.
+    /// Answers what the field renders.
+    #[inline(never)]
+    fn fields_born(
+        &self,
+        place: &FieldPlace,
+        value: &Value,
+        replica: &mut crate::fields::Replica,
+    ) -> Result<Option<(FieldPlace, Value)>, StorageError> {
+        let kind = &self.fields_kind(&place.0, &place.2)?;
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let deployment = Writer::deployment();
+        let row = self.fields_fold(place, kind, &mut |fold| {
+            let frontier = fold.frontier();
+            let ops = fold
+                .write(None, (&deployment, 1), (&deployment, 1), value)
+                .map_err(engine)?;
+            if !ops.is_empty() {
+                fold.settle(&deployment, 1, 1).map_err(engine)?;
+            }
+            Ok(Row {
+                writer: deployment,
+                counter: 1,
+                stamp: 1,
+                frontier,
+                ops,
+            })
+        })?;
+        let mut meta = Meta {
+            landed: true,
+            ..Meta::default()
+        };
+        if row.ops.is_empty() {
+            self.driver
+                .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+            return self.fields_landed_render(place, kind, value, false);
+        }
+        meta.next = 1;
+        meta.known.raise(deployment, 1);
+        replica.landed += 1;
+        meta.shown = replica.landed;
+        meta.seed = Some(self.fields_proved(place, value.clone())?);
+        let logged = Logged::Settled(row, Frontier::default());
+        self.driver.keys(&mut |keys| {
+            keys.field_row_file(at, 0, replica.landed, &logged)?;
+            keys.field_meta_write(at, &meta)
+        })?;
+        self.fields_flipped(place)?;
+        self.fields_landed_render(place, kind, value, false)
+    }
+
+    /// docs/spec/fields/log.yaml, Born: the seed digest a record of the field carries, none once
+    /// the device holds the field's log as the deployment's.
+    pub(crate) fn fields_seeded(&self, place: &FieldPlace) -> Result<Option<String>, StorageError> {
+        let identity = self.fields_identity();
+        Ok(self
+            .driver
+            .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
+            .and_then(|meta| meta.seed))
+    }
+
+    /// docs/spec/fields/log.yaml, Born: whether the deployment's first row of the field is the
+    /// seed the device laid at its insert.
+    fn fields_sown(&self, at: Place<'_>, row: &Row) -> Result<bool, StorageError> {
+        let laid = self.driver.keys(&mut |keys| keys.field_row_read(at, 0))?;
+        Ok(
+            matches!(laid, Some(Logged::Settled(seed, _)) if seed.writer == row.writer
+            && seed.counter == row.counter
+            && seed.ops == row.ops),
+        )
+    }
+
+    /// docs/spec/fields/log.yaml, Born: another start's seed is not the one the device laid, a
+    /// plain write having moved the row first, so its records run at head: each unsent one goes
+    /// carrying no row of the field, and the field is let go (Unlanded).
+    fn fields_unsown(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        for mutation_id in self.fields_queued()? {
+            let Some(mut push) = self.queued_push_held(&mutation_id)? else {
+                continue;
+            };
+            let before = push.fields.len();
+            let mut kept = Vec::with_capacity(before);
+            for wrote in push.fields {
+                let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
+                if wrote.table != place.0 || row != place.1 || wrote.field != place.2 {
+                    kept.push(wrote);
+                }
+            }
+            push.fields = kept;
+            if push.fields.len() != before && !self.queued_push_handed(&push)? {
+                self.queued_push_held_write(&mutation_id, &push)?;
+            }
+        }
+        self.fields_let_go(place)
     }
 
     /// docs/spec/mutations/scheduler.yaml, Unreplicated: a job's writes of field-log fields on a
@@ -1431,6 +1539,10 @@ impl Txn<'_> {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn fields_sown_count(&self) -> u64 {
+        self.store().sown.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn fields_let_go_count(&self) -> u64 {
@@ -2434,6 +2546,22 @@ impl Txn<'_> {
                 answered = true;
                 continue;
             }
+            if meta.seed.is_some() && row.writer == Writer::deployment() && row.counter == 1 {
+                if !self.fields_sown(at, row)? {
+                    self.fields_unsown(place)?;
+                    return Ok((
+                        Fed::Applied {
+                            moved: false,
+                            stalled: false,
+                        },
+                        committed,
+                    ));
+                }
+                meta.seed = None;
+                self.store()
+                    .sown
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             let own = Some(row.writer) == writer;
             if meta.known.get(&row.writer) >= row.counter {
                 if !(own || held.refused) {
@@ -3407,6 +3535,15 @@ impl Txn<'_> {
                 }
                 SettledRows::Refused { .. } => Err(false),
             };
+            // docs/spec/fields/log.yaml, Born
+            match named {
+                Ok(None) => meta.seed = None,
+                Ok(Some(_)) if meta.seed.is_some() => {
+                    self.fields_unsown(&place)?;
+                    continue;
+                }
+                _ => {}
+            }
             self.driver
                 .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
             let deferred = Deferred {

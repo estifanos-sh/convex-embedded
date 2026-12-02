@@ -249,6 +249,12 @@ impl Txn<'_> {
         Ok(std::borrow::Cow::Owned(value))
     }
 
+    /// Whether a peer session holds the queued `push`'s frame, which no rewrite of it may change.
+    pub(in super::super) fn queued_push_handed(&self, push: &Push) -> Result<bool, StorageError> {
+        let frame = self.session_framed(push.commit_seq, push.counter)?;
+        Ok(self.store().custody.lock().contains(&frame))
+    }
+
     /// Writes the queued `push` back under `mutation_id` as the store holds it.
     pub(in super::super) fn queued_push_held_write(
         &self,

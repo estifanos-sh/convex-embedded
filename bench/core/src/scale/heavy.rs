@@ -85,6 +85,17 @@ impl Socket {
         Ok((count("runs"), count("read"), count("written")))
     }
 
+    /// The bytes every committed mutation of the deployment wrote so far, summed over its tables.
+    pub(super) fn written(&mut self) -> Result<u64, String> {
+        let answer = self.line(r#"{"written":true}"#)?;
+        Ok(answer["written"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, bytes)| bytes.as_u64())
+            .sum())
+    }
+
     fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
         let answer = self.line(line)?;
         Ok(answer["frames"]

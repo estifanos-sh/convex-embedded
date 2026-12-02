@@ -25,6 +25,24 @@ export const create = replicated.mutation({
 });
 
 /**
+ * A note of `run` inserted holding the rich text `text` and `items` list items, and, with `edit`,
+ * that text typed at its start in the same call (`bench/core/src/scale/seeded.rs`).
+ */
+export const born = replicated.mutation({
+  args: { run: v.string(), text: v.string(), items: v.number(), edit: v.optional(v.string()) },
+  handler: async (ctx, { run, text, items, edit }) => {
+    const id = await ctx.db.insert("notes", {
+      body: { text, marks: [] },
+      plain: "",
+      doc: { items: Array.from({ length: items }, (_, n) => ({ n })) },
+      run,
+    });
+    if (edit !== undefined) await ctx.db.patch(id, { body: { text: `${edit}${text}`, marks: [] } });
+    return id;
+  },
+});
+
+/**
  * The note's rich text written whole, as a write-through: the device computes the value and the
  * runtime sends the edit. The patch's own read of the row is the plain value V the T1 gate counts
  * apart from a check's cost, logged as `READ`.
@@ -307,6 +325,16 @@ export const text = replicated.query({
       throw new ConvexError({ refused: "meta" });
     return (plain === true ? note?.plain : note?.body.text) ?? null;
   },
+});
+
+/** The first note of `run`, whole (`bench/core/src/scale/seeded.rs`). */
+export const first = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("notes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first(),
 });
 
 /** Note `id` whole, what a device's store holds of it. */

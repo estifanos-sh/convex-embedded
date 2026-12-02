@@ -426,15 +426,8 @@ export class Replays {
     const prepared = replay.run;
     const viewed = await this.#viewed(rendering, verdicts, run);
     const fresh = new Map<string, string>();
-    const born = new Set(
-      rendering
-        ? verdicts.flatMap((verdict) =>
-            verdict.verdict === "merge" && verdict.inserted ? [verdict.ref] : [],
-          )
-        : [],
-    );
     for (const { ref } of [...verdicts, ...(run.source?.adopted ?? [])])
-      if (!replay.woken.has(ref) && !fresh.has(ref) && !born.has(ref))
+      if (!replay.woken.has(ref) && !fresh.has(ref))
         fresh.set(ref, await new Settles(ctx.scheduler).field(ref));
     const woken = (ref: string): string | undefined => replay.woken.get(ref) ?? fresh.get(ref);
     const args: Logging = {
@@ -690,7 +683,7 @@ export class Replays {
     cuts: readonly Cut[] | undefined,
     merged: Map<string, Merged>,
   ): Promise<{ value?: Value } | { digest: string; unmoved: boolean } | undefined> {
-    if (verdict.verdict === "refused" || verdict.inserted) return undefined;
+    if (verdict.verdict === "refused") return undefined;
     const row = await capture.base(verdict.table, verdict.rowId);
     if (row === null) return undefined;
     const value = fieldValue(row, verdict.field);
@@ -762,9 +755,6 @@ export class Replays {
       ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
       ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),
       ...(rendered === undefined ? {} : { rendered }),
-      ...(verdict.verdict !== "refused" && verdict.inserted
-        ? { digest: hashValue(Domain.PLAIN, verdict.value ?? null) }
-        : {}),
     };
     switch (verdict.verdict) {
       case "refused":
@@ -805,7 +795,7 @@ export class Replays {
     const writes: { log: string; digest: string; raises: boolean }[] = [];
     const renders: Render[] = [];
     for (const verdict of verdicts) {
-      if (verdict.verdict === "refused" || verdict.inserted) continue;
+      if (verdict.verdict === "refused") continue;
       const { table, rowId, field, ref } = verdict;
       const row = await capture.base(table, rowId);
       if (row === null) continue;

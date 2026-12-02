@@ -35,6 +35,7 @@ import type {
   Snapshot,
   Stated,
   Tail as TailLaw,
+  Unlanded,
   Unplaced,
   Walk,
 } from "../../../../docs/spec/fields/log.yaml";
@@ -44,7 +45,7 @@ import type { Calls, Owned, Runs } from "../../../../docs/spec/mutations/replay.
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
 type Viewing = Installation["component"]["fields"]["view"];
-export type Seen = FunctionReturnType<Viewing>["fields"][number];
+export type Seen = FunctionReturnType<Viewing>["fields"][number] & { readonly unseeded?: true };
 type Ask = FunctionArgs<Viewing>["fields"][number];
 
 /** {@link Walk}: a walked view, and the render the walk answered a later record of its field as
@@ -70,6 +71,9 @@ export interface RecordField {
   readonly row?: ArrayBuffer | undefined;
   readonly ranged: boolean;
   readonly tail?: Tailed | undefined;
+  /** {@link Unlanded}: the digest of the value the device seeded the field from at its insert,
+   * which the field's first state must be the seed of for the row to fold. */
+  readonly seed?: string | undefined;
 }
 
 export interface Compiled {
@@ -105,6 +109,8 @@ export class Bases {
   readonly #rendered = new Map<string, Cut[]>();
   readonly #walked = new Map<string, { rendered: Cut[]; tail: Tailed }>();
   readonly #digests = new Map<string, { value: Value | undefined; digest: string }>();
+  /** {@link Unlanded}: the fields whose first state is not the seed their row was keyed on. */
+  readonly #unseeded = new Set<string>();
   #asked: Promise<void> | undefined;
   #snapped: Promise<ReadonlyMap<string, GenericDocument | null>> | undefined;
   #entered = false;
@@ -154,9 +160,15 @@ export class Bases {
 
   static named(
     this: void,
-    fields: readonly { table: string; rowId: string; field: string; row: ArrayBuffer }[],
+    fields: readonly {
+      table: string;
+      rowId: string;
+      field: string;
+      row: ArrayBuffer;
+      seed?: string | undefined;
+    }[],
   ): RecordField[] {
-    return fields.map(({ table, rowId, field, row }) => {
+    return fields.map(({ table, rowId, field, row, seed }) => {
       const ref = Lineage.ref(table, rowId, field);
       const decoded = Bases.#decode(row);
       return {
@@ -167,6 +179,7 @@ export class Bases {
         after: View.of(decoded.frontier).bytes,
         row,
         ranged: Log.ranged(decoded),
+        ...(seed === undefined ? {} : { seed }),
       };
     });
   }
@@ -476,6 +489,7 @@ export class Bases {
     if (kind === undefined || named === undefined) return false;
     const { through: lineaged, below } =
       row === null ? await this.#absent(named) : await this.based(table, rowId, field, row);
+    if (this.#unseeded.has(named.ref)) return false;
     const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
     return below !== true && Same.present(kind, through, expected);
   }
@@ -497,7 +511,7 @@ export class Bases {
   ): Promise<Based[]> {
     const ask = (entered: boolean, of: typeof asked) =>
       of.map(({ named, value }) => {
-        const { table, field, ref, after, row } = named;
+        const { table, field, ref, after, row, seed } = named;
         const tail = this.#tails.get(ref)?.wire;
         const placed =
           !entered || value === undefined ? undefined : this.placed(table, field, value);
@@ -507,6 +521,7 @@ export class Bases {
           after,
           holds: {
             digest: this.digest(ref, value),
+            ...(seed === undefined ? {} : { seed }),
             ...(entered
               ? {
                   carried: {
@@ -577,6 +592,7 @@ export class Bases {
     else this.#take(ref, view.tail);
     if (view.adopted !== undefined)
       this.#adopted.push({ table, rowId, field, ref, kind, step: view.adopted });
+    if (view.unseeded === true) this.#unseeded.add(ref);
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
     if (!walked && view.rendered !== undefined) this.#rendered.set(ref, view.rendered);

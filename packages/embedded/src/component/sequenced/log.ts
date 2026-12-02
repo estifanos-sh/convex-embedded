@@ -12,6 +12,7 @@ import type {
   Feed,
   Listed,
   Moved,
+  Seeded,
   Settled,
   Shown,
   Slice,
@@ -464,6 +465,18 @@ export class Log {
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
     return rendered !== null;
+  }
+
+  /** {@link Seeded}: the digest of the value the deployment's first row took the empty value to,
+   * none where the field's log holds no deployment row at counter 1. */
+  static async first(this: void, db: QueryCtx["db"], field: string): Promise<string | undefined> {
+    const first = await db
+      .query("fieldLog")
+      .withIndex("by_dot", (q) =>
+        q.eq("field", field).eq("writer", Writer.deployment().hex).eq("counter", 1),
+      )
+      .first();
+    return first?.digest;
   }
 
   /** {@link Seeded} */

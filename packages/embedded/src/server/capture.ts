@@ -814,11 +814,10 @@ export class Capture implements HostedWriter {
   async faithful(
     pushed: { readonly table: string; readonly rowId: string; readonly field: string },
     rowId: string,
-    inserted: boolean,
     expected: ConvexValue | undefined,
   ): Promise<boolean> {
     if (this.source === undefined) return true;
-    const row = inserted ? null : await this.base(pushed.table, rowId);
+    const row = await this.base(pushed.table, rowId);
     return await this.source.faithful(pushed, rowId, row, expected);
   }
 

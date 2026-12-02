@@ -661,13 +661,14 @@ impl RemoteDriver {
                 shown(unlanded.map(|fields| fields.join("; ")))
             ),
             format!(
-                "lanes: operations={} scopes={} fenced={} authenticating={} attempts={} letGo={}",
+                "lanes: operations={} scopes={} fenced={} authenticating={} attempts={} letGo={} sown={}",
                 self.session.ops.len(),
                 self.scopes.len(),
                 self.fenced,
                 self.authenticating,
                 self.attempts_checked,
-                store.read(|store| Ok(store.fields().let_go())).unwrap_or(0)
+                store.read(|store| Ok(store.fields().let_go())).unwrap_or(0),
+                store.read(|store| Ok(store.fields().sown())).unwrap_or(0)
             ),
         ]
         .join(" | ")

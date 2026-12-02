@@ -669,6 +669,17 @@ Born:
     the call with its typed error and each of its records goes alone (sync/push.yaml, Untyped):
     nothing is lost and no row waits on a settle that was never woken. A row no view places, forged or
     not, never reaches the fold: Faithful fails and the record is a Head (Dead).
+    A log-kind field (rich text, a list, a tree, an object) of a row a device's record inserts is
+    bare in the same way, and the record carries no row of it: the row is its only copy. The device
+    holds the field on the seed every start of the unmoved row writes, the deployment's first row
+    taking the empty value to the row's (Seeded), as its first landed row, each item `_id` the
+    value names kept as a held field's seed keeps it, and every later record of the field is an
+    ordinary row on that seed carrying the seed value's 16-byte digest (`lean/Embedded/RichBorn.lean`).
+    A push meeting the bare field starts it from the row when the row renders that digest, the
+    record merging as any other; a row a plain write moved first renders another, and the record
+    runs at head (fields/merge.yaml, Head). The feed's first row of the field ends the seed's
+    carrying when it is the device's seed byte for byte; another start's seed lets the field go
+    (Unlanded), each unsent record of it going carrying no row.
   from:
     [
       Started,
@@ -1127,6 +1138,9 @@ Hosted:
     (sync/reset.md, Hosted). A row logged stores the view through it, as a rendering record's does, so the
     items it placed stand stamped in the transaction that placed them: a later run reads their ids
     and re-places none, and the settle finds the row already there and leaves it.
+    A plain write that moves a row a device inserted before the device's first later record of a
+    log-kind field leaves the field bare on a value its seed does not render (Born), so that
+    record runs at head and the device lets the field go.
   from: [Whole, Cursor, Fence, runtime/meta.Stale]
 
 Dot:
@@ -1313,6 +1327,9 @@ Seeded:
     the row's value standing, until a later bound or a write of the field, so a log no open starts,
     a started field a plain write moved (Adopted), costs the wire one `open` and ends on that read's
     answer.
+    The seed is the same row whoever writes it: a device that inserted the row lays it at the
+    insert (Born), and the deployment's start of that bare field, by an open, a push or a hosted
+    write, logs that row byte for byte, which the device's feed checks.
   from: [Hosted, Started, fields/disclosure.Capability]
 
 Control:
@@ -2038,6 +2055,9 @@ Unlanded:
     the field's other writes are keyed without it, and the answer lands. One refused once the
     answer stands as the head refuses each later write of the field with it, each keyed over it.
     Offline the record stays local and unsent. A read of a field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
+    A log-kind field of a row the device inserted is landed at its insert on its seed (Born); its
+    records carry that seed's digest until the feed brings the deployment's first row or an answer
+    merges one, and a push whose field the seed does not start runs at head as a let-go field's.
   from:
     [
       Feed,

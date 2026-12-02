@@ -69,6 +69,9 @@ export const pushedFieldValidator = () =>
     upTo: v.optional(v.int64()),
     argument: v.optional(v.string()),
     expected: v.optional(v.any()),
+    /** {@link Unlanded}: the digest of the value its device seeded a field of a row it inserted
+     * from, carried until the device holds the field's log. */
+    seed: v.optional(v.string()),
   });
 export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
 

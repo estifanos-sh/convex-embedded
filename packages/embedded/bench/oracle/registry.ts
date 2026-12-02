@@ -102,7 +102,10 @@ export class Registry {
     return { name, run };
   }
 
-  /** A function's context over `ctx`, `name` its metadata's, `job` the scheduled job it runs. */
+  /**
+   * A function's context over `ctx`, `name` its metadata's, `job` the scheduled job it runs, which
+   * the functions it runs see too: their request is the job's, as Convex's nested calls share it.
+   */
   ctx(ctx: Ctx, name: string, writable: boolean, job: string | null = null): object {
     const meta: unknown = ctx.meta;
     const schedule = async (at: number, reference: unknown, args: unknown): Promise<string> => {
@@ -163,9 +166,9 @@ export class Registry {
         const answered =
           options?.useStaleSnapshot === true
             ? await this.store.read(this.store.now, async (read) =>
-                crossed(await run(this.ctx(read, called, false), given)),
+                crossed(await run(this.ctx(read, called, false, job), given)),
               )
-            : crossed(await run(this.ctx(ctx, called, false), given));
+            : crossed(await run(this.ctx(ctx, called, false, job), given));
         this.#cross(
           options?.useStaleSnapshot === true ? `${called} (stale)` : called,
           given,
@@ -183,7 +186,7 @@ export class Registry {
         this.handed.set(called, handed);
         const restore = ctx.mark();
         try {
-          const answered = crossed(await run(this.ctx(ctx, called, true), given));
+          const answered = crossed(await run(this.ctx(ctx, called, true, job), given));
           this.#cross(called, given, answered);
           return answered;
         } catch (error) {

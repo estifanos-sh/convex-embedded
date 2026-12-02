@@ -21,7 +21,9 @@
  * out the frames it answers (`{"frames": [text]}`): to another client's mutation its response
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
  * the scheduled jobs run so far by name and the documents they read and wrote (`{"frames": [],
- * "ran": {name: runs}, "jobs": {runs, read, written}}`). As Convex's sync worker
+ * "ran": {name: runs}, "jobs": {runs, read, written}}`); `{"written": true}` the bytes every
+ * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`). As
+ * Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
  * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
@@ -41,6 +43,7 @@ import * as nests from "../linear/convex/nests";
 import * as notes from "../linear/convex/notes";
 import * as papers from "../linear/convex/papers";
 import * as parts from "../linear/convex/parts";
+import * as raw from "../linear/convex/raw";
 import * as reads from "../linear/convex/reads";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
@@ -124,6 +127,8 @@ class Socket {
     }
     for (const [name, registration] of Object.entries(settled))
       this.#registry.add(`_embedded/transport/_settle:${name}`, registration);
+    for (const [name, registration] of Object.entries(raw))
+      this.#registry.add(`raw:${name}`, registration);
   }
 
   static #stamp(this: void, ts: number): string {
@@ -338,6 +343,11 @@ class Socket {
   get jobs(): { runs: number; read: number; written: number } {
     return { ...this.#ran };
   }
+
+  /** The bytes every committed mutation wrote so far, by table. */
+  get written(): Record<string, number> {
+    return Object.fromEntries(this.#store.written);
+  }
 }
 
 const socket = new Socket();
@@ -355,6 +365,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   const failing: unknown = Reflect.get(Object(asked), "fail");
   if (Reflect.get(Object(asked), "ran") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "written") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], written: socket.written })}\n`);
     continue;
   }
   const frames =

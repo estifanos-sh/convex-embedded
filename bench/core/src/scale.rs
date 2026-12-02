@@ -52,6 +52,8 @@
 //!   calls and watches wait on the deployment, each answered that failure (`ended.rs`).
 //! - `collected <pack> <socket> [dir]`: a held field's writes ended by its row's delete, before,
 //!   between and after the device's push, over the same deployment (`collected.rs`).
+//! - `seeded <pack> <socket> [dir]`: the log-kind fields of rows a device inserts, held on the
+//!   seed every start of the unmoved row writes, over the same deployment (`seeded.rs`).
 //! - `unread <pack> <socket> [dir]`: an offline write on a held field no write had started, which
 //!   another client then starts, over the same deployment (`unread.rs`).
 //! - `first <pack> <socket> [dir]`: a hosted watch added on a core's first connection, opened and
@@ -115,6 +117,7 @@ mod saved;
 mod savepoint;
 mod scheduled;
 mod sealer;
+mod seeded;
 mod siblings;
 mod sign;
 mod slid;
@@ -198,6 +201,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("first") => first::run(&args[1..]),
         Some("forwarded") => forwarded::run(&args[1..]),
         Some("collected") => collected::run(&args[1..]),
+        Some("seeded") => seeded::run(&args[1..]),
         Some("unread") => unread::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
@@ -212,7 +216,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | first | forwarded | collected | unread | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | first | forwarded | collected | seeded | unread | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

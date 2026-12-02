@@ -188,7 +188,6 @@ export class Writing {
     row: Row,
     seq: number,
     tail: Tail,
-    digest?: string,
   ): Promise<{ log: Id<"fieldLog">; passed: boolean }> {
     const born = await this.#started(named);
     const shown = tail.shown.get(row.writer.hex);
@@ -202,10 +201,8 @@ export class Writing {
     const log = await Log.append(this.db, named.field, row, seq, {
       rendered: true,
       wake: named.wake,
-      ...(digest === undefined ? {} : { digest }),
     });
     tail.logged(row, seq, false, true);
-    if (digest !== undefined) tail.rendered(digest);
     return { log, passed: View.of(row.frontier).get(row.writer.hex) > shown };
   }
 
@@ -289,7 +286,6 @@ export class Writing {
     seq: number,
     tail: Tail,
     pushed?: Row,
-    digest?: string,
   ): Promise<{ row: Row; cuts: Cut[]; log: Id<"fieldLog">; passed: boolean }> {
     const opened = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     const { head, written } = await Writing.#lineaged(
@@ -337,10 +333,8 @@ export class Writing {
     const log = await Log.append(this.db, named.field, row, seq, {
       rendered: true,
       wake: named.wake,
-      ...(digest === undefined ? {} : { digest }),
     });
     tail.logged(row, seq, false, true);
-    if (digest !== undefined) tail.rendered(digest);
     return { row, cuts, log, passed };
   }
 

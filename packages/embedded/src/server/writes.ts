@@ -12,7 +12,12 @@ import type { PushedField } from "./batch";
 import { HeldKind } from "./held";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import type { Faithful, Once, Written as WrittenLaw } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Born,
+  Faithful,
+  Once,
+  Written as WrittenLaw,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 
@@ -122,15 +127,15 @@ export class Writes {
     };
   }
 
-  async #held({ table, rowId, field, inserted }: Entry): Promise<Value | undefined> {
-    if (inserted) return undefined;
+  async #held({ table, rowId, field }: Entry): Promise<Value | undefined> {
     const row = await this.capture.base(table, rowId);
     if (row === null)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${rowId}`);
     return fieldValue(row, field);
   }
 
-  /** {@link WrittenLaw}, {@link Faithful} */
+  /** {@link WrittenLaw}, {@link Faithful}: a field of a row the record inserted is bare, the row
+   * its one copy, so it takes no verdict and a row carried for it is refused ({@link Born}). */
   async verdicts(
     pushed: readonly PushedField[],
     names: (table: string, rowId: string) => string,
@@ -143,7 +148,7 @@ export class Writes {
     );
     const out: Verdict[] = [];
     for (const entry of await this.entries()) {
-      if (HeldKind.decode(entry.kind) !== undefined) continue;
+      if (HeldKind.decode(entry.kind) !== undefined || entry.inserted) continue;
       const held = carried.get(entry.ref);
       carried.delete(entry.ref);
       if (held === undefined && entry.value === undefined) {
@@ -153,10 +158,7 @@ export class Writes {
         ...(held?.cap === undefined ? {} : { cap: held.cap }),
         ...(held?.upTo === undefined ? {} : { upTo: held.upTo }),
       };
-      if (
-        held !== undefined &&
-        (await this.capture.faithful(held, entry.rowId, entry.inserted, entry.value))
-      )
+      if (held !== undefined && (await this.capture.faithful(held, entry.rowId, entry.value)))
         out.push({ ...entry, ...bound, verdict: "merge", at: held.at });
       else
         out.push({

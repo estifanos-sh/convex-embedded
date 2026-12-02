@@ -298,6 +298,20 @@ impl Fields<'_> {
         })
     }
 
+    /// docs/spec/fields/log.yaml, Born: the digest of the seed a record's row of a field is keyed
+    /// on, which it carries while the device has not seen the deployment hold that seed.
+    pub fn born(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.store.read(|txn| {
+            let row = txn.fields_row_now(table, row)?;
+            txn.fields_seeded(&(table.to_owned(), row, field.to_owned()))
+        })
+    }
+
     /// Replaces the capabilities the device holds: each of a table, row and field.
     pub fn grant_all(
         &self,
@@ -413,6 +427,15 @@ impl Fields<'_> {
     )]
     pub fn stall(&self) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_stall())
+    }
+
+    /// docs/spec/fields/log.yaml, Born: how many seeds laid at an insert the feed brought back
+    /// byte for byte.
+    #[must_use]
+    pub fn sown(&self) -> u64 {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.fields_sown_count()))
+            .unwrap_or(0)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: how many fields let their unlanded writes run at head.
