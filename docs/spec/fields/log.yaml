@@ -394,7 +394,11 @@ Repointed:
     places it in, else, for a chunk made and retired since the device's version, which neither
     holds, the one an incarnation its map made stands in, so one call whose fold re-keys a nested
     list twice cuts the view's chunk through both maps and leaves no key of an incarnation the
-    router no longer holds.
+    router no longer holds. Every map of a well-formed answer reaches one: an incarnation leaves a
+    router only where a re-key seats in its place the incarnations its map names, the deployment
+    keeps that map until it collects the field, and an answer carries every container's router and
+    every map no router holds, so each map's chain ends in a router. An answer with a map whose
+    chain ends in none is malformed and refused, never placed in a guessed container.
   from: [Paged]
 
 Itemized:

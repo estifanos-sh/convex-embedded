@@ -2596,7 +2596,8 @@ fn land_containers(
 }
 
 /// docs/spec/fields/log.yaml, Repointed: each of the answer's maps joins the head of the
-/// container the incarnation it retired stands in ([`owner`]).
+/// container the incarnation it retired stands in ([`owner`]); one no chain brings to a router
+/// refuses the answer.
 fn place(
     field: &Containers,
     heads: &mut [(Vec<String>, Content, Head)],
@@ -2623,14 +2624,11 @@ fn place(
             .collect()
     };
     for (map, at) in maps.into_iter().zip(placed) {
-        let at = at.unwrap_or(0);
-        let address = field
-            .addresses
-            .get(at)
-            .ok_or_else(|| broken("a container"))?;
-        if let Some((_, _, head)) = heads.iter_mut().find(|(held, _, _)| held == address) {
-            head.maps.push(map);
-        }
+        let head = at
+            .and_then(|at| field.addresses.get(at))
+            .and_then(|address| heads.iter_mut().find(|(held, _, _)| held == address))
+            .ok_or_else(|| broken("a re-key map no container's router reaches"))?;
+        head.2.maps.push(map);
     }
     Ok(())
 }
