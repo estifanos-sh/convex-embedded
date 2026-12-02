@@ -99,6 +99,9 @@ export class Capture implements HostedWriter {
   readonly #missed = new Map<string, Miss>();
   /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
   readonly #before = new Map<string, Map<string, ConvexValue | undefined>>();
+  /** {@link Removed}: what each held field held before the run's first write moved its key, by
+   * row: that write takes or states the key in the row at once. */
+  readonly #keyed = new Map<string, Map<string, ConvexValue | undefined>>();
   /** The fields `store` wrote, by row and field. */
   readonly #stored = new Set<string>();
   /** {@link Seated}: the seats `leave` left for the call's hold, by row and field. */
@@ -276,6 +279,7 @@ export class Capture implements HostedWriter {
     const merged = this.installation.mergeFields.get(table);
     const current = await this.row(table, id);
     const presence = this.#presence(table, value, false, current);
+    this.#unkeyed(table, id, current, presence);
     if (presence.size === 0 && Object.keys(value).every((field) => merged?.has(field) === true)) {
       if (current === null)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
@@ -348,6 +352,7 @@ export class Capture implements HostedWriter {
     const next: GenericDocument = this.plainValue(table, value);
     const current = await this.row(table, id);
     const presence = this.#presence(table, value, true, current);
+    this.#unkeyed(table, id, current, presence);
     this.#keep(table, next, current, (field) => !presence.has(field));
     for (const [field, held] of presence) if (held !== undefined) assignField(next, field, held);
     bounded(next, id.length);
@@ -815,6 +820,35 @@ export class Capture implements HostedWriter {
     if (this.source === undefined) return true;
     const row = inserted ? null : await this.base(pushed.table, rowId);
     return await this.source.faithful(pushed, rowId, row, expected);
+  }
+
+  #unkeyed(
+    table: string,
+    id: string,
+    current: GenericDocument | null,
+    presence: ReadonlyMap<string, unknown>,
+  ): void {
+    if (current === null || presence.size === 0) return;
+    const key = memberKey(table, id);
+    const held = this.#keyed.get(key) ?? new Map<string, ConvexValue | undefined>();
+    this.#keyed.set(key, held);
+    for (const field of presence.keys())
+      if (!held.has(field)) held.set(field, fieldValue(current, field));
+  }
+
+  /** The row as the run found it ({@link Capture.base}), each held field whose key a write of the
+   * run moved holding what it held before, which a hosted write of the field diffs from
+   * ({@link Removed}). */
+  async found(table: string, id: string): Promise<GenericDocument | null> {
+    const row = await this.base(table, id);
+    const key = memberKey(table, id);
+    const moved = this.#keyed.get(key);
+    if (row === null || moved === undefined) return row;
+    const seated = this.#before.get(key);
+    const out: GenericDocument = { ...row };
+    for (const [field, value] of moved)
+      if (seated?.has(field) !== true) assignField(out, field, value ?? DELETE_FIELD);
+    return out;
   }
 
   /** The row as the run found it: each field a seat wrote holds what it held before ({@link Seated}). */

@@ -206,6 +206,8 @@ class DeviceHost implements ThreadHost {
   private readonly asked = new Map<number, () => void>();
   private next = 1;
   private tapped: boolean;
+  /** Hands the live socket's device a frame as received, the tamper's `deploy` among them. */
+  private deliver: ((text: string) => Promise<void>) | undefined;
   private readonly allocations = new Allocations();
   private readonly outage: Outage;
   private readonly withheld = new Withheld((told) => this.probe.postMessage(told));
@@ -411,9 +413,11 @@ class DeviceHost implements ThreadHost {
         return this.reply(asked.id, this.tamper.tampered);
       case "rerun":
         return this.reply(asked.id, this.tamper.rerun());
-      case "deploy":
-        this.tamper.deploy(asked.answer, asked.reruns);
+      case "deploy": {
+        const deployed = this.tamper.deploy(asked.answer, asked.reruns);
+        if (deployed !== undefined) await this.deliver?.(deployed);
         return this.reply(asked.id, this.tamper.tampered);
+      }
       case "online":
         await this.opened.remote.network(asked.online);
         return this.reply(asked.id, null);
@@ -547,6 +551,12 @@ class DeviceHost implements ThreadHost {
     return {
       dial: (socket, url, headers, events) => {
         const withheld: string[] = [];
+        const deliver = async (text: string): Promise<void> => {
+          told("received", text);
+          await events.message(text);
+          this.tamper.delivered(text);
+        };
+        this.deliver = deliver;
         const line = dialer.dial(socket, url, headers, {
           open: () => events.open(),
           gone: (reason, code) => events.gone(reason, code),
@@ -556,11 +566,8 @@ class DeviceHost implements ThreadHost {
               line.close(1000, "the push's answer was lost");
               return;
             }
-            for (const text of this.tamper.order(this.tamper.frame(received), withheld)) {
-              told("received", text);
-              await events.message(text);
-              this.tamper.delivered(text);
-            }
+            for (const text of this.tamper.order(this.tamper.frame(received), withheld))
+              await deliver(text);
           },
         });
         return {

@@ -14,6 +14,7 @@ import { Replica } from "./linear/replica";
 import type { Instruments } from "./linear/threaded";
 import { FOREIGN } from "./linear/tamper";
 import { Marks } from "./marks";
+import { Paced } from "./paced";
 import type { Setting } from "./search";
 import { Verdict, type Row as Measured } from "./verdict";
 import type {
@@ -301,14 +302,17 @@ export class ResetCheck {
     for (let n = 0; n < scale; n += 1)
       await writer.mutation(seed, { run: `${run}:bulk`, n, text: "x".repeat(size) });
     await writer.idle();
+    // The bulk rows' 24 MiB, a rich text's log spelled twice beside it (fields/log.yaml, Spelled),
+    // pass what a cloud deployment writes in a second: the seeds after them wait out its limit.
+    const paced = new Paced(hosted);
     const long = `${run}:long`;
-    await hosted.mutation(seed, { run: long, n: 0, text: "long", items: LONG });
+    await paced.mutation(seed, { run: long, n: 0, text: "long", items: LONG });
     for (let from = 0; from < 2 * BLOCKS; from += BLOCKS)
-      await hosted.mutation(blocks, { run: long, n: 0, from, count: BLOCKS });
+      await paced.mutation(blocks, { run: long, n: 0, from, count: BLOCKS });
     const big = `${run}:big`;
-    await hosted.mutation(seed, { run: big, n: 0, text: "" });
+    await paced.mutation(seed, { run: big, n: 0, text: "" });
     for (let n = 0; n < CHUNKS; n += 1)
-      await hosted.mutation(append, { run: big, n: 0, text: CHUNK });
+      await paced.mutation(append, { run: big, n: 0, text: CHUNK });
     const measured = async (): Promise<Sized[][]> =>
       (await Promise.all([long, big].map((at) => hosted.query(sizes, { run: at })))) as Sized[][];
     const sizedBefore = await measured();
@@ -330,12 +334,12 @@ export class ResetCheck {
     await writer.close();
     const listed = `${run}:listed`;
     for (let n = 0; n < LISTED; n += 1)
-      await hosted.mutation(seed, { run: listed, n, text: `${WORD} ${n}` });
+      await paced.mutation(seed, { run: listed, n, text: `${WORD} ${n}` });
     const tailed = `${run}:tailed`;
     for (let from = 0; from < TAILED; from += TAILED_WRITES)
       await Promise.all(
         Array.from({ length: TAILED_WRITES }, (_, at) =>
-          hosted.mutation(tie, {
+          paced.mutation(tie, {
             run: tailed,
             n: from + at,
             text: `${WORD} ${from + at}`,

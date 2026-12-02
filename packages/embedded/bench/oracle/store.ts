@@ -503,6 +503,9 @@ export class Versions {
     return this.#created;
   }
 
+  /** The bytes every committed mutation wrote, by table: each document as it stood after. */
+  readonly written = new Map<string, number>();
+
   /** The newest version's index. */
   get now(): number {
     return this.#versions.length - 1;
@@ -556,6 +559,11 @@ export class Versions {
     for (const doc of txn.written)
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;
     this.#versions.push(txn.tables);
+    for (const { table, after } of txn.writes)
+      this.written.set(
+        table,
+        (this.written.get(table) ?? 0) + (after === undefined ? 0 : DocumentSize.value(after)),
+      );
     this.footprint = { reads: txn.reads, writes: txn.writes };
     this.spent = txn.used;
     return out;

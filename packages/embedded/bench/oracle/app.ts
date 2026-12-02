@@ -11,7 +11,8 @@
  * it reads it (the `behind` check's `kinds:grow`), and `large`: rows' texts read, the first
  * `writes` of them written, then the first by a nested call (`bench/linear/convex/nests.ts`,
  * `large`), and `type`: text typed into the row's text at a position, as it reads it (the
- * `unread` check's `notes:edit`). Each is registered in a
+ * `unread` check's `notes:edit`), and `note`: an optional held text inserted with the row or set
+ * and removed by a patch (the `removed` shape). Each is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
  */
@@ -42,6 +43,11 @@ export const HELD = {
   meta: "object",
 } as const;
 export type Held = keyof typeof HELD;
+/** The optional held text no draw writes, which {@link App}'s `note` sets and removes (the
+ * `removed` shape). */
+export const NOTE = "note";
+/** A field a device views: a drawn held field, or {@link NOTE}. */
+export type Viewable = Held | typeof NOTE;
 export type Column = Held | "n";
 
 const schema = defineEmbeddedSchema({
@@ -54,6 +60,7 @@ const schema = defineEmbeddedSchema({
     nodes: e.tree(v.object({ k: v.string() })),
     props: e.object(v.object({ a: v.optional(v.string()), b: v.optional(v.string()) })),
     meta: e.object(v.object({ title: v.optional(e.text()), m: v.optional(v.string()) })),
+    note: v.optional(e.text()),
   }).index("by_key", ["key"]),
 });
 
@@ -72,6 +79,7 @@ const NAMES = [
   "grow",
   "large",
   "type",
+  "note",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -311,6 +319,22 @@ const notes = {
       return null;
     },
   }),
+  note: replicated.mutation({
+    args: { key: v.string(), value: v.optional(v.string()), insert: v.optional(v.boolean()) },
+    handler: async (ctx, { key, value, insert }) => {
+      if (insert === true) {
+        await ctx.db.insert("notes", { key, ...FIRST, note: value });
+        return null;
+      }
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.db.patch("notes", row._id, { note: value });
+      return null;
+    },
+  }),
   remove: replicated.mutation({
     args: { key: v.string() },
     handler: async (ctx, { key }) => {
@@ -333,7 +357,7 @@ export class App {
   static readonly RUN = `${Transport.MODULE}/${MODULE}:${Transport.RUN}`;
 
   /** Each held field's kind as the engine reads it. */
-  readonly kinds: ReadonlyMap<Held, Kind>;
+  readonly kinds: ReadonlyMap<Viewable, Kind>;
   /** The table's indexes, as the store orders them. */
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly installation = new Installation({
@@ -345,8 +369,9 @@ export class App {
 
   constructor() {
     const kinds = this.installation.kinds.get(App.TABLE);
+    const viewed: readonly Viewable[] = [...HELDS, NOTE];
     this.kinds = new Map(
-      HELDS.map((name) => {
+      viewed.map((name): [Viewable, Kind] => {
         const kind = kinds?.get(name);
         if (kind === undefined) throw new EmbeddedInvariantError(`oracle app: no kind ${name}`);
         return [name, kind];

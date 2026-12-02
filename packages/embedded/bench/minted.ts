@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { EmbeddedError } from "../src/lib/error";
@@ -10,7 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Named } from "../../../docs/spec/storage/ids.md";
 import type { Unpaired } from "../../../docs/spec/fields/lineage.yaml";
-import type { Born } from "../../../docs/spec/fields/log.yaml";
+import type { Born, Hosted } from "../../../docs/spec/fields/log.yaml";
 import type { Holds, Unlogged } from "../../../docs/spec/fields/merge.yaml";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
@@ -62,7 +62,10 @@ const minted = (id: string) => id.includes("|");
  * Then B appends a block to the second paper and reverses it, and a fresh device D writes three of
  * A's blocks, by the hosted ids a plain query gave it, into a third paper, which A, D and A reverse
  * in turn ({@link Unpaired}): each write's outline is the deployment's on A and the writer, names no
- * minted id, and archives no revision. It writes `PREFIX.backend.SCALE.minted.json` and exits 1 when red.
+ * minted id, and archives no revision. A write a device holding no block runs on the deployment
+ * shows in the deployment's queries at the fold, after its call answered ({@link Hosted}), so each
+ * deployment outline is read from a subscription once it answers the write. It writes
+ * `PREFIX.backend.SCALE.minted.json` and exits 1 when red.
  */
 export class MintedCheck {
   constructor(private readonly setting: Setting) {}
@@ -78,6 +81,17 @@ export class MintedCheck {
     const failures: string[] = [];
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
+    const watcher = new ConvexClient(url);
+    /** The deployment's outline of `paper` once it answers one `held` holds: a write a call ran
+     * on the deployment shows in its queries at the fold, after its call answered ({@link Hosted}). */
+    const deployed = (paper: string, held: (order: string[]) => boolean): Promise<string[]> =>
+      new Promise((resolve) => {
+        const stop = watcher.onUpdate(outline, { paper }, (order: string[]) => {
+          if (!held(order)) return;
+          stop();
+          resolve(order);
+        });
+      });
     const a = new Replica(join(stores, `minted-${run}`, "a.db"), url);
     // The pairs device B receives (docs/spec/storage/ids.md, Named): each `named` array a feed
     // answer or an opened snapshot carries, counted as the JSON text that crossed.
@@ -328,7 +342,11 @@ export class MintedCheck {
       "device C's watch to answer its block beside A's, by their hosted ids",
       answered((order) => order.length === blocks + 1 && !order.some(minted)),
     );
-    const last = (await hosted.query(outline, { paper: second })) as string[];
+    const last =
+      (await bounded(
+        "the deployment's outline to hold C's block",
+        deployed(second, (order) => order.length === blocks + 1),
+      )) ?? [];
     await a.mutation(insert, { paper: second, after: last.at(-1) ?? null, text: "u" });
     writes += 1;
     await bounded(
@@ -339,8 +357,13 @@ export class MintedCheck {
       "device C's watch to answer A's block by its hosted id",
       answered((order) => order.length === blocks + 2 && !order.some(minted)),
     );
-    const moved = (await hosted.query(outline, { paper: second })) as string[];
-    for (const ids of [moved.slice(0, -1), [...moved.slice(-1), ...moved.slice(0, -1)]]) {
+    const moved =
+      (await bounded(
+        "the deployment's outline to hold A's block",
+        deployed(second, (order) => order.length === blocks + 2),
+      )) ?? [];
+    const placed = [...moved.slice(-1), ...moved.slice(0, -1)];
+    for (const ids of [moved.slice(0, -1), placed]) {
       await a.mutation(arrange, { paper: second, ids });
       writes += 1;
       await bounded(
@@ -348,7 +371,12 @@ export class MintedCheck {
         a.idle().then(() => true),
       );
     }
-    const deployment = JSON.stringify(await hosted.query(outline, { paper: second }));
+    const deployment = JSON.stringify(
+      await bounded(
+        "the deployment's outline to hold A's block placed first",
+        deployed(second, (order) => JSON.stringify(order) === JSON.stringify(placed)),
+      ),
+    );
     const renamed = await bounded(
       "device C's watch to answer the deployment's outline",
       answered((order) => JSON.stringify(order) === deployment),
@@ -417,7 +445,11 @@ export class MintedCheck {
         `device ${label} to read online and idle`,
         device.idle().then(() => true),
       );
-      const wrote = (await hosted.query(outline, { paper })) as string[];
+      const wrote =
+        (await bounded(
+          `the deployment's outline to hold ${label}'s write`,
+          deployed(paper, expected),
+        )) ?? ((await hosted.query(outline, { paper })) as string[]);
       const matches = (order: unknown) => JSON.stringify(order) === JSON.stringify(wrote);
       const shownA = await bounded(
         `device A to answer ${label}'s write`,
@@ -498,7 +530,7 @@ export class MintedCheck {
     }
     report.push({ paper: 1, foreign });
     clearTimeout(guard);
-    await Promise.all([a.destroy(), b.destroy(), c.destroy(), d.destroy()]);
+    await Promise.all([a.destroy(), b.destroy(), c.destroy(), d.destroy(), watcher.close()]);
 
     for (const failure of failures) console.error(`minted: ${failure}`);
     const row: Row = {

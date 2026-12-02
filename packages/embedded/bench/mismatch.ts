@@ -14,6 +14,7 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 import type { Mismatch, Waiting } from "../../../docs/spec/sync/replication.yaml";
+import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
@@ -69,11 +70,13 @@ interface Observed {
  * 2. `write`: a replicated mutation commits on the device and stays queued there, unsent: the
  *    deployment holds none of it, and replication counts it in flight.
  * 3. `reconnect`: the network drops and returns: that connects once more and reads the identity
- *    once more, which answers the mismatch again.
+ *    once more, which answers the mismatch again; the phase ends on that answer's transition, the
+ *    mismatch standing from before the reconnect telling nothing.
  * 4. `deploy`: the deployment comes to the device's contract, its identity read answering anew
- *    with no network event and the queries it added under the foreign contract run again, as a
- *    deploy runs every subscribed query (`Tamper.deploy`): the device reads `online` and lands the
- *    kept write, connecting no more.
+ *    with no network event and the queries it added under the foreign contract run again, in the
+ *    transition a deploy sends (`Tamper.deploy`), for while mismatched nothing else moves the
+ *    deployment: the device reads `online` and lands the kept write, and the deployment's mutation
+ *    held behind it ({@link Barrier}), connecting no more.
  * 5. `update`: the store opens on a build of the deployment's contract and answers every row.
  */
 export class MismatchCheck {
@@ -125,7 +128,8 @@ export class MismatchCheck {
     const hosted = new ConvexHttpClient(url);
     await hosted.mutation(seed, { run, count: scale });
     const path = join(stores, `mismatch-${speaks}-${run}.db`);
-    let identified = (): void => {};
+    let identity: unknown;
+    let answered = (): void => {};
     const sent = (text: string): void => {
       const frame = JSON.parse(text) as Json;
       if (frame.type === "Connect") counts.connects += 1;
@@ -135,14 +139,21 @@ export class MismatchCheck {
         const [first] = (change.args as Json[] | undefined) ?? [];
         if ((first?.request as Json | undefined)?.kind !== "identity") continue;
         counts.identities += 1;
-        identified();
+        identity = change.queryId;
       }
+    };
+    const received = (text: string): void => {
+      if (identity === undefined || !text.includes('"Transition"')) return;
+      const frame = JSON.parse(text) as Json;
+      if (frame.type !== "Transition") return;
+      if (((frame.modifications as Json[]) ?? []).some((change) => change.queryId === identity))
+        answered();
     };
     const args = { run };
     const all = (answer: unknown): boolean => Array.isArray(answer) && answer.length === scale;
 
     phase = "held";
-    let device = new Replica(path, url, { taps: { sent } });
+    let device = new Replica(path, url, { taps: { sent, received } });
     await device.open(true);
     await new Promise<void>((resolve) => {
       device.watch(rows, args, (answer) => {
@@ -156,7 +167,7 @@ export class MismatchCheck {
 
     phase = "refusal";
     const started = performance.now();
-    device = new Replica(path, url, { speaks, taps: { sent } });
+    device = new Replica(path, url, { speaks, taps: { sent, received } });
     await device.open(true);
     const stop = device.watch(
       rows,
@@ -197,11 +208,11 @@ export class MismatchCheck {
     const mismatchedMs = Math.round(performance.now() - started);
 
     phase = "reconnect";
-    const reread = new Promise<void>((resolve) => (identified = resolve));
+    identity = undefined;
+    const reread = new Promise<void>((resolve) => (answered = resolve));
     await device.online(false);
     await device.online(true);
     await reread;
-    await device.replication((state) => state.status === "error");
     const reconnected = { ...counts };
     const reconnectCode = replicationCode(device.state());
     const protocolReconnected = device.protocol();
@@ -228,7 +239,7 @@ export class MismatchCheck {
     await device.close();
 
     phase = "update";
-    device = new Replica(path, url, { taps: { sent } });
+    device = new Replica(path, url, { taps: { sent, received } });
     await device.open(true);
     const landed = all(await device.until(rows, args, all));
     await device.close();

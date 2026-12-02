@@ -56,7 +56,19 @@ import { Values } from "../../src/sequence/values";
 import { HeldKind } from "../../src/server/held";
 import { Paged } from "../../src/server/paged";
 import { Nested } from "../walker/nested";
-import { App, EMPTY, HELD, HELDS, type Held, column, more, stamped, typed } from "./app";
+import {
+  App,
+  EMPTY,
+  HELD,
+  HELDS,
+  type Held,
+  NOTE,
+  type Viewable,
+  column,
+  more,
+  stamped,
+  typed,
+} from "./app";
 import { Random } from "./history";
 import { Registry } from "./registry";
 import type { Hashed } from "./hashed";
@@ -93,7 +105,8 @@ interface Sent {
     | "remove"
     | "grow"
     | "large"
-    | "type";
+    | "type"
+    | "note";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -132,6 +145,8 @@ class Stop {
   constructor(readonly failure: Failure) {}
 }
 
+/** A viewed field's value on a row holding no key for it. */
+const blank = (field: Viewable): Value => (field === NOTE ? "" : EMPTY[field]);
 const buffer = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 const queried = (ctx: Ctx): ConvexReads => Reflect.construct(ConvexReads, [ctx]);
 const message = (error: unknown): string =>
@@ -222,6 +237,14 @@ export interface Large {
       readonly sites: ReadonlyMap<string, number>;
     };
   }[];
+}
+
+/** What the `removed` shape left ({@link Replay.removed}): the row's key and the field's render
+ * on the deployment once settled. */
+export interface Removal {
+  readonly failure?: Failure;
+  readonly key: string;
+  readonly render: string;
 }
 
 export class Replay {
@@ -457,6 +480,155 @@ export class Replay {
         return { pushes };
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, pushes };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The live `removed` check's last stage (`bench/removed.ts`) over the whole push path: a row a
+   * hosted run inserted holding an optional held text, which the device writes again over its view
+   * and pushes, settled or not (`stand`) before a hosted run removes it. Settled, the removal, the
+   * later to commit, stands: the row holds no key and the field renders the empty value. Unsettled,
+   * the hosted run's `S` holds no other writer's unfolded row (docs/spec/fields/log.yaml, Hosted), so
+   * the device's insert beside the removal is left: the row and the field both hold it
+   * (docs/spec/fields/log.yaml, Removed).
+   */
+  async removed(stand: "settled" | "unsettled"): Promise<Removal> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const left = async (): Promise<{ key: string; render: string }> => {
+        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        const ref = Lineage.ref(App.TABLE, this.#ids.get(key) ?? "", NOTE);
+        const render = await this.#store.read(this.#store.now, async (ctx) => {
+          const field = await Field.open(queried(ctx), ref, this.#kind(NOTE));
+          return field === undefined ? "unstarted" : JSON.stringify(await field.render());
+        });
+        return {
+          key:
+            doc === undefined || !Object.hasOwn(doc, NOTE) ? "absent" : JSON.stringify(doc[NOTE]),
+          render,
+        };
+      };
+      try {
+        await this.#guard(async () => {
+          const before = this.#key();
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent(
+              "insert",
+              { key: before },
+              this.#counter,
+              before,
+              false,
+              [],
+              local,
+              (rows) => {
+                rows.set(before, { ...EMPTY, key: before });
+              },
+            ),
+          ]);
+          await this.#registry.mutation("notes:note", { key, value: "written", insert: true });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          this.#model.set(key, { ...EMPTY, key });
+          await this.#settle();
+          this.#counter += 1;
+          const viewed = await this.#view(key, NOTE, new Map(), new Map());
+          const value = "written and pushed";
+          const held = [await this.#held(viewed, NOTE, value, this.#counter)];
+          let sent = [
+            this.#sent(
+              "note",
+              { key, value },
+              this.#counter,
+              key,
+              false,
+              held,
+              undefined,
+              () => {},
+            ),
+          ];
+          for (let pushes = 0; sent.length > 0; pushes += 1) {
+            if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+            const { answered, unstarted } = await this.#push(sent);
+            sent = await this.#rekey(sent.slice(answered), unstarted);
+          }
+          if (stand === "settled") await this.#settle();
+          await this.#registry.mutation("notes:note", { key });
+          this.#say(`hosted removal of ${key}'s note, the device's write ${stand}`);
+          await this.#settle();
+          const { key: stood, render } = await left();
+          const beside = stand === "unsettled" ? JSON.stringify(" and pushed") : undefined;
+          if (
+            beside === undefined
+              ? stood !== "absent" || (render !== "unstarted" && render !== '""')
+              : stood !== beside || render !== beside
+          )
+            this.#fail(
+              "lost",
+              `the hosted removal of ${key}'s note after the device's write (${stand}): the row holds ${stood}, the field renders ${render}`,
+            );
+        });
+        return await left();
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, ...(await left()) };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The live `reset` check's bulk seed (`bench/reset.ts`) over the whole push path: `rows` rows a
+   * device inserts holding a text (`body`) or a rich text (`rich`) of `size` characters, `batch`
+   * records a push, then settled; the bytes every mutation wrote, by table, beside the texts' own.
+   */
+  async bulk(
+    rows: number,
+    size: number,
+    batch: number,
+    field: "body" | "rich",
+  ): Promise<{ failure?: Failure; written: ReadonlyMap<string, number> }> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (let from = 0; from < rows; from += batch) {
+            const sent: Sent[] = [];
+            for (let n = from; n < Math.min(rows, from + batch); n += 1) {
+              const key = this.#key();
+              const local = this.#local();
+              this.#counter += 1;
+              const text = String.fromCharCode(0x61 + (n % 26)).repeat(size);
+              const value: Value = field === "body" ? text : { marks: [], text };
+              sent.push(
+                this.#sent(
+                  "born",
+                  { key, field, value },
+                  this.#counter,
+                  key,
+                  false,
+                  [],
+                  local,
+                  (model) => {
+                    model.set(key, { ...EMPTY, key, [field]: value });
+                  },
+                ),
+              );
+            }
+            let left = sent;
+            for (let pushes = 0; left.length > 0; pushes += 1) {
+              if (pushes >= 8) this.#fail("threw", `${left.length} bulk records never answered`);
+              const { answered, unstarted } = await this.#push(left);
+              left = await this.#rekey(left.slice(answered), unstarted);
+            }
+          }
+          await this.#settle();
+        });
+        return { written: this.#store.written };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, written: this.#store.written };
         throw error;
       }
     });
@@ -995,7 +1167,7 @@ export class Replay {
    * row (a row a record of this call inserted, from the value that record wrote). */
   async #view(
     key: string,
-    field: Held,
+    field: Viewable,
     born: Map<string, Born>,
     views: Map<string, Viewed>,
     replica = REPLICA,
@@ -1021,7 +1193,7 @@ export class Replay {
     if (!this.#settled && (await documented())) await this.#settle();
     const seed: Value =
       local !== undefined
-        ? (born.get(key)?.values[field] ?? EMPTY[field])
+        ? (born.get(key)?.values[field] ?? blank(field))
         : this.#rowValue(key, field);
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);
@@ -1064,13 +1236,13 @@ export class Replay {
     return this.#rowValue(key, field);
   }
 
-  #rowValue(key: string, field: Held): Value {
+  #rowValue(key: string, field: Viewable): Value {
     const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
     if (doc === undefined) this.#fail("threw", `the deployment holds no row ${key}`);
-    return Registry.value(doc[field] ?? EMPTY[field]);
+    return Registry.value(doc[field] ?? blank(field));
   }
 
-  #kind(field: Held): Kind {
+  #kind(field: Viewable): Kind {
     const kind = this.#app.kinds.get(field);
     if (kind === undefined) throw new EmbeddedInvariantError(`oracle replay: no kind ${field}`);
     return kind;
@@ -1080,7 +1252,7 @@ export class Replay {
    * as the device applies its own pending records. */
   async #held(
     viewed: Viewed,
-    field: Held,
+    field: Viewable,
     value: Value,
     counter: number,
     bare = false,

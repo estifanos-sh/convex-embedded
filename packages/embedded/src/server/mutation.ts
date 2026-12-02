@@ -24,7 +24,7 @@ import { Declared } from "./declared";
 import { Schema } from "../sequence/schema";
 import { Folds, type Wake } from "./folds";
 import { EMBEDDED } from "../schema/table";
-import { entryOf, Settles, valueOf } from "./settles";
+import { entryOf, Settles, shows, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
@@ -173,7 +173,8 @@ export class Mutation {
    * {@link Write}: each held field of `writes` the run did not insert, written whole at head under
    * the hosted writer in the run's transaction, its row's settle woken where the log takes it; a
    * field not started is folded there by the fold that starts it ({@link Hosted}), whose value and
-   * version entry it answers to render now, none for a removal, whose run took the row's key
+   * version entry it answers to render now. A removal's write is diffed from what the row held
+   * before the run took its key, and its fold renders only where a row beside it left a value
    * ({@link Removed}).
    */
   async hold(ctx: Ctx, capture: Capture, writes: readonly Entry[]): Promise<Render[]> {
@@ -184,7 +185,7 @@ export class Mutation {
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
       if (inserted || kind === undefined) continue;
-      const row = await capture.base(table, rowId);
+      const row = await capture.found(table, rowId);
       const entry = entryOf(row, field);
       const written = value ?? Schema.empty(kind) ?? null;
       const seen = capture.views?.seen(ref);
@@ -204,7 +205,11 @@ export class Mutation {
       if (typeof hosted === "object") {
         const { folded } = hosted;
         if (folded.kind !== "folded" || !folded.shown) continue;
-        if (folded.value !== undefined && value !== undefined)
+        if (
+          folded.value !== undefined &&
+          (value !== undefined ||
+            shows(await capture.known(table, rowId), field, kind, folded.value))
+        )
           renders.push({ table, rowId, field, value: folded.value });
         const stored: unknown = row?.[EMBEDDED];
         const held = entries.get(key) ?? {

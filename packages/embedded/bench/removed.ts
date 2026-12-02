@@ -10,7 +10,7 @@ import { canonicalJson } from "../src/lib/hash";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Faithful, Removed } from "../../../docs/spec/fields/log.yaml";
+import type { Faithful, Hosted, Removed } from "../../../docs/spec/fields/log.yaml";
 
 const insert = makeFunctionReference<"mutation">("borns:insert");
 const put = makeFunctionReference<"mutation">("borns:put");
@@ -42,8 +42,11 @@ const plain = (value: unknown): string =>
 /**
  * The `removed` product check: the device store's own run of a removal offline ({@link Removed}),
  * a run that removes what its device's emptied, or empties what it removed ({@link Faithful}), and
- * a held text the deployment removed, which a device's later run of its row leaves absent on every
- * device, no row it pushes carrying a presence op, for a held field's presence is its row's key.
+ * a held text the deployment removed once it holds a device's write of it, which a device's later
+ * run of its row leaves absent on every device, no row it pushes carrying a presence op, for a held
+ * field's presence is its row's key. The removal waits for the deployment to hold the write: a
+ * hosted run's `S` holds no device's unfolded row ({@link Hosted}), so a removal before the fold
+ * leaves the device's insert beside it, as `oracle removed` holds in process.
  * It writes `PREFIX.backend.SCALE.removed.json` and exits 1 when red.
  */
 export class RemovedCheck {
@@ -191,7 +194,7 @@ export class RemovedCheck {
         });
       });
       await a.mutation(put, { id: removed, field: "text", value: VALUES.text.next });
-      await settled(a, "the first device");
+      await agreed(removed, "text", VALUES.text.next);
       await hosted.mutation(unset, { id: removed, field: "text", how: "patch" });
       const removing = stage;
       for (const [name, device] of [

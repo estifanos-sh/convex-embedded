@@ -10,6 +10,7 @@ import { fingerprint, hashDocument } from "../src/lib/hash";
 import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
+import { Paced } from "./paced";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Pass } from "../../../docs/spec/queries/pagination.yaml";
@@ -85,18 +86,9 @@ export class PulledCheck {
     );
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
-    // A cloud deployment writes at most 8 MiB a second: a seed past it waits out the second.
+    const paced = new Paced(hosted);
     const seeded = async (reference: typeof seed, args: Record<string, Value>): Promise<void> => {
-      while (
-        await hosted.mutation(reference, args).then(
-          () => false,
-          (error: unknown) => {
-            if (String(error).includes("TooManyWrites")) return true;
-            throw error;
-          },
-        )
-      )
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+      await paced.mutation(reference, args);
     };
     const marks = new Marks(`${out}.backend.functions.jsonl`);
     const device = new Replica(join(stores, `pulled-${run}.db`), url, {

@@ -4,6 +4,7 @@ import type { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
+import { Paced } from "./paced";
 
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 
@@ -104,11 +105,12 @@ export class Marks {
     });
   }
 
-  /** A mark written now, once the log holds it: the time from which later completions count. */
+  /** A mark written now, once the log holds it: the time from which later completions count. A
+   * mark right after a check's seeds waits out the deployment's write limit as they do. */
   async fence(hosted: ConvexHttpClient): Promise<number> {
     const since = Date.now() / 1000;
     const before = this.count();
-    await hosted.mutation(mark, {});
+    await new Paced(hosted).mutation(mark, {});
     await this.until(since, () => this.count() > before);
     return since;
   }

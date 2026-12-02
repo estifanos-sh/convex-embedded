@@ -7,6 +7,7 @@ import type { Value } from "convex/values";
 
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
+import { Paced } from "./paced";
 import { Wire } from "./linear/wire";
 import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
@@ -177,16 +178,7 @@ export class TouchedCheck {
       stage = `seed ${pages}`;
       for (let from = 0; from < pages * PAGE; from += SEED) {
         const args = { run: list, count: Math.min(SEED, pages * PAGE - from), bytes: BODY, from };
-        while (
-          await hosted.mutation(seed, args).then(
-            () => false,
-            (error: unknown) => {
-              if (String(error).includes("TooManyWrites")) return true;
-              throw error;
-            },
-          )
-        )
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+        await new Paced(hosted).mutation(seed, args);
       }
       const middle = (pages / 2) * PAGE + PAGE / 2;
       const shows = (body: string) => (items: Item[]) =>

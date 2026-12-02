@@ -115,18 +115,36 @@ export class Tamper {
   private identity: number | undefined;
   /** The queries added under `FOREIGN`, which a deploy runs again. */
   private readonly added = new Map<number, Rerun>();
-  /** The answers `deploy` hands the device in the next transition it receives. */
-  private deployed: { answer: unknown; reruns: { queryId: number; value: unknown }[] } | undefined;
+  /** The end version of the last transition the device received. */
+  private version: unknown;
 
   /**
    * A deploy that brings the deployment to this device's contract, as `mismatch` meets one: no
-   * side speaks another contract from now on, and the next transition the device receives
-   * carries `answer` for its identity read, as Convex re-runs every subscribed query on a deploy
-   * and sends the ones whose answer moved: the identity read and `reruns`, those held under `FOREIGN`.
+   * side speaks another contract from now on, and the transition a deploy sends, which this
+   * answers for the device to receive: `answer` for its identity read and `reruns`, those held
+   * under `FOREIGN`, as Convex re-runs every subscribed query on a deploy and sends the ones whose
+   * answer moved. It stands at the version the device last received, as no write moved the
+   * deployment's, so the deployment's next transition still starts where the device stands; none
+   * before the device read its identity.
    */
-  deploy(answer: unknown, reruns: { queryId: number; value: unknown }[]): void {
+  deploy(answer: unknown, reruns: { queryId: number; value: unknown }[]): string | undefined {
     this.speaks = null;
-    this.deployed = { answer, reruns };
+    if (this.identity === undefined || this.version === undefined) return undefined;
+    this.tampered += 1;
+    return JSON.stringify({
+      type: "Transition",
+      startVersion: this.version,
+      endVersion: this.version,
+      modifications: [{ queryId: this.identity, value: answer }, ...reruns].map(
+        ({ queryId, value }) => ({
+          type: "QueryUpdated",
+          queryId,
+          value,
+          logLines: [],
+          journal: null,
+        }),
+      ),
+    });
   }
 
   /** The frames altered or held back. */
@@ -214,24 +232,9 @@ export class Tamper {
         });
       }
     }
-    if (this.deployed !== undefined && this.identity !== undefined) {
+    if (text.includes('"Transition"')) {
       const frame = record(JSON.parse(text));
-      if (frame?.type === "Transition" && Array.isArray(frame.modifications)) {
-        const { answer, reruns } = this.deployed;
-        this.deployed = undefined;
-        this.tampered += 1;
-        const updates = [{ queryId: this.identity, value: answer }, ...reruns];
-        for (const { queryId, value } of updates) {
-          frame.modifications.push({
-            type: "QueryUpdated",
-            queryId,
-            value,
-            logLines: [],
-            journal: null,
-          });
-        }
-        return JSON.stringify(frame);
-      }
+      if (frame?.type === "Transition") this.version = frame.endVersion;
     }
     if (this.speaks === "deployment" || this.speaks === "older") return this.refuse(text);
     if (this.speaks === "device") return this.swap(text);

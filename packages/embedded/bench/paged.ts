@@ -7,6 +7,7 @@ import type { Value } from "convex/values";
 
 import { SignIn } from "../../../demos/notes/lib/signin";
 import { Replica } from "./linear/replica";
+import { Paced } from "./paced";
 import { Hop } from "./reload";
 import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
@@ -145,17 +146,7 @@ export class PagedCheck {
     const seeded = async (into: string, count: number, from = 0, size = bytes) => {
       for (let at = from; at < from + count; at += SEED) {
         const args = { run: into, count: Math.min(SEED, from + count - at), bytes: size, from: at };
-        // The local backend writes at most 4 MiB a second: a seed past it waits out the second.
-        while (
-          await hosted.mutation(seed, args).then(
-            () => false,
-            (error: unknown) => {
-              if (String(error).includes("TooManyWrites")) return true;
-              throw error;
-            },
-          )
-        )
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+        await new Paced(hosted).mutation(seed, args);
       }
     };
     // Each paged query reads rows of its own, so neither finds the other's on the device.
@@ -802,18 +793,13 @@ export class PagedCheck {
     );
     const last = (await hosted.query(titleIds, { run: into, count: 2 }))[1];
     for (let at = 0; at < IDLE; at += 4)
-      while (
-        await hosted
-          .mutation(staged, { run: into, query: "", staged: 4, size: IDLE_BODY, search: false })
-          .then(
-            () => false,
-            (error: unknown) => {
-              if (String(error).includes("TooManyWrites")) return true;
-              throw error;
-            },
-          )
-      )
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+      await new Paced(hosted).mutation(staged, {
+        run: into,
+        query: "",
+        staged: 4,
+        size: IDLE_BODY,
+        search: false,
+      });
     await hosted.mutation(retype, { id: last.id, pos: 0, remove: 0, text: "pinned-" });
     const shown = await bounded(
       "pinned page after the filtered rows",

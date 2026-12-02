@@ -1045,9 +1045,10 @@ Removed:
     in the call that inserted the row leaves it as if never written. A held field
     (fields/merge.yaml, Holds) has no register: its presence is its row's key. Its removal, on the
     device and in the deployment's run alike, authors what a write of the kind's empty value
-    authors and takes the key; a write of the empty value on a row holding no key states the key;
-    and a render of the field (the device's view, a push's fold, a settle) writes the key where the
-    row holds it or the value is not the kind's empty value, so a removal stands absent while
+    authors over the value the row held before the run took its key, and takes the key; a write of
+    the empty value on a row holding no key states the key; and a render of the field (the
+    device's view, a push's fold, a hosted run's fold, a settle) writes the key where the row holds
+    it or the value is not the kind's empty value, so a removal stands absent while
     nothing beside it left a value. The device's view takes the key from its latest pending own
     record as it takes the value from its records, the row's key deciding only while none is
     pending, so an unsent removal reads absent at once and stays so whatever a pulled row holds; a

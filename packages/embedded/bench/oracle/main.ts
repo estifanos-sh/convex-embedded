@@ -482,6 +482,48 @@ const large = async (texts: readonly number[]): Promise<boolean> => {
   return held;
 };
 
+/** `removed`: the live `removed` check's last stage through the whole push path, the device's
+ * write settled and not before a hosted run removes the field ({@link Replay.removed}). */
+const removed = async (): Promise<boolean> => {
+  let held = true;
+  for (const stand of ["settled", "unsettled"] as const) {
+    const replay = new Replay(1);
+    const left = await replay.removed(stand);
+    held &&= left.failure === undefined;
+    process.stdout.write(
+      `removed ${stand}: the row's key ${left.key}, the field renders ${left.render}: ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
+    );
+    if (left.failure !== undefined)
+      for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  }
+  return held;
+};
+
+/** `bulk [rows] [size] [batch]`: the live `reset` check's bulk seed through the whole push path,
+ * the bytes each table took beside the texts' own ({@link Replay.bulk}). */
+const bulk = async (rows: number, size: number, batch: number): Promise<boolean> => {
+  let held = true;
+  for (const field of ["body", "rich"] as const) held &&= await bulked(rows, size, batch, field);
+  return held;
+};
+
+const bulked = async (
+  rows: number,
+  size: number,
+  batch: number,
+  field: "body" | "rich",
+): Promise<boolean> => {
+  const ran = await new Replay(1).bulk(rows, size, batch, field);
+  const data = rows * size;
+  const total = [...ran.written.values()].reduce((sum, bytes) => sum + bytes, 0);
+  process.stdout.write(
+    `bulk ${field} ${rows} rows of ${size} B, ${batch} a push: wrote ${total} B, ${(total / data).toFixed(2)}x the texts' ${data} B${ran.failure === undefined ? "" : `; ${ran.failure.check}: ${ran.failure.message}`}\n`,
+  );
+  for (const [table, bytes] of [...ran.written].sort(([, a], [, b]) => b - a))
+    process.stdout.write(`bulk ${field}   ${table}: ${bytes} B, ${(bytes / data).toFixed(2)}x\n`);
+  return ran.failure === undefined;
+};
+
 const main = async (args: readonly string[]): Promise<number> => {
   const began = performance.now();
   if (args[0] === "large")
@@ -496,6 +538,11 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "carry") return (await carry()) ? 0 : 1;
   if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
   if (args[0] === "behind") return (await behind()) ? 0 : 1;
+  if (args[0] === "removed") return (await removed()) ? 0 : 1;
+  if (args[0] === "bulk")
+    return (await bulk(Number(args[1] ?? 20), Number(args[2] ?? 125_829), Number(args[3] ?? 10)))
+      ? 0
+      : 1;
   if (args[0] === "growth" && FIELDED.some(([kind]) => args[1] === "fielded" || args[1] === kind)) {
     let red = 0;
     const said = (line: string) =>
@@ -619,10 +666,11 @@ const main = async (args: readonly string[]): Promise<number> => {
   const carried = await carry();
   const rerun = await reruns();
   const behinds = await behind();
+  const removal = await removed();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
-  return failures.size === 0 && carried && rerun && behinds && grown ? 0 : 1;
+  return failures.size === 0 && carried && rerun && behinds && removal && grown ? 0 : 1;
 };
 
 process.exitCode = await main(process.argv.slice(2));
