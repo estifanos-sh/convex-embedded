@@ -1510,8 +1510,10 @@ Prepared:
     `_id` the record's ops minted it, and a new node's parent by its index, as a handler's run,
     which never saw those ids, writes them (fields/kinds.yaml, Diff), so a record that appends an
     object is applied as authored and its item keeps the id its device minted, never corrected to
-    the same value under another id and logged twice. It answers the value only where the handler
-    wrote one apart from both, and that it kept what it read where it wrote none and
+    the same value under another id and logged twice; and where the handler wrote neither, by
+    `render(S + ops)` naming by its hosted id each row the record names by the id its device
+    minted that the call found (fields/lineage.yaml, Respelled). It answers the value only where
+    the handler wrote one apart from all of them, and that it kept what it read where it wrote none and
     `render(S + ops)` is not `render(S)`. A record whose handler kept what it read writes nothing to the field, as Convex
     writes nothing to a field its handler leaves: it is logged as sent with its ops retracted, which
     no fold applies and no fold flips, so its effect is the identity, no other writer's write is

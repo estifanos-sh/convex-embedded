@@ -109,7 +109,8 @@ interface Sent {
     | "grow"
     | "large"
     | "type"
-    | "note";
+    | "note"
+    | "split";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -135,6 +136,7 @@ interface HeldSent {
 /** A field as the device holds it while it builds a call: its view, and the index its ops go
  * under. */
 interface Viewed {
+  readonly table: string;
   readonly field: Field;
   readonly own: number;
   readonly stored: boolean;
@@ -250,6 +252,16 @@ export interface Removal {
   readonly render: string;
 }
 
+/** What the `split` shape left ({@link Replay.split}): each record's held verdicts and the first
+ * block's order. */
+export interface Split {
+  readonly failure?: Failure;
+  readonly verdicts: readonly string[];
+  readonly order: Value;
+  /** The bytes the device's push and its settle wrote, by table. */
+  readonly written: ReadonlyMap<string, number>;
+}
+
 /** What the `planted` shape left ({@link Replay.planted}): the row's tree. */
 export interface Planted {
   readonly failure?: Failure;
@@ -260,7 +272,10 @@ export class Replay {
   readonly #app = new App();
   readonly #store = new Versions(
     () => undefined,
-    new Map([[App.TABLE, App.NUMBER]]),
+    new Map([
+      [App.TABLE, App.NUMBER],
+      [App.BLOCKS, App.BLOCKS_NUMBER],
+    ]),
     this.#app.indexes,
   );
   readonly #registry = new Registry(this.#store);
@@ -278,6 +293,8 @@ export class Replay {
   /** The records plain Convex's run applied, by counter. */
   readonly #applied = new Set<number>();
   readonly #origins = new Map<number, string>();
+  /** Each answered record's held verdicts, by counter: none where every one applied. */
+  readonly #verdicts = new Map<number, string[]>();
   /** The last counter the device spent: a replica's first record is its push 0. */
   #counter = -1;
   #acked = -1;
@@ -574,6 +591,155 @@ export class Replay {
         if (error instanceof Stop) return { failure: error.failure, ...(await left()) };
         throw error;
       }
+    });
+  }
+
+  /**
+   * An editor's Enter (`demos/notes/convex/blocks.ts`, `split`) over the whole push path: a block
+   * whose order a hosted run's two splits filled, settled, then one call of `splits` records, the
+   * first inserting a block after the order's first and each later one after the block the record
+   * before it inserted, each placing it in the held `order` as the device's view renders that, by
+   * the id the device minted for it (docs/spec/fields/lineage.yaml, Held). Plain Convex's handler
+   * places the id its insert returned, the same row, so every record applies, none answered
+   * replaced (docs/spec/fields/lineage.yaml, Respelled), and the order holds the new blocks by
+   * their hosted ids where the device placed them.
+   */
+  async split(splits: number): Promise<Split> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const order = (): Value =>
+        Registry.value(
+          this.#store.docs(App.BLOCKS).find((each) => each.key === key)?.order ?? null,
+        );
+      const hosted = (named: string): string => {
+        const doc = this.#store.docs(App.BLOCKS).find((each) => each.key === named);
+        if (doc === undefined) this.#fail("threw", `no block ${named}`);
+        return String(doc._id);
+      };
+      const verdicts: string[] = [];
+      const written = new Map<string, number>();
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:block", { key });
+          const rowId = hosted(key);
+          this.#ids.set(key, rowId);
+          const first = this.#key();
+          const last = this.#key();
+          for (const each of [first, last])
+            await this.#registry.mutation("notes:split", { key: each, into: key });
+          for (const each of [first, last]) this.#ids.set(each, hosted(each));
+          await this.#settle();
+          const viewed = await this.#block(rowId);
+          const sent: Sent[] = [];
+          const placed: string[] = [];
+          let after = first;
+          let anchor = hosted(first);
+          for (let at = 0; at < splits; at += 1) {
+            this.#counter += 1;
+            const local = this.#local(App.BLOCKS);
+            const next = this.#key();
+            placed.push(next);
+            const value = [...Values.items(await viewed.field.render())];
+            value.splice(value.indexOf(anchor) + 1, 0, local);
+            const held = [await this.#held(viewed, "order", value, this.#counter, true)];
+            sent.push(
+              this.#sent(
+                "split",
+                { key: next, into: key, after },
+                this.#counter,
+                next,
+                false,
+                held,
+                local,
+                () => {},
+              ),
+            );
+            after = next;
+            anchor = local;
+          }
+          const before = new Map(this.#store.written);
+          let left = sent;
+          for (let pushes = 0; left.length > 0; pushes += 1) {
+            if (pushes >= 8) this.#fail("threw", "the device's splits never answered");
+            const { answered, unstarted } = await this.#push(left);
+            left = await this.#rekey(left.slice(answered), unstarted);
+          }
+          await this.#settle();
+          for (const [table, bytes] of this.#store.written)
+            if (bytes !== (before.get(table) ?? 0))
+              written.set(table, bytes - (before.get(table) ?? 0));
+          for (const record of sent) {
+            const each = this.#verdicts.get(record.counter) ?? [];
+            verdicts.push(...record.held.map((_, at) => each[at] ?? "applied"));
+          }
+          this.#say(
+            `${splits} split(s) of ${key}: ${verdicts.join(" ")}; order ${JSON.stringify(order())}`,
+          );
+          if (verdicts.some((verdict) => verdict !== "applied"))
+            this.#fail(
+              "refused",
+              `${splits} split(s) naming the rows they insert: ${verdicts.join(" ")}, plain Convex applies each`,
+            );
+          const want = [first, ...placed, last].map((each) => this.#ids.get(each) ?? each);
+          const render = await this.#store.read(this.#store.now, async (ctx) => {
+            const field = await Field.open(
+              queried(ctx),
+              Lineage.ref(App.BLOCKS, rowId, "order"),
+              this.#app.order,
+            );
+            return field === undefined ? undefined : await field.render();
+          });
+          for (const [what, held] of [
+            ["row", order()],
+            ["field", render ?? order()],
+          ] as const)
+            if (!Values.equal(held, want))
+              this.#fail(
+                "lost",
+                `the block's order ${what} holds ${JSON.stringify(held)}, plain Convex ${JSON.stringify(want)}`,
+              );
+        });
+        return { verdicts, order: order(), written };
+      } catch (error) {
+        if (error instanceof Stop)
+          return { failure: error.failure, verdicts, order: order(), written };
+        throw error;
+      }
+    });
+  }
+
+  /** The device's view of the block `rowId`'s `order`: settled, the field as the deployment holds
+   * it, else seeded from its row. */
+  async #block(rowId: string): Promise<Viewed> {
+    const kind = this.#app.order;
+    const ref = Lineage.ref(App.BLOCKS, rowId, "order");
+    const doc = this.#store.docs(App.BLOCKS).find((each) => String(each._id) === rowId);
+    const seed = Registry.value(doc?.order ?? []);
+    return await this.#store.read(this.#store.now, async (ctx) => {
+      const reads = queried(ctx);
+      const stored = await Field.open(reads, ref, kind);
+      const opened =
+        stored ??
+        Field.seeded(
+          reads,
+          Field.first({ field: ref, table: App.BLOCKS, rowId, name: "order" }, kind, seed),
+          kind,
+          seed,
+        );
+      if (stored === undefined && (await opened.adopted(seed)).length > 0)
+        await opened.finish(opened.control.version.counter + 1);
+      await opened.all();
+      const own = (await reads.name(ref, WRITER))?.index ?? PENDING;
+      return {
+        table: App.BLOCKS,
+        field: opened,
+        own,
+        stored: stored !== undefined,
+        seed,
+        ref,
+        rowId,
+        writer: WRITER,
+      };
     });
   }
 
@@ -1047,14 +1213,22 @@ export class Replay {
     b?: { table: string; rowId: string; name: string; field: string }[][];
   } {
     if (record.name === "insert" || record.name === "born") return {};
-    const keys = record.args.query === undefined ? [record.key] : [...this.#model.keys()];
+    const split = record.name === "split";
+    const table = split ? App.BLOCKS : App.TABLE;
+    const keys = split
+      ? [record.args.into, record.args.after].flatMap((each) =>
+          typeof each === "string" ? [each] : [],
+        )
+      : record.args.query === undefined
+        ? [record.key]
+        : [...this.#model.keys()];
     const rows = keys.flatMap((key) => {
       const rowId = this.#ids.get(key);
-      return rowId === undefined ? [] : [{ key, table: App.TABLE, rowId }];
+      return rowId === undefined ? [] : [{ key, table, rowId }];
     });
-    const unfolded = rows.flatMap(({ key, table, rowId }) =>
+    const unfolded = rows.flatMap(({ key, rowId }) =>
       [...(this.#unfolded.get(key) ?? [])].flatMap((name) =>
-        key === record.key && record.held.some((each) => each.name === name)
+        record.held.some((each) => each.rowId === rowId && each.name === name)
           ? []
           : [
               {
@@ -1083,6 +1257,12 @@ export class Replay {
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
+    this.#verdicts.set(
+      record.counter,
+      Paged.decode(
+        Values.items(Values.get(answer, "held") ?? []).map((page) => Values.items(page)),
+      ).map((held) => Values.text(Values.get(held, "verdict"))),
+    );
     if (record.fails) {
       if (outcome !== "rejected" || !code.startsWith("EMBEDDED_"))
         this.#fail(
@@ -1117,11 +1297,11 @@ export class Replay {
     return `k${this.#keys}`;
   }
 
-  #local(): string {
+  #local(table = App.TABLE): string {
     const bits = new Uint8Array(16);
     new DataView(bits.buffer).setUint32(0, 0xd1d1d1d1);
     new DataView(bits.buffer).setUint32(12, this.#counter + 1);
-    return Minted.text(App.TABLE, bits);
+    return Minted.text(table, bits);
   }
 
   /** One record drawn over the device's views, or none where its draw has nothing to stand on. */
@@ -1369,7 +1549,16 @@ export class Replay {
         await opened.finish(opened.control.version.counter + 1);
       await opened.all();
       const own = (await reads.name(ref, writer))?.index ?? PENDING;
-      return { field: opened, own, stored: stored !== undefined, seed, ref, rowId, writer };
+      return {
+        table: App.TABLE,
+        field: opened,
+        own,
+        stored: stored !== undefined,
+        seed,
+        ref,
+        rowId,
+        writer,
+      };
     });
     views.set(at, viewed);
     if (process.env.ORACLE_DEBUG !== undefined)
@@ -1411,7 +1600,7 @@ export class Replay {
    * as the device applies its own pending records. */
   async #held(
     viewed: Viewed,
-    field: Viewable,
+    field: string,
     value: Value,
     counter: number,
     bare = false,
@@ -1431,7 +1620,7 @@ export class Replay {
       await opened.apply(ops, own, await opened.judge(ops, own));
     });
     return {
-      table: App.TABLE,
+      table: viewed.table,
       rowId: viewed.rowId,
       name: field,
       field: viewed.ref,

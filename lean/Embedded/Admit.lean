@@ -19,6 +19,8 @@ does not spell, two writers under one tie, an index no writer holds, or a key `S
 invariant, and the fold's own refusal keeps its code (`docs/spec/runtime/limits/fields.yaml,
 Depth`). Once it ran it is judged one field at a time: applied when it wrote `render(S + ops)`,
 retracted when it kept what it read (`docs/spec/fields/log.yaml, Prepared`; `Embedded/Kept.lean`),
+applied with a correction logged after it when it wrote `render(S + ops)` naming by their hosted ids
+the rows its ops name by the ids their device minted (`docs/spec/fields/lineage.yaml, Respelled`),
 replaced by a correction otherwise (`docs/spec/fields/merge.yaml, Turn`), and a field whose ops
 were dropped is never applied: a handler that left it is retracted; its answer names its
 verdicts up to the last that is not applied (`docs/spec/fields/merge.yaml, Verdicts`). A record prepared ahead in a shared
@@ -36,7 +38,8 @@ alone (`moved_unrefused`), and a field whose ops it dropped is never logged appl
 answered or dropped, never left (`refused_resolves`); an answer omits only trailing applied
 verdicts and ends at one that is not (`trim_applied`, `trim_last`); every field of a judged
 record is logged (`judged_logged`), and one its handler kept is logged retracted, with no
-correction (`kept_retracted`). `step` is a function, so the outcome is deterministic.
+correction (`kept_retracted`); one its handler respelled is corrected and logged applied
+(`respelled_applied`). `step` is a function, so the outcome is deterministic.
 -/
 
 namespace Embedded.Admit
@@ -98,17 +101,21 @@ inductive Fielded where
 deriving DecidableEq, Repr
 
 /-- What the record's run left of one held field: nothing apart from `render(S + ops)`, what it
-read kept where that is not `render(S + ops)`, or another value. -/
+read kept where that is not `render(S + ops)`, `render(S + ops)` naming by its hosted id a row the
+ops name by the id its device minted, or another value. -/
 inductive Wrote where
   | none
   | kept
+  | respelled
   | other
 deriving DecidableEq, Repr
 
 /-- What the run left of a field whose ops were dropped: `render(S + ops)` is `render(S)`, so a
-handler that wrote nothing apart from it kept what it read. -/
+handler that wrote nothing apart from it kept what it read, and one that wrote anything else is
+corrected. -/
 def Wrote.unkeyed : Wrote → Wrote
   | .none => .kept
+  | .respelled => .other
   | w => w
 
 /-- Which check a refusal names, as its receipt's reason does. -/
@@ -222,6 +229,7 @@ def step : State → Event → State × List Effect
   | .prepared, .unrun => (.ahead, [])
   | .judging vs, .wrote .none => (.judging (vs ++ [.applied]), [.log .applied])
   | .judging vs, .wrote .kept => (.judging (vs ++ [.retracted]), [.log .retracted])
+  | .judging vs, .wrote .respelled => (.judging (vs ++ [.applied]), [.correct, .log .applied])
   | .judging vs, .wrote .other => (.correcting vs, [.correct])
   | .correcting vs, .corrected => (.judging (vs ++ [.replaced]), [.log .replaced])
   | .judging vs, .answer => (.judged vs, [.answer (trim vs)])
@@ -319,6 +327,13 @@ theorem judged_logged (vs : List Verdict) (w : Wrote) :
 /-- docs/spec/fields/log.yaml, Prepared: a field its handler kept is logged retracted, uncorrected. -/
 theorem kept_retracted (vs : List Verdict) :
     step (.judging vs) (.wrote .kept) = (.judging (vs ++ [.retracted]), [.log .retracted]) :=
+  rfl
+
+/-- docs/spec/fields/lineage.yaml, Respelled: a field its handler wrote as authored, naming the rows
+the call found by their hosted ids, is corrected and logged applied. -/
+theorem respelled_applied (vs : List Verdict) :
+    step (.judging vs) (.wrote .respelled) =
+      (.judging (vs ++ [.applied]), [.correct, .log .applied]) :=
   rfl
 
 /-- A final record takes no event. -/

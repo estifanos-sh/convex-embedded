@@ -499,6 +499,25 @@ const removed = async (): Promise<boolean> => {
   return held;
 };
 
+/** `split`: an editor's Enter, a block inserted and appended to another's held order by the id its
+ * device minted, one record a call and two ({@link Replay.split}). */
+const split = async (): Promise<boolean> => {
+  let held = true;
+  for (const splits of [1, 2]) {
+    const replay = new Replay(1);
+    const left = await replay.split(splits);
+    held &&= left.failure === undefined;
+    const tables = [...left.written].sort(([, a], [, b]) => b - a);
+    const total = tables.reduce((sum, [, bytes]) => sum + bytes, 0);
+    process.stdout.write(
+      `split ${splits}: verdicts ${left.verdicts.join(" ")}, the block's order ${JSON.stringify(left.order)}; the push and its settle wrote ${total} B (${tables.map(([table, bytes]) => `${table} ${bytes}`).join(", ")}): ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
+    );
+    if (left.failure !== undefined)
+      for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  }
+  return held;
+};
+
 /** `planted [device] [blocks]`: a tree a hosted run inserts, its parents named by index, read
  * back by `_id` and written under by a device ({@link Replay.planted}); `device`, the device
  * inserting it; `blocks`, a list the field log holds, read back by `_id`. */
@@ -561,6 +580,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
   if (args[0] === "behind") return (await behind()) ? 0 : 1;
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
+  if (args[0] === "split") return (await split()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
       args.includes("device") ? "device" : "hosted",
@@ -701,10 +721,13 @@ const main = async (args: readonly string[]): Promise<number> => {
     (await planted("device")) &&
     (await planted("hosted", "blocks")) &&
     (await planted("device", "blocks"));
+  const splits = await split();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
-  return failures.size === 0 && carried && rerun && behinds && removal && plant && grown ? 0 : 1;
+  return failures.size === 0 && carried && rerun && behinds && removal && plant && splits && grown
+    ? 0
+    : 1;
 };
 
 process.exitCode = await main(process.argv.slice(2));

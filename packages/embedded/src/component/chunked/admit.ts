@@ -2,6 +2,7 @@ import type { Behind, Prepared, Raw, Unlanded } from "../../../../../docs/spec/f
 import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Turn, Verdicts, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Head } from "./head";
 
 /**
@@ -31,8 +32,10 @@ export type Fielded =
   | { readonly kind: "checked"; readonly check: Check; readonly view: View };
 
 /** What the record's run left of one held field: nothing apart from `render(S + ops)`, what it
- * read kept where that is not `render(S + ops)`, or another value ({@link Prepared}). */
-export type Wrote = "none" | "kept" | "other";
+ * read kept where that is not `render(S + ops)`, `render(S + ops)` naming by its hosted id a row
+ * the ops name by the id its device minted ({@link Respelled}), or another value
+ * ({@link Prepared}). */
+export type Wrote = "none" | "kept" | "respelled" | "other";
 
 /** Which check a refusal names, as its receipt's reason does. */
 export type Cause =
@@ -106,9 +109,17 @@ export class Admit {
   }
 
   /** What the run left of a field whose ops were dropped ({@link Unlanded}): `render(S + ops)` is
-   * `render(S)`, so a handler that wrote nothing apart from it kept what it read. */
+   * `render(S)`, so a handler that wrote nothing apart from it kept what it read, and one that
+   * wrote anything else is corrected. */
   static unkeyed(this: void, wrote: Wrote): Wrote {
-    return wrote === "none" ? "kept" : wrote;
+    switch (wrote) {
+      case "none":
+        return "kept";
+      case "respelled":
+        return "other";
+      default:
+        return wrote;
+    }
   }
 
   /** {@link Verdicts}: `verdicts` up to the last that is not applied. */
@@ -242,8 +253,9 @@ export class Admit {
     return Admit.#to({ kind: "refused", code, cause }, { kind: "refuse", code, cause });
   }
 
-  /** {@link Turn}: a field left as `render(S + ops)` applies, one its handler kept is retracted
-   * ({@link Prepared}), and any other value is corrected. */
+  /** {@link Turn}: a field left as `render(S + ops)` applies, as does one naming the rows the call
+   * found by their hosted ids, its correction logged after it ({@link Respelled}); one its handler
+   * kept is retracted ({@link Prepared}), and any other value is corrected. */
   static #wrote(this: void, verdicts: readonly Verdict[], wrote: Wrote): Stepped {
     switch (wrote) {
       case "none":
@@ -255,6 +267,12 @@ export class Admit {
         return Admit.#to(
           { kind: "judging", verdicts: [...verdicts, "retracted"] },
           { kind: "log", verdict: "retracted" },
+        );
+      case "respelled":
+        return Admit.#to(
+          { kind: "judging", verdicts: [...verdicts, "applied"] },
+          { kind: "correct" },
+          { kind: "log", verdict: "applied" },
         );
       case "other":
         return Admit.#to({ kind: "correcting", verdicts }, { kind: "correct" });

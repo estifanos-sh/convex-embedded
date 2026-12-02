@@ -474,7 +474,11 @@ export class Carry {
         const pushed = Carry.#pushed(entry);
         if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
           throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
-        await heads.judge(pushed, () => undefined);
+        await heads.judge(
+          pushed,
+          () => undefined,
+          () => undefined,
+        );
       }
       await heads.log(() => false);
       return { entries, bytes, most, calls: deployment.calls, again };
@@ -609,8 +613,11 @@ export class Carry {
           });
         if (stand === "gone") for (const rowId of this.#unborn) await ctx.db.delete(TABLE, rowId);
         else this.#unborn.clear();
-        await heads.judge(pushed, (place) =>
-          stand === "replaced" ? { ...Carry.#at(place), written: this.shape.items } : undefined,
+        await heads.judge(
+          pushed,
+          (place) =>
+            stand === "replaced" ? { ...Carry.#at(place), written: this.shape.items } : undefined,
+          () => undefined,
         );
         // As a push's settle does, the record's receipt is filed before the call's log keeps its
         // verdicts and bare fields on it.
@@ -963,7 +970,11 @@ export class Carry {
         };
         if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
           throw new EmbeddedInvariantError("carry: a sibling push refused");
-        await heads.judge(pushed, () => undefined);
+        await heads.judge(
+          pushed,
+          () => undefined,
+          () => undefined,
+        );
         await heads.log(() => true);
       });
       return store.footprint;
@@ -1236,7 +1247,11 @@ export class Carry {
           const pushed = Carry.#pushed(entry);
           if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
             throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
-          await heads.judge(pushed, () => undefined);
+          await heads.judge(
+            pushed,
+            () => undefined,
+            () => undefined,
+          );
         }
         return seen !== undefined && Values.equal(seen, head);
       });

@@ -923,7 +923,13 @@ export class System {
         wrote = { ...PLACE, written: next };
       }
       for (const intent of effect) model.apply(intent);
-      const answer = (await heads.judge(pushed, () => wrote))[0];
+      const answer = (
+        await heads.judge(
+          pushed,
+          () => wrote,
+          () => undefined,
+        )
+      )[0];
       if (answer?.verdict === "refused") {
         outcomes.push({ record, code: answer.code ?? "EMBEDDED_REJECTED" });
         continue;

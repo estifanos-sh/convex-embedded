@@ -38,6 +38,19 @@ Held:
   from: [Row, Pair, principles.Convex, principles.Cost]
   checked: [inserts]
 
+Respelled:
+  rule: >-
+    A held record's handler is handed hosted ids, so it names a row its call inserted, or one whose
+    pair a lookup of the call found, by the hosted id where the record's ops name it by the id its
+    device minted. A handler that left `render(S + ops)` with each such id as the hosted id the
+    call found for it wrote the record as authored: the record applies, answered applied, and the
+    correction that names those rows so (Held) is logged after its ops under the deployment
+    author, which the chunks its answer carries hold. So the row holds what plain Convex's run
+    writes, and the device keeps no revision of a write that applied (mutations/revisions.yaml,
+    Archive). The comparison looks nothing up and is made only where the handler's write is not
+    `render(S + ops)`.
+  from: [Held, Pair, principles.Convex, principles.NoLoss, principles.Cost]
+
 Carried:
   rule: >-
     A replay carries each insert's minted id, recorded beside the hosted row in the transaction

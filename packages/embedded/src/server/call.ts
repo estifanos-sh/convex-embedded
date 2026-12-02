@@ -1001,10 +1001,14 @@ export class Call {
         (entry) => [`${entry.table}\u0000${entry.rowId}\u0000${entry.name}`, entry] as const,
       ),
     );
-    return await this.#heads.judge(record, (place) => {
-      const { table, rowId } = this.#hosted(place);
-      return heads.get(`${table}\u0000${rowId}\u0000${place.name}`);
-    });
+    return await this.#heads.judge(
+      record,
+      (place) => {
+        const { table, rowId } = this.#hosted(place);
+        return heads.get(`${table}\u0000${rowId}\u0000${place.name}`);
+      },
+      (id) => this.#lineages.spelled(id),
+    );
   }
 
   /** {@link Born}: `row` by the id the deployment holds it under: a row a record of the call

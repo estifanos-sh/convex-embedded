@@ -12,7 +12,10 @@
  * `writes` of them written, then the first by a nested call (`bench/linear/convex/nests.ts`,
  * `large`), and `type`: text typed into the row's text at a position, as it reads it (the
  * `unread` check's `notes:edit`), and `note`: an optional held text inserted with the row or set
- * and removed by a patch (the `removed` shape). Each is registered in a
+ * and removed by a patch (the `removed` shape), and `block` and `split`: a `blocks` row inserted, by
+ * `split` with its id placed after a block's in another block's held `order`, or at its end, as an
+ * editor's Enter does (the `split` shape). Each
+ * is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
  */
@@ -66,6 +69,10 @@ const schema = defineEmbeddedSchema({
     note: v.optional(e.text()),
     blocks: v.optional(e.list(v.object({ t: e.text() }))),
   }).index("by_key", ["key"]),
+  blocks: replicatedTable({
+    key: v.string(),
+    order: e.list(v.id("blocks")),
+  }).index("by_key", ["key"]),
 });
 
 const MODULE = "notes";
@@ -84,6 +91,8 @@ const NAMES = [
   "large",
   "type",
   "note",
+  "block",
+  "split",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -339,6 +348,33 @@ const notes = {
       return null;
     },
   }),
+  block: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      await ctx.db.insert("blocks", { key, order: [] });
+      return null;
+    },
+  }),
+  split: replicated.mutation({
+    args: { key: v.string(), into: v.string(), after: v.optional(v.string()) },
+    handler: async (ctx, { key, into, after }) => {
+      const block = async (named: string) => {
+        const row = await ctx.db
+          .query("blocks")
+          .withIndex("by_key", (q) => q.eq("key", named))
+          .unique();
+        if (row === null) throw new ConvexError("oracle: no block");
+        return row;
+      };
+      const row = await block(into);
+      const created = await ctx.db.insert("blocks", { key, order: [] });
+      const at = after === undefined ? -1 : row.order.indexOf((await block(after))._id);
+      const order = [...row.order];
+      order.splice(at === -1 ? order.length : at + 1, 0, created);
+      await ctx.db.patch("blocks", row._id, { order });
+      return null;
+    },
+  }),
   remove: replicated.mutation({
     args: { key: v.string() },
     handler: async (ctx, { key }) => {
@@ -356,12 +392,17 @@ const notes = {
 export class App {
   static readonly TABLE = "notes";
   static readonly NUMBER = 10_101;
+  /** The table of the `split` shape, whose held `order` lists its rows by id. */
+  static readonly BLOCKS = "blocks";
+  static readonly BLOCKS_NUMBER = 10_102;
   static readonly PUSH = "embedded:push";
   /** The module's run, which a push hands its records ({@link Runs}). */
   static readonly RUN = `${Transport.MODULE}/${MODULE}:${Transport.RUN}`;
 
   /** Each held field's kind as the engine reads it. */
   readonly kinds: ReadonlyMap<Viewable, Kind>;
+  /** The kind of the `blocks` table's held `order`. */
+  readonly order: Kind;
   /** The table's indexes, as the store orders them. */
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly installation = new Installation({
@@ -381,7 +422,15 @@ export class App {
         return [name, kind];
       }),
     );
-    this.indexes = new Map([[App.TABLE, new Map(this.installation.indexes.get(App.TABLE) ?? [])]]);
+    const order = this.installation.kinds.get(App.BLOCKS)?.get("order");
+    if (order === undefined) throw new EmbeddedInvariantError("oracle app: no kind order");
+    this.order = order;
+    this.indexes = new Map(
+      [App.TABLE, App.BLOCKS].map((table) => [
+        table,
+        new Map(this.installation.indexes.get(table) ?? []),
+      ]),
+    );
   }
 
   /** Every function of the application into `registry`, under the names Convex gives them. */

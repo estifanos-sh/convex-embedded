@@ -15,6 +15,7 @@ import type {
   Filed,
   Lineage,
   Rendered,
+  Respelled,
   Shared,
   Unhosted,
 } from "../../../../docs/spec/fields/lineage.yaml";
@@ -290,6 +291,14 @@ export class Lineages {
         this.#find(`${table}\u0000${localId}`, null);
     }
     await this.#look([...this.#mints(values).values()]);
+  }
+
+  /** The hosted id of the row a replica minted `id` for, where a lookup or an insert of the call
+   * found it, looking nothing up ({@link Respelled}). */
+  spelled(id: string): string | undefined {
+    const table = Minted.owner(id);
+    const found = table === undefined ? undefined : this.#found.get(`${table}\u0000${id}`);
+    return typeof found === "string" ? found : this.#minted.get(id);
   }
 
   /** Whether `values` name a minted id of `ids`. */

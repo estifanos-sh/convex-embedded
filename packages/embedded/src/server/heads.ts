@@ -45,6 +45,7 @@ import { Settles, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import { Unminted } from "./unminted";
+import { Respelled as Spelling } from "./respelled";
 import { Paged } from "./paged";
 import type { Installation } from "./installation";
 import type {
@@ -61,6 +62,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Resent } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
@@ -981,12 +983,19 @@ export class Heads {
   /** The record ran and left `written` of each held field it names where that is not the record's
    * `expected`: applied; retracted where it kept what it read, `S` standing as the record found it
    * and its answer `replaced` with no correction ({@link Carried}); or replaced and the call goes on
-   * ({@link Turn}). A field whose ops were dropped is never applied: a handler that left it kept
+   * ({@link Turn}). A handler that wrote `render(S + ops)` as it was handed hosted ids, `hosted`
+   * naming the rows the call found by them, applies, its correction naming them so
+   * ({@link Respelled}). A field whose ops were dropped is never applied: a handler that left it kept
    * what it read ({@link Unlanded}). A correction whose chunks no snapshot at `S`'s control version answered
    * rolls the call back whole, for the device to send it again reading every chunk. Answers the
    * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
    * record's receipt. */
-  async judge(record: Pushed, written: (place: Place) => Wrote | undefined): Promise<HeldAnswer[]> {
+  async judge(
+    record: Pushed,
+    written: (place: Place) => Wrote | undefined,
+    hosted: (id: string) => string | undefined,
+  ): Promise<HeldAnswer[]> {
+    const spelling = new Spelling(hosted);
     if (this.#step(record, { kind: "ran" }).state.kind !== "judging")
       throw hostedError("EMBEDDED_INVARIANT", "a held record judged unprepared");
     const answers: HeldAnswer[] = [];
@@ -1027,7 +1036,11 @@ export class Heads {
               stamp: held.stamp,
               ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
             };
-      const wrote = prepared.unkeyed ? Admit.unkeyed(Heads.#left(left)) : Heads.#left(left);
+      const respelled =
+        left?.written !== undefined &&
+        Values.equal(spelling.written(prepared.expected), left.written);
+      const each = Heads.#left(left, respelled);
+      const wrote = prepared.unkeyed ? Admit.unkeyed(each) : each;
       const effects = [...this.#step(record, { kind: "wrote", wrote }).effects];
       let minted: Edited[] | undefined;
       while (effects.length > 0) {
@@ -1036,7 +1049,12 @@ export class Heads {
           case "log":
             switch (effect.verdict) {
               case "applied":
-                holding.logged.push({ counter: held.counter, ops, ...stamped });
+                holding.logged.push({
+                  counter: held.counter,
+                  ops,
+                  ...(minted === undefined ? {} : { correction: minted }),
+                  ...stamped,
+                });
                 answers.push({ verdict: "applied" });
                 break;
               case "retracted":
@@ -1070,7 +1088,9 @@ export class Heads {
             const next = left?.written;
             if (next === undefined)
               throw hostedError("EMBEDDED_INVARIANT", "a held record corrected unwritten");
-            minted = await holding.head.correct(next);
+            minted = respelled
+              ? await holding.head.respell(spelling.beside(prepared.expected), next)
+              : await holding.head.correct(next);
             this.#move(holding);
             effects.push(...this.#step(record, { kind: "corrected" }).effects);
             break;
@@ -1101,9 +1121,10 @@ export class Heads {
   }
 
   /** {@link Carried}: what the handler left of a field, as its judge takes it. */
-  static #left(this: void, left: Wrote | undefined): Left {
+  static #left(this: void, left: Wrote | undefined, respelled: boolean): Left {
     if (left?.kept === true) return "kept";
-    return left?.written === undefined ? "none" : "other";
+    if (left?.written === undefined) return "none";
+    return respelled ? "respelled" : "other";
   }
 
   /** The call's rows, one a field it logged, and the markers its fence made durable. A field whose

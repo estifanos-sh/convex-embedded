@@ -27,6 +27,7 @@ import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Applied, Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 
 /** How a record of the call stands after its check. */
@@ -242,6 +243,22 @@ export class Head {
     const refused = await field.apply(edits, this.own, await field.judge(edits, this.own));
     if (refused !== undefined) throw refused;
     return Field.spell(edits, this.own);
+  }
+
+  /** {@link Respelled}: the correction that takes `S + ops` to `written`, the same value naming
+   * rows by their hosted ids, through `beside`, where each list item it respells stands just
+   * before the one it replaces: so the item it puts keys before that one's key, and what a later
+   * record places after the minted item stays after it. */
+  async respell(beside: Value, written: Value): Promise<Edited[]> {
+    const put = await this.correct(beside);
+    const dropped = await this.correct(written);
+    const out = new Map<string, Edited>();
+    for (const { address, ops } of [...put, ...dropped]) {
+      const at = address.join("\u0000");
+      const held = out.get(at);
+      out.set(at, held === undefined ? { address, ops } : { address, ops: [...held.ops, ...ops] });
+    }
+    return [...out.values()];
   }
 
   /** A record judged: refused, applied, or replaced by its correction. */
