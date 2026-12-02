@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use storage::{AuthoritativeRow, EmbeddedStore, Filing};
 
 use super::{
-    dispatch::{hosted_id_of, named},
+    dispatch::{filed, hosted_id_of, named},
     outcome::Verdict,
     session::Session,
 };
@@ -73,7 +73,10 @@ impl Settlement<'_> {
                         data: answer.data.as_ref().map(std::sync::Arc::clone),
                         reclaimed: code == RejectionCode::Reclaimed,
                     };
-                    (rejected(queued, code.rejection(), projections), rows)
+                    (
+                        rejected(store, queued, code.rejection(), projections)?,
+                        rows,
+                    )
                 }
             };
             #[cfg(feature = "counters")]
@@ -145,28 +148,32 @@ impl Settlement<'_> {
     }
 }
 
+/// A refused record's outcome, each row it wrote named by the id the store files it under now:
+/// an earlier record of its batch that inserted the row settled first and filed it under its
+/// hosted id (docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Rejected).
 fn rejected(
+    store: &EmbeddedStore,
     queued: &PushEnvelope,
     rejection: storage::Rejection,
     projections: Vec<AuthoritativeRow>,
-) -> storage::RemoteSettlementOutcome {
-    storage::RemoteSettlementOutcome::Rejected {
+) -> RemoteResult<storage::RemoteSettlementOutcome> {
+    let mut targets = BTreeSet::new();
+    for (table, row_id) in &queued.local_images {
+        targets.insert((table.as_str(), filed(store, table, row_id)?));
+    }
+    Ok(storage::RemoteSettlementOutcome::Rejected {
         rejection,
         schedules: queued.local_schedule_ids.clone(),
-        targets: queued
-            .local_images
-            .iter()
-            .map(|(table, row_id)| (table.as_str(), row_id.as_str()))
-            .collect::<BTreeSet<_>>()
+        targets: targets
             .into_iter()
             .map(|(table, local_document_id)| storage::RemoteRowTarget {
                 retain: true,
                 table: table.to_owned(),
-                local_document_id: local_document_id.to_owned(),
+                local_document_id,
             })
             .collect(),
         projections,
-    }
+    })
 }
 
 /// The rows an answer names, each bound to the local row it replaces. A row the deployment's run

@@ -70,6 +70,23 @@ impl Socket {
             .collect())
     }
 
+    /// Runs mutation `name` with `args` as another client of the deployment would, its answer
+    /// handed to no core: what the device's next connection finds already committed.
+    pub(super) fn write(&mut self, name: &str, args: &serde_json::Value) -> Result<(), String> {
+        let frame = serde_json::json!({
+            "type": "Mutation",
+            "requestId": 0,
+            "udfPath": name,
+            "args": [args],
+        });
+        let line = serde_json::json!({ "frame": frame.to_string() }).to_string();
+        let answered = self.exchange(&line)?;
+        match answered.first() {
+            Some(text) if text.contains(r#""success":true"#) => Ok(()),
+            other => Err(format!("{name} answered {other:?}")),
+        }
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         for round in 0..ROUNDS {

@@ -476,7 +476,10 @@ Rejected:
   rule: >-
     A refused write's rows go back at once to the deployment's last answer, a row only the device
     inserted leaving the device, while the write is kept as a `rejected` revision; a later local write
-    standing on such a row keeps it pending under that write.
+    standing on such a row keeps it pending under that write. Each row is named by the id the device
+    files it under when the refusal is taken up, so a row an earlier record of the same push
+    inserted, filed under its hosted id once that record settled, goes back to the deployment's
+    answer too.
   from: [Release, principles.NoLoss]
 
 Newer:

@@ -1970,7 +1970,7 @@ pub(super) fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Op
 }
 
 /// The id the row a push wrote, `row_id` of `table`, is filed under.
-fn filed(store: &EmbeddedStore, table: &str, row_id: &str) -> RemoteResult<String> {
+pub(super) fn filed(store: &EmbeddedStore, table: &str, row_id: &str) -> RemoteResult<String> {
     Ok(match minted(row_id) {
         Some(id) => store.id().resolve(table, id)?.into_id(),
         None => row_id.to_owned(),
