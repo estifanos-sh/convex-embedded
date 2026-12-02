@@ -51,6 +51,8 @@ export class Registry {
   readonly #handlers = new Map<string, Handler>();
   /** The jobs {@link drain} ran, by name. */
   readonly ran = new Map<string, number>();
+  /** Each nested mutation's calls and the bytes of the arguments handed them, by name. */
+  readonly handed = new Map<string, { calls: number; bytes: number }>();
 
   constructor(private readonly store: Versions) {
     for (const [module, exports] of Object.entries({
@@ -151,9 +153,14 @@ export class Registry {
       runMutation: async (reference: unknown, args?: unknown) => {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
         const { name: called, run } = this.#handler(reference);
+        const given = crossed(args ?? {});
+        const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
+        handed.calls += 1;
+        handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;
+        this.handed.set(called, handed);
         const restore = ctx.mark();
         try {
-          return crossed(await run(this.ctx(ctx, called, true), crossed(args ?? {})));
+          return crossed(await run(this.ctx(ctx, called, true), given));
         } catch (error) {
           restore();
           throw error;

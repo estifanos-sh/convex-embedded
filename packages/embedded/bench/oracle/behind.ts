@@ -6,15 +6,21 @@
  * end, a correction past the chunks its ops reach. Counts what the call spends a record at `n`
  * and `10n` rows: the further reads past its check and the component calls, each a context the
  * call's room spends (docs/spec/runtime/limits/transactions.yaml, Room), held to
- * docs/spec/fields/log.yaml, Behind: a chunk past the check is read once a call.
+ * docs/spec/fields/log.yaml, Behind: a chunk past the check is read once a call. The check's own
+ * shape over the whole push path ({@link Replay.behind}: its `grow` handler, another replica's
+ * appends landed under the device's records) counts the runs a record takes and the bytes the
+ * call hands them a record, held to docs/spec/mutations/replay.yaml, Runs.
  */
 import type { Value } from "convex/values";
 
 import type { Step } from "./history";
+import { Replay } from "./replay";
 import { type Metering, System } from "./system";
 import type { Versions } from "./store";
 
 const RECORDS = 10;
+/** The device's records in the check's shape: a call the live check's halving left whole. */
+const GROWN = 20;
 const ROWS = 30;
 /** A handler writing what the record's ops render and an insert of its own near the list's end
  * (`decodeHandler`: `more`, pick 0.409, at 0.99). */
@@ -72,6 +78,23 @@ export class Behind implements Metering {
     if (typeof large === "string") return { lines: [`behind: ${large}`], held: false };
     const lines: string[] = [];
     let held = true;
+    const [grown, grownM] = [
+      await new Replay(1).behind(GROWN, ROWS),
+      await new Replay(1).behind(GROWN, 10 * ROWS),
+    ];
+    for (const failed of [grown.failure, grownM.failure])
+      if (failed !== undefined) {
+        held = false;
+        lines.push(`behind: grow: ${failed.check} at ${failed.step}: ${failed.message}`);
+      }
+    for (const counter of ["calls", "runs", "handed"] as const) {
+      const [at, atM] = [grown[counter] / GROWN, grownM[counter] / GROWN];
+      const pass = atM <= 2 * Math.max(at, 1 / GROWN);
+      held &&= pass;
+      lines.push(
+        `behind: grow ${counter} a record ${at.toFixed(2)} at ${ROWS} rows -> ${atM.toFixed(2)} at ${10 * ROWS} (${GROWN} records; ${pass ? "held" : "red"})`,
+      );
+    }
     for (const counter of ["further", "calls"] as const) {
       const [at, atM] = [small[counter] / small.records, large[counter] / large.records];
       const pass = atM <= 2 * Math.max(at, 1 / small.records);

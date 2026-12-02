@@ -63,6 +63,7 @@ import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Resent } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -87,6 +88,11 @@ export interface Prepared {
   readonly unminted?: string;
   /** `expected` is not `read`, so a handler that writes none of the field leaves it apart. */
   readonly moved?: true;
+  /** The counter of the call's record before it on the field, whose `expected` `read` is: a run
+   * holding both hands this one none ({@link RunsLaw}). */
+  readonly after?: number;
+  /** `read` is what the run's record `after` names left, handed it once. */
+  readonly left?: true;
   /** The field's row is one a record of the call inserts, so it is bare and its row holds what
    * the handler leaves of it ({@link Born}, {@link Inserted}). */
   readonly born?: true;
@@ -135,6 +141,8 @@ interface Held {
     readonly counter: number;
     readonly ops: readonly Edited[];
     readonly prepared: Prepared;
+    /** `render(S + ops)` as it was prepared. */
+    readonly expected: Value;
     readonly unkeyed?: true;
   }[];
   /** The last of `pending` that did not run: `S` holds their ops, and the call prepares each again
@@ -743,6 +751,7 @@ export class Heads {
         return await this.#done(record, restored, touched);
       }
       if (holding.pending.length === 0) Heads.#base(holding);
+      const before = holding.pending.at(-1);
       const read = await Heads.#render(holding);
       touched.push(holding);
       const fielded: Fielded = holding.head.moved(held.pair)
@@ -774,6 +783,7 @@ export class Heads {
         digest: digest(expected),
         ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
+        ...(before !== undefined && before.expected === read ? { after: before.counter } : {}),
         ...(this.#born(holding.place)
           ? { born: true as const }
           : holding.physical === undefined
@@ -783,8 +793,8 @@ export class Heads {
       pending.push([
         holding,
         unkeyed
-          ? { counter: held.counter, ops: [], prepared: values, unkeyed }
-          : { counter: held.counter, ops: edits, prepared: values },
+          ? { counter: held.counter, ops: [], prepared: values, expected, unkeyed }
+          : { counter: held.counter, ops: edits, prepared: values, expected },
       ]);
       out.push(values);
     }

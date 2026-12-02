@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Value } from "convex/values";
 import {
   internalMutationGeneric,
   type GenericDataModel,
@@ -124,6 +124,7 @@ export class Runs {
     let refused: Ran["refused"];
     const handed = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     const read = new Map(rows.map((held) => [Runs.#key(held), held]));
+    const lefts = new Map<string, Value>();
     const hand = (logged: readonly { field: string; tail: Tailed }[]): void => {
       for (const { field, tail } of logged) {
         handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
@@ -188,6 +189,17 @@ export class Runs {
         }
         opened.room = room;
       }
+      if (
+        (record.heads ?? []).some(
+          ({ table, rowId, name, left }) =>
+            left === true && !lefts.has(Lineage.ref(table, rowId, name)),
+        )
+      ) {
+        if (at === 0)
+          throw hostedError("EMBEDDED_INVARIANT", "a run's first record handed what none left");
+        ended = { at, why: "left" };
+        break;
+      }
       const before = Runs.#writes(metrics);
       const opening = opened.count;
       const refs = record.pushed.fields.map(({ table, rowId, field }) =>
@@ -240,6 +252,7 @@ export class Runs {
           opened,
           log,
           marks,
+          lefts,
         );
         marks.add("replay", replaying);
         costliest = Math.max(costliest, opened.count - opening);

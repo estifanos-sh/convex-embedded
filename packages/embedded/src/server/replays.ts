@@ -284,6 +284,7 @@ export class Replays {
     opened: Opened,
     log?: (record?: Logging) => Promise<Logs>,
     marks?: Marks,
+    lefts?: Map<string, Value>,
   ): Promise<Replayed | Pending> {
     const { component } = this.mutation.installation;
     const { pushed } = replay;
@@ -336,7 +337,11 @@ export class Replays {
         head.table,
         head.rowId,
         head.name,
-        head.read === undefined ? await this.#stored(ctx, run.capture, head) : head.read,
+        head.left === true
+          ? Replays.#left(lefts, head)
+          : head.read === undefined
+            ? await this.#stored(ctx, run.capture, head)
+            : head.read,
         head.born === true,
       );
     run.capture.stand(
@@ -491,9 +496,10 @@ export class Replays {
       })),
     };
     const heads: Wrote[] = [];
-    for (const { table, rowId, name, digest: expected, unminted, moved } of replay.heads ?? []) {
+    for (const head of replay.heads ?? []) {
+      const { table, rowId, name, digest: expected, unminted, moved } = head;
       const left = (await capture.ledger.left(table, rowId, name))?.value;
-      heads.push(
+      const wrote: Wrote =
         left === undefined || left === null
           ? {
               table,
@@ -503,8 +509,13 @@ export class Replays {
               ...(capture.lifted(table, rowId, name) ? { seated: true as const } : {}),
               ...(moved === true ? { kept: true as const } : {}),
             }
-          : Replays.#wrote({ table, rowId, name }, left, expected, unminted),
-      );
+          : Replays.#wrote({ table, rowId, name }, left, expected, unminted);
+      heads.push(wrote);
+      const ref = Lineage.ref(table, rowId, name);
+      const exact = left !== undefined && left !== null && Replays.#exact(wrote);
+      const value = head.expected ?? (exact ? left : undefined);
+      if (value === undefined) lefts?.delete(ref);
+      else lefts?.set(ref, value);
     }
     let seats: ReadonlyMap<string, Seat> = new Map();
     const left = async () => ({
@@ -680,6 +691,28 @@ export class Replays {
       digest === (source?.digest(verdict.ref, value) ?? hashValue(Domain.PLAIN, value ?? null));
     merged.set(verdict.ref, { value: rendered, digest, unmoved, held: value });
     return { digest, unmoved };
+  }
+
+  /** {@link Runs}: what the run's record before a head's on its field left, which it reads. */
+  static #left(
+    this: void,
+    lefts: ReadonlyMap<string, Value> | undefined,
+    head: { table: string; rowId: string; name: string },
+  ): Value {
+    const left = lefts?.get(Lineage.ref(head.table, head.rowId, head.name));
+    if (left === undefined)
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "a head handed what its run left, which it left none",
+      );
+    return left;
+  }
+
+  /** A record left its field as its `expected` digest names, no other value. */
+  static #exact(this: void, wrote: Wrote): boolean {
+    return (
+      wrote.written === undefined && wrote.unminted === undefined && wrote.unwritten === undefined
+    );
   }
 
   /** {@link Carried}: what the handler left of a held field it wrote, judged by `render(S + ops)`'s

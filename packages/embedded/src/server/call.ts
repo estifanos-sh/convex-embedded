@@ -44,7 +44,7 @@ import { Judged } from "../component/sequenced/judged";
 import { Inserts } from "./inserts";
 import { Paged } from "./paged";
 import { Chain } from "./chain";
-import { Heads, type Preparing } from "./heads";
+import { Heads, type Prepared, type Preparing } from "./heads";
 import type { Place } from "./folds";
 import { Lineages } from "./lineage";
 import { type Miss, Missed } from "./missed";
@@ -66,7 +66,12 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Refused as Reclaimed, Resent, Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Pushed } from "../../../../docs/spec/sync/reset.md";
-import type { Admitted, Held as HeldLaw, Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type {
+  Admitted,
+  Held as HeldLaw,
+  Run,
+  Runs as RunsLaw,
+} from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type {
@@ -472,6 +477,7 @@ export class Call {
     const lineages = this.#lineages;
     const records: RunRequest["records"] = [];
     const held: Held[] = [];
+    const counters = new Set<number>();
     let unheld: Entry | undefined;
     for (let next = at; next < this.#bound; next += 1) {
       const record = request.records[next];
@@ -505,10 +511,11 @@ export class Call {
         ),
         rows,
         seen: [...seen],
-        ...(heads === undefined ? {} : { heads: [...heads] }),
+        ...(heads === undefined ? {} : { heads: heads.map((head) => Call.#left(head, counters)) }),
         ...(stood === undefined || stood.length === 0 ? {} : { stood }),
       };
       records.push(entry);
+      counters.add(record.counter);
       const refs = Call.#refs(fields);
       held.push({
         pushed: record,
@@ -675,6 +682,14 @@ export class Call {
     if (done.refused !== undefined) plan.prepared.clear();
     if (done.refused !== undefined) this.#carried.set(at + done.refused.at, done.refused);
     return done.answers.length - 1;
+  }
+
+  /** {@link RunsLaw}: a head whose read is the `expected` of a record its run holds before it,
+   * handed without it: the run reads what that record left. */
+  static #left(this: void, head: Prepared, counters: ReadonlySet<number>): Prepared {
+    if (head.after === undefined || !counters.has(head.after)) return head;
+    const { read: _read, ...rest } = head;
+    return { ...rest, left: true };
   }
 
   /** A record's run that threw: taken again past a carried failure, or refused, or the end. */

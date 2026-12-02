@@ -106,6 +106,11 @@ export const headValidator = () =>
     digest: v.string(),
     unminted: v.optional(v.string()),
     moved: v.optional(v.literal(true)),
+    /** The counter of the call's record before it on the field whose `expected` `read` is. */
+    after: v.optional(v.number()),
+    /** {@link Runs}: `read` is what the run's record before it on the field left, which the call
+     * hands the run once. */
+    left: v.optional(v.literal(true)),
     born: v.optional(v.literal(true)),
     /** The digest of what the field's row holds, where the call knows it: a seat of it whose row
      * held this before it the run leaves for the call's hold to store over ({@link SeatedLaw}). */

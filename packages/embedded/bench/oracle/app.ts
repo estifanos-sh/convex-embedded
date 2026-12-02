@@ -7,7 +7,8 @@
  * asked, and writing more than its argument when asked), an edit through a nested replicated
  * call that reads and writes the caller's row, an edit through a nested replicated call that reads
  * the row's text its call's earlier records wrote and stamps it in a plain column, an edit of a plain
- * column after a nested query on the stale snapshot, and a delete. Each is registered in a
+ * column after a nested query on the stale snapshot, a delete, and an append to the row's list as
+ * it reads it (the `behind` check's `kinds:grow`). Each is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
  */
@@ -65,6 +66,7 @@ const NAMES = [
   "peek",
   "glance",
   "remove",
+  "grow",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -251,6 +253,18 @@ const notes = {
       return null;
     },
   }),
+  grow: replicated.mutation({
+    args: { key: v.string(), k: v.string() },
+    handler: async (ctx, { key, k }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.db.patch("notes", row._id, { items: [...row.items, { k }] });
+      return null;
+    },
+  }),
   remove: replicated.mutation({
     args: { key: v.string() },
     handler: async (ctx, { key }) => {
@@ -269,6 +283,8 @@ export class App {
   static readonly TABLE = "notes";
   static readonly NUMBER = 10_101;
   static readonly PUSH = "embedded:push";
+  /** The module's run, which a push hands its records ({@link Runs}). */
+  static readonly RUN = `${Transport.MODULE}/${MODULE}:${Transport.RUN}`;
 
   /** Each held field's kind as the engine reads it. */
   readonly kinds: ReadonlyMap<Held, Kind>;
@@ -302,7 +318,7 @@ export class App {
     const transports = new Transports(notes, MODULE).register(NAMES);
     for (const [name, registration] of Object.entries(transports))
       registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
-    registry.add(`${Transport.MODULE}/${MODULE}:${Transport.RUN}`, Runs.of(notes, MODULE));
+    registry.add(App.RUN, Runs.of(notes, MODULE));
     const settle = this.#settle;
     const settled: Record<string, unknown> = {
       run: settle.run,

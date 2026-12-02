@@ -63,6 +63,8 @@ const EPOCH = 1_700_000_000_000;
 const REPLICA = "d1".repeat(16);
 /** The writer the replica's held rows go under. */
 const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
+/** The other replica of the `behind` shape, whose appends land under the device's records. */
+const OTHER = "e2".repeat(16);
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 
@@ -77,7 +79,7 @@ interface Born {
 
 /** One record as the device built it. */
 interface Sent {
-  readonly name: "insert" | "born" | "edit" | "nested" | "peek" | "glance" | "remove";
+  readonly name: "insert" | "born" | "edit" | "nested" | "peek" | "glance" | "remove" | "grow";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -96,7 +98,7 @@ interface HeldSent {
   readonly field: string;
   readonly counter: number;
   readonly rows: { address: string[]; row: ArrayBuffer }[];
-  readonly argument: string;
+  readonly argument?: string;
   readonly pair: Record<string, unknown>;
 }
 
@@ -109,6 +111,7 @@ interface Viewed {
   readonly seed: Value;
   readonly ref: string;
   readonly rowId: string;
+  readonly writer: string;
 }
 
 class Stop {
@@ -181,6 +184,16 @@ export interface Replayed {
   readonly flipped: number;
 }
 
+/** What the `behind` shape's push of the device's records spent ({@link Replay.behind}). */
+export interface Behind {
+  readonly failure?: Failure;
+  /** The push calls it took until every record was answered. */
+  readonly calls: number;
+  /** The module's runs, and the bytes of the arguments handed them. */
+  readonly runs: number;
+  readonly handed: number;
+}
+
 export class Replay {
   readonly #app = new App();
   readonly #store = new Versions(
@@ -230,9 +243,100 @@ export class Replay {
     throw new Stop({ step: this.#step, check, message: text });
   }
 
-  /** The history run under the entropy its seed starts, what the deployment's functions log
-   * kept as its lines under `ORACLE_DEBUG` alone, as Convex keeps a function's logs apart. */
+  /** The history run. */
   async run(): Promise<Replayed> {
+    return await this.#quiet(async () => await this.#run());
+  }
+
+  /**
+   * The `behind` check's shape (`bench/behind.ts`) over the whole push path: a row inserted and
+   * settled, the device's `records` appends to its list (`grow`) over its view of it, another
+   * replica's `rows` appends landed and settled under them, then the device's records pushed until
+   * every one is answered and settled, the row held to plain Convex's run of the same records.
+   */
+  async behind(records: number, rows: number): Promise<Behind> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          const inserted = this.#sent(
+            "insert",
+            { key },
+            this.#counter,
+            key,
+            false,
+            [],
+            local,
+            (held) => {
+              held.set(key, { ...EMPTY, key });
+            },
+          );
+          await this.#push([inserted]);
+          await this.#settle();
+        });
+        const views = new Map<string, Viewed>();
+        const viewed = await this.#view(key, "items", new Map(), views);
+        const sent: Sent[] = [];
+        for (let at = 0; at < records; at += 1) {
+          this.#counter += 1;
+          const k = `a${at}`;
+          const value = [...Values.items(await viewed.field.render()), { k }];
+          const held = [await this.#held(viewed, "items", value, this.#counter, true)];
+          sent.push(
+            this.#sent("grow", { key, k }, this.#counter, key, false, held, undefined, (model) => {
+              const row = model.get(key);
+              if (row !== undefined)
+                model.set(key, { ...row, items: [...Values.items(row.items), { k }] });
+            }),
+          );
+        }
+        await this.#guard(async () => {
+          const other = await this.#view(key, "items", new Map(), new Map(), OTHER);
+          const items = [...Values.items(await other.field.render())];
+          for (let at = 0; at < rows; at += 1) items.push({ k: `b${at}` });
+          const held = [await this.#held(other, "items", items, 0)];
+          const landed = this.#sent(
+            "edit",
+            { key, field: "items", value: items },
+            0,
+            key,
+            false,
+            held,
+            undefined,
+            (model) => {
+              const row = model.get(key);
+              if (row !== undefined) model.set(key, { ...row, items });
+            },
+          );
+          await this.#push([landed], OTHER);
+          await this.#settle();
+        });
+        const before = this.#registry.handed.get(App.RUN) ?? { calls: 0, bytes: 0 };
+        let calls = 0;
+        await this.#guard(async () => {
+          let left = sent;
+          for (; left.length > 0; calls += 1) {
+            if (calls >= records)
+              this.#fail("threw", `the device's ${left.length} records never answered`);
+            const { answered, unstarted } = await this.#push(left);
+            left = await this.#rekey(left.slice(answered), unstarted);
+          }
+          await this.#settle();
+        });
+        const after = this.#registry.handed.get(App.RUN) ?? { calls: 0, bytes: 0 };
+        return { calls, runs: after.calls - before.calls, handed: after.bytes - before.bytes };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, calls: 0, runs: 0, handed: 0 };
+        throw error;
+      }
+    });
+  }
+
+  /** `body` under the entropy its seed starts, what the deployment's functions log kept as its
+   * lines under `ORACLE_DEBUG` alone, as Convex keeps a function's logs apart. */
+  async #quiet<T>(body: () => Promise<T>): Promise<T> {
     const kept = { log: console.log, error: console.error, warn: console.warn };
     const said = (...args: unknown[]): void => {
       if (process.env.ORACLE_DEBUG !== undefined)
@@ -245,11 +349,7 @@ export class Replay {
     };
     Object.assign(console, { log: said, error: said, warn: said });
     try {
-      return await withEntropy(
-        EPOCH,
-        EntropyStream.seeded(`replay:${this.seed}`),
-        async () => await this.#run(),
-      );
+      return await withEntropy(EPOCH, EntropyStream.seeded(`replay:${this.seed}`), body);
     } finally {
       Object.assign(console, kept);
     }
@@ -422,15 +522,17 @@ export class Replay {
    * the digest of what its row holds. */
   async #push(
     records: readonly Sent[],
+    replica = REPLICA,
   ): Promise<{ answered: number; unstarted: Map<string, string> }> {
     const held = records.some((record) => record.held.length > 0);
+    const writer = Hex.encode(Writer.replica(replica).bytes);
     const request = {
       kind: "batch",
       contract: CURRENT_WIRE_CONTRACT_ID,
-      replicaId: REPLICA,
+      replicaId: replica,
       partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-      ...(this.#acked >= 0 ? { acked: this.#acked } : {}),
-      ...(held ? { held: { writer: WRITER, forget: [], members: [], whole: false } } : {}),
+      ...(this.#acked >= 0 && replica === REPLICA ? { acked: this.#acked } : {}),
+      ...(held ? { held: { writer, forget: [], members: [], whole: false } } : {}),
       records: records.map((record) => {
         const inserts = record.local === undefined ? [] : [record.local];
         return {
@@ -701,7 +803,9 @@ export class Replay {
     field: Held,
     born: Map<string, Born>,
     views: Map<string, Viewed>,
+    replica = REPLICA,
   ): Promise<Viewed> {
+    const writer = Hex.encode(Writer.replica(replica).bytes);
     const at = `${key}\u0000${field}`;
     const held = views.get(at);
     if (held !== undefined) return held;
@@ -738,8 +842,8 @@ export class Replay {
       if (stored === undefined && (await opened.adopted(seed)).length > 0)
         await opened.finish(opened.control.version.counter + 1);
       await opened.all();
-      const own = (await reads.name(ref, WRITER))?.index ?? PENDING;
-      return { field: opened, own, stored: stored !== undefined, seed, ref, rowId };
+      const own = (await reads.name(ref, writer))?.index ?? PENDING;
+      return { field: opened, own, stored: stored !== undefined, seed, ref, rowId, writer };
     });
     views.set(at, viewed);
     if (process.env.ORACLE_DEBUG !== undefined)
@@ -779,12 +883,18 @@ export class Replay {
 
   /** The held field a record writing `value` over `viewed` sends, its ops then applied to the view
    * as the device applies its own pending records. */
-  async #held(viewed: Viewed, field: Held, value: Value, counter: number): Promise<HeldSent> {
+  async #held(
+    viewed: Viewed,
+    field: Held,
+    value: Value,
+    counter: number,
+    bare = false,
+  ): Promise<HeldSent> {
     this.#origins.set(
       counter,
       `${field} ${viewed.stored ? "stored" : `seeded ${JSON.stringify(viewed.seed)}`}`,
     );
-    const tie = writerTie(WRITER);
+    const tie = writerTie(viewed.writer);
     const { field: opened, own } = viewed;
     const pair = viewed.stored
       ? { control: opened.control.version }
@@ -804,7 +914,7 @@ export class Replay {
         address: [...edited.address],
         row: buffer(new Chunk(edited.ops).encode(Chunk.OWN, tie)),
       })),
-      argument: "value",
+      ...(bare ? {} : { argument: "value" }),
       pair,
     };
   }

@@ -184,8 +184,10 @@ Runs:
     Convex measures them, admit; no count of records bounds it. A field held as chunks reaches the
     run once a record, as the value its ops leave (fields/merge.yaml, Turn), which a declared
     argument takes, the record reading what the run's record before it on that field left, or the
-    field's render handed beside the run's first record naming it; a record answers what it left
-    only when that is another value. The run's `fields/push` reads its replica's
+    field's render handed beside the run's first record naming it, so the call hands each field's
+    render a run once whatever its records after the first on it; a run whose record before one on
+    the field left another value than its ops would ends before it, the call handing it its render
+    as the next run's first; a record answers what it left only when that is another value. The run's `fields/push` reads its replica's
     admission once and writes it once, at its end, each record after the first admitted from what
     the one before it settled when it names the same root, identity and epoch at the next counter.
     It opens every tail its records are handed before it logs a row (fields/log.yaml, Shown) and
