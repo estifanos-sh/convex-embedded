@@ -7,12 +7,13 @@ import { View } from "react-native";
 import { menus } from "./client";
 import { said } from "./failure";
 import { Pushed } from "./screens";
+import { SpaceBoundary, useSpaceName } from "./space-name";
 import { named } from "./sidebar";
 import { space as spacing, usePalette } from "./theme";
 import { Banner, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
 import { ago } from "./when";
 
-import { spaceName, type Space } from "../../lib/workspace";
+import { type Space } from "../../lib/workspace";
 
 /**
  * Trash (§8.2): every space's trashed pages, newest first, each restorable to where it was or
@@ -44,12 +45,9 @@ export function TrashScreen({ screen }: { screen: string }) {
         />
       ) : null}
       {spaces.results.map((space) => (
-        <Trashed
-          key={space.space._id}
-          onCount={counted}
-          onFailed={(error) => setFailure(said(error))}
-          space={space}
-        />
+        <SpaceBoundary key={space.space._id} sealed={null}>
+          <Trashed onCount={counted} onFailed={(error) => setFailure(said(error))} space={space} />
+        </SpaceBoundary>
       ))}
     </Pushed>
   );
@@ -69,6 +67,7 @@ function Trashed({
   const pages = usePaginatedQuery(api.pages.trashed, { space: id }, { initialNumItems: 32 });
   const restore = useMutation(api.pages.restore);
   const purge = useMutation(api.pages.purge);
+  const name = useSpaceName(space);
   const count = pages.status === "LoadingFirstPage" ? undefined : pages.results.length;
   useEffect(() => {
     if (count !== undefined) onCount(id, count);
@@ -78,7 +77,7 @@ function Trashed({
   const now = Date.now();
   return (
     <>
-      <Section title={spaceName(space) || "Untitled space"} />
+      <Section title={name ?? ""} />
       <Group>
         {pages.results.map((page) => (
           <Row

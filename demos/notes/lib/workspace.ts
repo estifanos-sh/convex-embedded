@@ -18,9 +18,12 @@ export function title(page: Pick<Page, "title" | "sealed">): string {
   return page.sealed ?? page.title;
 }
 
-/** A space's name: its home page's title. */
-export function spaceName(space: Space): string {
-  return space.home === null ? "" : title(space.home);
+/**
+ * A space's name where `spaces:list` carries it, its home page's title; `undefined` for a private
+ * space, whose sealed name is read with `pages:get` of `space.space.home`.
+ */
+export function spaceName(space: Space): string | undefined {
+  return space.home === null ? undefined : title(space.home);
 }
 
 /** One visible row of a space's page tree, as the sidebar draws it. */

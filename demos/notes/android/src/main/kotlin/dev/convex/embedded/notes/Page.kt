@@ -186,7 +186,7 @@ private fun PageBar(workspace: Workspace, page: PageModel, wide: Boolean) {
             IconButton(onClick = workspace::back) { Glyph(Icon.back, description = "Back", tint = palette.contentPrimary) }
         }
         val crumbs = buildList {
-            entry?.let { add(it.name.ifEmpty { if (it.space.private) "Private space" else "Untitled space" }) }
+            entry?.let { add(workspace.name(it).ifEmpty { if (it.space.private) "Private space" else "Untitled space" }) }
             if (entry != null) {
                 val tree = workspace.space(page.space).tree(entry)
                 val names = workspace.space(page.space).pages.results.associate { it.id to it.name }

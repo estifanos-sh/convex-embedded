@@ -1,0 +1,453 @@
+import type { DocumentByName } from "convex/server";
+import { type GenericId, v } from "convex/values";
+
+import { internal } from "./_generated/api";
+import { replicated, revisions, type DataModel, type MutationCtx } from "./_embedded/samples";
+import { principal, type Role } from "./lib/access";
+import { attachmentPath } from "./lib/attachments";
+import { written } from "./lib/blocks";
+import { read as readTime } from "./time";
+import { defaults } from "../lib/kinds";
+
+// The workspace a person would have made, which the harnesses that drive the apps and take their
+// screenshots start from: two shared spaces with members, a tree three deep, a page with every
+// block kind, comments, a savepoint and a trashed page. It is written from the command line,
+// `convex run seed:run '{"name":"Robel"}'`, never from a screen. A private space's titles and
+// blocks are sealed by its members' devices, which the deployment cannot do: a device's harness
+// makes that space, and the refused edit History shows is a device's own (`lock`).
+
+type PageId = GenericId<"pages">;
+type SpaceId = GenericId<"spaces">;
+type BlockId = GenericId<"blocks">;
+type Block = DocumentByName<DataModel, "blocks">;
+type Mark = { from: number; to: number; key: string; value: string | boolean };
+
+const history = revisions("pages");
+
+export const IMAGE = { width: 480, height: 270, name: "launch-timeline.png" };
+
+const DAY = 24 * 60 * 60 * 1000;
+
+const PEOPLE = [
+  { name: "Ada", role: "editor" },
+  { name: "Grace", role: "viewer" },
+] as const satisfies readonly { name: string; role: Role }[];
+
+/** One block of a page: its kind, text, marks, and the blocks nested under it. */
+type Draft = {
+  type: string;
+  text?: string;
+  props?: Record<string, string | number | boolean>;
+  marks?: Mark[];
+  table?: { rows: { cells: string[] }[] };
+  image?: true;
+  children?: Draft[];
+};
+
+const paragraph = (text: string, marks?: Mark[]): Draft => ({ type: "paragraph", text, marks });
+const heading = (level: number, text: string): Draft => ({
+  type: "heading",
+  text,
+  props: { level },
+});
+
+const SHOWCASE: Draft[] = [
+  paragraph(
+    "Beta opens to the first hundred teams on March 3. Everything below is what has to be true by then.",
+    [
+      { from: 0, to: 4, key: "bold", value: true },
+      { from: 41, to: 48, key: "italic", value: true },
+    ],
+  ),
+  {
+    type: "callout",
+    text: "Feature freeze is February 24. Anything later ships in the first patch.",
+  },
+  heading(1, "Goals"),
+  { type: "numberedListItem", text: "Every write survives a flaky connection" },
+  { type: "numberedListItem", text: "Sign-in to first page in under a minute" },
+  { type: "numberedListItem", text: "Private spaces stay private, even from us" },
+  heading(2, "Scope"),
+  {
+    type: "bulletListItem",
+    text: "Pages, nested pages and every block kind",
+    children: [{ type: "bulletListItem", text: "Images and files attach offline" }],
+  },
+  { type: "bulletListItem", text: "Sharing with roles: owner, editor, viewer" },
+  { type: "bulletListItem", text: "History with savepoints and restore" },
+  heading(2, "Checklist"),
+  { type: "checkListItem", text: "Write the launch post", props: { checked: true } },
+  { type: "checkListItem", text: "Record the two-minute demo", props: { checked: true } },
+  { type: "checkListItem", text: "Load test with 10,000 pages", props: { checked: false } },
+  {
+    type: "toggleListItem",
+    text: "Why March and not February?",
+    children: [paragraph("Two teams asked for a week of overlap with their own release.")],
+  },
+  heading(3, "Notes"),
+  { type: "quote", text: "Ship the smallest thing that is still a whole product." },
+  {
+    type: "codeBlock",
+    text: 'await ctx.db.patch(page, { title: "Launch plan" });',
+    props: { language: "typescript" },
+  },
+  { type: "divider" },
+  {
+    type: "table",
+    table: {
+      rows: [
+        { cells: ["Milestone", "Owner", "Date"] },
+        { cells: ["Feature freeze", "Ada", "Feb 24"] },
+        { cells: ["Private beta", "Robel", "Mar 3"] },
+        { cells: ["Public launch", "Grace", "Apr 14"] },
+      ],
+    },
+  },
+  { type: "image", image: true },
+  paragraph("Questions go in the comments on this page.", [
+    { from: 20, to: 28, key: "underline", value: true },
+    { from: 32, to: 41, key: "textColor", value: "blue" },
+  ]),
+];
+
+/** A page: its icon, title and blocks, the pages under it, and whether it sits in the trash. */
+type Outline = {
+  icon: string;
+  title: string;
+  blocks?: Draft[];
+  pages?: Outline[];
+  showcase?: true;
+  trashed?: true;
+};
+
+const SPACES: { title: string; icon: string; blocks: Draft[]; pages: Outline[] }[] = [
+  {
+    title: "Product",
+    icon: "🚀",
+    blocks: [paragraph("Everything the product team plans, writes and ships.")],
+    pages: [
+      {
+        icon: "🧭",
+        title: "Roadmap",
+        blocks: [paragraph("What we build this year, a quarter at a time.")],
+        pages: [
+          {
+            icon: "🎯",
+            title: "Q1 planning",
+            blocks: [paragraph("Three bets for the first quarter.")],
+            pages: [
+              {
+                icon: "✅",
+                title: "Launch checklist",
+                blocks: [
+                  {
+                    type: "checkListItem",
+                    text: "Pricing page reviewed",
+                    props: { checked: true },
+                  },
+                  { type: "checkListItem", text: "Status page live", props: { checked: false } },
+                  { type: "checkListItem", text: "Support rota agreed", props: { checked: false } },
+                ],
+              },
+            ],
+          },
+          { icon: "📣", title: "Launch plan", showcase: true, blocks: SHOWCASE },
+        ],
+      },
+      {
+        icon: "🎨",
+        title: "Design principles",
+        blocks: [
+          heading(2, "Calm by default"),
+          paragraph("Color is rare. The page is paper and ink; the accent marks one action."),
+          heading(2, "Nothing swaps"),
+          paragraph("What a person sees is what is saved. No placeholder ever turns into text."),
+        ],
+      },
+      {
+        icon: "📝",
+        title: "Old meeting notes",
+        trashed: true,
+        blocks: [paragraph("Superseded by the roadmap.")],
+      },
+    ],
+  },
+  {
+    title: "Engineering",
+    icon: "🛠️",
+    blocks: [paragraph("How the system works and how we run it.")],
+    pages: [
+      {
+        icon: "🏛️",
+        title: "Architecture",
+        blocks: [paragraph("One store on each device, one deployment, and the protocol between.")],
+        pages: [
+          {
+            icon: "🔁",
+            title: "Sync protocol",
+            blocks: [
+              paragraph("A device pushes its writes in order and pulls pages of what changed."),
+              { type: "bulletListItem", text: "Every write is applied or refused, never lost" },
+              { type: "bulletListItem", text: "A refused write stays in History" },
+            ],
+          },
+        ],
+      },
+      {
+        icon: "🚨",
+        title: "On-call runbook",
+        blocks: [
+          { type: "numberedListItem", text: "Check the status page" },
+          { type: "numberedListItem", text: "Page the owner of the failing function" },
+          { type: "numberedListItem", text: "Write up what happened within a day" },
+        ],
+      },
+    ],
+  },
+];
+
+const COMMENTS = [
+  { by: "Ada", body: "Can we move the load test before the freeze?", reactions: 2 },
+  {
+    by: "Grace",
+    body: "The table reads well. Adding the launch post link once it's up.",
+    reactions: 1,
+  },
+];
+
+/** The blocks of a page whose marks still owe their write, since an insert carries none. */
+type Marked = { id: BlockId; content: { text: string; marks: Mark[] } };
+
+class Writer {
+  readonly marked: Marked[] = [];
+  readonly owner: { user: string; name: string };
+  showcase: PageId | undefined;
+
+  constructor(
+    private readonly ctx: MutationCtx,
+    name: string,
+    private readonly image: { storageId: GenericId<"_storage">; size: number },
+  ) {
+    this.owner = { user: principal(name), name };
+  }
+
+  async space(seed: (typeof SPACES)[number], at: number): Promise<void> {
+    const { ctx } = this;
+    const space = await ctx.db.insert("spaces", { kind: "shared", pages: [] });
+    await ctx.db.insert("members", { space, ...this.owner, role: "owner" });
+    for (const person of PEOPLE)
+      await ctx.db.insert("members", {
+        space,
+        user: principal(person.name),
+        name: person.name,
+        role: person.role,
+      });
+    const home = await this.page(space, { icon: seed.icon, title: seed.title }, at, seed.blocks);
+    const nodes: { _id: string; page: PageId; parent?: string }[] = [];
+    await this.pages(space, undefined, seed.pages, at, nodes);
+    // Each node is keyed by its page's id: a deployment's write stores a tree as written, so a
+    // parent named by its index in the write would reach readers as that index, which they do not
+    // resolve (docs/spec/fields/kinds.yaml, Diff).
+    await ctx.db.patch(space, { home, pages: nodes });
+  }
+
+  private async pages(
+    space: SpaceId,
+    parent: PageId | undefined,
+    outlines: Outline[],
+    at: number,
+    nodes: { _id: string; page: PageId; parent?: string }[],
+  ): Promise<void> {
+    for (const [index, outline] of outlines.entries()) {
+      const stamp = at - (index + 1) * 3_600_000;
+      const id = await this.page(space, outline, stamp, outline.blocks ?? []);
+      nodes.push(parent === undefined ? { _id: id, page: id } : { _id: id, page: id, parent });
+      if (outline.showcase === true) this.showcase = id;
+      if (outline.trashed === true) {
+        const trashedAt = stamp + DAY / 2;
+        await this.ctx.db.patch(id, { trashedAt });
+        await this.ctx.scheduler.runAfter(30 * DAY, internal.pages.expire, { id, trashedAt });
+      }
+      await this.pages(space, id, outline.pages ?? [], stamp, nodes);
+    }
+  }
+
+  private async page(
+    space: SpaceId,
+    outline: { icon: string; title: string },
+    at: number,
+    drafts: Draft[],
+  ): Promise<PageId> {
+    const page = await this.ctx.db.insert("pages", {
+      space,
+      title: outline.title,
+      icon: outline.icon,
+      body: [],
+      updatedAt: at,
+    });
+    await this.ctx.db.insert("meta", { space, page, tags: [] });
+    await this.ctx.db.patch(page, { body: await this.blocks(space, page, undefined, drafts) });
+    return page;
+  }
+
+  private async blocks(
+    space: SpaceId,
+    page: PageId,
+    parent: BlockId | undefined,
+    drafts: Draft[],
+  ): Promise<BlockId[]> {
+    const ids: BlockId[] = [];
+    for (const draft of drafts) {
+      const text = draft.text ?? "";
+      const id = await this.ctx.db.insert("blocks", {
+        space,
+        page,
+        ...(parent === undefined ? {} : { parent }),
+        type: draft.type,
+        props:
+          draft.image === true
+            ? await this.attach(space, page)
+            : { ...defaults(draft.type), ...draft.props },
+        content: { text, marks: [] },
+        text,
+        children: {},
+        ...(draft.table === undefined ? {} : { table: draft.table }),
+      });
+      if (draft.marks !== undefined)
+        this.marked.push({ id, content: { text, marks: draft.marks } });
+      if (draft.children !== undefined)
+        await this.ctx.db.patch(id, {
+          children: { blocks: await this.blocks(space, page, id, draft.children) },
+        });
+      ids.push(id);
+    }
+    return ids;
+  }
+
+  private async attach(
+    space: SpaceId,
+    page: PageId,
+  ): Promise<Record<string, string | number | boolean>> {
+    const token = `seed-${page}`;
+    await this.ctx.db.insert("files", {
+      space,
+      page,
+      token,
+      file: this.image.storageId,
+      name: IMAGE.name,
+      contentType: "image/png",
+      size: this.image.size,
+    });
+    return {
+      backgroundColor: "default",
+      caption: "The launch, week by week",
+      height: IMAGE.height,
+      name: IMAGE.name,
+      previewWidth: IMAGE.width,
+      showPreview: true,
+      textAlignment: "left",
+      url: attachmentPath(token),
+      width: IMAGE.width,
+    };
+  }
+}
+
+const marksValidator = v.array(
+  v.object({
+    id: v.id("blocks"),
+    content: v.object({
+      text: v.string(),
+      marks: v.array(
+        v.object({
+          from: v.number(),
+          to: v.number(),
+          key: v.string(),
+          value: v.union(v.string(), v.boolean()),
+        }),
+      ),
+    }),
+  }),
+);
+
+export const workspace = replicated.internalMutation({
+  args: {
+    name: v.string(),
+    image: v.object({ storageId: v.id("_storage"), size: v.number() }),
+  },
+  returns: v.union(v.object({ page: v.id("pages"), marked: marksValidator }), v.null()),
+  handler: async (ctx, { name, image }) => {
+    const owned = await ctx.db
+      .query("members")
+      .withIndex("by_user", (q) => q.eq("user", principal(name)))
+      .first();
+    if (owned !== null) return null;
+    const writer = new Writer(ctx, name, image);
+    const now = readTime();
+    for (const [index, seed] of SPACES.entries()) await writer.space(seed, now - index * DAY);
+    if (writer.showcase === undefined) return null;
+    for (const [index, comment] of COMMENTS.entries()) {
+      const page = await ctx.db.get(writer.showcase);
+      if (page === null) return null;
+      await ctx.db.insert("comments", {
+        space: page.space,
+        page: page._id,
+        ...(index === 0 && page.body[0] !== undefined ? { block: page.body[0] } : {}),
+        author: principal(comment.by),
+        name: comment.by,
+        body: comment.body,
+        reactions: comment.reactions,
+      });
+    }
+    return { page: writer.showcase, marked: writer.marked };
+  },
+});
+
+/**
+ * Writes the marks, then takes the showcase page's savepoint, then edits the page past it, so
+ * History has a state to restore.
+ */
+export const finish = replicated.internalMutation({
+  args: { page: v.id("pages"), marked: marksValidator },
+  returns: v.null(),
+  handler: async (ctx, { page, marked }) => {
+    for (const { id, content } of marked) {
+      const block: Block | null = await ctx.db.get(id);
+      if (block !== null) await ctx.db.patch(id, written(block.children, content));
+    }
+    const created = await history.create(ctx, page);
+    for await (const { _id: block, _creationTime: _, ...saved } of ctx.db
+      .query("blocks")
+      .withIndex("by_page", (q) => q.eq("page", page)))
+      await ctx.db.insert("savedBlocks", { ...saved, revId: created.revId, block });
+    const meta = await ctx.db
+      .query("meta")
+      .withIndex("by_page", (q) => q.eq("page", page))
+      .unique();
+    if (meta !== null) await ctx.db.patch(meta._id, { tags: ["launch", "q1"] });
+    const row = await ctx.db.get(page);
+    const first = row?.body[0];
+    const block = first === undefined ? null : await ctx.db.get(first);
+    if (block !== null) {
+      const text = `${block.content.text} Invites go out the week before.`;
+      await ctx.db.patch(block._id, written(block.children, { text, marks: block.content.marks }));
+    }
+    return null;
+  },
+});
+
+/**
+ * Ada locking `page`: a device that edited it offline, unaware, has its edit refused
+ * when it reconnects and keeps it in History (`pages.lock`).
+ */
+export const lock = replicated.internalMutation({
+  args: { page: v.id("pages"), locked: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { page, locked }) => {
+    const meta = await ctx.db
+      .query("meta")
+      .withIndex("by_page", (q) => q.eq("page", page))
+      .unique();
+    if (meta !== null) await ctx.db.patch(meta._id, { locked: locked || undefined });
+    return null;
+  },
+});

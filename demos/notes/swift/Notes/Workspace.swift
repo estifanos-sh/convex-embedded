@@ -280,7 +280,10 @@ final class SpaceModel: Identifiable {
   var kind: SpaceKind { entry.space.kind }
   var role: Role { (row.value?.member ?? entry.member).role }
   var home: String? { entry.space.home }
-  var name: String { entry.home.map(\.name).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled space" }
+  /// A shared space's name comes with `spaces:list`; a private one's sealed home title, which that
+  /// list leaves out, comes with this space's `pages:list`, waiting for this space alone.
+  var name: String { homeRow.map(\.name).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled space" }
+  private var homeRow: PageRow? { entry.home ?? home.flatMap { id in pages.results.first { $0.id == id } } }
   var editable: Bool { role.rank >= Role.editor.rank }
 
   /// Whether the page is this space's, as far as the loaded rows and the tree tell.
@@ -290,7 +293,7 @@ final class SpaceModel: Identifiable {
 
   @ObservationIgnored private var byId: [String: PageRow] = [:]
 
-  func row(_ page: String) -> PageRow? { page == home ? entry.home : byId[page] }
+  func row(_ page: String) -> PageRow? { page == home ? homeRow : byId[page] }
 
   /// The pages above `page`, the top first.
   func ancestors(_ page: String) -> [String] { tree.ancestors(page) }

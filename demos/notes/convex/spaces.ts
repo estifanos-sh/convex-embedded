@@ -7,8 +7,11 @@ import { memberRow, pageRow, spaceRow } from "./lib/rows";
 import { read as readTime } from "./time";
 
 /**
- * The caller's spaces, a page at a time, each its membership, its row and its home page, whole so
- * a device holds them and runs every handler that checks them offline.
+ * The caller's spaces, a page at a time, each its membership, its row and a shared space's home
+ * page, whole so a device holds them and runs every handler that checks them offline. A private
+ * space's home is left out: its sealed title would make a device that cannot open it yet refuse
+ * the whole list (docs/spec/fields/sealed.yaml, Delivered), where `pages:get` of `space.home` waits
+ * for that space's name alone.
  */
 export const list = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
@@ -25,7 +28,8 @@ export const list = replicated.query({
     for (const membership of memberships.page) {
       const space = await ctx.db.get(membership.space);
       if (space === null) continue;
-      const home = space.home === undefined ? null : await ctx.db.get(space.home);
+      const home =
+        space.kind === "private" || space.home === undefined ? null : await ctx.db.get(space.home);
       page.push({ member: membership, space, home });
     }
     return { ...memberships, page };

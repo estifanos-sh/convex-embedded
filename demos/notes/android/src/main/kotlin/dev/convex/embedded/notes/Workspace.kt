@@ -69,6 +69,13 @@ class Workspace(val app: AppModel, val name: String) {
 
     fun space(id: String): SpaceModel = models.getOrPut(id) { SpaceModel(this, id) }
 
+    /**
+     * A space's name: a shared space's comes with `spaces:list`; a private one's sealed home title,
+     * which that list leaves out, with the space's own `pages:list`, waiting for that space alone.
+     */
+    fun name(entry: SpaceEntry): String =
+        entry.home?.name ?: entry.space.home?.let { home -> space(entry.space.id).pages.results.firstOrNull { it.id == home }?.name }.orEmpty()
+
     fun page(id: String, space: String): PageModel =
         opened.getOrPut(id) { PageModel(this, id, space, entry(space)?.space?.private ?: false) }
 

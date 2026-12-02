@@ -4,8 +4,9 @@ import { useDeferredValue, useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 
-import { opened, results, spaceName, title, type Result, type Space } from "../../lib/workspace";
+import { opened, results, title, type Result, type Space } from "../../lib/workspace";
 import { Icon } from "./icon";
+import { SpaceName } from "./space-name";
 import { router } from "./lib/client";
 import { Banner, Empty, Loading, pending, Region } from "./ui";
 
@@ -125,7 +126,7 @@ function Group(props: { space: Space; results: Result[]; close: () => void }): R
         {props.space.space.kind === "private" ? (
           <Icon name="locked" size={16} className="sealedGlyph" />
         ) : null}
-        {spaceName(props.space) || "Untitled space"}
+        <SpaceName space={props.space} />
       </h3>
       {pages.map((result) =>
         result.kind === "page" ? (

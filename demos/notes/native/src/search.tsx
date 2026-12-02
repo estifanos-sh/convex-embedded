@@ -10,6 +10,7 @@ import {
 
 import { navigator } from "./client";
 import { Pushed } from "./screens";
+import { SpaceBoundary, useSpaceName } from "./space-name";
 import { named } from "./sidebar";
 import {
   icon,
@@ -28,7 +29,6 @@ import { Icon } from "./icon";
 import {
   opened,
   results,
-  spaceName,
   type Hit,
   type Result,
   type Snippet,
@@ -84,7 +84,9 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
         <Loading />
       ) : (
         spaces.results.map((space) => (
-          <SpaceResults key={space.space._id} query={asked} space={space} />
+          <SpaceBoundary key={space.space._id} sealed={null}>
+            <SpaceResults query={asked} space={space} />
+          </SpaceBoundary>
         ))
       )}
     </Pushed>
@@ -128,12 +130,13 @@ function PrivateResults({ space, query }: { space: Space; query: string }) {
 
 function Found({ space, found }: { space: Space; found: readonly Result[] }) {
   const wide = useWide();
+  const name = useSpaceName(space);
   if (found.length === 0) return null;
   const pages = found.flatMap((result) => (result.kind === "page" ? [result.page] : []));
   const text = found.flatMap((result) => (result.kind === "text" ? [result] : []));
   return (
     <>
-      <Section title={spaceName(space) || "Untitled space"} />
+      <Section title={name ?? ""} />
       <Group>
         {pages.map((page) => (
           <Row

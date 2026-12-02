@@ -15,16 +15,9 @@ import type { Id } from "~convex/_generated/dataModel";
 import { pinned, toggle } from "~local/pins";
 import { list as recentList } from "~local/recent";
 
-import {
-  spaceName,
-  title,
-  Tree,
-  type Drop,
-  type Page,
-  type Row,
-  type Space,
-} from "../../lib/workspace";
+import { title, Tree, type Drop, type Page, type Row, type Space } from "../../lib/workspace";
 import { Icon } from "./icon";
+import { SpaceName } from "./space-name";
 import { router, session } from "./lib/client";
 import { useLock } from "./keys";
 import { Pill } from "./pill";
@@ -284,7 +277,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     );
     return new Tree(space.space.pages, byId, collapsed);
   }, [space.space.pages, byId, expanded]);
-  const home = space.home;
+  const home = space.space.home;
   const toggle = (page: Id<"pages">): void =>
     setExpanded((now) => {
       const next = new Set(now);
@@ -311,7 +304,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     <div className="space">
       <div
         className="sidebarRow spaceRow"
-        data-active={home !== null && active(route, home._id) ? "" : undefined}
+        data-active={home !== undefined && active(route, home) ? "" : undefined}
       >
         <button
           className="disclosure"
@@ -325,14 +318,16 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         <button
           className="rowMain"
           type="button"
-          onClick={() => home !== null && router.go({ kind: "page", id: home._id })}
+          onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
         >
           <Icon
             name={sealed ? "locked" : "space"}
             size={18}
             className={sealed ? "sealedGlyph" : "muted"}
           />
-          <span className="rowTitle">{spaceName(space) || "Untitled space"}</span>
+          <span className="rowTitle">
+            <SpaceName space={space} />
+          </span>
         </button>
         <span className="rowActions">
           <SpaceMenu space={id} />
@@ -353,7 +348,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         ) : tree.rows.length === 0 ? (
           <p className="treeEmpty">No pages inside</p>
         ) : (
-          <div role="tree" aria-label={spaceName(space)}>
+          <div role="tree" aria-label="Pages">
             {tree.rows.map((row) => (
               <TreeRow
                 key={row.page}

@@ -99,7 +99,7 @@ fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolea
                     SpaceHeader(workspace, entry, compact)
                 }
                 val tree = space.tree(entry)
-                items(tree.rows.filter { it.page != entry.space.home }, key = { "page:" + it.page }) { row ->
+                items(tree.rows.filter { it.page != entry.space.home && it.row != null }, key = { "page:" + it.page }) { row ->
                     TreeLine(workspace, entry, space, row, selected = row.page == open, compact = compact)
                 }
             }
@@ -179,7 +179,7 @@ private fun SpaceHeader(workspace: Workspace, entry: SpaceEntry, compact: Boolea
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            entry.name.ifEmpty { if (entry.space.private) "Private space" else "Untitled space" },
+            workspace.name(entry).ifEmpty { if (entry.space.private) "Private space" else "Untitled space" },
             style = Type.caption,
             color = palette.contentTertiary,
             maxLines = 1,

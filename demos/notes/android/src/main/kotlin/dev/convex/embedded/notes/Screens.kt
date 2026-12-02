@@ -124,7 +124,7 @@ private fun Results(workspace: Workspace, search: SearchModel, wide: Boolean) {
             if (pages.isNotEmpty()) {
                 item(key = "pages") { Section("Pages") }
                 items(pages, key = { "p:" + it.page.id }) { found ->
-                    Hit(icon = { PageIcon(found.page.icon) }, title = found.page.name.ifEmpty { "Untitled" }, line = workspace.entry(found.space)?.name) {
+                    Hit(icon = { PageIcon(found.page.icon) }, title = found.page.name.ifEmpty { "Untitled" }, line = workspace.entry(found.space)?.let(workspace::name)) {
                         workspace.go(Route.Page(found.page.id, found.space), replace = wide)
                     }
                 }
@@ -188,7 +188,7 @@ fun TrashScreen(workspace: Workspace, wide: Boolean) {
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(page.name.ifEmpty { "Untitled" }, style = Type.label, color = palette.contentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${entry.name.ifEmpty { "Untitled space" }} · ${page.trashedAt?.let(::relative).orEmpty()}", style = Type.caption, color = palette.contentTertiary, maxLines = 1)
+                                Text("${workspace.name(entry).ifEmpty { "Untitled space" }} · ${page.trashedAt?.let(::relative).orEmpty()}", style = Type.caption, color = palette.contentTertiary, maxLines = 1)
                             }
                             TextButton(onClick = { scope.launch { workspace.restore(page.id) } }) {
                                 Glyph(Icon.restore, size = Theme.iconMd)
@@ -402,7 +402,7 @@ fun ShareSheet(workspace: Workspace, space: String, close: () -> Unit) {
     val unverified = workspace.keys.value?.unverified?.toSet() ?: emptySet()
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = palette.backgroundPrimary) {
         Column(Modifier.fillMaxWidth().padding(horizontal = Theme.spaceXxl).padding(bottom = Theme.spaceXxl)) {
-            Text("Share “${entry?.name?.ifEmpty { null } ?: "this space"}”", style = Type.title, color = palette.contentPrimary)
+            Text("Share “${entry?.let(workspace::name)?.ifEmpty { null } ?: "this space"}”", style = Type.title, color = palette.contentPrimary)
             Spacer(Modifier.height(Theme.spaceLg))
             if (verifying) {
                 Verify(workspace) { verifying = false }

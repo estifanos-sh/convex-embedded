@@ -81,6 +81,14 @@ const entries = {
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     restore: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
+  samples: {
+    finish: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    lock: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    workspace: { kind: "mutation", placement: "replicated", visibility: "internal" },
+  },
+  seed: {
+    run: { kind: "action", placement: "remote", visibility: "internal" },
+  },
   spaces: {
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
@@ -90,7 +98,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "c569255b5569b862d41efb4b1f0a0568dc344f11d757897437fa87680202d251";
+export const moduleGraphHash = "000a7886c83d9276941abfd33719cdeccf861c607a1a74653bc5b53160273cbf";
 
 export const schemaHash = "7bbe564e6e08f32931681b5f6a32257a398d576af3442ef2a0ededb020976b41";
 

@@ -1,18 +1,10 @@
 package dev.convex.embedded.notes
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Shader
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.TextRange
-import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
@@ -23,9 +15,8 @@ import kotlinx.coroutines.flow.first
  * separated by `;`:
  *
  * - `signin:<name>` signs in;
- * - `seed` writes the fixed workspace of the workspace design’s §8.10 through the app's own
- *   functions: a shared space with a tree three deep, a page with every block kind, a savepoint,
- *   a trashed page, and a private space;
+ * - `seed` writes this device's part of the screenshot workspace once `convex run seed:run` wrote
+ *   the rest: a private space, sealed here, and the favorites;
  * - `open:<title>` opens the page of that title; `home` closes every screen;
  * - `slash`, `format`, `share`, `history`, `comments` show those on the open page; `trash`,
  *   `settings`, `locked` and `search:<words>` those screens;
@@ -118,75 +109,42 @@ object Drill {
     }
 
     /**
-     * The §8.10 workspace: "Team" shared, with Roadmap › Q1 › Launch plan, a page with every
-     * block kind, a savepoint and a trashed page; "Journal" private.
+     * The device's part of the screenshot workspace, after `convex run seed:run` wrote the shared
+     * spaces (`demos/notes/convex/samples.ts`): a private "Journal" whose title, page and block this
+     * device seals, which the deployment cannot, and this device's favorites.
      */
     private suspend fun seed(workspace: Workspace) {
         until { workspace.spaces.status != Pages.Status.LoadingFirstPage }
+        if (workspace.spaces.results.any { it.space.private }) return
         val client = workspace.client
-        val team = client.mutation<Space>("spaces:create", mapOf("kind" to "shared", "title" to "Team"))
-        val roadmap = page(workspace, team.space, null, null, "Roadmap", "🧭")
-        val q1 = page(workspace, team.space, roadmap, null, "Q1", "📈")
-        page(workspace, team.space, q1, null, "Launch plan", "🚀")
-        val every = page(workspace, team.space, null, roadmap, "Every block", "📄")
-        val ideas = page(workspace, team.space, null, every, "Ideas", "💡")
-        val scratch = page(workspace, team.space, null, ideas, "Scratch", null)
-        var after: String? = null
-        for ((type, props, text) in BLOCKS) {
-            val id = client.mutation<String>(
-                "blocks:insert",
-                mapOf("space" to team.space, "page" to every, "parent" to null, "after" to after, "type" to type, "props" to Body.defaults(type) + props, "text" to text),
-            )
-            after = id
-            if (text.startsWith("Pages work")) {
-                client.mutation<Unit?>(
-                    "blocks:edit",
-                    mapOf(
-                        "id" to id,
-                        "content" to mapOf(
-                            "text" to text,
-                            "marks" to listOf(
-                                mapOf("from" to 0.0, "to" to 10.0, "key" to "bold", "value" to true),
-                                mapOf("from" to 11.0, "to" to 23.0, "key" to "italic", "value" to true),
-                                mapOf("from" to 28.0, "to" to 33.0, "key" to "code", "value" to true),
-                            ),
-                        ),
-                    ),
-                )
+        val journal = client.mutation<Space>("spaces:create", mapOf("kind" to "private", "title" to ""))
+        client.mutation<Unit?>("pages:sealTitle", mapOf("space" to journal.space, "id" to journal.home, "sealed" to "Journal"))
+        val entry = client.mutation<String>(
+            "pages:create",
+            mapOf("space" to journal.space, "parent" to null, "after" to null, "title" to "", "sealed" to "Morning pages", "icon" to "🌱"),
+        )
+        client.mutation<String>(
+            "blocks:insert",
+            mapOf(
+                "space" to journal.space, "page" to entry, "parent" to null, "after" to null, "type" to "paragraph",
+                "props" to emptyMap<String, Any?>(), "text" to "",
+                "sealed" to mapOf(
+                    "content" to mapOf("text" to "Only my devices can read this.", "marks" to emptyList<Any?>()),
+                    "props" to Body.defaults("paragraph"),
+                ),
+            ),
+        )
+        for (title in listOf("Launch plan", "Roadmap")) {
+            for (each in workspace.spaces.results) {
+                val space = workspace.space(each.space.id)
+                until { space.pages.status == Pages.Status.Exhausted || space.pages.failure != null }
+                space.pages.results.firstOrNull { it.name == title }?.let { client.mutation<Boolean>("local/pins:toggle", mapOf("page" to it.id)) }
             }
         }
-        client.mutation<Unit?>("pages:tag", mapOf("id" to every, "tag" to "design", "present" to true))
-        client.mutation<Unit?>("pages:tag", mapOf("id" to every, "tag" to "draft", "present" to true))
-        client.mutation<Unit?>("rev:create", mapOf("id" to every))
-        client.mutation<Unit?>("pages:trash", mapOf("id" to scratch))
-        client.mutation<Boolean>("local/pins:toggle", mapOf("page" to every))
-        client.mutation<Boolean>("local/pins:toggle", mapOf("page" to roadmap))
-        client.mutation<Unit?>("comments:create", mapOf("space" to team.space, "page" to every, "body" to "Every kind of block, in one page."))
-        workspace.go(Route.Page(every, team.space), replace = true)
-        val page = workspace.page(every, team.space)
-        until { page.loaded }
-        image(page)
-        workspace.createSpace(private = true, title = "Journal")
     }
 
     @kotlinx.serialization.Serializable
     private data class Space(val space: String, val home: String)
-
-    private suspend fun page(workspace: Workspace, space: String, parent: String?, after: String?, title: String, icon: String?): String =
-        workspace.client.mutation<String>(
-            "pages:create",
-            mapOf("space" to space, "parent" to parent, "after" to after, "title" to title) + (icon?.let { mapOf("icon" to it) } ?: emptyMap()),
-        )
-
-    /** Stores a gradient image at the end of [page]. */
-    private fun image(page: PageModel) {
-        val picture = Bitmap.createBitmap(1200, 700, Bitmap.Config.ARGB_8888)
-        Canvas(picture).drawPaint(
-            Paint().apply { shader = LinearGradient(0f, 0f, 1200f, 700f, Color.rgb(255, 214, 165), Color.rgb(120, 150, 255), Shader.TileMode.CLAMP) },
-        )
-        val bytes = ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
-        page.body.image(bytes, picture.asImageBitmap(), "Gradient.jpg", "image/jpeg")
-    }
 
     /** Types a sentence at the end of the open page's last block of text, a keystroke at a time, each written before the next. */
     private suspend fun type(workspace: Workspace) {
@@ -212,25 +170,6 @@ object Drill {
     private suspend fun until(condition: () -> Boolean) {
         snapshotFlow(condition).first { it }
     }
-
-    private val BLOCKS: List<Triple<String, Map<String, Any?>, String>> = listOf(
-        Triple("heading", mapOf("level" to 1.0), "Every block"),
-        Triple("paragraph", emptyMap(), "Pages work offline and merge when they sync, every keystroke on this device first."),
-        Triple("heading", mapOf("level" to 2.0), "Lists"),
-        Triple("bulletListItem", emptyMap(), "A bulleted item"),
-        Triple("bulletListItem", emptyMap(), "Another, written offline"),
-        Triple("numberedListItem", emptyMap(), "First step"),
-        Triple("numberedListItem", emptyMap(), "Second step"),
-        Triple("checkListItem", mapOf("checked" to true), "Sketch the sidebar"),
-        Triple("checkListItem", emptyMap(), "Ship the private spaces"),
-        Triple("toggleListItem", emptyMap(), "A toggle with more inside"),
-        Triple("heading", mapOf("level" to 3.0), "Quotes and callouts"),
-        Triple("quote", emptyMap(), "The deployment is a peer, not the only truth."),
-        Triple("callout", emptyMap(), "Private spaces are end-to-end encrypted."),
-        Triple("codeBlock", mapOf("language" to "kotlin"), "val page = workspace.page(id, space)"),
-        Triple("divider", emptyMap(), ""),
-        Triple("paragraph", emptyMap(), "An image follows."),
-    )
 
     private const val TAG = "perf"
 }

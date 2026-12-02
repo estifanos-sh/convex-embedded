@@ -4,8 +4,9 @@ import { useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 
-import { spaceName, title, type Page, type Space } from "../../lib/workspace";
+import { title, type Page, type Space } from "../../lib/workspace";
 import { Icon } from "./icon";
+import { SpaceName } from "./space-name";
 import { router } from "./lib/client";
 import { useShell } from "./shell";
 import { ago, Banner, Empty, Loading, pending, Region, when } from "./ui";
@@ -101,7 +102,7 @@ function Group(props: {
         {props.space.space.kind === "private" ? (
           <Icon name="locked" size={16} className="sealedGlyph" />
         ) : null}
-        {spaceName(props.space) || "Untitled space"}
+        <SpaceName space={props.space} />
       </h3>
       <ul className="list">
         {trashed.results.map((page) => (

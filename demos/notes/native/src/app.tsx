@@ -192,7 +192,7 @@ function NewButton() {
       onPress={() =>
         menus.show("New", [
           ...editable.map((each) => ({
-            label: `Page in ${spaceName(each) || "Untitled space"}`,
+            label: `Page in ${spaceName(each) ?? "your private space"}`,
             glyph: "page" as const,
             run: () => void createPage(each, null, wide),
           })),

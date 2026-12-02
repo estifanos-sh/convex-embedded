@@ -53,11 +53,7 @@ data class PageRow(
 
 /** One of the caller's spaces as `spaces:list` answers it. */
 @Serializable
-data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val home: PageRow? = null) {
-    /** A space's name: its home page's title. */
-    val name: String
-        get() = home?.name.orEmpty()
-}
+data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val home: PageRow? = null)
 
 @Serializable
 data class MetaRow(val tags: List<String> = emptyList(), val locked: Boolean? = null)

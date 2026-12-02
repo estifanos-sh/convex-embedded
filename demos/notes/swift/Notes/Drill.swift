@@ -5,8 +5,9 @@ import SwiftUI
 
 /// What launch arguments ask the app to do by itself, through the same models a person's taps
 /// drive, so a simulator run shows and measures the app with no hand on it and no UI of its own:
-/// `-name <name>` signs in as `name` when nobody is; `-drill seed` writes the fixed workspace the
-/// screenshot set shows (arch/demo-workspace.md §8.10), once; `-drill open:<title>` opens the page
+/// `-name <name>` signs in as `name` when nobody is; `-drill seed` writes this device's part of the
+/// screenshot workspace once `convex run seed:run` wrote the rest: a private space, sealed here, and
+/// the favorites; `-drill open:<title>` opens the page
 /// of that title; `-drill screen:<screen>` then shows `share`, `verify`, `devices`, `history`,
 /// `comments`, `trash`, `settings`, `search:<words>` or `slash`; `-drill measure` types into the
 /// first page's title and body and logs the latencies `Perf` saw. Several steps are joined by `,`.
@@ -80,30 +81,20 @@ enum Drill {
     }
   }
 
-  /// The fixed workspace of the screenshot set: a shared space with a tree three deep, one page
-  /// with every block kind and a savepoint, a trashed page, and a private space with one page.
+  /// The device's part of the screenshot workspace, after `convex run seed:run` wrote the shared
+  /// spaces (`demos/notes/convex/samples.ts`): a private "Journal" whose title, page and block this
+  /// device seals, which the deployment cannot, and this device's favorites.
   private static func seed(_ workspace: Workspace) async {
     await loaded(workspace)
-    guard workspace.spaces.failed == nil, !workspace.ordered.contains(where: { $0.name == "Product" }) else { return }
+    guard workspace.spaces.failed == nil, !workspace.ordered.contains(where: { $0.kind == .private }) else { return }
     let client = workspace.client
     do {
-      _ = await workspace.create(.shared, title: "Product")
-      await until { workspace.ordered.contains { $0.name == "Product" } }
-      guard let product = workspace.ordered.first(where: { $0.name == "Product" }) else { return }
-      let roadmap = try await page(client, product, nil, "Roadmap", "🧭")
-      let quarter = try await page(client, product, roadmap, "Q1 planning", "🎯")
-      _ = try await page(client, product, quarter, "Launch checklist", "✅")
-      let showcase = try await page(client, product, nil, "Block showcase", "📚")
-      try await blocks(client, product, showcase)
-      let _: Revision = try await client.mutation("rev:create", with: ["id": showcase])
-      try await client.mutation("pages:tag", with: ["id": showcase, "tag": "design", "present": true])
-      try await client.mutation("pages:tag", with: ["id": showcase, "tag": "editor", "present": true])
-      let old = try await page(client, product, nil, "Old meeting notes", "📝")
-      try await client.mutation("pages:trash", with: ["id": old])
       _ = await workspace.create(.private, title: "Journal")
       await until { workspace.ordered.contains { $0.kind == .private } }
       if let journal = workspace.ordered.first(where: { $0.kind == .private }) {
-        let entry = try await page(client, journal, nil, "", "🌱", sealed: "Morning pages")
+        let entry: String = try await client.mutation(
+          "pages:create",
+          with: ["space": journal.id, "parent": nil, "after": nil, "title": "", "icon": "🌱", "sealed": "Morning pages"])
         _ = try await client.mutation(
           "blocks:insert",
           with: [
@@ -115,64 +106,12 @@ enum Drill {
             ]),
           ]) as String
       }
+      for title in ["Launch plan", "Roadmap"] {
+        guard let (_, id) = await find(title, workspace) else { continue }
+        let _: Bool = try await client.mutation("local/pins:toggle", with: ["page": id])
+      }
     } catch {
       log.error("seed failed: \(describe(error), privacy: .public)")
-    }
-  }
-
-  private static func page(
-    _ client: ConvexClient, _ space: SpaceModel, _ parent: String?, _ title: String, _ icon: String,
-    sealed: String? = nil
-  ) async throws -> String {
-    var args: [String: ConvexEncodable?] = ["space": space.id, "parent": parent, "after": nil, "title": title, "icon": icon]
-    if let sealed { args["sealed"] = sealed }
-    return try await client.mutation("pages:create", with: args)
-  }
-
-  /// Every block kind, marks over a paragraph, a nested bullet and a toggle's child.
-  private static func blocks(_ client: ConvexClient, _ space: SpaceModel, _ page: String) async throws {
-    let base = Typeset.base
-    let kinds: [(String, [String: JSON], String, Int, [(Int, Int, String, JSON)])] = [
-      ("heading", base.merging(["level": .number(1)]) { $1 }, "Every block", 0, []),
-      ("paragraph", base, "Bold, italic, underline, strike, code and a link, as the web writes them.", 0, [
-        (0, 4, "bold", .bool(true)), (6, 12, "italic", .bool(true)), (14, 23, "underline", .bool(true)),
-        (25, 31, "strike", .bool(true)), (33, 37, "code", .bool(true)), (44, 48, "link", .string("https://convex.dev")),
-      ]),
-      ("heading", base.merging(["level": .number(2)]) { $1 }, "Lists", 0, []),
-      ("bulletListItem", base, "A bullet", 0, []),
-      ("bulletListItem", base, "Nested under it", 1, []),
-      ("numberedListItem", base, "First", 0, []),
-      ("numberedListItem", base, "Second", 0, []),
-      ("checkListItem", base.merging(["checked": .bool(true)]) { $1 }, "Done already", 0, []),
-      ("checkListItem", base.merging(["checked": .bool(false)]) { $1 }, "Still to do", 0, []),
-      ("toggleListItem", base, "A toggle", 0, []),
-      ("paragraph", base, "Hidden until the toggle opens", 1, []),
-      ("heading", base.merging(["level": .number(3)]) { $1 }, "Other blocks", 0, []),
-      ("quote", ["backgroundColor": .string("default"), "textColor": .string("default")], "A quote, set apart.", 0, []),
-      ("codeBlock", ["language": .string("text")], "let answer = 42", 0, []),
-      ("divider", [:], "", 0, []),
-      ("callout", base, "A callout for what matters.", 0, []),
-    ]
-    var parents: [String?] = [nil]
-    var last: [String: String] = [:]
-    for item in kinds {
-      let depth = min(item.3, parents.count - 1)
-      let parent = parents[depth]
-      let made: String = try await client.mutation(
-        "blocks:insert",
-        with: [
-          "space": space.id, "page": page, "parent": parent, "after": last[parent ?? ""], "type": item.0,
-          "props": JSON.object(item.1), "text": item.2,
-        ])
-      if !item.4.isEmpty {
-        let marks = item.4.reduce([Mark]()) { marks, mark in
-          let (from, to, key, value) = mark
-          return Edits.marked(marks, Edits.scalarAt(item.2, from), Edits.scalarAt(item.2, to), key, value)
-        }
-        try await client.mutation("blocks:edit", with: ["id": made, "content": Rich(text: item.2, marks: marks).json])
-      }
-      last[parent ?? ""] = made
-      parents = Array(parents.prefix(depth + 1)) + [made]
     }
   }
 

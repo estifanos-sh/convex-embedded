@@ -274,7 +274,7 @@ private struct SpaceSection: View {
       } else if space.pages.status == .loadingFirstPage {
         ProgressView().frame(maxWidth: .infinity)
       } else {
-        ForEach(space.tree.rows) { row in
+        ForEach(space.tree.rows.filter { $0.row != nil }) { row in
           TreeRowView(workspace: workspace, space: space, row: row, wide: wide)
         }
       }

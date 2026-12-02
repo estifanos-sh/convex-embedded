@@ -10,6 +10,7 @@ import { account, client, menus, navigator } from "./client";
 import { said } from "./failure";
 import { Icon } from "./icon";
 import { StatusPill, Unsent } from "./pill";
+import { SpaceBoundary, useSpaceName } from "./space-name";
 import {
   icon,
   ios,
@@ -26,7 +27,7 @@ import {
 } from "./theme";
 import { Banner, Button, Empty, IconButton, Loading, Row, Section } from "./ui";
 
-import { spaceName, Tree, type Row as TreeRow, type Space } from "../../lib/workspace";
+import { Tree, type Row as TreeRow, type Space } from "../../lib/workspace";
 
 /** Spaces, favorites and recent pages a page of the list asks for; the deployment serves 64. */
 const PAGE = 32;
@@ -183,7 +184,9 @@ export function Sidebar() {
         </Empty>
       ) : (
         spaces.results.map((space) => (
-          <SpaceSection key={space.space._id} selected={beside?.page} space={space} wide={wide} />
+          <SpaceBoundary key={space.space._id} sealed={<SealedSpace />}>
+            <SpaceSection selected={beside?.page} space={space} wide={wide} />
+          </SpaceBoundary>
         ))
       )}
       <View style={styles.gap} />
@@ -191,6 +194,23 @@ export function Sidebar() {
       <Row glyph="trash" onPress={() => navigator.push({ kind: "trash" })} title="Trash" />
       <Row glyph="settings" onPress={() => navigator.push({ kind: "settings" })} title="Settings" />
     </View>
+  );
+}
+
+/** A private space this device cannot open yet: its name and pages are sealed. */
+function SealedSpace() {
+  const colors = usePalette();
+  return (
+    <>
+      <Section title="Private space">
+        <Icon color={colors.status.sealed} name="locked" size={icon.sm - 2} />
+      </Section>
+      <Row
+        glyph="sealed"
+        tint={colors.content.tertiary}
+        title="Encrypted. Unlock this device to read it."
+      />
+    </>
   );
 }
 
@@ -269,6 +289,7 @@ const SpaceSection = memo(function SpaceSection({
   const [failure, setFailure] = useState<string | null>(null);
   const fail = (error: unknown) => setFailure(said(error));
   const editor = space.member.role !== "viewer";
+  const name = useSpaceName(space);
   const fold = (page: Id<"pages">) => {
     const next = new Set(folded);
     if (!next.delete(page)) next.add(page);
@@ -329,14 +350,14 @@ const SpaceSection = memo(function SpaceSection({
   };
   return (
     <>
-      <Section title={spaceName(space) || "Untitled space"}>
+      <Section title={name ?? ""}>
         {space.space.kind === "private" ? (
           <Icon color={colors.status.sealed} name="locked" size={icon.sm - 2} />
         ) : null}
         {editor ? (
           <IconButton
             glyph="new"
-            label={`New page in ${spaceName(space) || "this space"}`}
+            label={`New page in ${name ?? "this space"}`}
             onPress={() => void createPage(space, null, wide).catch(fail)}
             size={icon.md}
           />
