@@ -697,11 +697,12 @@ export class Carry {
     const fields = this.fields * this.rows;
     const reserved = Meter.chunks(
       born
-        ? { ...NONE, bodies: 0, started: { ...NONE, keyed: 0 } }
+        ? { ...NONE, bodies: 0, bytes: 0, started: { ...NONE, keyed: 0 } }
         : {
             fields,
             rows: this.rows,
             bodies: fields * Meter.bodies(this.shape.kind, plain ?? this.shape.items),
+            bytes: 0,
             started:
               stand === "started"
                 ? {
@@ -793,6 +794,7 @@ export class Carry {
             fields: entries.length,
             rows: this.rows,
             bodies,
+            bytes: 0,
             started: { fields: started, rows: started, keyed: 0 },
           },
           NONE,

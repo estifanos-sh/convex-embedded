@@ -337,6 +337,9 @@ struct Hold {
     born: bool,
     keyed: usize,
     bodies: usize,
+    /// The bytes of its row's document, which the hold reads again on the row's first field and
+    /// patches once a field, Convex measuring a patch's read of its row whole (`Bodied.bytes`).
+    row: usize,
 }
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay: the range a held field's hold reads alone,
@@ -368,7 +371,8 @@ impl Hold {
             ),
             (
                 Metric::BytesRead,
-                once * Limits::HELD_BYTES_READ + read * Limits::HELD_FIELD_BYTES_READ,
+                once * Limits::HELD_BYTES_READ
+                    + read * (Limits::HELD_FIELD_BYTES_READ + (woke + 1) * self.row),
             ),
             (
                 Metric::DatabaseQueries,
@@ -903,6 +907,7 @@ impl Meter {
                     born: replay.born.contains(&(table.to_owned(), id.to_owned())),
                     keyed: usize::from(*keyed),
                     bodies: *bodies,
+                    row: size,
                 };
                 let cost = hold.cost();
                 replay.holds.push(hold);

@@ -171,7 +171,10 @@ Replay:
     value whole writes them, every document once: a chunk, a list's or tree's index, and past the
     chunk bound each chunk a re-key halves it into and its map, a text's parts counted as though
     each char were as wide as its widest, for a re-key halves it by chars, each index or entry chunk
-    a split halves it into), and a field's and its row's reads by how it stands: a field the call's
+    a split halves it into), and a field's and its row's reads by how it stands, besides the
+    row's whole document read again once by its hold and once for each field the hold patches
+    into it, Convex measuring a patch's read of its row whole (the deployment's by the size its
+    check read, the device's by the row it holds): a field the call's
     check read started writing no start and reading its row's adoptions and names and its control
     alone; the device, which cannot know a start it holds was not collected since (fields/log.yaml,
     Collected), holds back both stands' most. The push holds that back before the record runs,

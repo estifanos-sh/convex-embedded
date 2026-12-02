@@ -58,6 +58,9 @@ export interface Counted {
  * holds write no start ({@link Meter.START}) and read what a start writes ({@link Meter.RESUMED}). */
 export interface Bodied extends Counted {
   readonly bodies: number;
+  /** {@link Replay}: the bytes of the rows a hold reads again, each once, and patches, once a
+   * field it shows: Convex measures a patch's read of its row whole. */
+  readonly bytes: number;
   readonly started: Resumed;
 }
 
@@ -259,7 +262,8 @@ export class Meter {
         read.started.keyed * Meter.RESUMED.keyed,
       documentsRead:
         first * LIMITS.heldDocumentsRead + read.fields * LIMITS.heldFieldDocumentsRead + born.rows,
-      bytesRead: first * LIMITS.heldBytesRead + read.fields * LIMITS.heldFieldBytesRead,
+      bytesRead:
+        first * LIMITS.heldBytesRead + read.fields * LIMITS.heldFieldBytesRead + read.bytes,
       documentsWritten:
         first * LIMITS.heldDocumentsWritten +
         read.fields * LIMITS.heldFieldDocumentsWritten -

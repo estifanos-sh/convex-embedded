@@ -1167,13 +1167,17 @@ export class Call {
     const born = { fields: new Set<string>(), rows: new Set<string>() };
     const started = { fields: 0, keyed: 0, rows: new Set<string>() };
     let bodies = 0;
+    let bytes = 0;
     for (const { field, table, rowId, name } of pushed.held ?? []) {
       const row = `${table}\u0000${rowId}`;
       const counted = inserted.has(row) ? born : read;
       const fresh = !this.#logged.fields.has(field) && !counted.fields.has(field);
       if (fresh) counted.fields.add(field);
+      const woke = !this.#logged.rows.has(row) && !counted.rows.has(row);
       if (!this.#logged.rows.has(row)) counted.rows.add(row);
       if (counted !== read) continue;
+      const size = this.#heads?.held(field)?.bytes ?? 0;
+      bytes += (woke ? size : 0) + (fresh ? size : 0);
       bodies += Math.max(0, this.#bodies(field, table, name) - (this.#bodied.get(field) ?? 0));
       if (!fresh || this.#heads?.held(field)?.started !== true) continue;
       started.fields += 1;
@@ -1186,6 +1190,7 @@ export class Call {
         fields: read.fields.size,
         rows: read.rows.size,
         bodies,
+        bytes,
         started: { fields: started.fields, keyed: started.keyed, rows: started.rows.size },
       },
       { fields: born.fields.size, rows: born.rows.size },

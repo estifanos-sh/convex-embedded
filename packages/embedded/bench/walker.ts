@@ -53,6 +53,9 @@
  *   applying, and counts the system `normalizeId` calls a record, as `walker/attached.ts` does (F1);
  * - `lifted` runs a record over a held head its row does not hold, whose handler reads each of
  *   `n` and `10n` rows around a nested call reading or writing it, as `walker/lifted.ts` does (S14);
+ * - `large` counts the bytes a record reading ten held texts of `EMBEDDED_LARGE_TEXT` characters,
+ *   writing six and then calling a nested mutation reads beside plain Convex's reads of the same
+ *   handler, as `walker/large.ts` does;
  * - `unheld` counts the rows a record naming no field keeps its run's held write of, `n` and
  *   `10n` rows, as `walker/unheld.ts` does (S13);
  * - `presence` removes, empties and writes again a held text and a held map in hosted runs,
@@ -92,6 +95,7 @@ import { WrittenCost } from "./walker/written";
 import { AttachedCost } from "./walker/attached";
 import { UnheldCheck } from "./walker/unheld";
 import { LiftedCheck } from "./walker/lifted";
+import { LargeCost } from "./walker/large";
 import { PresenceCheck } from "./walker/presence";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
@@ -228,6 +232,10 @@ if (command === "scale") {
   if (!(await PresenceCheck.run())) process.exitCode = 1;
 } else if (command === "lifted") {
   const { lines, flat } = await LiftedCheck.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "large") {
+  const { lines, flat } = await LargeCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "unheld") {

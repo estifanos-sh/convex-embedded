@@ -117,6 +117,8 @@ export interface Checked {
     readonly value: Value;
     readonly entry?: Version;
     readonly snap: Snap;
+    /** The row's size as Convex measures a read of it, which its hold reads again ({@link Replay}). */
+    readonly bytes: number;
   }[];
   /** The writer's documents, read once a call, which each field's `snap` stands beside
    * (`Snapshot.join`). */
@@ -193,7 +195,7 @@ export class Folds {
       },
       handler: async (ctx: Query, { writer, whole, fields: pages }) => {
         const fields = Paged.decode(pages);
-        const rows: { value: Value; entry: Version | undefined }[] = [];
+        const rows: { value: Value; entry: Version | undefined; bytes: number }[] = [];
         const asked: {
           field: string;
           rowId: string;
@@ -209,7 +211,11 @@ export class Folds {
           const row = read.has(key) ? (read.get(key) ?? null) : await rowOf(ctx, table, rowId);
           read.set(key, row);
           const value = valueOf(row, name, kind);
-          rows.push({ value, entry: entryOf(row, name) });
+          rows.push({
+            value,
+            entry: entryOf(row, name),
+            bytes: row === null ? 0 : DocumentSize.value(row),
+          });
           asked.push({
             field,
             rowId,
@@ -246,9 +252,10 @@ export class Folds {
         }
         return {
           fields: Paged.encode(
-            rows.map(({ value, entry }, at) => ({
+            rows.map(({ value, entry, bytes }, at) => ({
               value,
               ...(entry === undefined ? {} : { entry }),
+              bytes,
               snap: snaps[at] ?? Folds.#unviewed(),
             })),
           ),

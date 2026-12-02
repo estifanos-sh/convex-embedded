@@ -91,7 +91,12 @@ export type Preparing =
 interface Held {
   readonly place: Place;
   readonly kind: Kind;
-  readonly checked: { readonly value: Value; readonly entry?: Version; readonly snap: Snap };
+  readonly checked: {
+    readonly value: Value;
+    readonly entry?: Version;
+    readonly snap: Snap;
+    readonly bytes: number;
+  };
   /** `checked.value` is the row's value as the call's check read it on the call's own snapshot. */
   readonly stored?: true;
   head: Head;
@@ -354,6 +359,7 @@ export class Heads {
       viewed.set(place.field, {
         value: valueOf(null, place.name, kind),
         snap: Snapshot.join(Snapshot.born(place.field, this.call.writer, now), writer),
+        bytes: 0,
         current: true,
       });
     }
@@ -578,11 +584,17 @@ export class Heads {
   /** A held field as the call holds it, which the push's meter predicts its hold by: its value, `S`
    * rendered past the records the call prepared, else its row's as the call's check read it; and
    * whether the check read it started. None for a field the call has not opened. */
-  held(field: string): { readonly value: Value; readonly started: boolean } | undefined {
+  held(
+    field: string,
+  ): { readonly value: Value; readonly started: boolean; readonly bytes: number } | undefined {
     const holding = this.#fields.get(field);
     return holding === undefined
       ? undefined
-      : { value: holding.shown ?? holding.checked.value, started: holding.started };
+      : {
+          value: holding.shown ?? holding.checked.value,
+          started: holding.started,
+          bytes: holding.checked.bytes,
+        };
   }
 
   /** {@link Reads}: the tables holding a field a record of the call before `counter` named, the
