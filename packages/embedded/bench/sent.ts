@@ -1,4 +1,5 @@
 import { record as recordOf, text } from "../src/lib/record";
+import { Paged } from "../src/server/paged";
 import type { Sent } from "../../../docs/spec/sync/push.yaml";
 
 /** The one letter each field of a record goes under ({@link Sent}). */
@@ -42,7 +43,15 @@ export function encodeSent(authored: Record<string, unknown>): Record<string, un
     if (name === "logicalFingerprint" || name === "rows" || (name === "minted" && value === 0))
       continue;
     if (name === "inserts") {
-      sent.i = (Array.isArray(value) ? value : []).map((insert) => text(recordOf(insert)?.localId));
+      const ids = (Array.isArray(value) ? value : []).map((insert) =>
+        text(recordOf(insert)?.localId),
+      );
+      if (ids.length > 0) sent.i = ids.join(",");
+      continue;
+    }
+    if (name === "fields" || name === "held") {
+      const pages = Paged.encode(Array.isArray(value) ? value : []);
+      if (pages.length > 0) sent[KEYS[name] ?? name] = pages;
       continue;
     }
     const key = KEYS[name];
