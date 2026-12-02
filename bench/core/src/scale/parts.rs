@@ -4,10 +4,11 @@
 //! writer rewrites a list of 12 items of 8,000 numbers whole (`parts:rewrite`) `n` times, each
 //! push answered before the next, its log row near a Convex document's bytes; at 4 and 7
 //! rewrites, the second after another device held the row and rewrote it twice offline, which
-//! returns once the writer is done. Judged: every rewrite settles applied, the deployment's row
-//! shows the last one (docs/spec/fields/log.yaml, Tail), no settle job fails, the returning
-//! device's records settle applied or refused `limitExceeded`, and the driver never ends
-//! (principles.NoLoss).
+//! returns once the writer is done; at 100 rewrites, the `pinned` case's: another device held the
+//! row, rewrote it once and settled, then went silent through every rewrite, and rewrites it once
+//! more on its return. Judged: every rewrite settles applied, the deployment's row shows the last
+//! one (docs/spec/fields/log.yaml, Tail), no settle job fails, the returning device's records
+//! settle applied or refused `limitExceeded`, and the driver never ends (principles.NoLoss).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -99,9 +100,20 @@ fn holder(pack: &str, socket: &mut Socket, path: &Path, run: &str) -> Result<Dri
     Ok(driven)
 }
 
+/// Where the other device stands while the writer rewrites.
+#[derive(Clone, Copy, Debug)]
+enum Other {
+    /// No other device.
+    Alone,
+    /// Offline from the start, two rewrites unsent.
+    Behind,
+    /// Its one rewrite settled before it went silent, none unsent.
+    Pinned,
+}
+
 struct Parts {
     rewrites: usize,
-    behind: bool,
+    other: Other,
     shown: Option<f64>,
     /// What the row shows once the device behind returned: its last rewrite applied, or the
     /// writer's where the deployment refused it.
@@ -121,7 +133,7 @@ fn parts(
     program: &str,
     dir: &Path,
     rewrites: usize,
-    behind: bool,
+    other: Other,
 ) -> Result<Parts, String> {
     let run = format!("r:parts:{rewrites}");
     let mut socket = Socket::open(program)?;
@@ -129,21 +141,29 @@ fn parts(
     let ran = (|| -> Result<Parts, String> {
         let mut failed = Vec::new();
         let mut returning = None;
-        if behind {
+        if !matches!(other, Other::Alone) {
             let mut device = holder(
                 pack,
                 &mut socket,
-                &dir.join(format!("behind-{rewrites}")),
+                &dir.join(format!("other-{rewrites}")),
                 &run,
             )?;
+            if matches!(other, Other::Pinned) {
+                device
+                    .call(CallKind::Mutation, "parts:rewrite", &rewrite(&run, 1, 1, 1))?
+                    .ok_or("parts:rewrite did not settle")?;
+                socket.answer(&mut device)?;
+            }
             device.drive(vec![CoreInput::Network { online: false }])?;
             socket.answer(&mut device)?;
-            for fill in 1..=2 {
-                device.call(
-                    CallKind::Mutation,
-                    "parts:rewrite",
-                    &rewrite(&run, 1, 1, fill),
-                )?;
+            if matches!(other, Other::Behind) {
+                for fill in 1..=2 {
+                    device.call(
+                        CallKind::Mutation,
+                        "parts:rewrite",
+                        &rewrite(&run, 1, 1, fill),
+                    )?;
+                }
             }
             returning = Some(device);
         }
@@ -153,7 +173,7 @@ fn parts(
             &dir.join(format!("writer-{rewrites}")),
             &run,
         )?;
-        if behind {
+        if matches!(other, Other::Behind) {
             writer
                 .call(CallKind::Mutation, "parts:rewrite", &rewrite(&run, 1, 1, 3))?
                 .ok_or("parts:rewrite did not settle")?;
@@ -172,6 +192,9 @@ fn parts(
         failed.extend(failures(&mut writer));
         let shown = first(&mut socket, &run)?;
         if let Some(mut device) = returning {
+            if matches!(other, Other::Pinned) {
+                device.call(CallKind::Mutation, "parts:rewrite", &rewrite(&run, 1, 1, 2))?;
+            }
             device.drive(vec![CoreInput::Network { online: true }])?;
             socket.answer(&mut device)?;
             failed.extend(
@@ -180,14 +203,14 @@ fn parts(
                     .map(|failure| format!("returning: {failure}")),
             );
         }
-        let returned = if behind {
-            first(&mut socket, &run)?
-        } else {
+        let returned = if matches!(other, Other::Alone) {
             None
+        } else {
+            first(&mut socket, &run)?
         };
         Ok(Parts {
             rewrites,
-            behind,
+            other,
             shown,
             returned,
             failures: failed,
@@ -207,14 +230,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let mut red = Vec::new();
-    for (rewrites, behind) in [(4, false), (7, true)] {
-        match parts(pack, program, &dir, rewrites, behind) {
+    for (rewrites, other) in [(4, Other::Alone), (7, Other::Behind), (100, Other::Pinned)] {
+        match parts(pack, program, &dir, rewrites, other) {
             Ok(parts) => {
                 println!(
                     "parts {}",
                     serde_json::json!({
                         "rewrites": parts.rewrites,
-                        "behind": parts.behind,
+                        "other": format!("{:?}", parts.other),
                         "shown": parts.shown,
                         "returned": parts.returned,
                         "failures": parts.failures,
@@ -234,7 +257,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a list of 12 items of 8,000 numbers rewritten whole 4 and 7 times shows the last rewrite on the deployment, a device behind it returning",
+            "gate": "a list of 12 items of 8,000 numbers rewritten whole 4, 7 and 100 times shows the last rewrite on the deployment, a device behind it or silent through it returning",
             "red": red,
             "pass": red.is_empty(),
         })

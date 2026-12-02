@@ -41,7 +41,10 @@ export class SeedsCheck {
   readonly #client: ConvexClient;
   readonly #hosted: ConvexHttpClient;
   readonly #marks: Marks;
-  #stage = "open";
+  #named = "open";
+  #shown = "";
+  #verdict: Verdict | undefined;
+  #guard: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly setting: Setting) {
     this.#client = new ConvexClient(setting.url);
@@ -49,6 +52,30 @@ export class SeedsCheck {
     if (setting.out === undefined)
       throw new TypeError("the seeds check reads the function log beside its report");
     this.#marks = new Marks(`${setting.out}.backend.functions.jsonl`);
+  }
+
+  get #stage(): string {
+    return this.#named;
+  }
+
+  /**
+   * The wait the check stands at. The guard counts from the last one named, so it fires on a wait
+   * that never ended, never on a check whose many waits each ended in turn.
+   */
+  set #stage(stage: string) {
+    this.#named = stage;
+    this.#shown = "";
+    this.#arm();
+  }
+
+  #arm(): void {
+    const verdict = this.#verdict;
+    if (verdict === undefined) return;
+    clearTimeout(this.#guard);
+    this.#guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${this.#named}${this.#shown}`),
+      this.setting.guardMs,
+    );
   }
 
   /**
@@ -74,14 +101,14 @@ export class SeedsCheck {
 
   /** The run's row shows rewrite `rewrite`; the stage names what it showed last while it waits. */
   async #shows(run: string, rewrite: number): Promise<void> {
-    const waiting = `${this.#stage}: the deployment's row shows rewrite ${String(rewrite)}`;
-    this.#stage = `${waiting}; no answer yet`;
+    this.#stage = `${this.#stage}: the deployment's row shows rewrite ${String(rewrite)}`;
+    this.#shown = "; no answer yet";
     await new Promise<void>((shown) => {
       const stop = this.#client.onUpdate(partsGet, { run }, (held) => {
         const items = record(record(held)?.doc)?.items;
         const first = Array.isArray(items) ? record(items[0])?.n : undefined;
         const at = Array.isArray(first) ? first[0] : undefined;
-        this.#stage = `${waiting}; it shows ${Array.isArray(items) ? items.length : "no"} items, the first from ${String(at)}`;
+        this.#shown = `; it shows ${Array.isArray(items) ? items.length : "no"} items, the first from ${String(at)}`;
         if (at !== rewrite) return;
         stop();
         shown();
@@ -152,11 +179,16 @@ export class SeedsCheck {
     await device.idle();
     await this.#listed(tag, 1);
     await device.destroy();
-    this.#stage = `${tag}: ${writes} hosted writes`;
-    for (let at = 0; at < writes - LAST; at += 1)
+    for (let at = 0; at < writes - LAST; at += 1) {
+      this.#stage = `${tag}: hosted write ${String(at)} of ${String(writes)}`;
       await this.#hosted.mutation(grow, { run: tag, count: 1 });
+    }
     const since = Date.now() / 1000;
-    for (let at = 0; at < LAST; at += 1) await this.#hosted.mutation(grow, { run: tag, count: 1 });
+    for (let at = writes - LAST; at < writes; at += 1) {
+      this.#stage = `${tag}: hosted write ${String(at)} of ${String(writes)}`;
+      await this.#hosted.mutation(grow, { run: tag, count: 1 });
+    }
+    this.#stage = `${tag}: the list shows ${String(1 + writes)} items`;
     const until = Date.now() / 1000 + 1;
     await this.#listed(tag, 1 + writes);
     const spent = await this.#spent("kinds:grow", since, until);
@@ -273,13 +305,11 @@ export class SeedsCheck {
   }
 
   async run(): Promise<void> {
-    const { scale, out, guardMs } = this.setting;
+    const { scale, out } = this.setting;
     const verdict = new Verdict(out, scale, "seeds");
     verdict.watch();
-    const guard = setTimeout(
-      () => verdict.fail(`the check stalled past its guard at ${this.#stage}`),
-      guardMs,
-    );
+    this.#verdict = verdict;
+    this.#arm();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = [
       await this.#hostedList(HOSTED, run),
@@ -290,7 +320,7 @@ export class SeedsCheck {
       await this.#rewritten(10 * REWRITES, run),
     ];
     const pinned = [await this.#pinned(run, PINNED), await this.#pinned(run, 10 * PINNED)];
-    clearTimeout(guard);
+    clearTimeout(this.#guard);
     await this.#client.close();
     const each = hosted.map(({ documents, calls }) => documents / Math.max(1, calls));
     const ratio = (each[1] ?? Infinity) / (each[0] ?? 1);
