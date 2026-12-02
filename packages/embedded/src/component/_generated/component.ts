@@ -984,6 +984,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rows: Array<ArrayBuffer>;
             seq: number;
             stamp?: number;
+            starts?: Array<{
+              digest: string;
+              field: string;
+              ids?: Array<{
+                count?: number;
+                from?: number;
+                path: string;
+                table: string;
+              }>;
+              kind: any;
+              owner: { name: string; rowId: string; table: string };
+              written?: any;
+            }>;
             writer: ArrayBuffer;
           }>;
           tails: Array<{
