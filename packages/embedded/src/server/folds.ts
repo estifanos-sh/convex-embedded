@@ -37,10 +37,12 @@ import type { Doc } from "../component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { errorMessage, hostedError } from "../lib/error";
 import { DocumentSize } from "../lib/size";
-import type { Kind } from "../sequence/schema";
+import { type Kind, Schema } from "../sequence/schema";
+import { Values } from "../sequence/values";
 import type { Landed } from "./batch";
 import type { Installation } from "./installation";
 import { entryOf, Settles, shows, valueOf } from "./settles";
+import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import { Transport } from "./transport";
 import { Paged, pagedValidator } from "./paged";
 import type {
@@ -137,6 +139,16 @@ async function live(ctx: Query, named: string | undefined): Promise<boolean> {
   const id = named === undefined ? null : ctx.db.system.normalizeId("_scheduled_functions", named);
   const scheduled = id === null ? null : await ctx.db.system.get("_scheduled_functions", id);
   return scheduled?.state.kind === "pending" || scheduled?.state.kind === "inProgress";
+}
+
+/** {@link SeatedLaw}: a seat of a held field a run left in its row for the call's hold, which
+ * stores over it the field's fold, or `base`, the value the row held before it, where it writes
+ * none: `digest` is the value the run left; `row`, the row as the run left it, where no later run
+ * of the call wrote it since, which the hold patches without reading it again. */
+export interface Seated {
+  readonly base: Value;
+  readonly digest: string;
+  readonly row?: { readonly rest: number; readonly entries?: Value };
 }
 
 /** {@link Checked} as it crosses the call, its fields {@link Paged}. */
@@ -330,7 +342,7 @@ export class Folds {
             ...place,
             kind,
             ...(row === null ? {} : { value: valueOf(row, name, kind) }),
-            rest: Folds.#rest(row, name),
+            rest: Folds.rest(row, name),
             ...(entry === undefined ? {} : { entry }),
           };
           const answer = await ctx
@@ -386,7 +398,7 @@ export class Folds {
 
   /** The bytes of `row` beside its value of `name` once {@link Folds.#shown} writes it: every
    * other field, the field's key and its version entry, as Convex measures a document. */
-  static #rest(this: void, row: GenericDocument | null, name: string): number {
+  static rest(this: void, row: GenericDocument | null, name: string): number {
     if (row === null) return 0;
     const entries: unknown = row.embedded;
     return DocumentSize.value({
@@ -405,7 +417,7 @@ export class Folds {
   static async #shown(
     ctx: Mutation,
     place: Place,
-    { id, row, kind }: { id: GenericId<string>; row: GenericDocument; kind: Kind },
+    { id, present, kind }: { id: GenericId<string>; present: boolean; kind: Kind },
     entries: unknown,
     { value, version }: { value: Value; version: Version },
   ): Promise<Record<string, unknown>> {
@@ -414,10 +426,25 @@ export class Folds {
       [place.name]: version,
     };
     await ctx.db.patch(place.table, id, {
-      ...(shows(row, place.name, kind, value) ? { [place.name]: value } : {}),
+      ...(present || !Values.equal(value, Schema.empty(kind) ?? null)
+        ? { [place.name]: value }
+        : {}),
       embedded,
     });
     return embedded;
+  }
+
+  /** {@link SeatedLaw}: a seat the call's hold does not store over, stored back to what its row
+   * held before it, where the row still holds it. */
+  static async unseat(this: void, ctx: Mutation, place: Place, seat: Seated): Promise<void> {
+    const id = ctx.db.normalizeId(place.table, place.rowId);
+    if (id === null) return;
+    if (seat.row === undefined) {
+      const row = await ctx.db.get(place.table, id);
+      const value: unknown = row?.[place.name];
+      if (value === undefined || digest(value) !== seat.digest) return;
+    }
+    await ctx.db.patch(place.table, id, { [place.name]: seat.base });
   }
 
   /** Whether `error` is an unread throw, which ends the call rolled back whole. */
@@ -444,40 +471,83 @@ export class Folds {
       adoption?: Adoption;
       unstarted?: true;
       answer?: Asked;
+      seat?: Seated;
     }[],
   ): Promise<{ landed: Landed[]; held: ReadonlySet<string> }> {
     const out: { landed: Landed[]; held: Set<string> } = { landed: [], held: new Set() };
     const holding = [];
     const read = new Map<string, GenericDocument | null>();
-    for (const { place, ...rest } of fields) {
+    for (const { place, seat, ...rest } of fields) {
       const id = ctx.db.normalizeId(place.table, place.rowId);
       if (id === null) continue;
+      if (seat?.row !== undefined) {
+        holding.push({
+          ...rest,
+          place,
+          id,
+          value: seat.base,
+          entries: seat.row.entries,
+          rest: seat.row.rest,
+          present: true,
+          restore: seat.base,
+        });
+        continue;
+      }
       const key = `${place.table}\u0000${place.rowId}`;
       const row = read.has(key) ? (read.get(key) ?? null) : await ctx.db.get(place.table, id);
       read.set(key, row);
-      if (row !== null) holding.push({ ...rest, place, id, row });
+      if (row === null) continue;
+      const value = valueOf(row, place.name, rest.kind);
+      const seated = seat !== undefined && digest(value) === seat.digest;
+      holding.push({
+        ...rest,
+        place,
+        id,
+        value: seated ? seat.base : value,
+        entries: row.embedded,
+        rest: Folds.rest(row, place.name),
+        present: row[place.name] !== undefined,
+        ...(seated ? { restore: seat.base } : {}),
+      });
     }
     if (holding.length === 0) return out;
     const entries = new Map<string, unknown>();
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
         fields: Paged.encode(
-          holding.map(({ place, kind, own, stood, level, adoption, unstarted, answer, row }) => {
-            const entry = entryOf(row, place.name);
-            return {
-              ...place,
+          holding.map(
+            ({
+              place,
               kind,
-              value: valueOf(row, place.name, kind),
-              rest: Folds.#rest(row, place.name),
-              ...(entry === undefined ? {} : { entry }),
-              own: [own],
-              ...(stood === undefined ? {} : { stood }),
-              ...(level === undefined ? {} : { level }),
-              ...(adoption === undefined ? {} : { adoption }),
-              ...(unstarted === undefined ? {} : { unstarted }),
-              ...(answer === undefined ? {} : { answer }),
-            };
-          }),
+              own,
+              stood,
+              level,
+              adoption,
+              unstarted,
+              answer,
+              value,
+              rest,
+              entries,
+            }) => {
+              const entry = entryOf(
+                entries === undefined ? null : { embedded: entries },
+                place.name,
+              );
+              return {
+                ...place,
+                kind,
+                value,
+                rest,
+                ...(entry === undefined ? {} : { entry }),
+                own: [own],
+                ...(stood === undefined ? {} : { stood }),
+                ...(level === undefined ? {} : { level }),
+                ...(adoption === undefined ? {} : { adoption }),
+                ...(unstarted === undefined ? {} : { unstarted }),
+                ...(answer === undefined ? {} : { answer }),
+              };
+            },
+          ),
         ),
       })
       .catch((error: unknown) => {
@@ -485,29 +555,34 @@ export class Folds {
         Transport.why("hold", "rolled");
         return [];
       });
-    for (const [at, { folded, held, chunks }] of Paged.decode(answers).entries()) {
-      const each = holding[at];
-      if (each === undefined) break;
-      const { place, id, row, kind } = each;
-      Transport.why(
-        "hold",
-        `${place.table}.${place.name}`,
-        folded.kind,
-        folded.kind === "folded" && folded.shown ? "shown" : "unshown",
-      );
-      if (held) out.held.add(place.field);
-      if (folded.kind === "folded" && folded.shown)
+    const decoded = Paged.decode(answers);
+    for (const [at, each] of holding.entries()) {
+      const { place, id, present, kind, restore } = each;
+      const answered = decoded[at];
+      const folded = answered?.folded;
+      if (answered !== undefined)
+        Transport.why(
+          "hold",
+          `${place.table}.${place.name}`,
+          answered.folded.kind,
+          answered.folded.kind === "folded" && answered.folded.shown ? "shown" : "unshown",
+        );
+      if (answered?.held === true) out.held.add(place.field);
+      if (folded?.kind === "folded" && folded.shown)
         entries.set(
           id,
           await Folds.#shown(
             ctx,
             place,
-            { id, row, kind },
-            entries.get(id) ?? row.embedded,
+            { id, present, kind },
+            entries.get(id) ?? each.entries,
             folded,
           ),
         );
-      if (chunks !== undefined) out.landed.push({ field: place.field, chunks });
+      else if (restore !== undefined)
+        await ctx.db.patch(place.table, id, { [place.name]: restore });
+      if (answered?.chunks !== undefined)
+        out.landed.push({ field: place.field, chunks: answered.chunks });
     }
     return out;
   }

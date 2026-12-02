@@ -970,6 +970,14 @@ export class Call {
   }
 
   async #judged(record: Entry, replayed: Replayed): Promise<HeldAnswer[] | undefined> {
+    this.#heads?.written(
+      replayed.written,
+      new Set(
+        (replayed.heads ?? []).flatMap(({ table, rowId, name, seat }) =>
+          seat === undefined ? [] : [`${table}\u0000${rowId}\u0000${name}`],
+        ),
+      ),
+    );
     if (this.#heads === undefined || record.held === undefined) return undefined;
     const heads = new Map(
       (replayed.heads ?? []).map(

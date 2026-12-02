@@ -105,6 +105,9 @@ export const headValidator = () =>
     digest: v.string(),
     moved: v.optional(v.literal(true)),
     born: v.optional(v.literal(true)),
+    /** The digest of what the field's row holds, where the call knows it: a seat of it whose row
+     * held this before it the run leaves for the call's hold to store over ({@link SeatedLaw}). */
+    row: v.optional(v.string()),
   });
 
 /** A held field a record does not name, as the head on the push's snapshot and the call's records
@@ -121,6 +124,11 @@ export const stoodValidator = () =>
   });
 export type Stood = Infer<ReturnType<typeof stoodValidator>>;
 
+/** A seat a run left in its row for the call's hold (`wroteValidator`). */
+export const seatValidator = () =>
+  v.object({ digest: v.string(), rest: v.number(), entries: v.optional(v.any()) });
+export type Seat = Infer<ReturnType<typeof seatValidator>>;
+
 /** What a record's handler left of a field held as chunks, absent when that is its `expected`:
  * `kept` where it left the value it read. */
 export const wroteValidator = () =>
@@ -134,6 +142,10 @@ export const wroteValidator = () =>
      * `seated`, what the record read of it ({@link SeatedLaw}). */
     unwritten: v.optional(v.literal(true)),
     seated: v.optional(v.literal(true)),
+    /** The run left its seat of the field, the call's hold storing over it: the digest of the value
+     * it left, and its row as the hold patches it, the bytes beside the field's and its version
+     * entries ({@link SeatedLaw}). */
+    seat: v.optional(seatValidator()),
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
 

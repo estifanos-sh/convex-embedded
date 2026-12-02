@@ -26,6 +26,9 @@ import type { Boundary, Measured, Minted, QueryRow, Start } from "./query";
 import { Bounds, type Keyring } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
+import type { Seat } from "./batch";
+import { Folds } from "./folds";
+import { digest } from "../component/chunked/version";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
@@ -98,6 +101,8 @@ export class Capture implements HostedWriter {
   readonly #before = new Map<string, Map<string, unknown>>();
   /** The fields `store` wrote, by row and field. */
   readonly #stored = new Set<string>();
+  /** {@link Seated}: the seats `leave` left for the call's hold, by row and field. */
+  readonly #left = new Set<string>();
   /** {@link Collected} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
   /** The rows nested queries read, each disclosed by its own handler, by id. */
@@ -544,22 +549,72 @@ export class Capture implements HostedWriter {
    * that row is the field's value, which no verdict stores), answering how many it stored.
    */
   async unseat(): Promise<number> {
-    const inserted = new Set(
-      [...this.ledger.rows()].flatMap(({ table, id, inserted: made }) =>
-        made ? [memberKey(table, id)] : [],
-      ),
-    );
+    const inserted = this.#made;
     const rows: Rows = new Map();
     for (const [key, fields] of this.#before) {
       if (inserted.has(key)) continue;
       const [table = "", rowId = ""] = key.split("\u0000");
       for (const [field, value] of fields) {
         const at = `${key}\u0000${field}`;
-        if (!this.#stored.has(at) && !this.#born.has(at))
+        if (!this.#stored.has(at) && !this.#born.has(at) && !this.#left.has(at))
           fieldsOf(rows, table, rowId).set(field, value);
       }
     }
     return await this.#put(rows, false);
+  }
+
+  get #made(): Set<string> {
+    return new Set(
+      [...this.ledger.rows()].flatMap(({ table, id, inserted: made }) =>
+        made ? [memberKey(table, id)] : [],
+      ),
+    );
+  }
+
+  /**
+   * {@link Seated}: of the held fields a record names, each seat whose row held, before it, the
+   * value the call knows the row holds (`row`, its digest) and still holds a value: left for the
+   * call's hold to store over, never stored back by {@link Capture.unseat}.
+   */
+  leave(heads: readonly { table: string; rowId: string; name: string; row?: string }[]): void {
+    const inserted = this.#made;
+    for (const { table, rowId, name, row } of heads) {
+      const key = memberKey(table, rowId);
+      const at = `${key}\u0000${name}`;
+      const held = this.#before.get(key);
+      const current = this.#rows.get(key);
+      if (
+        row === undefined ||
+        inserted.has(key) ||
+        this.#born.has(at) ||
+        this.#stored.has(at) ||
+        held === undefined ||
+        current === undefined ||
+        current === null
+      )
+        continue;
+      const before = held.get(name);
+      if (before === undefined || current[name] === undefined || digest(before) !== row) continue;
+      this.#left.add(at);
+    }
+  }
+
+  /** {@link Seated}: each seat {@link Capture.leave} left, by row and field, with its row as the
+   * run leaves it once it stored back the rest. */
+  get seats(): Map<string, Seat> {
+    const out = new Map<string, Seat>();
+    for (const at of this.#left) {
+      const [table = "", rowId = "", name = ""] = at.split("\u0000");
+      const current = this.#rows.get(memberKey(table, rowId));
+      const value: unknown = current?.[name];
+      if (current === undefined || current === null || value === undefined) continue;
+      out.set(at, {
+        digest: digest(value),
+        rest: Folds.rest(current, name),
+        ...(current[EMBEDDED] === undefined ? {} : { entries: current[EMBEDDED] }),
+      });
+    }
+    return out;
   }
 
   /** {@link Snapshot} */

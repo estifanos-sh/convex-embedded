@@ -33,7 +33,13 @@ Seated:
     other than a field of a row a record of the call inserted, whose row is its value
     (fields/log.yaml, Inserted), is stored back to the value it held, in that same body, one more revision of its row in the
     record's transaction, which invalidates every subscription that reads it and conflicts with any
-    concurrent reader, only where a device behind on a field it named did not write it. A nested
+    concurrent reader, only where a device behind on a field it named did not write it. A seat of a
+    field held as chunks that the record names, whose row held before it the value the call knows
+    the row holds and still holds a value, is not stored back: the record's answer names it, with
+    the row as the run left it, and the call's hold stores over it the field's fold, starting from
+    the value the row held before it, or that value where the hold writes none, patching the row
+    without reading it again while no later run of the call wrote it; a seat no hold stores over is
+    stored back by the call where its row still holds it. A nested
     call carries in its arguments how far its caller has counted, and for a device's record its
     counter, clock and seed, and of its files and the revision checkpoints no call has taken, a
     restore's revision among them, those the call and its own calls made (Framed), which cross each

@@ -60,6 +60,7 @@ import type {
 import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Resent } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -83,6 +84,8 @@ export interface Prepared {
   /** The field's row is one a record of the call inserts, so it is bare and its row holds what
    * the handler leaves of it ({@link Born}, {@link Inserted}). */
   readonly born?: true;
+  /** The digest of what the field's row holds, where the call knows it ({@link SeatedLaw}). */
+  readonly row?: string;
 }
 
 /** A record prepared, or refused: the call answers the refusal ({@link Heads.reject}) or, for a
@@ -110,6 +113,12 @@ interface Held {
   /** The digest of what the field's row holds as the call's records left it, which a field born
    * in the call answers ({@link Born}). */
   row: string;
+  /** {@link SeatedLaw}: the digest of what the row holds, where the call knows it. */
+  physical?: string;
+  /** {@link SeatedLaw}: a run's seat of the field the call's hold stores over, `checked.value`
+   * standing for what the row held before it; with the row as that run left it, until a later run
+   * writes the row. */
+  seat?: { readonly digest: string; row?: { readonly rest: number; readonly entries?: Value } };
   readonly logged: Logged[];
   /** Records prepared and not judged yet, in the call's order, each with what it was prepared;
    * `unkeyed`, one whose ops were dropped, keyed on a seed the field moved off ({@link Unlanded}). */
@@ -395,6 +404,7 @@ export class Heads {
       kind,
       checked: { ...checked, value: at },
       ...(written === undefined && checked.current ? { stored: true as const } : {}),
+      ...(written !== undefined || checked.current ? { physical: digest(at) } : {}),
       head,
       started: checked.snap.heads.length > 0,
       row: digest(at),
@@ -503,7 +513,11 @@ export class Heads {
   /** {@link Carried}: a read that is the row's value as the call's check read it on the call's own
    * snapshot, which the record reads from its row. */
   static #stored(this: void, holding: Held, read: Value): boolean {
-    return holding.stored === true && Values.equal(read, holding.checked.value);
+    return (
+      holding.stored === true &&
+      holding.physical === digest(holding.checked.value) &&
+      Values.equal(read, holding.checked.value)
+    );
   }
 
   /** What the next record reads of a field it does not name, none where its row holds it: `S`, or
@@ -696,7 +710,11 @@ export class Heads {
         ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
         digest: digest(expected),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
-        ...(this.#born(holding.place) ? { born: true as const } : {}),
+        ...(this.#born(holding.place)
+          ? { born: true as const }
+          : holding.physical === undefined
+            ? {}
+            : { row: holding.physical }),
       };
       pending.push([
         holding,
@@ -862,6 +880,14 @@ export class Heads {
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
       const { ops } = prepared;
       const left = written(holding.place);
+      if (left?.seat !== undefined) {
+        const { digest: seated, ...row } = left.seat;
+        holding.physical = seated;
+        holding.seat = {
+          digest: seated,
+          row: { rest: row.rest, entries: row.entries },
+        };
+      } else if (left?.seated === true) holding.physical = undefined;
       if (left?.written !== undefined) holding.row = digest(left.written);
       else if (left !== undefined && left.unwritten !== true)
         holding.row = prepared.prepared.digest;
@@ -936,6 +962,19 @@ export class Heads {
     return verdicts;
   }
 
+  /** {@link SeatedLaw}: a run wrote `rows` past the seats it answered (`answered`, by table, row
+   * and name): the call no longer knows what they hold. */
+  written(rows: readonly { table: string; rowId: string }[], answered: ReadonlySet<string>): void {
+    for (const { table, rowId } of rows)
+      for (const field of this.#rows.get(`${table}\u0000${rowId}`) ?? []) {
+        const holding = this.#fields.get(field);
+        if (holding === undefined) continue;
+        if (answered.has(Heads.#at(table, rowId, holding.place.name))) continue;
+        holding.physical = undefined;
+        if (holding.seat !== undefined) delete holding.seat.row;
+      }
+  }
+
   /** {@link Carried}: what the handler left of a field, as its judge takes it. */
   static #left(this: void, left: Wrote | undefined): Left {
     if (left?.kept === true) return "kept";
@@ -991,6 +1030,18 @@ export class Heads {
         },
       });
     }
+    const handed = new Set(
+      logged.flatMap(({ holding }) =>
+        holds(holding.place) && !this.#bare(holding.place, holds) ? [holding] : [],
+      ),
+    );
+    for (const holding of this.#fields.values())
+      if (holding.seat !== undefined && !handed.has(holding))
+        await Folds.unseat(this.ctx, holding.place, {
+          base: holding.checked.value,
+          digest: holding.seat.digest,
+          ...(holding.seat.row === undefined ? {} : { row: holding.seat.row }),
+        });
     if (
       logged.length === 0 &&
       this.call.forget.length === 0 &&
@@ -1003,7 +1054,7 @@ export class Heads {
       this.installation,
       logged.flatMap(({ holding, row }) => {
         const { place, kind, pair, grant } = holding;
-        if (!holds(place) || this.#bare(place, holds)) return [];
+        if (!handed.has(holding)) return [];
         const answer = {
           writer: this.call.writer,
           members: this.call.members,
@@ -1012,10 +1063,20 @@ export class Heads {
           ...grant,
         };
         const { records, seed, principal, stood, level, adoption } = row;
+        const { seat } = holding;
         return [
           {
             place,
             kind,
+            ...(seat === undefined
+              ? {}
+              : {
+                  seat: {
+                    base: holding.checked.value,
+                    digest: seat.digest,
+                    ...(seat.row === undefined ? {} : { row: seat.row }),
+                  },
+                }),
             own: {
               writer: this.call.writer,
               records,

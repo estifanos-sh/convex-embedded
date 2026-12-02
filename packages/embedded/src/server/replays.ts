@@ -35,6 +35,7 @@ import {
   type PushedField,
   type Replayed,
   type Replaying,
+  type Seat,
   type Wrote,
   transportedValidator,
 } from "./batch";
@@ -499,8 +500,16 @@ export class Replays {
           : { table, rowId, name, ...(digest(left) === expected ? {} : { written: left }) },
       );
     }
+    let seats: ReadonlyMap<string, Seat> = new Map();
     const left = async () => ({
-      ...(replay.heads === undefined ? {} : { heads }),
+      ...(replay.heads === undefined
+        ? {}
+        : {
+            heads: heads.map((head) => {
+              const seat = seats.get(`${memberKey(head.table, head.rowId)}\u0000${head.name}`);
+              return seat === undefined ? head : { ...head, seat };
+            }),
+          }),
       rows: await capture.changes(
         new Digests(
           pushed.rows,
@@ -535,7 +544,9 @@ export class Replays {
     if (rendering) {
       const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
       await capture.render(await this.mutation.hold(ctx, capture, unheld));
+      capture.leave(replay.heads ?? []);
       await capture.unseat();
+      seats = capture.seats;
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     return Replays.logged({ deferred, ...(await left()) }, logged, digests);
