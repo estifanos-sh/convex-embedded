@@ -1,11 +1,11 @@
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 import { Platform } from "react-native";
 
-import { markStoreOpen } from "./perf";
+import { Account } from "./account";
+import { Linked } from "./linked";
+import { Menus } from "./menus";
+import { Navigator } from "./navigator";
 
-const scope = globalThis as typeof globalThis & {
-  __convexEmbeddedDemoClient?: ConvexEmbeddedClient;
-};
 const configured = process.env.EXPO_PUBLIC_CONVEX_URL?.trim();
 if (!configured) {
   throw new Error(
@@ -17,10 +17,23 @@ const deploymentUrl =
     ? configured.replace(/^(https?:\/\/)(127\.0\.0\.1|localhost)(?=[:/]|$)/, "$110.0.2.2")
     : configured;
 
-export const client =
-  scope.__convexEmbeddedDemoClient ??
-  (scope.__convexEmbeddedDemoClient = new ConvexEmbeddedClient(deploymentUrl, {
-    path: "embedded-demo.store",
-  }));
+/** The demo's one composition site: the client and the owners every screen reads. */
+class Composition {
+  readonly client = new ConvexEmbeddedClient(deploymentUrl, { path: "embedded-demo.store" });
+  readonly account = new Account(this.client);
+  readonly linked = Linked.open(this.client);
+  readonly navigator = new Navigator();
+  readonly menus = new Menus();
 
-void client.open().then(markStoreOpen, () => undefined);
+  constructor() {
+    void this.client.open().catch(() => undefined);
+    this.account.open();
+  }
+}
+
+const scope = globalThis as typeof globalThis & { __convexEmbeddedDemo?: Composition };
+
+// Fast Refresh re-evaluates this module; the store and its session outlive it.
+const composed = scope.__convexEmbeddedDemo ?? (scope.__convexEmbeddedDemo = new Composition());
+
+export const { client, account, linked, navigator, menus } = composed;

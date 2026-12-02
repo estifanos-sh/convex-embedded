@@ -1,7 +1,7 @@
 Pod::Spec.new do |s|
   s.name           = 'NotesDevice'
   s.version        = '0.0.0'
-  s.summary        = 'The notes demo picker and pasteboard.'
+  s.summary        = 'The notes demo picker, pasteboard and sign-in key.'
   s.license        = 'MIT'
   s.author         = 'Convex Embedded'
   s.homepage       = 'https://estifanos.sh'

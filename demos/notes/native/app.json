@@ -23,6 +23,14 @@
     "plugins": [
       "expo-dev-client",
       [
+        "expo-camera",
+        {
+          "cameraPermission": "Notes reads the code on your other device to add it to your account.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "backgroundColor": "#f7eedb",

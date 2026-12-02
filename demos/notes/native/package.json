@@ -12,6 +12,7 @@
     "@estifanos-sh/convex-embedded-react-native": "workspace:*",
     "convex": "catalog:",
     "expo": "catalog:",
+    "expo-camera": "catalog:",
     "expo-dev-client": "catalog:",
     "expo-font": "catalog:",
     "expo-haptics": "catalog:",
@@ -19,6 +20,7 @@
     "expo-status-bar": "catalog:",
     "expo-symbols": "catalog:",
     "expo-system-ui": "catalog:",
+    "qrcode": "catalog:",
     "react": "catalog:",
     "react-native": "catalog:",
     "react-native-safe-area-context": "catalog:",
@@ -26,6 +28,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "@types/qrcode": "catalog:",
     "@types/react": "catalog:"
   }
 }

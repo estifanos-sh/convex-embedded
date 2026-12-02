@@ -1,14 +1,24 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { image as storeImage } from "$local/attachments";
-import type { FunctionReturnType } from "convex/server";
+import {
+  convert as sealedConvert,
+  mark as sealedMark,
+  merge as sealedMerge,
+  set as sealedSet,
+  split as sealedSplit,
+  type as sealedType,
+} from "$local/blocks";
+import type { FunctionReturnType, PaginationOptions, PaginationResult } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
 
 import { client } from "./client";
 import { device, type Picked } from "./device";
-import type { DocumentSaveState } from "./status";
+
+/** Where a page's writes stand: all answered, some still owed, or one refused. */
+export type DocumentSaveState = "saved" | "queued" | "error";
 
 import { lists, paragraph, shortcuts, solid, turned, type Kind, type Props } from "../../lib/kinds";
 import { Pages } from "../../lib/pages";
@@ -58,6 +68,46 @@ type Laid = {
 
 const PAGE = 64;
 const FILES = "/__convex_embedded/file/";
+
+/**
+ * A private block as the editor reads it: its opened `sealed` value in the place of the shared
+ * `content` and `props`, which a private space keeps empty. A shared block is the row itself.
+ */
+function opened(row: Row): Row {
+  return row.sealed === undefined
+    ? row
+    : { ...row, content: row.sealed.content, props: row.sealed.props };
+}
+
+/**
+ * A page of blocks as `Pages` reads it, each private block opened: an answer whose page is the one
+ * read before keeps its opened rows, so an unchanged page stays the same array.
+ */
+class Opening {
+  #read: PaginationResult<Row> | undefined;
+  #opened: PaginationResult<Row> | undefined;
+
+  constructor(
+    private readonly watch: {
+      onUpdate(callback: () => void): () => void;
+      localQueryResult(): PaginationResult<Row> | undefined;
+    },
+  ) {}
+
+  onUpdate(callback: () => void): () => void {
+    return this.watch.onUpdate(callback);
+  }
+
+  localQueryResult(): PaginationResult<Row> | undefined {
+    const read = this.watch.localQueryResult();
+    if (read === undefined || read === this.#read) return this.#opened;
+    this.#read = read;
+    this.#opened = read.page.some((row) => row.sealed !== undefined)
+      ? { ...read, page: read.page.map(opened) }
+      : read;
+    return this.#opened;
+  }
+}
 
 export function fileToken(url: string): string | undefined {
   return url.startsWith(FILES) ? decodeURIComponent(url.slice(FILES.length)) : undefined;
@@ -139,7 +189,14 @@ export class Block {
   held: Rich;
   #reads = 0;
 
-  constructor(row: Row) {
+  /**
+   * @param sealed The private space the block's page is in, whose text the device seals through
+   * `local/blocks.ts`; `null` in a shared space, whose text merges per character.
+   */
+  constructor(
+    row: Row,
+    private readonly sealed: Id<"spaces"> | null,
+  ) {
     this.key = row._id;
     this.minted = row._id;
     this.row = row;
@@ -148,7 +205,8 @@ export class Block {
     this.writer = new Title(async ({ base, next }) => {
       const reads = this.#reads;
       const content = typed(this.held, base, next);
-      await client.mutation(api.blocks.edit, { id: this.id, content });
+      if (this.sealed === null) await client.mutation(api.blocks.edit, { id: this.id, content });
+      else await client.action(sealedType, { space: this.sealed, id: this.id, text: next, base });
       if (this.#reads === reads) this.held = content;
       return undefined;
     }, row.content.text);
@@ -286,6 +344,7 @@ export class Body {
 
   readonly #blocks = new Map<BlockId, Block>();
   readonly #disclosed = new Map<BlockId, () => void>();
+  readonly #awaited = new Map<string, (id: BlockId) => void>();
   readonly #made = new Map<
     BlockId,
     { stop: () => void; answer: () => BlockId | null | undefined; block?: Block }
@@ -303,18 +362,24 @@ export class Body {
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
 
+  /** The private space this page is in, `null` when shared: see {@link Block}. */
+  readonly #sealed: Id<"spaces"> | null;
+
   private constructor(
     readonly space: Id<"spaces">,
     readonly page: Id<"pages">,
+    sealed: boolean,
   ) {
+    this.#sealed = sealed ? space : null;
     this.#pages = new Pages(
-      (paginationOpts) => client.watchQuery(api.pages.blocks, { id: page, paginationOpts }),
+      (paginationOpts: PaginationOptions) =>
+        new Opening(client.watchQuery(api.pages.blocks, { id: page, paginationOpts })),
       PAGE,
     );
   }
 
-  static open(space: Id<"spaces">, page: Id<"pages">): Body {
-    const body = new Body(space, page);
+  static open(space: Id<"spaces">, page: Id<"pages">, sealed: boolean): Body {
+    const body = new Body(space, page, sealed);
     const outline = client.watchQuery(api.pages.outline, { id: page });
     const readOutline = (): void => {
       try {
@@ -392,7 +457,8 @@ export class Body {
       for (const row of pages[at] ?? []) {
         if (this.#home.has(row._id)) continue;
         this.#home.set(row._id, at);
-        this.#blocks.set(row._id, new Block(row));
+        this.#blocks.set(row._id, new Block(row, this.#sealed));
+        this.#arrived(row._id);
         landed ||= this.#laid?.skipped.has(row._id) === true;
         const resolve = this.#disclosed.get(row._id);
         if (resolve === undefined) continue;
@@ -413,8 +479,10 @@ export class Body {
     const refiled = this.#refiled(held);
     for (const row of rows) {
       const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
-      if (block === undefined) this.#blocks.set(row._id, new Block(row));
-      else {
+      if (block === undefined) {
+        this.#blocks.set(row._id, new Block(row, this.#sealed));
+        this.#arrived(row._id);
+      } else {
         this.#blocks.set(row._id, block);
         block.read(row);
       }
@@ -778,23 +846,47 @@ export class Body {
     return this.#intent(async () => {
       let previous = after;
       for (const row of rows) {
-        previous = this.#follow(
-          await client.mutation(api.blocks.insert, {
-            space: this.space,
-            page: this.page,
-            parent,
-            after: previous,
-            type: row.type,
-            props: row.props,
-            text: row.content.text,
-          }),
-        );
+        previous = this.#follow(await this.#insert(parent, previous, row));
+        if (this.#sealed !== null || row.content.marks.length === 0) continue;
         await this.#held(previous);
-        if (row.content.marks.length > 0)
-          await client.mutation(api.blocks.edit, { id: previous, content: row.content });
+        await client.mutation(api.blocks.edit, { id: previous, content: row.content });
       }
       this.focus(previous, this.#blocks.get(previous)?.text.length ?? 0);
     });
+  }
+
+  /**
+   * A new block after `after` under `parent`: a shared one's text plain (its marks are a later
+   * edit, since an insert seeds characters alone), a private one's whole value sealed.
+   */
+  #insert(
+    parent: BlockId | null,
+    after: BlockId | null,
+    row: { type: string; props: Props; content: Rich },
+  ): Promise<BlockId> {
+    const at = { space: this.space, page: this.page, parent, after, type: row.type };
+    return this.#sealed === null
+      ? client.mutation(api.blocks.insert, { ...at, props: row.props, text: row.content.text })
+      : client.mutation(api.blocks.insert, {
+          ...at,
+          props: {},
+          text: "",
+          sealed: { content: row.content, props: row.props },
+        });
+  }
+
+  /** The block a private split answered by its id's text, once its row has landed in the body. */
+  #landed(text: string): Promise<BlockId> {
+    const held = [...this.#blocks.keys()].find((id) => id === text);
+    if (held !== undefined) return Promise.resolve(held);
+    return new Promise((resolve) => this.#awaited.set(text, resolve));
+  }
+
+  #arrived(id: BlockId): void {
+    const resolve = this.#awaited.get(id);
+    if (resolve === undefined) return;
+    this.#awaited.delete(id);
+    resolve(id);
   }
 
   #shortcut(block: Block, next: string, cursor: number): boolean {
@@ -858,14 +950,10 @@ export class Body {
       if (kind.type === "image") return void this.pick();
       void this.#intent(async () => {
         this.#follow(
-          await client.mutation(api.blocks.insert, {
-            space: this.space,
-            page: this.page,
-            parent: this.#entry(block.id)?.parent ?? null,
-            after: block.id,
+          await this.#insert(this.#entry(block.id)?.parent ?? null, block.id, {
             type: "divider",
             props: {},
-            text: "",
+            content: { text: "", marks: [] },
           }),
         );
         this.focus(block.id, menu.start);
@@ -886,13 +974,22 @@ export class Body {
 
   #convert(block: Block, type: string, props: Props, strip: string): void {
     const full = this.#props(block.id, type, props);
+    const sealed = this.#sealed;
     void this.#intent(() =>
-      client.mutation(api.blocks.convert, { id: block.id, type, props: full, strip }),
+      sealed === null
+        ? client.mutation(api.blocks.convert, { id: block.id, type, props: full, strip })
+        : client.action(sealedConvert, { space: sealed, id: block.id, type, props: full, strip }),
     );
   }
 
   #setNow(id: BlockId, type: string, props: Props): Promise<null> {
-    return client.mutation(api.blocks.set, { id, type, props: this.#props(id, type, props) });
+    return this.#write(id, type, this.#props(id, type, props));
+  }
+
+  #write(id: BlockId, type: string, props: Props): Promise<null> {
+    return this.#sealed === null
+      ? client.mutation(api.blocks.set, { id, type, props })
+      : client.action(sealedSet, { space: this.#sealed, id, type, props });
   }
 
   set(id: BlockId, type: string, props: Props): void {
@@ -903,11 +1000,7 @@ export class Body {
     const row = this.#blocks.get(id)?.row;
     if (row === undefined) return;
     void this.#intent(() =>
-      client.mutation(api.blocks.set, {
-        id,
-        type: row.type,
-        props: { ...row.props, checked: row.props.checked !== true },
-      }),
+      this.#write(id, row.type, { ...row.props, checked: row.props.checked !== true }),
     );
   }
 
@@ -930,17 +1023,16 @@ export class Body {
     const at = Math.min(block.selection.start, text.length);
     const rest = clipped(block.rich.marks, scalarAt(text, at), Number.MAX_SAFE_INTEGER);
     const tail = text.slice(at);
+    const sealed = this.#sealed;
     void this.#intent(async () => {
+      const split = { id: block.id, at, next: this.#next(row), base: text };
       const created = this.#follow(
-        await client.mutation(api.blocks.split, {
-          id: block.id,
-          at,
-          next: this.#next(row),
-          base: text,
-        }),
+        sealed === null
+          ? await client.mutation(api.blocks.split, split)
+          : await this.#landed(await client.action(sealedSplit, { space: sealed, ...split })),
       );
       this.focus(created, 0);
-      if (rest.length === 0) return;
+      if (rest.length === 0 || sealed !== null) return;
       await this.#held(created);
       await client.mutation(api.blocks.edit, {
         id: created,
@@ -958,8 +1050,10 @@ export class Body {
     const into = this.#previous(block.id);
     if (into === undefined) return;
     const at = into.text.length;
+    const sealed = this.#sealed;
     void this.#intent(async () => {
-      await client.mutation(api.blocks.merge, { id: block.id, into: into.id });
+      if (sealed === null) await client.mutation(api.blocks.merge, { id: block.id, into: into.id });
+      else await client.action(sealedMerge, { space: sealed, id: block.id, into: into.id });
       this.focus(into.id, at);
     });
   }
@@ -992,12 +1086,24 @@ export class Body {
     if (start >= end) return;
     const clear = value === true && this.marked(block, key);
     const { text, marks } = block.held;
-    const [from, to] = [start, end].map((at) => scalarAt(text, mapped(text, block.text, at)));
+    const [from = 0, to = 0] = [start, end].map((at) =>
+      scalarAt(text, mapped(text, block.text, at)),
+    );
+    const sealed = this.#sealed;
     void this.#intent(() =>
-      client.mutation(api.blocks.edit, {
-        id: block.id,
-        content: { text, marks: marked(marks, from ?? 0, to ?? 0, key, clear ? null : value) },
-      }),
+      sealed === null
+        ? client.mutation(api.blocks.edit, {
+            id: block.id,
+            content: { text, marks: marked(marks, from, to, key, clear ? null : value) },
+          })
+        : client.action(sealedMark, {
+            space: sealed,
+            id: block.id,
+            from,
+            to,
+            key,
+            value: clear ? null : value,
+          }),
     );
   }
 
@@ -1010,14 +1116,10 @@ export class Body {
     }
     void this.#intent(async () => {
       const created = this.#follow(
-        await client.mutation(api.blocks.insert, {
-          space: this.space,
-          page: this.page,
-          parent: null,
-          after: last ?? null,
+        await this.#insert(null, last ?? null, {
           type: "paragraph",
           props: paragraph,
-          text: "",
+          content: { text: "", marks: [] },
         }),
       );
       this.focus(created, 0);
@@ -1130,6 +1232,10 @@ export class Body {
   }
 
   async pick(): Promise<void> {
+    if (this.#sealed !== null) {
+      this.failure.write("Images in private spaces upload from the web app for now.");
+      return;
+    }
     const picked = await device.pick();
     if (picked === null) return;
     const focused = this.focused.get();

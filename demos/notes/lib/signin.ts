@@ -16,6 +16,9 @@ const PUBLIC_KEY = {
 const PRIVATE_KEY = { ...PUBLIC_KEY, d: "0aYELDSi-YdtIPa81QlSg2QKER6Au2eHtvLYnsSweLk" };
 const KEY_ID = "demo";
 
+/** The private key's scalar, base64url, for a host whose JavaScript has no WebCrypto to sign with. */
+export const SCALAR = PRIVATE_KEY.d;
+
 /** The key set `auth.config.ts` names, as the data URL Convex reads a JWKS from. */
 export const JWKS = `data:text/plain;charset=utf-8;base64,${btoa(
   JSON.stringify({ keys: [{ ...PUBLIC_KEY, alg: "ES256", use: "sig", kid: KEY_ID }] }),
@@ -34,17 +37,7 @@ export class SignIn {
 
   /** A fresh token for this name, signed on the device. */
   async token(now: number): Promise<string> {
-    const issued = Math.floor(now / 1000);
-    const header = { alg: "ES256", typ: "JWT", kid: KEY_ID };
-    const claims = {
-      iss: ISSUER,
-      aud: AUDIENCE,
-      sub: this.name.toLowerCase(),
-      name: this.name,
-      iat: issued,
-      exp: issued + LIFETIME_SECONDS,
-    };
-    const signed = `${encode(JSON.stringify(header))}.${encode(JSON.stringify(claims))}`;
+    const signed = this.signed(now);
     const key = await crypto.subtle.importKey(
       "jwk",
       PRIVATE_KEY,
@@ -58,6 +51,21 @@ export class SignIn {
       new TextEncoder().encode(signed),
     );
     return `${signed}.${encode(new Uint8Array(signature))}`;
+  }
+
+  /** A fresh token's header and claims, as its ES256 signature signs them. */
+  signed(now: number): string {
+    const issued = Math.floor(now / 1000);
+    const header = { alg: "ES256", typ: "JWT", kid: KEY_ID };
+    const claims = {
+      iss: ISSUER,
+      aud: AUDIENCE,
+      sub: this.name.toLowerCase(),
+      name: this.name,
+      iat: issued,
+      exp: issued + LIFETIME_SECONDS,
+    };
+    return `${encode(JSON.stringify(header))}.${encode(JSON.stringify(claims))}`;
   }
 }
 

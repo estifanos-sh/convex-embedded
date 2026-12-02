@@ -44,7 +44,17 @@ import {
   type Row,
   type View as Shown,
 } from "./body";
-import { mono, palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
+import {
+  layout,
+  mono,
+  palettes,
+  radius,
+  space,
+  type,
+  usePalette,
+  useScheme,
+  type Palette,
+} from "./theme";
 
 import { matching, solid } from "../../lib/kinds";
 import { utf16, type Rich } from "../../lib/rich";
@@ -249,7 +259,7 @@ function Shown({
   const drag = useSyncExternalStore(body.drag.subscribe, () =>
     dragOf(body.drag.get(), block.id, first),
   );
-  const layout = useCallback(
+  const measured = useCallback(
     (event: { nativeEvent: { layout: { height: number } } }) => {
       body.heights.set(entry.key, event.nativeEvent.layout.height);
     },
@@ -258,7 +268,7 @@ function Shown({
   const { row } = view;
   return (
     <View
-      onLayout={layout}
+      onLayout={measured}
       style={[
         styles.row,
         { paddingLeft: entry.depth * INDENT },
@@ -930,7 +940,15 @@ function Footer({ body }: { body: Body }) {
   );
 }
 
-export function BlockList({ body, header }: { body: Body; header: ReactElement }) {
+export function BlockList({
+  body,
+  header,
+  wide,
+}: {
+  body: Body;
+  header: ReactElement;
+  wide: boolean;
+}) {
   const styles = sheets[useScheme()];
   const entries = useSignal(body.entries);
   const whole = useSignal(body.whole);
@@ -955,7 +973,7 @@ export function BlockList({ body, header }: { body: Body; header: ReactElement }
   return (
     <>
       <FlatList
-        contentContainerStyle={styles.list}
+        contentContainerStyle={[styles.list, wide && styles.wide]}
         contentInsetAdjustmentBehavior="automatic"
         data={entries}
         initialNumToRender={24}
@@ -991,8 +1009,14 @@ function sheet(colors: Palette) {
       backgroundColor: colors.background.secondary,
     },
     list: {
+      width: "100%",
+      maxWidth: layout.column + 2 * space.xxxl,
+      alignSelf: "center",
       paddingHorizontal: space.md,
       paddingTop: space.sm,
+    },
+    wide: {
+      paddingHorizontal: space.xxxl,
     },
     row: {
       flexDirection: "row",

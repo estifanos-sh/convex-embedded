@@ -1,7 +1,29 @@
+import CryptoKit
 import ExpoModulesCore
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
+
+private let NAME = "notes.name"
+
+private final class SigningKeyException: Exception {
+  override var reason: String { "The signing key is not base64url." }
+}
+
+extension Data {
+  init?(base64URL text: String) {
+    var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+    self.init(base64Encoded: base64)
+  }
+
+  var base64URL: String {
+    base64EncodedString()
+      .replacingOccurrences(of: "+", with: "-")
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "=", with: "")
+  }
+}
 
 public final class DeviceModule: Module {
   private var picking: Picking?
@@ -30,6 +52,23 @@ public final class DeviceModule: Module {
 
     Function("copy") { (text: String) in
       UIPasteboard.general.string = text
+    }
+
+    // ES256 over `input` by the P-256 key whose scalar `key` holds, base64url: the JWS signature,
+    // r and s, which WebCrypto writes in the browser and Hermes has no API for.
+    Function("sign") { (input: String, key: String) throws -> String in
+      guard let scalar = Data(base64URL: key) else { throw SigningKeyException() }
+      let signer = try P256.Signing.PrivateKey(rawRepresentation: scalar)
+      return try signer.signature(for: Data(input.utf8)).rawRepresentation.base64URL
+    }
+
+    Function("name") { () -> String? in
+      UserDefaults.standard.string(forKey: NAME)
+    }
+
+    Function("remember") { (name: String?) in
+      if let name { UserDefaults.standard.set(name, forKey: NAME) }
+      else { UserDefaults.standard.removeObject(forKey: NAME) }
     }
   }
 }
