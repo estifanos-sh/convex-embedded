@@ -548,11 +548,11 @@ export const narrow = mutation({
     ),
 });
 
-/** A hosted (c) run's write of one field: `S` read stale inside, its row logged (build3.md §6);
- * `unchanged` when it writes what `S` renders. On a field not started its row is folded in this
- * transaction by the fold that starts the field, as a push's hold folds its own ({@link Holding}),
- * which answers the folded value for the run to render; where that fold does not take it the row
- * is logged for the settle ({@link HostedLaw}). */
+/** A hosted (c) run's write of one field: `S` read stale inside (build3.md §6); `unchanged` when
+ * it writes what `S` renders. Its row is folded in this transaction by the field's fold, which
+ * starts a field not started, as a push's hold folds its own ({@link Holding}), and answers the
+ * folded value for the run to render; where that fold does not take it the row is logged for the
+ * settle ({@link HostedLaw}). */
 export const hosted = mutation({
   get args() {
     return {
@@ -613,9 +613,9 @@ export const hosted = mutation({
   },
 });
 
-/** {@link HostedLaw}: a hosted run's row on a field not started, folded by the fold that starts
- * the field, in a nested transaction that throws, rolled back, where that fold does not take it,
- * the row then the log's. */
+/** {@link HostedLaw}: a hosted run's row, folded by the field's fold, which starts a field not
+ * started, in a nested transaction that throws, rolled back, where that fold does not take it, the
+ * row then the log's. */
 export const started = internalMutation({
   get args() {
     return askedValidator();

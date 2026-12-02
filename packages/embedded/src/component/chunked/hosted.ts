@@ -2,10 +2,11 @@
  * A hosted (c) run's write of a chunked field (build3.md §6, build5.md §4.2, §8): `S` is the head
  * adopted per `adopt(control version, row value)` and the hosted writer's own unfolded rows, read
  * on a stale snapshot, which the run's handler read rendered ({@link Hosting.view}); the write is
- * `diff(render(S) → written)` under the field's hosted writer,
- * logged as one row past the `hosted:{field}` counter, and flagged hosted so the table pass finds
- * it, naming the control version it stood on where `S` adopted an outside write and logging the
- * adoption `S` derived past the window's log ({@link Adopted}).
+ * `diff(render(S) → written)` under the field's hosted writer, one row past the
+ * `hosted:{field}` counter, folded in the run's transaction or, where that fold does not take it,
+ * logged and flagged hosted so the table pass finds it, naming the control version it stood on
+ * where `S` adopted an outside write and logging the adoption `S` derived past the window's log
+ * ({@link Adopted}).
  * A flip of a hosted record writes a log line, never a marker: no device holds it.
  */
 import type { Value } from "convex/values";
@@ -46,10 +47,14 @@ export interface Hosted {
   readonly seen?: number;
 }
 
-/** A hosted run's row on a field not started, compiled on its first state and not yet logged. */
-export interface Unstarted {
+/** A hosted run's row, compiled and not yet logged: on a field not started, on its first state,
+ * its seed that state's; on a started one, naming the control version its view stood on where
+ * that view adopted ({@link Adopted}). */
+export interface Unlogged {
   readonly seq: number;
-  readonly row: Owned & { readonly seed: string };
+  readonly row: Owned;
+  readonly stood?: number;
+  readonly level?: number;
 }
 
 /** What a hosted run's handler reads of a field: the hosted counter on its snapshot, and the
@@ -142,13 +147,13 @@ export class Hosting {
     return { field: opened, started: stored !== undefined, own, rows };
   }
 
-  /** The run's row; `unchanged` where it writes what `S` renders. On a field not started it is
-   * compiled on the first state of what the row held before the handler wrote, that value's digest
-   * its seed, as a device's record on it is, and answered unlogged, for the fold that starts the
-   * field to fold it in the run's transaction ({@link HostedLaw}). `snap` stands for `S` by
+  /** The run's row, answered unlogged for the fold of its field to fold in the run's
+   * transaction ({@link HostedLaw}); `unchanged` where it writes what `S` renders. On a field not
+   * started it is compiled on the first state of what the row held before the handler wrote, that
+   * value's digest its seed, as a device's record on it is. `snap` stands for `S` by
    * {@link Behind}, and where the adoption it derived meets another the window logged since, or
    * none, the run reads `S` in its transaction ({@link Adopted}). */
-  async write(hosted: Hosted, snap?: Snap): Promise<Id<"chunkRows"> | "unchanged" | Unstarted> {
+  async write(hosted: Hosted, snap?: Snap): Promise<"unchanged" | Unlogged> {
     const counter = await this.store.hosted(hosted.field);
     const stale = snap === undefined ? undefined : new Snapshot(snap);
     const trusted = stale !== undefined && (await this.#trusts(stale, hosted, counter));
@@ -178,37 +183,35 @@ export class Hosting {
       else await this.store.patch("chunkHosted", counter._id, { counter: moved });
       const records = stored(new Records([{ counter: at, ops }]).encode(writer));
       if (!started) return { seq: at, row: { writer, records, seed: field.control.seed } };
-      return await this.store.insert("chunkRows", {
-        field: hosted.field,
-        rowId: hosted.rowId,
-        ts: this.store.commit,
+      return {
         seq: at,
-        writer,
-        records,
-        hosted: hosted.table,
+        row: { writer, records },
         ...(field.adopting
           ? {
               stood: field.control.version.counter,
               ...(field.chain.length > 1 ? { level: field.chain.length } : {}),
             }
           : {}),
-      });
+      };
     }
     throw new EmbeddedInvariantError(
       "chunked: a hosted run's adoption unlogged in its transaction",
     );
   }
 
-  /** `unstarted`'s row logged, where no fold in the run's transaction folded it: the settle the run
-   * wakes starts the field from the row's value and folds it ({@link HostedLaw}). */
-  async log(hosted: Hosted, unstarted: Unstarted): Promise<Id<"chunkRows">> {
+  /** `unlogged`'s row logged, where no fold in the run's transaction folded it: the settle the run
+   * wakes folds it, starting a field not started from the row's value ({@link HostedLaw}). */
+  async log(hosted: Hosted, unlogged: Unlogged): Promise<Id<"chunkRows">> {
+    const { seq, row, stood, level } = unlogged;
     return await this.store.insert("chunkRows", {
       field: hosted.field,
       rowId: hosted.rowId,
       ts: this.store.commit,
-      seq: unstarted.seq,
-      ...unstarted.row,
+      seq,
+      ...row,
       hosted: hosted.table,
+      ...(stood === undefined ? {} : { stood }),
+      ...(level === undefined ? {} : { level }),
     });
   }
 

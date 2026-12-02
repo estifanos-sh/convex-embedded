@@ -1069,7 +1069,8 @@ Hosted:
     hosted writer's `S`, the adopted row with that writer's own unfolded rows below the counter its
     read stood on and no other writer's, read on a stale snapshot that joins no read set, so a
     mutation or a scheduled chain reads the hosted writes committed before it, as Convex's does,
-    while a query renders them at the fold (fields/sequencer.yaml, Lag). Its counter is one past what is
+    while a query renders a row the run's transaction left logged at the fold
+    (fields/sequencer.yaml, Lag). Its counter is one past what is
     shown and one past the row before it, so no two of its rows share a dot, and a write that
     leaves `S` as it stands logs no row. It is compiled on a stale snapshot as a push reads
     (Snapshot), so a fold it overlaps conflicts
@@ -1107,7 +1108,15 @@ Hosted:
     settle the run wakes starts the field from it (fields/sequencer.yaml, Lag); a later hosted run
     reads the hosted writer's rows on that seed over it, and a plain write that moves the row first
     leaves them on a seed the fold does not start from, which flips them (Settled), as plain
-    Convex's later write replaces them. A run compiled on a stale snapshot that holds the field not
+    Convex's later write replaces them. A started held field's row is folded in the run's
+    transaction the same way, after the field's rows at or below its snapshot, and the run stores
+    the folded value and its version entry in the row: a device's record its push replays after
+    the run, whose `S` holds no other writer's unfolded row (Prepared), reads the run's write in
+    `S` and in the row, as Convex's next mutation reads the last one's, where a row left logged
+    would reach it only at the fold, beside a write the record placed by position over a view
+    without it. A fold that would flip a record, or stops short of the log's end, rolls back in its
+    nested transaction, and the row is logged for the settle the run wakes, the row keeping its
+    value until then (fields/sequencer.yaml, Lag). A run compiled on a stale snapshot that holds the field not
     started compiles in its transaction where a push's hold started it since. So a device's records
     keyed on that seed apply, and nothing is adopted twice. A first value that is the kind's empty value compiles no row,
     and a device holding it lands on the empty log with no open (Unlanded). A removal of a field

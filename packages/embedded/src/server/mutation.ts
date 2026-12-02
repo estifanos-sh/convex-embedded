@@ -171,11 +171,11 @@ export class Mutation {
 
   /**
    * {@link Write}: each held field of `writes` the run did not insert, written whole at head under
-   * the hosted writer in the run's transaction, its row's settle woken where the log takes it; a
-   * field not started is folded there by the fold that starts it ({@link Hosted}), whose value and
-   * version entry it answers to render now. A removal's write is diffed from what the row held
-   * before the run took its key, and its fold renders only where a row beside it left a value
-   * ({@link Removed}).
+   * the hosted writer in the run's transaction and folded there by the field's fold, which starts a
+   * field not started ({@link Hosted}), whose value and version entry it answers to render now; its
+   * row's settle woken where that fold does not take it and the log does. A removal's write is
+   * diffed from what the row held before the run took its key, and its fold renders only where a
+   * row beside it left a value ({@link Removed}).
    */
   async hold(ctx: Ctx, capture: Capture, writes: readonly Entry[]): Promise<Render[]> {
     const { component } = this.installation;
