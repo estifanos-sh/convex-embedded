@@ -78,8 +78,8 @@ use remote::{
     RemoteSubscription,
 };
 use storage::{
-    EmbeddedStore, Epoch, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, StoreSchema,
-    Value,
+    AuthoritativeRow, EmbeddedStore, Epoch, RunEffects, RunFinish, RunPush, RunRoom, RunStart,
+    RunWrite, StoreSchema, Value,
 };
 use value::Object;
 
@@ -2987,6 +2987,7 @@ fn followed(dir: &Path) -> Result<bool, String> {
     held &= residents(dir)?;
     let at = |count: u64| as_i64(usize::try_from(count).unwrap_or(usize::MAX));
     held &= drained(dir, n)?;
+    held &= digests();
     let (small, large) = (rejecting(dir, 16 << 10)?, rejecting(dir, 160 << 10)?);
     held &= report(
         "push: a rejected answer's data",
@@ -3261,13 +3262,218 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
     let frame = u64::try_from(text.len()).unwrap_or(u64::MAX).max(1);
     let per = usage.allocated * 100 / frame;
     println!(
-        "settle: a row at {n} rows: {frame} frame bytes, {} allocations, {} bytes allocated, {}.{:02} B allocated a frame byte",
+        "settle: a row at {n} rows: {frame} frame bytes, {} allocations, {} bytes allocated, {}.{:02} B allocated a frame byte, peak {} B, left live {} B",
         usage.blocks,
         usage.allocated,
         per / 100,
-        per % 100
+        per % 100,
+        usage.peak,
+        usage.live
     );
     Ok(usage.blocks)
+}
+
+const NAMES: [&str; 12] = [
+    "_id",
+    "_creationTime",
+    "body",
+    "title",
+    "tags",
+    "",
+    "a",
+    "é",
+    "日本",
+    "𝄞",
+    "_x",
+    "z",
+];
+
+const COLLABORATIVE: [&str; 2] = ["body", "tags"];
+
+fn drawn(random: &mut crate::fixture::Random, depth: usize) -> Value {
+    let kinds = if depth >= 4 { 9 } else { 11 };
+    match random.next() % kinds {
+        0 => Value::Null,
+        1 => Value::Boolean(random.next() % 2 == 0),
+        2 => Value::Int64(match random.next() % 5 {
+            0 => i64::MIN,
+            1 => i64::MAX,
+            2 => 0,
+            3 => -1,
+            _ => random.next().cast_signed(),
+        }),
+        3 => Value::Float64(match random.next() % 9 {
+            0 => -0.0,
+            1 => 0.0,
+            2 => f64::NAN,
+            3 => f64::INFINITY,
+            4 => f64::NEG_INFINITY,
+            5 => f64::MIN_POSITIVE / 4.0,
+            6 => 1.0,
+            _ => f64::from_bits(random.next()),
+        }),
+        4 => Value::String(NAMES[(random.next() % 12) as usize].to_owned()),
+        5 => Value::String(crate::fixture::minted(
+            ["notes", "t", "日本"][(random.next() % 3) as usize],
+            (random.next() % 1000) as usize,
+        )),
+        6 => Value::Bytes(
+            (0..random.next() % 9)
+                .map(|_| random.next().to_le_bytes()[0])
+                .collect(),
+        ),
+        7 => Value::CommitTs,
+        8 => Value::String("x".repeat((random.next() % 300) as usize)),
+        9 => Value::Array(
+            (0..random.next() % 4)
+                .map(|_| drawn(random, depth + 1))
+                .collect(),
+        ),
+        _ => {
+            let mut object = Object::new();
+            for _ in 0..random.next() % 5 {
+                let name = NAMES[(random.next() % 12) as usize];
+                object.insert(name, drawn(random, depth + 1));
+            }
+            Value::Object(object)
+        }
+    }
+}
+
+fn row(random: &mut crate::fixture::Random) -> Object {
+    let mut object = Object::new();
+    if random.next() % 8 != 0 {
+        object.insert(
+            "_id",
+            Value::String(crate::fixture::minted(
+                "notes",
+                (random.next() % 1000) as usize,
+            )),
+        );
+        object.insert(
+            "_creationTime",
+            Value::Float64(f64::from(
+                u32::try_from(random.next() % 1_000_000).unwrap_or_default(),
+            )),
+        );
+    }
+    for _ in 0..random.next() % 6 {
+        let name = NAMES[(random.next() % 12) as usize];
+        object.insert(name, drawn(random, 0));
+    }
+    object
+}
+
+/// Convex's JSON of `value`, `None` for one JSON has no spelling of.
+fn spelled(value: &Value, out: &mut String) -> Option<()> {
+    let special = |bytes: [u8; 8], key: &str| format!(r#"{{"${key}":"{}"}}"#, base64(&bytes));
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Boolean(flag) => out.push_str(if *flag { "true" } else { "false" }),
+        Value::Int64(number) => out.push_str(&special(number.to_le_bytes(), "integer")),
+        Value::Float64(number) => {
+            if number.is_finite() && (*number != 0.0 || number.is_sign_positive()) {
+                out.push_str(&number.to_string());
+            } else {
+                out.push_str(&special(number.to_le_bytes(), "float"));
+            }
+        }
+        Value::String(text) => out.push_str(&serde_json::to_string(text).ok()?),
+        Value::Bytes(bytes) => {
+            out.push_str(r#"{"$bytes":""#);
+            out.push_str(&base64(bytes));
+            out.push_str(r#""}"#);
+        }
+        Value::CommitTs => return None,
+        Value::Array(items) => {
+            out.push('[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                spelled(item, out)?;
+            }
+            out.push(']');
+        }
+        Value::Object(object) => {
+            out.push('{');
+            for (at, (name, item)) in object.iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(name).ok()?);
+                out.push(':');
+                spelled(item, out)?;
+            }
+            out.push('}');
+        }
+    }
+    Some(())
+}
+
+/// The mismatches of `rows` drawn rows, hashed as a tree by `plain` and read off their encoding by
+/// `plain_encoded`: on the row's own encoding, on its Convex JSON read by `storage::json::encode`,
+/// and on `rows` single-byte corruptions of the encoding that the reader still accepts, which must
+/// be the canonical encoding of what they decode to. Answers `(mismatches, accepted corruptions,
+/// rows spelled in JSON)`.
+fn digested(rows: usize, seed: u64) -> (usize, usize, usize) {
+    let mut random = crate::fixture::Random(seed);
+    let (mut wrong, mut accepted, mut json) = (0, 0, 0);
+    let collaborative = COLLABORATIVE.as_slice();
+    let check = |bytes: &[u8]| -> Option<bool> {
+        let tree = Value::decode(bytes).ok()?;
+        let Value::Object(object) = &tree else {
+            return None;
+        };
+        let entries = value::Entries::new(bytes).ok()?;
+        Some(
+            AuthoritativeRow::plain(Some(object), collaborative)
+                == AuthoritativeRow::plain_encoded(Some(entries), collaborative)
+                && tree.encode() == bytes,
+        )
+    };
+    for _ in 0..rows {
+        let object = row(&mut random);
+        let tree = Value::Object(object);
+        let bytes = tree.encode();
+        wrong += usize::from(check(&bytes) != Some(true));
+        wrong += usize::from(
+            AuthoritativeRow::plain(None, collaborative)
+                != AuthoritativeRow::plain_encoded(None, collaborative),
+        );
+        let mut text = String::new();
+        if spelled(&tree, &mut text).is_some() {
+            json += 1;
+            wrong += usize::from(storage::json::encode(&text).ok().as_deref() != Some(&bytes[..]));
+        }
+        let mut broken = bytes;
+        for _ in 0..=random.next() % 2 {
+            let at = usize::try_from(random.next() % broken.len() as u64).unwrap_or_default();
+            broken[at] = random.next().to_le_bytes()[0];
+        }
+        if value::Entries::new(&broken).is_ok() {
+            accepted += 1;
+            wrong += usize::from(check(&broken) == Some(false));
+        }
+    }
+    (wrong, accepted, json)
+}
+
+fn digests() -> bool {
+    let (small, large) = (digested(2_000, 0x9E37_79B9), digested(20_000, 0x85EB_CA6B));
+    println!(
+        "plain digest: 2,000 rows {} mismatches ({} corruptions accepted, {} spelled in JSON); 20,000 rows {} mismatches ({} accepted, {} JSON)",
+        small.0, small.1, small.2, large.0, large.1, large.2
+    );
+    report(
+        "settle: plain digest of an answered row",
+        "mismatches against the tree's",
+        2_000,
+        as_i64(small.0),
+        as_i64(large.0),
+        "== 0",
+        small.0 == 0 && large.0 == 0 && small.1 > 0 && small.2 > 0,
+    )
 }
 
 fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {

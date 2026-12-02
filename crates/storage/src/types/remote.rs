@@ -1027,9 +1027,7 @@ impl AuthoritativeRow {
         match row {
             None => hasher.value(&value::Value::Null),
             Some(row) => {
-                let kept = |(name, _): &(&str, &value::Value)| {
-                    *name != "_id" && *name != "_creationTime" && !collaborative.contains(name)
-                };
+                let kept = |(name, _): &(&str, &value::Value)| Self::kept(name, collaborative);
                 hasher.object(
                     row.iter().filter(kept).count(),
                     &mut row.iter().filter(kept),
@@ -1039,6 +1037,12 @@ impl AuthoritativeRow {
         value::Hex::encode(&hasher.finish())
     }
 
+    /// Whether the plain hash covers the field `name`: not the id, the creation time or a
+    /// collaborative field.
+    fn kept(name: &str, collaborative: &[&str]) -> bool {
+        name != "_id" && name != "_creationTime" && !collaborative.contains(&name)
+    }
+
     /// [`Self::plain`] of a row read off its encoding.
     #[must_use]
     pub fn plain_encoded(row: Option<value::Entries<'_>>, collaborative: &[&str]) -> String {
@@ -1046,9 +1050,7 @@ impl AuthoritativeRow {
         match row {
             None => hasher.value(&value::Value::Null),
             Some(row) => {
-                let kept = |(name, _): &(&str, &[u8])| {
-                    *name != "_id" && *name != "_creationTime" && !collaborative.contains(name)
-                };
+                let kept = |(name, _): &(&str, &[u8])| Self::kept(name, collaborative);
                 hasher.entries(row.clone().filter(kept).count(), &mut row.filter(kept))
             }
         };
