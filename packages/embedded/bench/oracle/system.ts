@@ -48,6 +48,7 @@ import { Hosting } from "../../src/component/chunked/hosted";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { ReplicaId } from "../../src/component/replicaid";
+import { Stamp } from "../../src/component/stamp";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Writer } from "../../src/sequence/id";
@@ -393,8 +394,17 @@ export class System {
     this.#seeded = Tokens.observe(this.history.kind, shown);
     this.#model.seed(this.#seeded);
     this.#commit({ value: seed }, true);
-    if (this.history.unstarted) return;
+    // The state a device's push stamped first (docs/spec/sync/reset.md, Current), which a hosted
+    // write reads before it writes (docs/spec/sync/reset.md, Hosted).
+    const stamp = async (ctx: Ctx): Promise<void> =>
+      await Reflect.apply(Stamp.admit, undefined, [this.#deployment.ctx(ctx, 0)]);
+    if (this.history.unstarted) {
+      await this.#store.write(stamp);
+      this.#commit({ value: seed }, true);
+      return;
+    }
     await this.#store.write(async (ctx) => {
+      await stamp(ctx);
       await new Log(written(ctx)).write({
         writer: STARTER,
         rows: [

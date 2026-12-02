@@ -21,14 +21,16 @@ import type { Installation } from "./installation";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Declared } from "./declared";
-import { Schema } from "../sequence/schema";
+import { type Kind, Schema } from "../sequence/schema";
+import { Values } from "../sequence/values";
 import { Folds, type Wake } from "./folds";
 import { EMBEDDED } from "../schema/table";
 import { entryOf, Settles, shows, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
-import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Inserted, Write } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Opaque } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Hosted, Removed, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 
@@ -134,7 +136,7 @@ export class Mutation {
       const logged = writes.filter(
         ({ inserted, kind }) => !inserted && HeldKind.decode(kind) === undefined,
       );
-      const renders = await this.hold(ctx, run.capture, writes);
+      const renders = await this.hold(ctx, run.capture, writes, true);
       const appended =
         logged.length === 0 && bump.length === 0
           ? { logged: [], named: [], woken: [] }
@@ -175,18 +177,26 @@ export class Mutation {
    * field not started ({@link Hosted}), whose value and version entry it answers to render now; its
    * row's settle woken where that fold does not take it and the log does. A removal's write is
    * diffed from what the row held before the run took its key, and its fold renders only where a
-   * row beside it left a value ({@link Removed}).
+   * row beside it left a value ({@link Removed}). A field of a row the run inserted is bare, but
+   * where `assigns`, the run being the deployment's own, and its value holds an item without an
+   * `_id`: that one starts from the empty value ({@link Inserted}).
    */
-  async hold(ctx: Ctx, capture: Capture, writes: readonly Entry[]): Promise<Render[]> {
+  async hold(
+    ctx: Ctx,
+    capture: Capture,
+    writes: readonly Entry[],
+    assigns = false,
+  ): Promise<Render[]> {
     const { component } = this.installation;
     const renders: Render[] = [];
     const entries = new Map<string, { table: string; rowId: string; value: object }>();
     const wakes = new Map<string, Wake>();
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
-      if (inserted || kind === undefined) continue;
+      if (kind === undefined || (inserted && !(assigns && Mutation.#unnamed(kind, value))))
+        continue;
       const row = await capture.found(table, rowId);
-      const entry = entryOf(row, field);
+      const entry = inserted ? undefined : entryOf(row, field);
       const written = value ?? Schema.empty(kind) ?? null;
       const seen = capture.views?.seen(ref);
       const hosted = await ctx.runMutation(component.chunks.hosted, {
@@ -195,7 +205,7 @@ export class Mutation {
         rowId,
         name: field,
         kind,
-        value: valueOf(row, field, kind),
+        value: inserted ? (Schema.empty(kind) ?? null) : valueOf(row, field, kind),
         rest: Folds.rest(row, field),
         ...(entry === undefined ? {} : { entry }),
         written,
@@ -229,6 +239,29 @@ export class Mutation {
       renders.push({ table, rowId, field: EMBEDDED, value });
     await new Settles(ctx.scheduler).rows([...wakes.values()]);
     return renders;
+  }
+
+  /** Whether `value` holds an object list item or tree node without an `_id`, which takes the one
+   * its commit assigns ({@link Opaque}). */
+  static #unnamed(this: void, kind: Kind, value: Value | undefined): boolean {
+    switch (kind.kind) {
+      case "map": {
+        const fields = Values.object(value);
+        return (
+          fields !== undefined &&
+          kind.fields.some(([name, inner]) => Mutation.#unnamed(inner, fields[name]))
+        );
+      }
+      case "list":
+      case "tree":
+        return (
+          kind.item.kind === "map" &&
+          Array.isArray(value) &&
+          value.some((item) => typeof Values.get(item, "_id") !== "string")
+        );
+      default:
+        return false;
+    }
   }
 
   refusal(value: unknown, ids: HostedIds): string | undefined {

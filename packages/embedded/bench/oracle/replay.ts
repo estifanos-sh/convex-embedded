@@ -250,6 +250,12 @@ export interface Removal {
   readonly render: string;
 }
 
+/** What the `planted` shape left ({@link Replay.planted}): the row's tree. */
+export interface Planted {
+  readonly failure?: Failure;
+  readonly nodes: Value;
+}
+
 export class Replay {
   readonly #app = new App();
   readonly #store = new Versions(
@@ -566,6 +572,114 @@ export class Replay {
         return await left();
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, ...(await left()) };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A tree a hosted run writes on a row it inserts, each new node naming its parent by its index
+   * in the write: the row stores every node under the `_id` its commit assigned and each parent by
+   * that `_id` (docs/spec/fields/kinds.yaml, Opaque), so a device reading it places a node under
+   * one, and its record applies, the row then holding the device's node under that parent.
+   */
+  async planted(by: "hosted" | "device"): Promise<Planted> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const nodes = (): Value => {
+        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        return Registry.value(doc?.nodes ?? null);
+      };
+      const named = (value: Value): string | undefined => {
+        const items = Values.items(value);
+        const ids = new Set(items.map((node) => Values.get(node, "_id")));
+        const unnamed = items.find((node) => typeof Values.get(node, "_id") !== "string");
+        if (unnamed !== undefined) return `a node holds no _id: ${JSON.stringify(unnamed)}`;
+        const orphan = items.find((node) => {
+          const parent = Values.get(node, "parent");
+          return parent !== undefined && (typeof parent !== "string" || !ids.has(parent));
+        });
+        return orphan === undefined
+          ? undefined
+          : `a parent names no node's _id: ${JSON.stringify(orphan)}`;
+      };
+      try {
+        await this.#guard(async () => {
+          const written = [{ k: "a" }, { k: "b", parent: 0 }, { k: "c", parent: 1 }, { k: "d" }];
+          const args = { key, field: "nodes", value: written };
+          if (by === "hosted") {
+            await this.#registry.mutation("notes:born", args);
+            const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+            if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+            this.#ids.set(key, String(doc._id));
+            this.#model.set(key, { ...EMPTY, key, nodes: written });
+          } else {
+            this.#counter += 1;
+            const born = this.#sent(
+              "born",
+              args,
+              this.#counter,
+              key,
+              false,
+              [],
+              this.#local(),
+              (model) => {
+                model.set(key, { ...EMPTY, key, nodes: written });
+              },
+            );
+            let left = [born];
+            for (let pushes = 0; left.length > 0; pushes += 1) {
+              if (pushes >= 8) this.#fail("threw", "the device's insert never answered");
+              const { answered, unstarted } = await this.#push(left);
+              left = await this.#rekey(left.slice(answered), unstarted);
+            }
+          }
+          await this.#settle();
+          this.#say(`${by} insert of ${key}'s tree; the row holds ${JSON.stringify(nodes())}`);
+          const read = named(nodes());
+          if (read !== undefined) this.#fail("read", `the ${by} insert's tree: ${read}`);
+          const under = Values.items(nodes()).find((node) => Values.get(node, "k") === "b");
+          const parent = Values.get(under ?? null, "_id");
+          if (typeof parent !== "string") this.#fail("read", "the row holds no node b");
+          this.#counter += 1;
+          const viewed = await this.#view(key, "nodes", new Map(), new Map());
+          const value = [...Values.items(nodes()), { k: "e", parent }];
+          const held = [await this.#held(viewed, "nodes", value, this.#counter)];
+          let sent = [
+            this.#sent(
+              "edit",
+              { key, field: "nodes", value },
+              this.#counter,
+              key,
+              false,
+              held,
+              undefined,
+              (rows) => {
+                const row = rows.get(key);
+                if (row !== undefined) rows.set(key, { ...row, nodes: value });
+              },
+            ),
+          ];
+          for (let pushes = 0; sent.length > 0; pushes += 1) {
+            if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+            const { answered, unstarted } = await this.#push(sent);
+            sent = await this.#rekey(sent.slice(answered), unstarted);
+          }
+          await this.#settle();
+          const outcome = this.#outcomes;
+          this.#say(`the device's node under b; outcomes ${JSON.stringify(outcome)}`);
+          if ((outcome.merge ?? 0) !== 1)
+            this.#fail("refused", `the device's node under b: ${JSON.stringify(outcome)}`);
+          const after = nodes();
+          const left = named(after);
+          if (left !== undefined) this.#fail("read", `after the device's node: ${left}`);
+          const placed = Values.items(after).find((node) => Values.get(node, "k") === "e");
+          if (Values.get(placed ?? null, "parent") !== parent)
+            this.#fail("lost", `the device's node stands elsewhere: ${JSON.stringify(after)}`);
+        });
+        return { nodes: nodes() };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, nodes: nodes() };
         throw error;
       }
     });

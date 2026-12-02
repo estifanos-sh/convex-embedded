@@ -40,6 +40,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
+import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 
 export const experimental_reuseContext = true;
@@ -552,7 +553,8 @@ export const narrow = mutation({
  * it writes what `S` renders. Its row is folded in this transaction by the field's fold, which
  * starts a field not started, as a push's hold folds its own ({@link Holding}), and answers the
  * folded value for the run to render; where that fold does not take it the row is logged for the
- * settle ({@link HostedLaw}). */
+ * settle ({@link HostedLaw}). It reaches the state through the stamp alone: `unchanged` while a
+ * reset runs, the row holding what the run wrote ({@link HostedReset}). */
 export const hosted = mutation({
   get args() {
     return {
@@ -579,6 +581,7 @@ export const hosted = mutation({
     ctx,
     { rest, ...args },
   ): Promise<Id<"chunkRows"> | "unchanged" | { folded: Held }> => {
+    if (!(await Stamp.stands(ctx))) return "unchanged";
     const snap: Snap = await ctx.runQuery(
       internal.chunks.hostedState,
       { field: args.field, kind: args.kind, value: args.value },

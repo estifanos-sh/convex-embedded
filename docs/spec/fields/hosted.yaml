@@ -10,6 +10,17 @@ Write:
   from: [principles.Convex, fields/log.Hosted]
   checked: [hosted]
 
+Inserted:
+  rule: >-
+    A field of a row the run inserts is bare, as a device's insert leaves it (fields/log.yaml,
+    Born), save one whose value holds a list item or tree node without an `_id`, a node naming its
+    parent by its index in the write among them: the run writes that field as Write states, from
+    the empty value, so each such item takes the `_id` its commit assigns and the row holds it, each
+    parent named by it (fields/kinds.yaml, Opaque), as a device names the items its write adds. A row
+    whose items all name their `_id`s stays bare, its start keeping each id it names.
+  from: [Write, fields/log.Born, fields/kinds.Opaque, principles.OnePath]
+  checked: [hosted]
+
 Atomicity:
   rule: >-
     The record commits or rolls back with the mutation's row writes, and its idempotency is the

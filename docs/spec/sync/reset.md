@@ -51,7 +51,8 @@ reset itself (Hosted), so the state a device of the release first reaches may be
 A hosted read of a replicated query answers from the rows, which stand (Kept): it reads no stamp and
 no state of the component, and spends what a plain Convex query of those rows spends, whatever the
 stamp says, as a plain client or a server function expects of Convex. A hosted write is the same
-write: an insert writes no state of the component (fields/log.yaml, Hosted), a delete starts a pass
+write: an insert writes no state of the component (fields/log.yaml, Hosted), save the start of a
+field whose items take their `_id`s at its commit (fields/hosted.yaml, Inserted), a delete starts a pass
 that waits for the reset's end and that the reset clears with the rest (Passes), and any other write
 reaches that state through the stamp alone. Finding the state of another contract it begins the
 reset in its own transaction, as a device's `reset` does, for a mutation may write; finding it empty

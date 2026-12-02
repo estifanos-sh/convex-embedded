@@ -243,32 +243,30 @@ class Writer {
         role: person.role,
       });
     const home = await this.page(space, { icon: seed.icon, title: seed.title }, at, seed.blocks);
-    const nodes: { _id: string; page: PageId; parent?: string }[] = [];
+    const nodes: { page: PageId; parent?: number }[] = [];
     await this.pages(space, undefined, seed.pages, at, nodes);
-    // Each node is keyed by its page's id: a deployment's write stores a tree as written, so a
-    // parent named by its index in the write would reach readers as that index, which they do not
-    // resolve (docs/spec/fields/kinds.yaml, Diff).
     await ctx.db.patch(space, { home, pages: nodes });
   }
 
   private async pages(
     space: SpaceId,
-    parent: PageId | undefined,
+    parent: number | undefined,
     outlines: Outline[],
     at: number,
-    nodes: { _id: string; page: PageId; parent?: string }[],
+    nodes: { page: PageId; parent?: number }[],
   ): Promise<void> {
     for (const [index, outline] of outlines.entries()) {
       const stamp = at - (index + 1) * 3_600_000;
       const id = await this.page(space, outline, stamp, outline.blocks ?? []);
-      nodes.push(parent === undefined ? { _id: id, page: id } : { _id: id, page: id, parent });
+      const node = nodes.length;
+      nodes.push(parent === undefined ? { page: id } : { page: id, parent });
       if (outline.showcase === true) this.showcase = id;
       if (outline.trashed === true) {
         const trashedAt = stamp + DAY / 2;
         await this.ctx.db.patch(id, { trashedAt });
         await this.ctx.scheduler.runAfter(30 * DAY, internal.pages.expire, { id, trashedAt });
       }
-      await this.pages(space, id, outline.pages ?? [], stamp, nodes);
+      await this.pages(space, node, outline.pages ?? [], stamp, nodes);
     }
   }
 

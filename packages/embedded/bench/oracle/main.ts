@@ -499,6 +499,19 @@ const removed = async (): Promise<boolean> => {
   return held;
 };
 
+/** `planted [device]`: a tree a hosted run inserts, its parents named by index, read back by
+ * `_id` and written under by a device ({@link Replay.planted}); `device`, the device inserting it. */
+const planted = async (by: "hosted" | "device" = "hosted"): Promise<boolean> => {
+  const replay = new Replay(1);
+  const left = await replay.planted(by);
+  process.stdout.write(
+    `planted ${by}: the row's tree ${JSON.stringify(left.nodes)}: ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
+  );
+  if (left.failure !== undefined)
+    for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  return left.failure === undefined;
+};
+
 /** `bulk [rows] [size] [batch]`: the live `reset` check's bulk seed through the whole push path,
  * the bytes each table took beside the texts' own ({@link Replay.bulk}), each field's within
  * {@link BULK} of them: a plain Convex insert of the same rows writes the rows alone. */
@@ -544,6 +557,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
   if (args[0] === "behind") return (await behind()) ? 0 : 1;
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
+  if (args[0] === "planted")
+    return (await planted(args[1] === "device" ? "device" : "hosted")) ? 0 : 1;
   if (args[0] === "bulk")
     return (await bulk(Number(args[1] ?? 20), Number(args[2] ?? 125_829), Number(args[3] ?? 10)))
       ? 0
@@ -672,10 +687,11 @@ const main = async (args: readonly string[]): Promise<number> => {
   const rerun = await reruns();
   const behinds = await behind();
   const removal = await removed();
+  const plant = await planted();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
-  return failures.size === 0 && carried && rerun && behinds && removal && grown ? 0 : 1;
+  return failures.size === 0 && carried && rerun && behinds && removal && plant && grown ? 0 : 1;
 };
 
 process.exitCode = await main(process.argv.slice(2));
