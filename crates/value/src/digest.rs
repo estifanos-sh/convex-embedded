@@ -110,6 +110,19 @@ impl Hasher {
         self
     }
 
+    /// The next bytes of a stream: the encoding of the object holding the `count` `fields`, as
+    /// [`Self::value`] writes it, without building the object.
+    pub fn object<'a>(
+        &mut self,
+        count: usize,
+        fields: &mut dyn Iterator<Item = (&'a str, &'a Value)>,
+    ) -> &mut Self {
+        let mut out = Writer::hashing(std::mem::take(&mut self.inner));
+        Value::object(&mut out, count, fields);
+        self.inner = out.hashed();
+        self
+    }
+
     #[must_use]
     pub fn finish(mut self) -> Digest {
         let mut inner: Digest = std::mem::take(&mut self.inner).finalize().into();

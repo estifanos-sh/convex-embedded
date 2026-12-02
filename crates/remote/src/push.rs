@@ -964,7 +964,7 @@ pub struct RecordAnswer {
     /// tick and never persisted, and the durable disposition stays the closed code.
     pub reason: Option<String>,
     /// A rejection's `ConvexError` data, kept on the mutation's receipt as its error's `data`.
-    pub data: Option<Value>,
+    pub data: Option<std::sync::Arc<Value>>,
     pub inserts: Vec<SettledInsert>,
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
@@ -1168,7 +1168,7 @@ impl RecordAnswer {
                     self.reason = Some(refused);
                     Answer::Refused(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
                 } else {
-                    self.data = data;
+                    self.data = data.map(std::sync::Arc::new);
                     Answer::Refused(RejectionCode::Rejected)
                 }
             }

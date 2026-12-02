@@ -654,6 +654,7 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
         Operations::default(),
     )?;
     let socket = reconnecting(&mut driver)?;
+    bench_trace::phased();
     let (usage, ()) = HEAP.measure(|| {
         driver.input(
             value::Time::ZERO,
@@ -663,6 +664,7 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
             },
         );
     });
+    let phases = bench_trace::phases::take();
     let records = driver
         .effects()
         .iter()
@@ -678,6 +680,11 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
         "driver: dispatch of {n} queued ({args} B arguments, {row} B row): {records} carried, {} B allocated, {} allocations",
         usage.allocated, usage.blocks
     );
+    for (phase, [entries, blocks, bytes]) in &phases {
+        println!(
+            "driver: dispatch of {n} queued ({args} B arguments, {row} B row): phase {phase}: {entries} entries, {blocks} allocations, {bytes} bytes allocated"
+        );
+    }
     Ok(usage.allocated)
 }
 

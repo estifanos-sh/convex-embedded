@@ -86,15 +86,24 @@ impl Value {
                 out.byte(Tag::ARRAY);
                 out.list(items, &mut |out, item| item.write(out));
             }
-            Self::Object(fields) => {
-                out.byte(Tag::OBJECT);
-                out.count(fields.len());
-                for (name, value) in fields {
-                    out.str(name);
-                    value.write(out);
-                }
-            }
+            Self::Object(fields) => Self::object(out, fields.len(), fields.iter()),
             Self::CommitTs => out.byte(Tag::COMMIT_TS),
+        }
+    }
+
+    /// The encoding of the object holding the `count` `fields`, in ascending order of their
+    /// names, written without building it.
+    #[inline]
+    pub fn object<'a>(
+        out: &mut Writer,
+        count: usize,
+        fields: impl Iterator<Item = (&'a str, &'a Self)>,
+    ) {
+        out.byte(Tag::OBJECT);
+        out.count(count);
+        for (name, value) in fields {
+            out.str(name);
+            value.write(out);
         }
     }
 

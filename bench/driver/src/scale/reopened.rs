@@ -948,7 +948,7 @@ impl Played {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            r#","fields":[{{"field":"{}","row":{{"$bytes":"{own}"}},"carried":[{carried}]}}]"#,
+            r#","fields":[[{{"field":"{}","row":{{"$bytes":"{own}"}},"carried":[{carried}]}}]]"#,
             storage::reference("notes", ROW, "body")
         )
     }

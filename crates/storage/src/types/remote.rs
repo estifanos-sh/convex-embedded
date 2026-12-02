@@ -891,7 +891,7 @@ pub enum SettledRows {
     /// The record was refused, with the application's data when it threw some;
     /// docs/spec/sync/reclaim.yaml, Reclaimed
     Refused {
-        data: Option<value::Value>,
+        data: Option<std::sync::Arc<value::Value>>,
         reclaimed: bool,
     },
 }
@@ -1026,14 +1026,15 @@ impl AuthoritativeRow {
         let mut hasher = value::Hasher::new(value::Domain::PLAIN);
         match row {
             None => hasher.value(&value::Value::Null),
-            Some(row) => hasher.value(&value::Value::Object(
-                row.iter()
-                    .filter(|(name, _)| {
-                        *name != "_id" && *name != "_creationTime" && !collaborative.contains(name)
-                    })
-                    .map(|(name, value)| (name, value.clone()))
-                    .collect(),
-            )),
+            Some(row) => {
+                let kept = |(name, _): &(&str, &value::Value)| {
+                    *name != "_id" && *name != "_creationTime" && !collaborative.contains(name)
+                };
+                hasher.object(
+                    row.iter().filter(kept).count(),
+                    &mut row.iter().filter(kept),
+                )
+            }
         };
         value::Hex::encode(&hasher.finish())
     }

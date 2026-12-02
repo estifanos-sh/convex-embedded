@@ -339,15 +339,18 @@ impl Txn<'_> {
         mutation_id: &str,
     ) -> Result<Option<Push>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| {
-                keys.origin_bytes_read(
-                    &identity,
-                    OriginKind::PushEnvelope as i64,
-                    mutation_id.as_bytes(),
-                )
-            })?
-            .map(|bytes| push_decode(mutation_id, &bytes))
-            .transpose()
+        let mut push = None;
+        self.driver.keys(&mut |keys| {
+            keys.origin_payload(
+                &identity,
+                OriginKind::PushEnvelope as i64,
+                mutation_id.as_bytes(),
+                &mut |bytes| {
+                    push = Some(push_decode(mutation_id, bytes)?);
+                    Ok(())
+                },
+            )
+        })?;
+        Ok(push)
     }
 }

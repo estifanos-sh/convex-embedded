@@ -200,18 +200,34 @@ impl Keys<'_> {
         kind: i64,
         record_key: &[u8],
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        let key = self.origin_key(self.generation, identity, kind, record_key);
         let mut payload = None;
+        self.origin_payload(identity, kind, record_key, &mut |bytes| {
+            payload = Some(bytes.to_vec());
+            Ok(())
+        })?;
+        Ok(payload)
+    }
+
+    /// [`Self::origin_bytes_read`]'s payload handed to `visit` where the store holds it, without
+    /// a copy; `false` when no record is held.
+    pub(crate) fn origin_payload(
+        &mut self,
+        identity: &str,
+        kind: i64,
+        record_key: &[u8],
+        visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
+    ) -> Result<bool, StorageError> {
+        let key = self.origin_key(self.generation, identity, kind, record_key);
+        let mut visited = Ok(false);
         self.read_with(key?, &mut |bytes| {
             let mut values = Values::new(bytes);
-            payload = Some(
-                values
-                    .int()
-                    .and_then(|_| values.bytes())
-                    .and_then(|payload| Values::new(payload).bytes().map(<[u8]>::to_vec)),
-            );
+            visited = values
+                .int()
+                .and_then(|_| values.bytes())
+                .and_then(|payload| Values::new(payload).bytes())
+                .and_then(|payload| visit(payload).map(|()| true));
         })?;
-        payload.transpose()
+        visited
     }
 
     /// Up to `limit` of `generation`'s records strictly after `after`, in key order, ending once

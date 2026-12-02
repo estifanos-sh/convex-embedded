@@ -1678,7 +1678,12 @@ impl PushLane {
     ) -> RemoteResult<Next> {
         let fields = store.fields();
         let queue = store.remote().envelope();
-        let Some(front) = queue.after(None)? else {
+        #[cfg(feature = "counters")]
+        let read = storage::Phase::enter("dispatch: queued read");
+        let front = queue.after(None)?;
+        #[cfg(feature = "counters")]
+        drop(read);
+        let Some(front) = front else {
             return Ok(Next::Drained);
         };
         if fields.writer()?.is_some_and(|bound| bound != writer) {
@@ -1704,6 +1709,8 @@ impl PushLane {
             if of != batch {
                 break;
             }
+            #[cfg(feature = "counters")]
+            let bound = storage::Phase::enter("dispatch: envelope bound");
             let mut envelope = PushEnvelope::decode(&fields, item)?;
             if envelope.runtime.contract_id != runtime.contract_id {
                 return Err(RemoteError::foreign(format!(
@@ -1715,6 +1722,8 @@ impl PushLane {
             if !bind(store, &mut envelope)? {
                 break;
             }
+            #[cfg(feature = "counters")]
+            drop(bound);
             envelope.chain = store.outbox().chain(&envelope.mutation_id)?;
             if limit
                 .through
@@ -1779,6 +1788,8 @@ impl PushLane {
                     cut = queue.follows(last)?;
                     break;
                 }
+                #[cfg(feature = "counters")]
+                let _read = storage::Phase::enter("dispatch: queued read");
                 queued = queue.after(Some(last))?;
             }
         }

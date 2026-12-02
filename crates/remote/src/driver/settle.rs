@@ -70,7 +70,7 @@ impl Settlement<'_> {
                         ));
                     }
                     let rows = storage::SettledRows::Refused {
-                        data: answer.data.clone(),
+                        data: answer.data.as_ref().map(std::sync::Arc::clone),
                         reclaimed: code == RejectionCode::Reclaimed,
                     };
                     (rejected(queued, code.rejection(), projections), rows)
@@ -92,7 +92,7 @@ impl Settlement<'_> {
         })?;
         let mut tick = RemoteTick::default();
         let cause = self.answer.reason.as_deref().map(|reason| {
-            match self.answer.data.as_ref().and_then(described) {
+            match self.answer.data.as_deref().and_then(described) {
                 Some((inner, message)) => RemoteMutationCause::new(Some(inner), message),
                 None => {
                     RemoteMutationCause::new(self.settled.err().map(RejectionCode::as_str), reason)
