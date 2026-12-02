@@ -1,7 +1,19 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { palettes, radius, space, type } from "./theme.ts";
+import { icons } from "./icons.ts";
+import {
+  curve,
+  elevation,
+  focus,
+  icon,
+  layout,
+  motion,
+  palettes,
+  radius,
+  space,
+  type,
+} from "./theme.ts";
 
 /**
  * Writes the theme's tokens for the demos that cannot import TypeScript, run with
@@ -37,6 +49,10 @@ const argb = (hex: string): string => {
 const pairs = <T extends Record<string, number>>(scale: T): [string, number][] =>
   Object.entries(scale);
 
+const upper = (name: string): string => name[0]?.toUpperCase() + name.slice(1);
+const named = (prefix: string, name: string): string => `${prefix}${upper(name)}`;
+const fixed = (value: number): string => String(value);
+
 const css = [
   `/* ${header} */`,
   "",
@@ -57,7 +73,19 @@ const css = [
   ...pairs(type.weight).map(([name, value]) => `  --weight-${name}: ${value};`),
   ...pairs(type.leading).map(([name, value]) => `  --leading-${name}: ${value};`),
   `  --font-sans: "${type.family}", ui-sans-serif, system-ui, sans-serif;`,
-  `  --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;`,
+  `  --font-mono: ${type.mono.web};`,
+  ...pairs(type.tracking).map(([name, value]) => `  --tracking-${name}: ${value}em;`),
+  ...pairs(motion).map(([name, value]) => `  --motion-${name}: ${value}ms;`),
+  ...Object.entries(curve).map(
+    ([name, value]) => `  --curve-${name}: cubic-bezier(${value.join(", ")});`,
+  ),
+  ...pairs(layout).map(([name, value]) => `  --layout-${kebab([name])}: ${value}px;`),
+  ...pairs(icon).map(([name, value]) => `  --icon-${name}: ${value}px;`),
+  `  --focus-width: ${focus.width}px;`,
+  `  --focus-offset: ${focus.offset}px;`,
+  ...Object.entries(elevation).map(
+    ([name, { y, blur }]) => `  --elevation-${name}: 0 ${y}px ${blur}px var(--shadow-${name});`,
+  ),
   "}",
   "",
   "@media (prefers-color-scheme: dark) {",
@@ -89,6 +117,26 @@ const swift = [
     ([name, value]) => `  static let size${camel(["", name])}: CGFloat = ${value}`,
   ),
   `  static let family = "${type.family}"`,
+  `  static let monoFamily = "${type.mono.ios}"`,
+  ...pairs(type.tracking).map(
+    ([name, value]) => `  static let ${named("tracking", name)}: CGFloat = ${fixed(value)}`,
+  ),
+  ...pairs(motion).map(
+    ([name, value]) => `  static let ${named("motion", name)} = ${value / 1000}`,
+  ),
+  ...Object.entries(curve).map(
+    ([name, value]) => `  static let ${named("curve", name)}: [Double] = [${value.join(", ")}]`,
+  ),
+  ...pairs(layout).map(
+    ([name, value]) => `  static let ${named("layout", name)}: CGFloat = ${value}`,
+  ),
+  ...pairs(icon).map(([name, value]) => `  static let ${named("icon", name)}: CGFloat = ${value}`),
+  `  static let focusWidth: CGFloat = ${focus.width}`,
+  `  static let focusOffset: CGFloat = ${focus.offset}`,
+  ...Object.entries(elevation).flatMap(([name, { y, blur }]) => [
+    `  static let ${named("elevation", name)}Y: CGFloat = ${y}`,
+    `  static let ${named("elevation", name)}Blur: CGFloat = ${blur}`,
+  ]),
   "",
   "  enum UI {",
   ...tokens.map(
@@ -135,10 +183,58 @@ const kotlin = [
   ...pairs(space).map(([name, value]) => `    val space${camel(["", name])} = ${value}.dp`),
   ...pairs(radius).map(([name, value]) => `    val radius${camel(["", name])} = ${value}.dp`),
   ...pairs(type.size).map(([name, value]) => `    val size${camel(["", name])} = ${value}.sp`),
+  ...pairs(type.tracking).map(
+    ([name, value]) => `    val ${named("tracking", name)} = ${fixed(value)}.em`,
+  ),
+  ...pairs(motion).map(([name, value]) => `    const val ${named("motion", name)} = ${value}`),
+  ...Object.entries(curve).map(
+    ([name, value]) =>
+      `    val ${named("curve", name)} = floatArrayOf(${value.map((n) => `${n}f`).join(", ")})`,
+  ),
+  ...pairs(layout).map(([name, value]) => `    val ${named("layout", name)} = ${value}.dp`),
+  ...pairs(icon).map(([name, value]) => `    val ${named("icon", name)} = ${value}.dp`),
+  `    val focusWidth = ${focus.width}.dp`,
+  `    val focusOffset = ${focus.offset}.dp`,
+  ...Object.entries(elevation).flatMap(([name, { y, blur }]) => [
+    `    val ${named("elevation", name)}Y = ${y}.dp`,
+    `    val ${named("elevation", name)}Blur = ${blur}.dp`,
+  ]),
+  "}",
+  "",
+].join("\n");
+
+const glyphs = Object.entries(icons);
+const swiftIcons = [
+  `// ${header}`,
+  "",
+  "enum Icon: String {",
+  ...glyphs.map(([name]) => `  case ${name}`),
+  "",
+  "  var symbol: String {",
+  "    switch self {",
+  ...glyphs.map(([name, glyph]) => `    case .${name}: "${glyph.sf}"`),
+  "    }",
+  "  }",
+  "}",
+  "",
+].join("\n");
+
+const kotlinIcons = [
+  `// ${header}`,
+  "",
+  "package dev.convex.embedded.notes",
+  "",
+  "enum class Icon(val symbol: String, val fill: Boolean) {",
+  ...glyphs.map(
+    ([name, glyph], at) =>
+      `    ${name}("${glyph.material}", ${"fill" in glyph})${at === glyphs.length - 1 ? ";" : ","}`,
+  ),
   "}",
   "",
 ].join("\n");
 
 writeFileSync(`${notes}/web/src/theme.css`, css);
+writeFileSync(`${notes}/swift/Notes/Icon.swift`, swiftIcons);
+writeFileSync(`${notes}/android/src/main/kotlin/dev/convex/embedded/notes/Icon.kt`, kotlinIcons);
 writeFileSync(`${notes}/swift/Notes/Theme.swift`, swift);
 writeFileSync(`${notes}/android/src/main/kotlin/dev/convex/embedded/notes/Theme.kt`, kotlin);

@@ -15,6 +15,7 @@ class Palette(
     val backgroundSelected: Color,
     val backgroundError: Color,
     val backgroundSuccess: Color,
+    val backgroundScrim: Color,
     val contentPrimary: Color,
     val contentSecondary: Color,
     val contentTertiary: Color,
@@ -22,9 +23,11 @@ class Palette(
     val contentError: Color,
     val contentSuccess: Color,
     val contentOnAccent: Color,
+    val contentDisabled: Color,
     val lineWhisper: Color,
     val lineStandard: Color,
     val lineEmphasis: Color,
+    val lineFocus: Color,
     val accentBase: Color,
     val accentPressed: Color,
     val selectionBackground: Color,
@@ -35,6 +38,21 @@ class Palette(
     val statusRejected: Color,
     val statusPeer: Color,
     val statusSealed: Color,
+    val statusBackgroundOffline: Color,
+    val statusBackgroundRejected: Color,
+    val statusBackgroundPeer: Color,
+    val statusBackgroundSealed: Color,
+    val shadowE1: Color,
+    val shadowE2: Color,
+    val shadowE3: Color,
+    val presenceBrown: Color,
+    val presenceRed: Color,
+    val presenceOrange: Color,
+    val presenceYellow: Color,
+    val presenceGreen: Color,
+    val presenceBlue: Color,
+    val presencePurple: Color,
+    val presencePink: Color,
     val stripeYellow: Color,
     val stripeRed: Color,
     val stripePlum: Color,
@@ -68,6 +86,7 @@ object Theme {
         backgroundSelected = Color(0x29F26B1D),
         backgroundError = Color(0x1FC03F38),
         backgroundSuccess = Color(0x1F34785C),
+        backgroundScrim = Color(0x66211718),
         contentPrimary = Color(0xFF211718),
         contentSecondary = Color(0xFF6D6258),
         contentTertiary = Color(0xFF938576),
@@ -75,9 +94,11 @@ object Theme {
         contentError = Color(0xFFC03F38),
         contentSuccess = Color(0xFF34785C),
         contentOnAccent = Color(0xFFFFFFFF),
+        contentDisabled = Color(0x61211718),
         lineWhisper = Color(0x1A211718),
         lineStandard = Color(0x2E211718),
         lineEmphasis = Color(0x61211718),
+        lineFocus = Color(0xFFF26B1D),
         accentBase = Color(0xFFF26B1D),
         accentPressed = Color(0xFFD8492F),
         selectionBackground = Color(0xFFF26B1D),
@@ -88,6 +109,21 @@ object Theme {
         statusRejected = Color(0xFFC03F38),
         statusPeer = Color(0xFF8D2676),
         statusSealed = Color(0xFF3D2A2C),
+        statusBackgroundOffline = Color(0x1F946B1A),
+        statusBackgroundRejected = Color(0x1FC03F38),
+        statusBackgroundPeer = Color(0x1F8D2676),
+        statusBackgroundSealed = Color(0x1F3D2A2C),
+        shadowE1 = Color(0x1F211718),
+        shadowE2 = Color(0x29211718),
+        shadowE3 = Color(0x38211718),
+        presenceBrown = Color(0xFF64473A),
+        presenceRed = Color(0xFFE03E3E),
+        presenceOrange = Color(0xFFD9730D),
+        presenceYellow = Color(0xFFDFAB01),
+        presenceGreen = Color(0xFF4D6461),
+        presenceBlue = Color(0xFF0B6E99),
+        presencePurple = Color(0xFF6940A5),
+        presencePink = Color(0xFFAD1A72),
         stripeYellow = Color(0xFFF3B01C),
         stripeRed = Color(0xFFEE342F),
         stripePlum = Color(0xFF8D2676),
@@ -120,6 +156,7 @@ object Theme {
         backgroundSelected = Color(0x3DF26B1D),
         backgroundError = Color(0x3DC03F38),
         backgroundSuccess = Color(0x3D34785C),
+        backgroundScrim = Color(0x99211718),
         contentPrimary = Color(0xFFFFFAF0),
         contentSecondary = Color(0xFFBCB6AF),
         contentTertiary = Color(0xFF857D79),
@@ -127,9 +164,11 @@ object Theme {
         contentError = Color(0xFFD98A82),
         contentSuccess = Color(0xFF85AC97),
         contentOnAccent = Color(0xFFFFFFFF),
+        contentDisabled = Color(0x61FFFAF0),
         lineWhisper = Color(0x1AFFFAF0),
         lineStandard = Color(0x33FFFAF0),
         lineEmphasis = Color(0x70FFFAF0),
+        lineFocus = Color(0xFFF26B1D),
         accentBase = Color(0xFFF26B1D),
         accentPressed = Color(0xFFD8492F),
         selectionBackground = Color(0xFFF26B1D),
@@ -140,6 +179,21 @@ object Theme {
         statusRejected = Color(0xFFD98A82),
         statusPeer = Color(0xFFBB7BA7),
         statusSealed = Color(0xFFCEC8C0),
+        statusBackgroundOffline = Color(0x3DF3B01C),
+        statusBackgroundRejected = Color(0x3DD98A82),
+        statusBackgroundPeer = Color(0x3DBB7BA7),
+        statusBackgroundSealed = Color(0x3DCEC8C0),
+        shadowE1 = Color(0x00000000),
+        shadowE2 = Color(0x00000000),
+        shadowE3 = Color(0x00000000),
+        presenceBrown = Color(0xFF8E6552),
+        presenceRed = Color(0xFFEC4040),
+        presenceOrange = Color(0xFFE3790D),
+        presenceYellow = Color(0xFFDFAB01),
+        presenceGreen = Color(0xFF6B8B87),
+        presenceBlue = Color(0xFF0E87BC),
+        presencePurple = Color(0xFF8552D7),
+        presencePink = Color(0xFFDA208F),
         stripeYellow = Color(0xFFF3B01C),
         stripeRed = Color(0xFFEE342F),
         stripePlum = Color(0xFF8D2676),
@@ -186,4 +240,35 @@ object Theme {
     val sizeHeading2 = 22.sp
     val sizeHeading1 = 28.sp
     val sizeDisplay = 32.sp
+    val trackingDisplay = -0.02.em
+    val trackingHeading = -0.01.em
+    val trackingBase = 0.em
+    const val motionQuick = 120
+    const val motionStandard = 200
+    const val motionEmphasized = 320
+    val curveStandard = floatArrayOf(0.2f, 0f, 0f, 1f)
+    val curveEmphasized = floatArrayOf(0.05f, 0.7f, 0.1f, 1f)
+    val layoutSidebar = 264.dp
+    val layoutSidebarMin = 220.dp
+    val layoutSidebarMax = 360.dp
+    val layoutInspector = 360.dp
+    val layoutColumn = 720.dp
+    val layoutGutter = 24.dp
+    val layoutIndent = 16.dp
+    val layoutRow = 30.dp
+    val layoutTouchIos = 44.dp
+    val layoutTouchAndroid = 48.dp
+    val layoutBar = 44.dp
+    val iconSm = 16.dp
+    val iconMd = 18.dp
+    val iconLg = 20.dp
+    val iconXl = 24.dp
+    val focusWidth = 2.dp
+    val focusOffset = 2.dp
+    val elevationE1Y = 1.dp
+    val elevationE1Blur = 3.dp
+    val elevationE2Y = 4.dp
+    val elevationE2Blur = 12.dp
+    val elevationE3Y = 12.dp
+    val elevationE3Blur = 32.dp
 }
