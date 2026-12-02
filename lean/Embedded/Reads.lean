@@ -621,4 +621,83 @@ example :
     fieldReads (σ := Nat) id (fun r => r == 0) [⟨⟨[0], fun _ v => v + 1⟩, [0]⟩] 0 = false ∧
       bornHead id (fun r => r == 0) (fun _ => 0) (fun _ => 0) 0 = 0 := by decide
 
+/-! ## The rows a record's device read
+
+Deployment oracle seed 1, calls history 219: record #8 edits only a held `body` of row k3, so its
+push leaves the row to the settle; in the next call, record #12 names no field of k3 and its handler
+reads k3. The check read `S` of k3's `body` (another record of the call names k3), the writer's
+unfolded row included, but the rule handed it only to a record writing k3 or past one naming it, so
+#12 read the row, `""`, where its device read `"k"` and plain Convex, running #8 before #12, reads
+`"k"` (`stood_read`). The rule now also shows, of each row its device's run read (`q`,
+sync/push.yaml, Sent), every field whose writer holds a row no fold folded (`pend`: the fields its
+device names, `b`, its own records no fold folded, `Field::pending`), which the check reads: sound where
+`pend` covers every field whose head on the push's snapshot is not its row, a record reads every
+field of a row its device read as Convex's queued run does (`read_convex`); a field its writer
+holds nothing unfolded of reads as before (`read_same`), and its entry is none, so it is handed
+nothing (`read_free`). -/
+
+/-- Whether a record shows `f` past `before`, a row its device read counted where its writer holds
+a row of `f` no fold folded. -/
+def showsRead (pend : Nat → Bool) (reads : List Nat) (before : List (Rec σ)) (w : Wrote σ)
+    (f : Nat) : Bool :=
+  shows rowOf before w f || (decide (rowOf f ∈ reads) && pend f)
+
+/-- The rule with the rows a record's device read. -/
+def readRuled (pend : Nat → Bool) (reads : List Nat) (row s0 : Nat → σ) (before : List (Rec σ))
+    (w : Wrote σ) (f : Nat) : σ :=
+  if showsRead rowOf pend reads before w f then heads s0 before f else row f
+
+omit [DecidableEq σ] in
+/-- A field no record of `before` named stands as the head on the push's snapshot. -/
+theorem heads_unseen (s0 : Nat → σ) (before : List (Rec σ)) (f : Nat)
+    (h : seen before f = false) : heads s0 before f = s0 f := by
+  induction before generalizing s0 with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [seen, List.any_cons, Bool.or_eq_false_iff, decide_eq_false_iff_not] at h
+    simp only [heads, List.foldl_cons] at ih ⊢
+    rw [ih (step s0 r) (by simpa [seen] using h.2)]
+    simp [step, h.1]
+
+omit [DecidableEq σ] in
+/-- Sound `pend`: a record reads every field of a row its device read as `S` before it, what
+Convex's queued run of the writer's records reads. -/
+theorem read_convex (pend : Nat → Bool) (reads : List Nat) (row s0 : Nat → σ)
+    (sound : ∀ g, s0 g ≠ row g → pend g = true) (before : List (Rec σ)) (w : Wrote σ) (f : Nat)
+    (hf : rowOf f ∈ reads) : readRuled rowOf pend reads row s0 before w f = heads s0 before f := by
+  unfold readRuled
+  split
+  · rfl
+  · next h =>
+    simp only [showsRead, shows, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, not_or,
+      not_and] at h
+    have hp : pend f = false := by simpa using h.2 hf
+    have hs : seen before f = false := by simpa using h.1.2
+    rw [heads_unseen s0 before f hs]
+    by_cases hne : s0 f = row f
+    · exact hne.symm
+    · have := sound f hne
+      simp [hp] at this
+
+omit [DecidableEq σ] in
+/-- A field its writer holds nothing unfolded of reads as the rule before. -/
+theorem read_same (pend : Nat → Bool) (reads : List Nat) (row s0 : Nat → σ)
+    (before : List (Rec σ)) (w : Wrote σ) (f : Nat) (h : pend f = false) :
+    readRuled rowOf pend reads row s0 before w f = ruled rowOf row s0 before w f := by
+  simp [readRuled, ruled, showsRead, h]
+
+/-- A field whose head is its row is handed no entry. -/
+theorem read_free (row s : σ) (h : s = row) : entry row s = none := by simp [entry, h]
+
+/-- History 219 at its smallest: field 0 is k3's `body`, field 1 its `items`, both of row 3; the
+row holds 0 (`""`) and the head 1 (`"k"`, #8's unfolded row). #10 names `items`, #11 nothing; #12
+names nothing and reads row 3. The rule before read 0; the rule now reads 1. -/
+theorem stood_read :
+    ruled (σ := Nat) (fun _ => 3) (fun _ => 0) (fun f => if f = 0 then 1 else 0)
+        [⟨[1], fun _ _ => 5⟩, ⟨[], fun _ v => v⟩] ⟨⟨[], fun _ v => v⟩, []⟩ 0 = 0 ∧
+      readRuled (σ := Nat) (fun _ => 3) (fun f => f == 0) [3] (fun _ => 0)
+          (fun f => if f = 0 then 1 else 0) [⟨[1], fun _ _ => 5⟩, ⟨[], fun _ v => v⟩]
+          ⟨⟨[], fun _ v => v⟩, []⟩ 0 = 1 := by
+  decide
+
 end Embedded.Reads

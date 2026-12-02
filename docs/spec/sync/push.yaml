@@ -80,10 +80,13 @@ Sent:
     (mutations/admission.yaml, Claim), sent in one byte string before the digest of each row it
     wrote (Answered). The rows its run read of tables holding held fields go as one string, each
     run of rows of one table its name and then each row's id joined by `,`, the runs joined by `;`
-    (`q`; fields/log.yaml, Reads): Convex bounds an array at 8,192 items and a string only by the
-    call's bytes, so no count of rows a run may read fails the call untyped where plain Convex
-    applies it, and the deployment's rows handed to a record replayed alone and the rows its
-    replay missed travel the same way. A list of objects that grows with the rows, fields or items
+    (`q`; fields/log.yaml, Reads), and each held field of those rows that holds a record of its
+    device no fold folded goes by its table, row, name and reference in pages as the lists below
+    (`b`; fields/log.yaml, Prepared), a call carrying any such field naming its writer as a call
+    carrying held records does, whose `S` the check reads. Convex bounds an array at 8,192 items
+    and a string only by the call's bytes, so no count of rows a run may read fails the call
+    untyped where plain Convex applies it, and the deployment's rows handed to a record replayed
+    alone and the rows its replay missed travel the same way. A list of objects that grows with the rows, fields or items
     a record writes (its fields' rows `w`, its held fields `h`, and a held field's rows, one a
     container it wrote) goes as pages of at most 8,192 items, so a record writing up to Convex's
     16,000 documents fails no call untyped either, nor does any list that grows with those rows

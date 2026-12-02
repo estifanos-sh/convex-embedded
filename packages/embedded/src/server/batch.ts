@@ -76,6 +76,11 @@ export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
  * container it changed by its address (root first, then `Fold.addresses` order), the argument
  * it took as its declared whole value and that argument's edit where it differs from the row, and
  * the pair its call keyed against ({@link Unlanded}). */
+/** A held field by its row and its reference, as a device names one it holds a record of that no
+ * fold folded ({@link Carried}). */
+export const unfoldedValidator = () =>
+  v.object({ table: v.string(), rowId: v.string(), name: v.string(), field: v.string() });
+
 export const heldFieldValidator = () =>
   v.object({
     table: v.string(),
@@ -217,6 +222,9 @@ export const pushedValidator = () =>
     rows: v.optional(v.bytes()),
     /** {@link Reads}: the rows of tables holding held fields its device's run read. */
     reads: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
+    /** {@link Carried}: each held field of those rows that holds a record of its device no fold
+     * folded, which the call's check reads `S` of. */
+    unfolded: v.optional(v.array(unfoldedValidator())),
     /**
      * Set on a record a call carrying it alone the deployment failed untyped: why, as Convex
      * answered its device. It travels as the same stub and is refused `EMBEDDED_REJECTED` with that
@@ -233,7 +241,8 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * `t` its time, `p` its logical fingerprint's eight bytes then each row's print, `i` the id it
  * minted for each row it inserted, which names the row's table, joined by `,`, `w` its fields' rows
  * and `h` its held fields, each {@link Paged}, a held field's rows too, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
- * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `r` its
+ * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `b` the
+ * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
  * revision checkpoints, `g` its author's chain, and `o` and `x` a
  * stub's size and failure. A list it holds nothing in is absent.
  */
@@ -265,6 +274,7 @@ export const sentValidator = () => {
     r: v.optional(pushed.revisionCheckpoints),
     g: pushed.chain,
     q: v.optional(v.string()),
+    b: v.optional(pagedValidator(unfoldedValidator())),
     o: pushed.oversize,
     x: pushed.failed,
   });
@@ -307,6 +317,7 @@ export function decodeSent(sent: SentRecord): Pushed {
     revisionCheckpoints: sent.r ?? [],
     ...(sent.g === undefined ? {} : { chain: sent.g }),
     ...(sent.q === undefined ? {} : { reads: decodeReads(sent.q) }),
+    ...(sent.b === undefined ? {} : { unfolded: Paged.decode(sent.b) }),
     ...(sent.o === undefined ? {} : { oversize: sent.o }),
     ...(sent.x === undefined ? {} : { failed: sent.x }),
   };

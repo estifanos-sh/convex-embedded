@@ -238,7 +238,8 @@ export class Call {
    * lookup, with the rows its records run insert ({@link Born}). */
   async #open(call: HeldCall): Promise<Heads> {
     const { request, installation } = this;
-    const named = request.records.flatMap(({ held }) => held ?? []);
+    const held = request.records.flatMap(({ held }) => held ?? []);
+    const named = [...held, ...request.records.flatMap(({ unfolded }) => unfolded ?? [])];
     const rows = [...named, ...request.records.flatMap(({ fields }) => fields)];
     const inserted = request.records
       .filter(({ counter }) => counter > this.#through)
@@ -270,7 +271,11 @@ export class Call {
               ]
             : [],
         ),
-        rows.map(({ table, rowId }, at) => ({ table, rowId: hosted(at, rowId), lineage: rowId })),
+        rows.flatMap(({ table, rowId }, at) =>
+          at >= held.length && at < named.length
+            ? []
+            : [{ table, rowId: hosted(at, rowId), lineage: rowId }],
+        ),
       ),
       request.records.map(({ held }) => held ?? []),
       this.#inserted,
@@ -351,7 +356,7 @@ export class Call {
       Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#reserve),
       Meter.plus(Meter.plus(rows, Call.#stands(pushed)), this.#admits),
     );
-    const { args, reads: _reads, ...rest } = pushed;
+    const { args, reads: _reads, unfolded: _unfolded, ...rest } = pushed;
     lineages.clear();
     const ids = [args, pushed.fields.map(({ rowId }) => rowId)];
     const inserting = Inserts.decode(pushed.inserts);
@@ -494,7 +499,7 @@ export class Call {
         else this.#heads?.drop(holdingRecord);
         break;
       }
-      const { args: given, reads: _reads, ...other } = record;
+      const { args: given, reads: _reads, unfolded: _unfolded, ...other } = record;
       const rows = next === at ? first.rows : this.#rows(record);
       const heads = preparing?.held;
       const entry: RunRequest["records"][number] = {
@@ -964,14 +969,17 @@ export class Call {
     if (heads === undefined) return { record: pushed };
     const before = (place: Place): Promise<Value | undefined> => this.#before(place);
     const held = pushed.held === undefined ? [] : await this.#lineages.bindFields(pushed.held);
-    const rows = new Set([...fields, ...held].map(({ table, rowId }) => `${table}\u0000${rowId}`));
+    const at = ({ table, rowId }: { table: string; rowId: string }): string =>
+      `${table}\u0000${rowId}`;
     const stood = await heads.reads(
       pushed.counter,
       new Set(held.map(({ field }) => field)),
       whole,
-      rows,
+      new Set([...fields, ...held].map(at)),
       before,
       need,
+      new Set(this.#lineages.found([...(pushed.reads ?? []), ...(pushed.unfolded ?? [])]).map(at)),
+      new Set((pushed.unfolded ?? []).map(({ field }) => field)),
     );
     if (pushed.held === undefined) return { record: pushed, stood };
     const record = { ...pushed, held };

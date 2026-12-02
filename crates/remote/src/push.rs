@@ -94,11 +94,31 @@ pub struct PushEnvelope {
     /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read, by
     /// table, each by its hosted id once the store maps it, which binding rewrites.
     pub reads: Vec<(String, String)>,
+    /// docs/spec/fields/log.yaml, Prepared: each held field of those rows, as (table, row, name),
+    /// that holds a record of this device no fold folded, its row by its hosted id once the store
+    /// maps it, which binding rewrites.
+    pub unfolded: Vec<(String, String, String)>,
+}
+
+/// docs/spec/fields/log.yaml, Prepared: `unfolded` past the fields the record's own held writes
+/// name, which the deployment reads as `S` already.
+fn unnamed(
+    unfolded: Vec<(String, String, String)>,
+    held: &[HeldEntry],
+) -> Vec<(String, String, String)> {
+    unfolded
+        .into_iter()
+        .filter(|(table, row_id, name)| {
+            !held.iter().any(|entry| {
+                entry.table == *table && entry.row_id == *row_id && entry.name == *name
+            })
+        })
+        .collect()
 }
 
 impl PushEnvelope {
     pub fn decode(fields: &storage::Fields<'_>, queued: QueuedPush) -> RemoteResult<Self> {
-        let QueuedPush { push, reads } = queued;
+        let push = queued.push;
         let rows = push
             .fields
             .into_iter()
@@ -133,6 +153,7 @@ impl PushEnvelope {
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
+        let unfolded = unnamed(queued.unfolded, &held);
         let logical_fingerprint = push
             .logical_fingerprint
             .get(..16)
@@ -178,7 +199,8 @@ impl PushEnvelope {
                 .map(RevisionCheckpoint::decode)
                 .collect(),
             chain: None,
-            reads,
+            reads: queued.reads,
+            unfolded,
             mutation_id: push.mutation_id,
             logical_fingerprint,
             commit_seq: push.commit_seq,
@@ -202,10 +224,26 @@ impl PushEnvelope {
     /// (docs/spec/sync/push.yaml, Sent), and the digest of each row it wrote, which the answer
     /// names a row it left as the device holds it by (docs/spec/sync/push.yaml, Answered).
     pub(crate) fn pushed(&self) -> Json<'_> {
-        let mut entry = vec![
-            ("a", Json::Value(&self.args)),
-            ("c", Json::Owned(count(self.counter))),
-        ];
+        let mut entry = vec![("a", Json::Value(&self.args))];
+        paged(
+            &mut entry,
+            "b",
+            self.unfolded
+                .iter()
+                .map(|(table, row_id, name)| {
+                    Json::Object(vec![
+                        (
+                            "field",
+                            Json::Owned(Value::String(storage::reference(table, row_id, name))),
+                        ),
+                        ("name", Json::Text(name)),
+                        ("rowId", Json::Text(row_id)),
+                        ("table", Json::Text(table)),
+                    ])
+                })
+                .collect(),
+        );
+        entry.push(("c", Json::Owned(count(self.counter))));
         listed(
             &mut entry,
             "d",

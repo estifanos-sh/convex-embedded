@@ -17,7 +17,9 @@
  * an earlier record of the same call inserted (born), each maybe reading the `count` query before
  * or after its write or writing more than its argument (replaced), edits through a nested
  * replicated call reading and writing the caller's row, a nested call stamping the text the
- * call's earlier records left in a plain column (docs/spec/mutations/nested.yaml, Seated), an edit
+ * call's earlier records left in a plain column (docs/spec/mutations/nested.yaml, Seated), or,
+ * first in its call, the text an earlier call's record edited that no settle folded yet
+ * (docs/spec/fields/log.yaml, Prepared), an edit
  * of a plain column after a nested query on the stale snapshot, each such nested call's row the
  * next record's of the call as often as not, text typed into a row's text at a position as the
  * handler reads it (`type`), and deletes, born rows among them; calls follow each other settled or
@@ -54,6 +56,7 @@ import { Row as Chunk } from "../../src/sequence/chunk/op";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { HeldKind } from "../../src/server/held";
+import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
 import { Nested } from "../walker/nested";
 import {
@@ -260,6 +263,9 @@ export class Replay {
   readonly #model = new Map<string, Row>();
   /** Each row's hosted id, as its insert's answer named it, by key. */
   readonly #ids = new Map<string, string>();
+  /** The held fields of each row the device holds an applied record of that no fold folded yet,
+   * which a settle folds: `Field::pending` in `crates/storage`. */
+  readonly #unfolded = new Map<string, Set<string>>();
   readonly #offs = { next: 0 };
   readonly #outcomes: Record<string, number> = {};
   readonly #flipped = new Set<number>();
@@ -709,6 +715,7 @@ export class Replay {
       );
     if (failed.length > 0) this.#fail("threw", `a scheduled job failed: ${failed.join("; ")}`);
     this.#settled = true;
+    this.#unfolded.clear();
     this.#flips();
     this.#hold();
   }
@@ -868,7 +875,9 @@ export class Replay {
     records: readonly Sent[],
     replica = REPLICA,
   ): Promise<{ answered: number; unstarted: Map<string, string> }> {
-    const held = records.some((record) => record.held.length > 0);
+    const held = records.some(
+      (record) => record.held.length > 0 || this.#read(record).b !== undefined,
+    );
     const writer = Hex.encode(Writer.replica(replica).bytes);
     const request = {
       kind: "batch",
@@ -895,6 +904,7 @@ export class Replay {
                 ),
               }
             : {}),
+          ...this.#read(record),
         };
       }),
     };
@@ -920,6 +930,41 @@ export class Replay {
         );
     }
     return { answered: answers.length, unstarted };
+  }
+
+  /** docs/spec/fields/log.yaml, Reads: the rows of `notes` its device's run read, past the row it
+   * inserts, by hosted id, as `crates/remote` sends them (`q`): its own row, and every row a `count`
+   * query before or after its write reads. A row a record of the call inserted, which no answer
+   * named yet, goes unsent, a superset elsewhere: a row sent it did not read is handed unread.
+   * With them each held field of those rows it holds a record of that no fold folded (`b`). */
+  #read(record: Sent): {
+    q?: string;
+    b?: { table: string; rowId: string; name: string; field: string }[][];
+  } {
+    if (record.name === "insert" || record.name === "born") return {};
+    const keys = record.args.query === undefined ? [record.key] : [...this.#model.keys()];
+    const rows = keys.flatMap((key) => {
+      const rowId = this.#ids.get(key);
+      return rowId === undefined ? [] : [{ key, table: App.TABLE, rowId }];
+    });
+    const unfolded = rows.flatMap(({ key, table, rowId }) =>
+      [...(this.#unfolded.get(key) ?? [])].flatMap((name) =>
+        key === record.key && record.held.some((each) => each.name === name)
+          ? []
+          : [
+              {
+                table,
+                rowId,
+                name,
+                field: Lineage.ref(table, rowId, name),
+              },
+            ],
+      ),
+    );
+    return {
+      ...(rows.length === 0 ? {} : { q: Packed.encode(rows) }),
+      ...(unfolded.length === 0 ? {} : { b: Paged.encode(unfolded) }),
+    };
   }
 
   /** A record's answer: the outcome its draw expects, the model moved where it applied. */
@@ -948,6 +993,11 @@ export class Replay {
       );
     record.apply(this.#model);
     this.#applied.add(record.counter);
+    for (const each of record.held) {
+      const fields = this.#unfolded.get(record.key) ?? new Set<string>();
+      fields.add(each.name);
+      this.#unfolded.set(record.key, fields);
+    }
     if (record.local !== undefined) {
       const inserts = Values.get(Values.get(answer, "effects") ?? null, "inserts");
       const id = Paged.decode(Values.items(inserts).map((page) => Values.items(page)))[0];
@@ -1036,9 +1086,11 @@ export class Replay {
         if (row !== undefined) rows.set(key, { ...row, n: Number(row.n) + 7 });
       });
     }
-    if (roll >= 0.92) {
+    const unfolded = standing.find((each) => this.#unfolded.get(each)?.has("body") === true);
+    const first = born.size === 0 && removed.size === 0 && views.size === 0 && written.size === 0;
+    if (roll >= 0.92 || (roll >= 0.88 && first && unfolded !== undefined)) {
       const edited = standing.filter((each) => written.has(`${each}\u0000body`));
-      const peeked = edited.length > 0 ? random.of(edited) : key;
+      const peeked = edited.length > 0 ? random.of(edited) : (unfolded ?? key);
       this.#follow = peeked;
       this.#counter = counter;
       return this.#sent("peek", { key: peeked }, counter, peeked, false, [], undefined, (rows) => {

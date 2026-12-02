@@ -7,6 +7,9 @@ pub struct QueuedPush {
     /// docs/spec/fields/log.yaml, Reads: the rows its run read, none for a push queued by a store
     /// that kept no read set.
     pub reads: Vec<(String, String)>,
+    /// docs/spec/fields/log.yaml, Prepared: each held field of those rows, as (table, row, name),
+    /// that holds a record of this device no fold folded.
+    pub unfolded: Vec<(String, String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

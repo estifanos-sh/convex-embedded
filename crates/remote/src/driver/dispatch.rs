@@ -70,6 +70,9 @@ impl Call {
             .into_iter()
             .map(|ready| ready.envelope)
             .collect::<VecDeque<_>>();
+        // docs/spec/fields/log.yaml, Prepared: a call that names only unfolded fields carries no
+        // held record, so its answer is heard as such a call's.
+        let holds = sent.iter().any(|envelope| !envelope.held.is_empty());
         Self {
             went,
             born: Born::of(&sent),
@@ -80,7 +83,7 @@ impl Call {
             result: None,
             sent_at,
             answers: None,
-            held: held.map(|_| Vec::new()),
+            held: held.filter(|_| holds).map(|_| Vec::new()),
             whole: held.is_some_and(|held| held.whole),
             landed: Vec::new(),
             retired,
@@ -1800,7 +1803,22 @@ impl PushLane {
             return Ok(Next::Hold);
         }
         let held = if minting.entries.is_empty() {
-            None
+            // docs/spec/fields/log.yaml, Prepared: a call naming only unfolded fields still names
+            // its writer, whose `S` its check reads.
+            ready
+                .iter()
+                .any(|ready| !ready.envelope.unfolded.is_empty())
+                .then(|| {
+                    (
+                        HeldCall::new(
+                            value::Hex::encode(&held.writer.0),
+                            Vec::new(),
+                            false,
+                            Vec::new(),
+                        ),
+                        Vec::new(),
+                    )
+                })
         } else {
             let (call, _) = fields.held(&[], |holds| {
                 held.fly(&mut holds.fields, &minting.entries, minting.fence)
@@ -1841,6 +1859,11 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
         }
     }
     for (table, row_id) in &mut envelope.reads {
+        if let Some(hosted) = hosted_id_of(store, table, row_id)? {
+            *row_id = hosted;
+        }
+    }
+    for (table, row_id, _) in &mut envelope.unfolded {
         if let Some(hosted) = hosted_id_of(store, table, row_id)? {
             *row_id = hosted;
         }

@@ -169,6 +169,9 @@ interface Held {
   named?: number;
   /** The run whose table last took its read: none, or an earlier run, where the table holds none. */
   handed?: number;
+  /** The run whose table took its read for every record past one whose device read its row
+   * ({@link Carried}). */
+  wide?: number;
 }
 
 /** A field's `S` as the call's view read it: on the call's own snapshot where `current`. */
@@ -614,7 +617,11 @@ export class Heads {
    * field only records after it named, prepared ahead in a run that ended before them, is not
    * named for it. The call opens every held field it reads once, at its first record. `need`, for
    * a record replayed alone ({@link Reads}): of the fields named before it, only those of `need`'s
-   * rows, the rows its device's run read, never one a field named before it on every row. */
+   * rows, the rows its device's run read, never one a field named before it on every row. `read`,
+   * the rows its device's run read: each field of them the call holds that the run's table took or
+   * `unfolded` names, the fields holding the device's records no fold folded, reads as `S`, the
+   * writer's rows an earlier call logged and no fold folded included, for this record and every
+   * later one of its run, as Convex's queued mutations each read what the ones before wrote. */
   async reads(
     counter: number,
     named: ReadonlySet<string>,
@@ -622,6 +629,8 @@ export class Heads {
     rows: ReadonlySet<string>,
     value: (place: Place) => Promise<Value | undefined>,
     need?: ReadonlySet<string>,
+    read: ReadonlySet<string> = new Set(),
+    unfolded: ReadonlySet<string> = new Set(),
   ): Promise<Stood[]> {
     if (!this.#opened && this.places.length > 0) {
       this.#opened = true;
@@ -659,6 +668,29 @@ export class Heads {
         ...(before(holding) ? { named: true as const } : {}),
       });
     };
+    for (const row of read)
+      for (const field of this.#rows.get(row) ?? []) {
+        const holding = this.#fields.get(field);
+        if (holding === undefined || seen.has(holding) || named.has(field)) continue;
+        const fresh = holding.handed !== this.#run;
+        if (fresh && !unfolded.has(field)) continue;
+        seen.add(holding);
+        if (holding.wide === this.#run && !(fresh || holding.moved)) continue;
+        const stood = await Heads.#read(holding);
+        if (fresh && stood === undefined) continue;
+        holding.moved = false;
+        holding.handed = this.#run;
+        holding.wide = this.#run;
+        this.#dirty.delete(holding);
+        const { table, rowId, name } = holding.place;
+        out.push({
+          table,
+          rowId,
+          name,
+          ...(stood === undefined ? {} : { read: stood }),
+          named: true,
+        });
+      }
     for (const row of rows)
       for (const field of this.#rows.get(row) ?? []) await hand(this.#fields.get(field));
     if (need !== undefined) {

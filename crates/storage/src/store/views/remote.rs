@@ -603,8 +603,13 @@ impl Txn<'_> {
             return Ok(None);
         };
         let reads = self.queued_reads(&mutation_id)?;
+        let unfolded = self.held_unfolded(&reads)?;
         self.queued_push(&mutation_id)?
-            .map(|push| crate::types::QueuedPush { push, reads })
+            .map(|push| crate::types::QueuedPush {
+                push,
+                reads,
+                unfolded,
+            })
             .ok_or_else(missing_envelope)
             .map(Some)
     }
@@ -617,8 +622,13 @@ impl Txn<'_> {
             return Ok(None);
         };
         let reads = self.queued_reads(&mutation_id)?;
+        let unfolded = self.held_unfolded(&reads)?;
         self.queued_push_sent(&mutation_id)?
-            .map(|push| crate::types::QueuedPush { push, reads })
+            .map(|push| crate::types::QueuedPush {
+                push,
+                reads,
+                unfolded,
+            })
             .ok_or_else(missing_envelope)
             .map(Some)
     }

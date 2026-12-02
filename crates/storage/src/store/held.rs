@@ -646,6 +646,34 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/fields/log.yaml, Prepared: each held field of `rows` that holds a record of this
+    /// device no fold folded, as (table, row, name), which the push names beside the rows its run
+    /// read so the deployment reads it as `S`.
+    pub(crate) fn held_unfolded(
+        &self,
+        rows: &[(String, String)],
+    ) -> Result<Vec<(String, String, String)>, StorageError> {
+        let mut out = Vec::new();
+        if rows.is_empty() {
+            return Ok(out);
+        }
+        let held = self.holds()?;
+        for (table, id) in rows {
+            let runtime = self.store().runtime(table)?;
+            for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
+                if holds(kind)
+                    && held
+                        .fields
+                        .get(&super::reference(table, id, &def.field))
+                        .is_some_and(Field::pending)
+                {
+                    out.push((table.clone(), id.clone(), def.field.clone()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
     /// put back, since this last answered.
     /// docs/spec/storage/ids.md, Settled: the held fields of `table`'s row `minted`, refiled with
