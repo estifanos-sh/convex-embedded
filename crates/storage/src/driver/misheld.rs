@@ -18,6 +18,9 @@ pub struct Misheld {
     pub pinned: u64,
     /// After a snapshot's keyspaces staged a write of the held key and were refused it.
     pub snapshot: u64,
+    /// In and after a snapshot that read, through `Keys::kept`, a held key and a key not yet held
+    /// after staging a write to each, and was refused them.
+    pub own: u64,
 }
 
 fn misread(keys: &Keys<'_>, key: &[u8]) -> Result<u64, StorageError> {
@@ -103,6 +106,20 @@ pub fn misheld(rounds: usize) -> Result<Misheld, StorageError> {
         });
         drop(snapshot);
         misheld.snapshot += u64::from(staged.is_ok()) + check(&key)?;
+
+        let unheld = format!("unheld{round:08}").into_bytes();
+        write(&unheld, &[1])?;
+        let (mut snapshot, stamp) = driver.pinned()?;
+        let mut inside = 0;
+        let own = driver.snapshot_keys((&mut snapshot, stamp), &mut |keys| {
+            keys.write(key.clone(), vec![10]);
+            inside += misread(keys, &key)?;
+            keys.write(unheld.clone(), vec![10]);
+            inside += misread(keys, &unheld)?;
+            Ok(())
+        });
+        drop(snapshot);
+        misheld.own += inside + u64::from(own.is_ok()) + check(&key)? + check(&unheld)?;
     }
     Ok(misheld)
 }

@@ -36,6 +36,11 @@ pub fn run() -> ExitCode {
             small.snapshot,
             large.snapshot,
         ),
+        (
+            "in and after a snapshot's read of its own refused write",
+            small.own,
+            large.own,
+        ),
     ] {
         pass &= super::none(
             "K1",

@@ -13,9 +13,10 @@
 //! [`Keys`], which stages each one of a key held here; a range deleted stages each held key it
 //! covers as absent; a snapshot's keyspaces stage nothing, since no commit takes what they wrote.
 //! A key never read through [`Keys::kept`] is not held. A snapshot read answers from memory, and
-//! holds what it read, only while no locked transaction began since before its pin: one that did
-//! may have committed a value later than the version the snapshot pinned, or written the key
-//! without memory knowing it.
+//! holds what it read, only while no locked transaction began since before its pin, and while it
+//! staged nothing: a locked transaction that began may have committed a value later than the
+//! version the snapshot pinned, or written the key without memory knowing it, and what a snapshot
+//! staged it reads back as its own, though no commit takes it.
 
 use rustc_hash::FxHashMap;
 
@@ -62,8 +63,8 @@ impl Value {
 /// One key held here.
 #[derive(Debug, Default)]
 struct Slot {
-    /// Whether `committed` is the store's committed value: not yet, for a key the transaction in
-    /// flight read first, nor once a transaction that staged it rolled back.
+    /// Whether `committed` is the store's committed value: not yet for a key the transaction in
+    /// flight read first, nor after that transaction rolled back.
     known: bool,
     committed: Value,
     /// Whether the transaction in flight staged `next`.
@@ -304,9 +305,13 @@ impl Keys<'_> {
     }
 
     fn kept_spelled(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        let reads = match self.reads {
+            Reads::Pinned(_) if self.txn.staged() => Reads::Pinned(None),
+            reads => reads,
+        };
         {
             let kept = self.kept.lock();
-            let held = match self.reads {
+            let held = match reads {
                 Reads::Locked => kept.locked(key),
                 Reads::Pinned(stamp) => kept.pinned(key, stamp),
             };
@@ -316,7 +321,7 @@ impl Keys<'_> {
         }
         let value = self.read(key)?;
         let mut kept = self.kept.lock();
-        match self.reads {
+        match reads {
             Reads::Locked => {
                 let at = kept.slot(key);
                 kept.stage_at(at, value.as_deref());
