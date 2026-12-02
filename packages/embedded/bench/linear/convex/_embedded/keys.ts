@@ -16,6 +16,7 @@ export const state = makeFunctionReference<
     recovery: string | null;
     fingerprint: string;
     unverified: string[];
+    request: string | null;
   }
 >("_embedded/keys:state");
 
