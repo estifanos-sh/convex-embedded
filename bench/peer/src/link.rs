@@ -33,11 +33,15 @@
 //! - `hostile [dir]`: what a hostile member sends over its link: a signed frame stamped past
 //!   2^53 - 1, a frame signed by another key, one frame replayed, messages whose list counts claim
 //!   every byte left (flat, and 63 arrays deep), a removed device's frames with a note binding its
-//!   author to another key, and authors and notes no directory row names
-//!   (docs/spec/sync/peers.yaml, Bounded). Held when each is refused or dropped writing nothing, a
-//!   decode reserves within 4 times the message (a value's lists one value a byte), the walks
-//!   100 messages cost stay within 2x as the strangers grow tenfold, and a fresh link places the
-//!   next honest frame.
+//!   author to another key, authors and notes no directory row names, a `rejected` and a note in
+//!   another member's name it did not sign, verdicts on records the end holds no frame of, and
+//!   item ids chosen to collide under `FxHash` (docs/spec/sync/peers.yaml, Bounded, Released,
+//!   Tree). Held when each is refused or dropped writing nothing, a decode reserves within 4
+//!   times the message (a value's lists one value a byte), the walks 100 messages cost and the
+//!   bytes 1,000 unheld verdicts keep stay within 2x as they grow tenfold, an author's own
+//!   `rejected` is kept with its signature, undecodable bytes refuse their link `contract`, chosen
+//!   ids cost within 2x an id at 1,000 and 10,000, and a fresh link places the next honest
+//!   frame.
 #![expect(
     clippy::cast_precision_loss,
     reason = "a harness: its shares and ratios are reported, never exact"
@@ -797,14 +801,20 @@ fn exiled(dir: &Path) -> Result<bool, StorageError> {
     at.links
         .received(&at.store, 1, &framed(3, 1, 1, Vec::new())?)?;
     let bare = holds(at, 3)?;
-    let note = remote::link::wire::Message::Note(remote::link::wire::Note {
+    let mut note = remote::link::wire::Note {
         from: near,
         author: 3,
         to: far,
         generation: 1 << 40,
         open: true,
-    });
-    at.links.received(&at.store, 1, &note.encode())?;
+        signature: [0; 64],
+    };
+    note.signature = seed(1)?.said(&note.statement());
+    at.links.received(
+        &at.store,
+        1,
+        &remote::link::wire::Message::Note(note).encode(),
+    )?;
     at.links
         .received(&at.store, 1, &framed(3, 2, 2, Vec::new())?)?;
     let noted = holds(at, 3)?;
@@ -836,6 +846,7 @@ fn strangers(dir: &Path, n: u32) -> Result<(u64, u64), StorageError> {
             to: [9; 32],
             generation: 1,
             open: true,
+            signature: [0; 64],
         });
         at.links.received(&at.store, 1, &note.encode())?;
     }
@@ -858,6 +869,226 @@ fn crowded(dir: &Path) -> Result<bool, StorageError> {
     Ok(ratio <= 2.0 && small_heard == 0 && large_heard == 0)
 }
 
+/// Whether member 2 holds `author`'s record `counter` rejected.
+fn rejected(at: &Member, author: u32, counter: u64) -> Result<bool, StorageError> {
+    let Some(frame) = at.store.session().frame(author, Turn::new(0, counter))? else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        at.store.session().verdict(&frame)?,
+        Some(storage::Decided::Rejected(_))
+    ))
+}
+
+/// A verdict naming `author`'s record `counter` rejected, signed by `signer`'s key.
+fn verdict(signer: u32, author: u32, counter: u64) -> Result<Vec<u8>, StorageError> {
+    let counter = Turn::new(0, counter);
+    let vouch = seed(signer)?.said(&remote::link::wire::Verdict::statement(author, counter));
+    Ok(
+        remote::link::wire::Message::Verdict(remote::link::wire::Verdict {
+            author,
+            counter,
+            rejected: true,
+            inserts: Vec::new(),
+            proof: Some(remote::link::wire::Proof::Signed(vouch)),
+        })
+        .encode(),
+    )
+}
+
+/// docs/spec/sync/peers.yaml, Released and Bounded: member 1 relays a verdict naming author 3's
+/// placed record rejected that member 1 signed, not author 3: refused `identity`, the record
+/// kept. Then `n` verdicts author 3 signed on its records member 2 holds no frame of, over a
+/// fresh link: the bytes member 2 keeps of them. Then author 3's own on its placed record,
+/// which member 2 takes and keeps beside the frame, its signature with it.
+fn relayed(
+    dir: &Path,
+    n: u64,
+) -> Result<(bool, Vec<endpoint::peer::Fault>, i64, bool), StorageError> {
+    let mut session = hostile_session(dir, &format!("verdicts{n}"), 3)?;
+    let at = second(&mut session)?;
+    at.links
+        .received(&at.store, 1, &framed(3, 1, 1, Vec::new())?)?;
+    faults(at);
+    at.links.received(&at.store, 1, &verdict(1, 3, 1)?)?;
+    let refused = faults(at);
+    let kept = rejected(at, 3, 1)?;
+    session.link(2, 0, 1)?;
+    session.pump()?;
+    let at = second(&mut session)?;
+    let unheld: Vec<Vec<u8>> = (0..n)
+        .map(|counter| verdict(3, 3, 1_000 + counter))
+        .collect::<Result<_, _>>()?;
+    let (usage, outcome) = bench_trace::HEAP.measure(|| -> Result<(), StorageError> {
+        for bytes in &unheld {
+            at.links.received(&at.store, 2, bytes)?;
+            at.links.effects().for_each(drop);
+        }
+        Ok(())
+    });
+    outcome?;
+    at.links.received(&at.store, 2, &verdict(3, 3, 1)?)?;
+    let vouched = rejected(at, 3, 1)?
+        && at
+            .store
+            .session()
+            .frame(3, Turn::new(0, 1))?
+            .map(|frame| at.store.session().verdict(&frame))
+            .transpose()?
+            .flatten()
+            .is_some_and(|decided| matches!(decided, storage::Decided::Rejected(Some(_))));
+    Ok((kept, refused, usage.live, vouched))
+}
+
+fn verdicts(dir: &Path) -> Result<bool, StorageError> {
+    let (kept, refused, small, vouched) = relayed(dir, 1_000)?;
+    let (_, _, large, _) = relayed(dir, 10_000)?;
+    let ratio = large as f64 / small.max(1) as f64;
+    println!(
+        "link hostile verdicts: a relayer's `rejected` on author 3's placed record retracted it {kept}, refused {refused:?}; author 3's verdicts on unheld records kept {small} B after 1,000, {large} B after 10,000 ({ratio:.2}x); its own on its placed record taken with its signature {vouched} (false, [Forged], within 2x, true is the law)"
+    );
+    Ok(!kept && refused == [endpoint::peer::Fault::Forged] && ratio <= 2.0 && vouched)
+}
+
+/// Member 3's note of its link to member 2 at `generation`, signed by `signer`'s key.
+fn third(
+    session: &Session,
+    signer: u32,
+    generation: u64,
+    open: bool,
+) -> Result<Vec<u8>, StorageError> {
+    let mut note = remote::link::wire::Note {
+        from: *session.keys.get(2).ok_or_else(|| failed("a key"))?,
+        author: 3,
+        to: *session.keys.get(1).ok_or_else(|| failed("a key"))?,
+        generation,
+        open,
+        signature: [0; 64],
+    };
+    note.signature = seed(signer)?.said(&note.statement());
+    Ok(remote::link::wire::Message::Note(note).encode())
+}
+
+/// docs/spec/sync/peers.yaml, Tree and Bounded: member 1 relays a note in member 3's name of its
+/// link to member 2, closed at a generation past any clock, that member 3 never signed: refused
+/// `identity`, so member 3's own note at a later stamp of its clock, over a fresh link, is
+/// taken.
+fn noted(dir: &Path) -> Result<bool, StorageError> {
+    let mut session = hostile_session(dir, "noted", 3)?;
+    let forged = third(&session, 1, 1 << 60, false)?;
+    let own = third(&session, 3, 2, true)?;
+    let at = second(&mut session)?;
+    at.links.received(&at.store, 1, &forged)?;
+    let refused = faults(at);
+    session.link(2, 0, 1)?;
+    session.pump()?;
+    let at = second(&mut session)?;
+    let before = at.links.counts.heard;
+    at.links.received(&at.store, 2, &own)?;
+    let heard = at.links.counts.heard - before;
+    println!(
+        "link hostile noted: a relayed note in member 3's name it never signed refused {refused:?}; member 3's own later note taken {heard} ([Forged], 1 is the law)"
+    );
+    Ok(heard == 1 && refused == [endpoint::peer::Fault::Forged])
+}
+
+/// docs/spec/sync/peers.yaml, Bounded: bytes that do not decode refuse their link `contract`.
+fn undecoded() -> bool {
+    let (_, effects) = endpoint::peer::State::Greeted
+        .step(endpoint::peer::Event::Fault(endpoint::peer::Fault::Garbled));
+    let effects: Vec<endpoint::peer::Effect> = effects.iter().collect();
+    println!(
+        "link hostile undecoded: bytes that do not decode give {effects:?} ([Refuse(Contract), Part] is the law)"
+    );
+    effects
+        == [
+            endpoint::peer::Effect::Refuse(endpoint::Refusal::Contract),
+            endpoint::peer::Effect::Part,
+        ]
+}
+
+/// An item id that counts each comparison of it with another.
+struct Probed(sequence::chunk::items::ItemId);
+
+static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl std::hash::Hash for Probed {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl PartialEq for Probed {
+    fn eq(&self, other: &Self) -> bool {
+        PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0 == other.0
+    }
+}
+
+impl Eq for Probed {}
+
+/// `n` item ids of one writer whose counters, each within 2^53 - 1, give `FxHash`'s finished hash
+/// one value in its low 20 bits, hashbrown's bucket, and in its top 7, hashbrown's tag: `FxHash`'s
+/// state is `(h + counter) * K`, rotated left 26 as it finishes, so the counter that gives any
+/// chosen state is one multiply by K's inverse.
+fn colliding(n: usize) -> Vec<sequence::chunk::items::ItemId> {
+    use std::hash::BuildHasher as _;
+    const K: u64 = 0xf135_7aea_2e62_a9c5;
+    let mut inverse = K;
+    for _ in 0..5 {
+        inverse = inverse.wrapping_mul(2_u64.wrapping_sub(K.wrapping_mul(inverse)));
+    }
+    let author = sequence::chunk::key::Author::new(
+        sequence::chunk::key::Who::Index(1),
+        sequence::chunk::key::Minter::Device,
+    );
+    let id = |counter: i64| sequence::chunk::items::ItemId { author, counter };
+    let base = rustc_hash::FxBuildHasher.hash_one(id(0)).rotate_right(26);
+    let fixed: u64 = ((1 << 27) - 1) << 31;
+    let mut out = Vec::with_capacity(n);
+    let mut free = 0_u64;
+    while out.len() < n {
+        free += 1;
+        let state = (free & ((1 << 31) - 1)) | ((free >> 31) << 58) | fixed;
+        let counter = state.wrapping_sub(base).wrapping_mul(inverse);
+        if let Ok(counter) = i64::try_from(counter)
+            && counter > 0
+            && counter.cast_unsigned() <= sequence::SAFE
+        {
+            out.push(id(counter));
+        }
+    }
+    out
+}
+
+/// The comparisons the engine's map of item ids makes holding and finding `ids`, each once.
+fn probes(ids: &[sequence::chunk::items::ItemId]) -> u64 {
+    PROBES.store(0, std::sync::atomic::Ordering::Relaxed);
+    let mut map: sequence::chunk::Chosen<Probed, usize> = sequence::chunk::Chosen::default();
+    for (at, id) in ids.iter().enumerate() {
+        map.insert(Probed(*id), at);
+    }
+    let missed = ids
+        .iter()
+        .filter(|id| !map.contains_key(&Probed(**id)))
+        .count();
+    PROBES.load(std::sync::atomic::Ordering::Relaxed) + missed as u64
+}
+
+/// docs/spec/sync/peers.yaml, Bounded: item ids a writer chose to collide under `FxHash`, 1,000
+/// and 10,000 of them, in the map a list's and a tree's render and diff hold their ids in: the
+/// comparisons an id.
+fn collided() -> bool {
+    let (small, large) = (colliding(1_000), colliding(10_000));
+    let (few, many) = (probes(&small), probes(&large));
+    let (each_few, each_many) = (few as f64 / 1_000.0, many as f64 / 10_000.0);
+    let ratio = each_many / each_few.max(1.0);
+    println!(
+        "link hostile collided: chosen ids compared {few} times at 1,000 ({each_few:.1} an id), {many} at 10,000 ({each_many:.1} an id, {ratio:.2}x) (within 2x an id is the law)"
+    );
+    ratio <= 2.0
+}
+
 /// docs/spec/sync/peers.yaml, Signed, Stamp, Members, Link: what a hostile member can send.
 fn hostile(dir: &Path) -> Result<bool, StorageError> {
     let mut held = true;
@@ -866,6 +1097,10 @@ fn hostile(dir: &Path) -> Result<bool, StorageError> {
     held &= amplified(dir)?;
     held &= exiled(dir)?;
     held &= crowded(dir)?;
+    held &= verdicts(dir)?;
+    held &= noted(dir)?;
+    held &= undecoded();
+    held &= collided();
     Ok(held)
 }
 

@@ -15,6 +15,7 @@ iroh = { workspace = true }
 iroh-relay = { workspace = true }
 kernel = { workspace = true }
 remote = { workspace = true }
+rustc-hash = { workspace = true }
 rustls = { workspace = true }
 seal = { workspace = true }
 sequence = { workspace = true }

@@ -44,3 +44,12 @@ pub mod text;
 pub mod tree;
 pub mod values;
 pub mod writers;
+
+/// The hasher of every map and set keyed by what a chunk names: item ids, value ids and writers,
+/// which a writer chooses, keyed by what each process draws, so no writer can choose keys that
+/// collide (docs/spec/sync/peers.yaml, Bounded).
+pub type Seeded = std::hash::RandomState;
+
+pub type Chosen<K, V> = std::collections::HashMap<K, V, Seeded>;
+
+pub type ChosenSet<K> = std::collections::HashSet<K, Seeded>;

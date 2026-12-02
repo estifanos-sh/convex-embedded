@@ -27,9 +27,8 @@ use std::rc::Rc;
 
 use value::{Reader, Refusal, Writer as Bytes};
 
+use super::Chosen;
 use super::items::{Item, Items};
-use rustc_hash::FxHashMap;
-
 use super::key::{Author, El, Inc, Minter, POSITIONS, Part, Run, Tie, Who};
 use super::marks::Marks;
 use super::pages::Weighed;
@@ -126,7 +125,7 @@ pub struct Names {
     /// reader reads place 0 as the pusher's index; a frame's keeps an index as an index, for a
     /// member reads its place 0 as the author's session place.
     renames: bool,
-    ties: FxHashMap<u64, Tie>,
+    ties: Chosen<u64, Tie>,
     weighed: bool,
     /// The run a read is spelling, kept between runs so each run read allocates only itself.
     run: Vec<El>,
@@ -140,7 +139,7 @@ impl Names {
             spelled: Spelled::Indexed,
             own: None,
             renames: true,
-            ties: FxHashMap::default(),
+            ties: Chosen::default(),
             weighed: false,
             run: Vec::new(),
         }
@@ -154,7 +153,7 @@ impl Names {
             spelled: Spelled::Named(places),
             own,
             renames: true,
-            ties: FxHashMap::default(),
+            ties: Chosen::default(),
             weighed: false,
             run: Vec::new(),
         }
@@ -188,7 +187,7 @@ impl Names {
             spelled: Spelled::Named(1),
             own: None,
             renames: true,
-            ties: FxHashMap::default(),
+            ties: Chosen::default(),
             weighed: false,
             run: Vec::new(),
         }

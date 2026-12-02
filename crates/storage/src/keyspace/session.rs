@@ -9,10 +9,12 @@
 //!   frames carry that field writer's rows;
 //! - frames: `[SessionFrames][identity][author][draw][counter]` → flags (the member knows the author's
 //!   chain through the frame (Chain), a verdict named the record rejected (Released), the record
-//!   holds the author's signature, and the frame is the member's own call's), the frame, encoded,
-//!   for the member's own call its mutation id, so a send that finds the frame alone still writes
-//!   the call's framed record (docs/spec/storage/outbox.md, Framed), then the chain (8 bytes) where
-//!   known and the signature (64 bytes) where held, last so a frame neither pays for them: an
+//!   holds the author's signature, the frame is the member's own call's, and the record holds its
+//!   author's signature of the verdict that named it rejected), the frame, encoded, for the
+//!   member's own call its mutation id, so a send that finds the frame alone still writes the
+//!   call's framed record (docs/spec/storage/outbox.md, Framed), then the chain (8 bytes) where
+//!   known, the signature (64 bytes) where held and the verdict's (64 bytes) where held, last so a
+//!   frame neither pays for them: an
 //!   author's last key is its entry in the member's vector (Link), so no vector is kept beside
 //!   them;
 //! - cells: `[SessionCells][identity][table][row][field]` → the key of the write a field shows and
@@ -45,6 +47,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
 use crate::push::Frame;
+use crate::store::Decided;
 
 /// The field a row's own cell is filed under: no Convex field is named by the empty string.
 pub(crate) const ROW: &str = "";
@@ -328,15 +331,20 @@ const REJECTED: u8 = 2;
 const SIGNED: u8 = 4;
 /// A frame record's first byte: the frame's mutation id follows it.
 const CALLED: u8 = 8;
-/// The bytes a frame record's chain and signature take at its end, by its flags.
+/// A frame record's first byte: the record holds its author's signature of the verdict that named
+/// it rejected (docs/spec/sync/peers.yaml, Released), after the frame's.
+const VOUCHED: u8 = 16;
+/// The bytes a frame record's chain and signatures take at its end, by its flags.
 const fn trailing(flags: u8) -> usize {
-    (if flags & KNOWN == 0 { 0 } else { 8 }) + if flags & SIGNED == 0 { 0 } else { 64 }
+    (if flags & KNOWN == 0 { 0 } else { 8 })
+        + (if flags & SIGNED == 0 { 0 } else { 64 })
+        + if flags & VOUCHED == 0 { 0 } else { 64 }
 }
 
-/// A frame record's flags, and its bytes past them less the chain and signature at its end.
+/// A frame record's flags, and its bytes past them less the chain and signatures at its end.
 fn opened(bytes: &[u8]) -> Result<(u8, &[u8]), StorageError> {
     let (&flags, rest) = bytes.split_first().ok_or_else(|| corrupt("a chain"))?;
-    if flags & !(KNOWN | REJECTED | SIGNED | CALLED) != 0 {
+    if flags & !(KNOWN | REJECTED | SIGNED | CALLED | VOUCHED) != 0 {
         return Err(corrupt("a chain"));
     }
     let body = rest
@@ -369,14 +377,36 @@ fn called(bytes: &[u8]) -> Result<Option<String>, StorageError> {
 }
 
 fn signed(bytes: &[u8]) -> Result<Option<Signature>, StorageError> {
-    let (flags, _) = opened(bytes)?;
+    let (flags, body) = opened(bytes)?;
     if flags & SIGNED == 0 {
         return Ok(None);
     }
-    let at = bytes.len() - 64;
+    let at = 1 + body.len() + if flags & KNOWN == 0 { 0 } else { 8 };
     Ok(Some(
-        bytes[at..].try_into().map_err(|_| corrupt("a signature"))?,
+        bytes
+            .get(at..at + 64)
+            .and_then(|signature| signature.try_into().ok())
+            .ok_or_else(|| corrupt("a signature"))?,
     ))
+}
+
+/// Whether a verdict named the record rejected, with its author's signature of that verdict where
+/// the record holds it.
+fn rejection(bytes: &[u8]) -> Result<Option<Decided>, StorageError> {
+    let (flags, _) = opened(bytes)?;
+    if flags & REJECTED == 0 {
+        return Ok(None);
+    }
+    if flags & VOUCHED == 0 {
+        return Ok(Some(Decided::Rejected(None)));
+    }
+    let at = bytes.len() - 64;
+    Ok(Some(Decided::Rejected(Some(
+        bytes
+            .get(at..)
+            .and_then(|signature| signature.try_into().ok())
+            .ok_or_else(|| corrupt("a verdict's signature"))?,
+    ))))
 }
 
 #[cold]
@@ -668,12 +698,15 @@ impl Keys<'_> {
         found
     }
 
-    /// Marks `author`'s frame `counter` rejected; nothing where the member holds no such frame.
+    /// Marks `author`'s frame `counter` rejected, with its author's signature of the verdict
+    /// where `vouch` gives it, which a record marked before without one takes too; nothing where
+    /// the member holds no such frame.
     pub(crate) fn session_reject(
         &mut self,
         identity: &str,
         author: u32,
         counter: Turn,
+        vouch: Option<&Signature>,
     ) -> Result<(), StorageError> {
         let Some(mut bytes) = self.read(self.frame_key(identity, author, counter)?)? else {
             return Ok(());
@@ -681,27 +714,33 @@ impl Keys<'_> {
         let Some(flags) = bytes.first_mut() else {
             return Err(corrupt("a chain"));
         };
-        if *flags & REJECTED != 0 {
+        let vouch = vouch.filter(|_| *flags & VOUCHED == 0);
+        if *flags & REJECTED != 0 && vouch.is_none() {
             return Ok(());
         }
         *flags |= REJECTED;
+        if let Some(vouch) = vouch {
+            *flags |= VOUCHED;
+            bytes.extend_from_slice(vouch);
+        }
         let key = self.frame_key(identity, author, counter)?.into_bytes();
         self.write(key, bytes);
         Ok(())
     }
 
-    /// Whether a verdict named `author`'s record `counter` rejected here: one point read.
+    /// Whether a verdict named `author`'s record `counter` rejected here, and its author's
+    /// signature of the verdict where the record holds it: one point read.
     pub(crate) fn session_rejected(
         &self,
         identity: &str,
         author: u32,
         counter: Turn,
-    ) -> Result<bool, StorageError> {
-        let mut rejected = false;
+    ) -> Result<Option<Decided>, StorageError> {
+        let mut found = Ok(None);
         self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
-            rejected = bytes.first().is_some_and(|flags| flags & REJECTED != 0);
+            found = rejection(bytes);
         })?;
-        Ok(rejected)
+        found
     }
 
     fn cell_key(

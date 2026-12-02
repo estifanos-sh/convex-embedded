@@ -212,9 +212,15 @@ impl<'f> Inserts<'f> {
     }
 }
 
-/// What a member decided of a record: whether a verdict named it rejected, and the hosted id of
-/// each row its run inserted, `(table, minted, hosted)`.
-pub(super) type Decided = (bool, Vec<(String, String, String)>);
+/// What a member decided of a record (docs/spec/sync/peers.yaml, Released).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decided {
+    /// A verdict named it rejected, with its author's signature of that verdict where the member
+    /// holds it.
+    Rejected(Option<Signature>),
+    /// The hosted id of each row its run inserted, `(table, minted, hosted)`.
+    Inserted(Vec<(String, String, String)>),
+}
 
 /// The frame's held writes, each naming its row by the place of the image that writes it.
 /// Each held row of a frame as it carries it, `framed` giving each row's ops spelled
@@ -1556,6 +1562,7 @@ impl Txn<'_> {
         &self,
         author: u32,
         counter: Turn,
+        vouch: Option<&Signature>,
     ) -> Result<Option<CommitResult>, StorageError> {
         self.atomic(|| {
             let head = self.session_head()?.ok_or_else(closed)?;
@@ -1564,7 +1571,7 @@ impl Txn<'_> {
             };
             let identity = self.identity_key.read();
             self.driver
-                .keys(&mut |keys| keys.session_reject(&identity, author, counter))?;
+                .keys(&mut |keys| keys.session_reject(&identity, author, counter, vouch))?;
             drop(identity);
             if author == head.me {
                 return self.session_reverted(&frame);
@@ -1620,6 +1627,21 @@ impl Txn<'_> {
                 }
             }
             self.session_commit(rows)
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the author's signature of the verdict that named its
+    /// record `counter` rejected, which this member decided before without it.
+    pub(super) fn session_vouch(
+        &self,
+        author: u32,
+        counter: Turn,
+        vouch: &Signature,
+    ) -> Result<(), StorageError> {
+        self.atomic(|| {
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.session_reject(&identity, author, counter, Some(vouch)))
         })
     }
 
@@ -1853,15 +1875,15 @@ impl Txn<'_> {
             .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Mapped { .. })))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the verdict this member holds of `frame`'s record,
-    /// `(rejected, inserts)`: rejected where a verdict named it so here, else the hosted id of
-    /// each row its run inserted where this member maps every one; none otherwise. One rule for
-    /// every verdict an end sends of a record it did not just hear.
+    /// docs/spec/sync/peers.yaml, Released: the verdict this member holds of `frame`'s record:
+    /// rejected where a verdict named it so here, with its author's signature where held, else the
+    /// hosted id of each row its run inserted where this member maps every one; none otherwise.
+    /// One rule for every verdict an end sends of a record it did not just hear.
     pub(super) fn session_verdict(&self, frame: &Frame) -> Result<Option<Decided>, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            if keys.session_rejected(&identity, frame.author, frame.turn())? {
-                return Ok(Some((true, Vec::new())));
+            if let Some(rejected) = keys.session_rejected(&identity, frame.author, frame.turn())? {
+                return Ok(Some(rejected));
             }
             if frame.inserts.is_empty() {
                 return Ok(None);
@@ -1879,7 +1901,7 @@ impl Txn<'_> {
                 };
                 inserts.push((insert.table.clone(), insert.local_id.clone(), hosted));
             }
-            Ok(Some((false, inserts)))
+            Ok(Some(Decided::Inserted(inserts)))
         })
     }
 

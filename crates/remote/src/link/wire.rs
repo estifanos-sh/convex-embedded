@@ -19,8 +19,8 @@ pub struct Entry {
 }
 
 /// An end's announcement that its link to another member opened or closed, by their keys, with
-/// the author index its own frames carry; a later generation of the same end replaces an earlier
-/// one (docs/spec/sync/peers.yaml, Tree).
+/// the author index its own frames carry, signed by `from`; a later generation of the same end
+/// replaces an earlier one (docs/spec/sync/peers.yaml, Tree).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
     pub from: [u8; 32],
@@ -28,16 +28,60 @@ pub struct Note {
     pub to: [u8; 32],
     pub generation: u64,
     pub open: bool,
+    pub signature: Signature,
+}
+
+/// What a statement's first byte names (docs/spec/sync/peers.yaml, Tree, Released).
+const REJECTED: u8 = 1;
+const NOTED: u8 = 2;
+
+impl Note {
+    /// What `from` signs of the note: all of it but the signature.
+    #[must_use]
+    pub fn statement(&self) -> Vec<u8> {
+        let mut out = Writer::new();
+        out.byte(NOTED);
+        out.raw(&self.from);
+        out.u32(self.author);
+        out.raw(&self.to);
+        out.u64(self.generation);
+        out.bool(self.open);
+        out.finish()
+    }
 }
 
 /// The author's verdict on one of its records, with the hosted id its run gave each row it
-/// inserted, `(table, minted, hosted)` (docs/spec/sync/peers.yaml, Placed, Released).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// inserted, `(table, minted, hosted)` (docs/spec/sync/peers.yaml, Placed, Released), and what
+/// proves a `rejected` its author's.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Verdict {
     pub author: u32,
     pub counter: Turn,
     pub rejected: bool,
     pub inserts: Vec<(String, String, String)>,
+    pub proof: Option<Proof>,
+}
+
+/// What proves a `rejected` its author's (docs/spec/sync/peers.yaml, Released, Signed).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Proof {
+    /// The author's signature of [`Verdict::statement`].
+    Signed(Signature),
+    /// Another frame the author signed at the record's turn, with its signature: the author
+    /// equivocated.
+    Forked(Box<(Frame, Signature)>),
+}
+
+impl Verdict {
+    /// What an author signs of its record `counter` rejected.
+    #[must_use]
+    pub fn statement(author: u32, counter: Turn) -> Vec<u8> {
+        let mut out = Writer::new();
+        out.byte(REJECTED);
+        out.u32(author);
+        turn(&mut out, counter);
+        out.finish()
+    }
 }
 
 /// The replica an author's records are pushed as and the root it was first minted as
@@ -166,6 +210,33 @@ fn note(out: &mut Writer, note: &Note) {
     out.raw(&note.to);
     out.u64(note.generation);
     out.bool(note.open);
+    out.raw(&note.signature);
+}
+
+fn proof(out: &mut Writer, proof: Option<&Proof>) {
+    match proof {
+        None => out.byte(0),
+        Some(Proof::Signed(signature)) => {
+            out.byte(1);
+            out.raw(signature);
+        }
+        Some(Proof::Forked(forked)) => {
+            out.byte(2);
+            out.raw(&forked.1);
+            forked.0.encode(out);
+        }
+    }
+}
+
+fn decode_proof(input: &mut Reader<'_>) -> Result<Option<Proof>, Refusal> {
+    Ok(match input.tag(3)? {
+        0 => None,
+        1 => Some(Proof::Signed(input.array::<64>()?)),
+        _ => {
+            let signature = input.array::<64>()?;
+            Some(Proof::Forked(Box::new((Frame::decode(input)?, signature))))
+        }
+    })
 }
 
 fn entries(out: &mut Writer, vector: &[Entry]) {
@@ -236,6 +307,7 @@ impl Message {
                     out.id(minted);
                     out.id(hosted);
                 });
+                proof(out, verdict.proof.as_ref());
             }
             Self::Lane(takes) => {
                 out.u64(3);
@@ -374,6 +446,7 @@ impl Message {
                 counter: decode_turn(&mut input)?,
                 rejected: input.bool()?,
                 inserts: input.list(&mut |input| Ok((input.str()?, input.id()?, input.id()?)))?,
+                proof: decode_proof(&mut input)?,
             }),
             3 => Self::Lane(input.bool()?),
             4 => Self::Note(decode_note(&mut input)?),
@@ -539,5 +612,6 @@ fn decode_note(input: &mut Reader<'_>) -> Result<Note, Refusal> {
         to: input.array::<32>()?,
         generation: input.u64()?,
         open: input.bool()?,
+        signature: input.array::<64>()?,
     })
 }

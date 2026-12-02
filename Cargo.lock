@@ -341,6 +341,7 @@ dependencies = [
  "iroh-relay",
  "kernel",
  "remote",
+ "rustc-hash",
  "rustls",
  "seal",
  "sequence",

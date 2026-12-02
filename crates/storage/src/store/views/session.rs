@@ -194,18 +194,26 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_chain(author, counter))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: `author`'s verdict frame named its record `counter`
-    /// rejected.
+    /// docs/spec/sync/peers.yaml, Released: a verdict named `author`'s record `counter` rejected,
+    /// signed by its author where `vouch` gives the signature, kept beside the frame.
     pub fn retract(
         &self,
         author: u32,
         counter: Turn,
+        vouch: Option<&Signature>,
     ) -> Result<Option<CommitResult>, StorageError> {
-        self.store.read(|txn| txn.session_retract(author, counter))
+        self.store
+            .read(|txn| txn.session_retract(author, counter, vouch))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the verdict this member holds of `frame`'s record,
-    /// `(rejected, inserts)`.
+    /// docs/spec/sync/peers.yaml, Released: the author's signature of the verdict that named its
+    /// record `counter` rejected, which this member decided before without it.
+    pub fn vouch(&self, author: u32, counter: Turn, vouch: &Signature) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.session_vouch(author, counter, vouch))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the verdict this member holds of `frame`'s record.
     pub fn verdict(&self, frame: &Frame) -> Result<Option<Decided>, StorageError> {
         self.store.read(|txn| txn.session_verdict(frame))
     }

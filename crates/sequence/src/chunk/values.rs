@@ -23,7 +23,6 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry as Held;
 
-use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
@@ -31,6 +30,7 @@ use crate::error::Error;
 use super::codec::Chunk;
 use super::fold::Bound;
 use super::key::Inc;
+use super::{Chosen, ChosenSet};
 
 /// One value: its id, the chunks that name it, and the value.
 #[derive(Clone, Debug, PartialEq)]
@@ -146,13 +146,13 @@ pub struct Valued {
 #[derive(Clone, Debug, Default)]
 pub struct Counts {
     pub counts: BTreeMap<u32, i64>,
-    pub given: FxHashSet<u32>,
+    pub given: ChosenSet<u32>,
 }
 
 impl Counts {
     /// Each id `chunk` names, counted `by`.
     pub fn count(&mut self, chunk: &Chunk, by: i64) {
-        let mut named = FxHashSet::default();
+        let mut named = ChosenSet::default();
         for stretch in &chunk.marks.stretches {
             if named.insert(stretch.id) {
                 *self.counts.entry(stretch.id).or_default() += by;
@@ -243,7 +243,7 @@ impl Valued {
             return Ok(out);
         }
         let mut count = self.shelves.len();
-        let mut placed: FxHashMap<Inc, Vec<Shelf>> = FxHashMap::default();
+        let mut placed: Chosen<Inc, Vec<Shelf>> = Chosen::default();
         for (number, values) in held {
             if values.entries.is_empty() && count > 1 {
                 count -= 1;

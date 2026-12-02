@@ -125,11 +125,12 @@ Sealed:
 PeerRefused:
   rule: >-
     `EMBEDDED_PEER_REFUSED` is a peer link or a directory row refused, with `data.reason` one of
-    `contract` (another wire contract), `schema` (another schema), `identity` (a key no member list
+    `contract` (another wire contract, or bytes past the handshake that do not decode under it),
+    `schema` (another schema), `identity` (a key no member list
     names, a handshake TLS refused with any alert but `no_application_protocol`, the dialed key
     among them, a directory row whose key's proof does not hold for the caller's principal, a
     signed-out caller, a retired replica or a key one listed, a replica of another principal, two
-    frames at one counter) and
+    frames at one counter, a frame, a note or a `rejected` its author did not sign) and
     `limit` (a frame past a bound); a link closes and a refused row writes nothing, and both keep the
     records of the device. A frame past a bound is `limit` here, not `Inadmissible`'s
     `limitExceeded`: it refuses a link, which no write rides, so no run is refused and nothing is

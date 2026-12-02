@@ -65,7 +65,7 @@ pub use migration::target::Target;
 #[cfg(feature = "counters")]
 pub use records::Samples;
 pub(crate) use revision::REVISIONS;
-pub use session::{Given, Placed, PlacedHeld};
+pub use session::{Decided, Given, Placed, PlacedHeld};
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 

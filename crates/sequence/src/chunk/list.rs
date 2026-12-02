@@ -9,7 +9,6 @@
 //! key, by the object law a keyed map holds (`keyed.rs`; docs/spec/fields/kinds.yaml, Diff: other
 //! keys as a map).
 
-use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Object, Value, Writer as Bytes};
 
 use crate::Values;
@@ -25,6 +24,7 @@ use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
 use super::text::{Span, count};
+use super::{Chosen, ChosenSet};
 
 /// How a write's items are matched to the view's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -237,12 +237,12 @@ fn matched(
     let mut out = Vec::with_capacity(written.len());
     match identity {
         Identity::Id => {
-            let mut at: FxHashMap<ItemId, usize> = FxHashMap::default();
+            let mut at: Chosen<ItemId, usize> = Chosen::default();
             at.reserve(view.len());
             for (index, (_, item)) in view.iter().enumerate() {
                 at.insert(item.id, index);
             }
-            let mut fresh = FxHashSet::default();
+            let mut fresh = ChosenSet::default();
             for each in written {
                 out.push(match named(each) {
                     Named::New => None,
@@ -290,7 +290,7 @@ fn matched(
 #[optimize(size)]
 #[inline(never)]
 fn refused(chunks: &[&Chunk], written: &[Value]) -> Error {
-    let ids: FxHashSet<ItemId> = forward(chunks, 0).map(|(_, item)| item.id).collect();
+    let ids: ChosenSet<ItemId> = forward(chunks, 0).map(|(_, item)| item.id).collect();
     let mut named = Vec::with_capacity(written.len());
     for each in written {
         match super::fold::listed(each, &|id| ids.contains(id)) {
@@ -298,7 +298,7 @@ fn refused(chunks: &[&Chunk], written: &[Value]) -> Error {
             Ok(id) => named.push(id),
         }
     }
-    let mut seen = FxHashSet::default();
+    let mut seen = ChosenSet::default();
     if let Some(id) = named.into_iter().flatten().find(|id| !seen.insert(*id)) {
         return unheld(&id);
     }

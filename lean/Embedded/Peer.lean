@@ -193,7 +193,7 @@ def admitted : Admit → State × List Effect
 def Fault.effect : Fault → Effect
   | .forged => .refuse .identity
   | .oversize => .refuse .limit
-  | .garbled => .close
+  | .garbled => .refuse .contract
 
 def step : State → Event → State × List Effect
   | .handshake s, .connected c => connected s c

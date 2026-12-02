@@ -146,8 +146,8 @@ pub use store::views::file::{CHUNK_ROOM, FileBody};
 pub use store::views::outbox::Replayed;
 pub use store::walk;
 pub use store::{
-    Builds, Built, Documents, EmbeddedStore, FieldAt, Given, HeldPlace, Holds, MaintenanceStep,
-    Moved, Placed, PlacedHeld, Rejected, SEALED, Target, Written, reference,
+    Builds, Built, Decided, Documents, EmbeddedStore, FieldAt, Given, HeldPlace, Holds,
+    MaintenanceStep, Moved, Placed, PlacedHeld, Rejected, SEALED, Target, Written, reference,
 };
 pub use types::push;
 pub use types::{

@@ -350,9 +350,12 @@ Tree:
     tree and each author's frames flow out from it along the tree. Each end notes its own links'
     opens and closes, a later generation of its note replacing an earlier, each generation a stamp
     of the end's clock (Stamp), given in its own commit, so a note an end makes after a restart
-    replaces every note it made before, which another end may still hold; and sends each note it
-    had not held to every link, `hello` carrying all it holds; a link is in the set while both its
-    ends' notes say it is open. Ends whose notes still differ compute different trees and each
+    replaces every note it made before, which another end may still hold. Each note is signed by
+    its end's device key (Ed25519, domain `sync/session-frame` under an empty frame, then the note:
+    no frame's digest), and an end takes a note only signed by the key the directory lists for its
+    author (Members), refusing the link that brings another `identity`, so only an end moves its
+    own links; and sends each note it had not held to every link, `hello` carrying all it holds,
+    each with its signature; a link is in the set while both its ends' notes say it is open. Ends whose notes still differ compute different trees and each
     chooses by its own, which costs an answered switch (Link) and never a second copy of a frame.
     For an author who left the link set (Return) the upstream stays on its tree link, and moves to
     the tree neighbour that holds more of the author than that link and this end (the most, then
@@ -380,10 +383,22 @@ Released:
     which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). An
     author sends a verdict frame only for a record rejected or one whose run inserted (Placed): an
     accepted record that inserted nothing has none, the deployment's answer releasing its cells.
-    A verdict goes round the tree once as it is heard and is then kept by no end in memory, only
-    as what the end decided of the frame it holds: the frame's record marked rejected, or the
-    hosted id its map holds of each row the run inserted, which only its own deployment's answer
-    filed; one heard before its frame is kept until the frame is placed. A member's own record is
+    A `rejected` is its author's alone: signed by its device key (domain `sync/session-frame`
+    under an empty frame, then the record's author and turn), or carrying another frame the author
+    signed at the record's turn (Signed), and an end takes one only so, refusing the link that
+    brings another `identity`, so no member can take back what another wrote; an accepted verdict
+    needs no signature, for the hosted ids it names are asked of the deployment, whose answer
+    alone files them (sync/pages.yaml, Echo). A rejection no member can prove to another, a carried
+    record its own deployment answered rejected (Carried), is decided at that end alone and sent on
+    by none: the author's own verdict goes round once its deployment answers it
+    (mutations/admission.yaml, Asked). A verdict goes round the tree once as it is heard and is
+    then kept by no end in memory, only as what the end decided of the frame it holds: the frame's
+    record marked rejected with its author's signature, or the hosted id its map holds of each row
+    the run inserted, which only its own deployment's answer filed. One heard before its frame is
+    kept only beside that frame waiting at the end, one a frame, and goes round as the frame
+    places; one whose frame the end neither holds nor has waiting is dropped, for whoever streams
+    the frame sends its verdict after it, so what verdicts make an end hold is bounded by the
+    frames it holds. A member's own record is
     decided by its own deployment's answer alone: a link's verdict on it is not taken, kept or
     sent on, so no link can take back, flag or settle what the member wrote. Every verdict an end
     sends of a record it did not just hear is read from that one fact of its frame: after the
@@ -535,8 +550,11 @@ Signed:
     each validly signed at one `(author, draw, counter)` are an equivocation, which a copy of a device
     restored from a backup makes as surely as a forger, for they share the key: the end refuses
     both, taking back the one it placed as the author's verdict `rejected` would (Released) and
-    sending that verdict round once, places neither, and keeps the link, whose relayer only
-    forwarded what the author signed. A member's own frame is never refused so: it keeps what it
+    sending round once a verdict carrying the frame it did not place with its signature, which
+    proves the equivocation to an end holding the other frame, which decides it alike; an end
+    holding that frame, or none, takes nothing of it. The end places neither, and keeps the link,
+    whose relayer only forwarded what the author signed; the rejection it keeps carries no
+    signature of the author's, so no later exchange sends it. A member's own frame is never refused so: it keeps what it
     wrote, and the other frame is not placed. Interim, pending the copy's identity after its
     rotation (sync/reclaim.Rotate): an equivocated author's later frames are not held, each
     placed as it arrives; a restored copy, sharing the original's author index, stays out of the
@@ -570,9 +588,9 @@ Gated:
     of `hello` is sent; one on another schema negotiates `ce/<contract>`, and the acceptor closes it
     as its handshake completes, the dialer once its handshake is confirmed, before either link
     opens. Every refusal of a link is `EMBEDDED_PEER_REFUSED` with its reason
-    (`contract` from that alert, `identity` from any other alert of the handshake, and `schema`,
-    `identity` and `limit` each on its own QUIC application close code, so the far end reads the
-    reason from the close alone), both ends staying offline with their records. A dialer's link
+    (`contract` from that alert, `identity` from any other alert of the handshake, and `contract`,
+    `schema`, `identity` and `limit` each on its own QUIC application close code, so the far end
+    reads the reason from the close alone), both ends staying offline with their records. A dialer's link
     ends with the reason; an acceptor surfaces no link it refused before the link opened, so a dial
     it refuses raises nothing on it, whoever sends it. `hello` carries no gate field, the deployment is no gate
     (a device of another deployment holds another key, Slot, which no list of this deployment
@@ -603,7 +621,9 @@ Bounded:
     What a link brings is decoded within what it holds and trusted no further. A message is at
     most what a Convex mutation may write and take as arguments (runtime/limits), and a longer one,
     or a frame stamped past 2^53 - 1 (Stamp), refuses its link `limit`; bytes that do not decode
-    close it; neither places or writes anything, nor ends another link. A count is what the sender
+    refuse it `contract`, for the far end does not speak the wire contract its handshake offered
+    (Gated); a note or a `rejected` its author did not sign (Tree, Released) refuses it
+    `identity`; none places or writes anything, nor ends another link. A count is what the sender
     claims: the lists a message decodes reserve room for at most one item a byte it holds, a
     declared type's list for no more bytes than are left, so a decode reserves within a few times
     its message whatever its counts say, and a list longer than its room grows as its items
@@ -612,7 +632,10 @@ Bounded:
     dropped whole, as is a note whose key is not the one the directory lists for its author. A
     frame is its author's by the key the directory lists for the author's index, never by a note,
     so a removed device's frames are exiled whatever a note says, and what a link can make an end
-    hold or walk is bounded by the directory and the bytes the link sent.
+    hold or walk is bounded by the directory and the bytes the link sent. Every map the engine
+    keys by what a chunk or a frame names, an item id, a value id or a writer, hashes under a key
+    each process draws, so no writer chooses keys that collide: holding and finding n chosen ids
+    costs n comparisons, not n².
   from:
     [
       Link,

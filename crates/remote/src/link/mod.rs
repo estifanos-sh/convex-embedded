@@ -32,10 +32,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use endpoint::peer::{Event, Fault, Hello};
 use rustc_hash::FxHashMap;
 use storage::push::{Frame, Image, Push};
-use storage::{EmbeddedStore, Given, Prior, Signature, StorageError, Turn};
+use storage::{Decided, EmbeddedStore, Given, Prior, Signature, StorageError, Turn};
 
 use self::tree::Key;
-use self::wire::{Entry, Message, Note, Records, Replica, Tip, Verdict};
+use self::wire::{Entry, Message, Note, Proof, Records, Replica, Tip, Verdict};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -88,7 +88,11 @@ pub struct Counts {
     pub carried: u64,
     pub carried_bytes: u64,
     pub verdicts: u64,
-    /// Bytes of the verdicts and the `Undecided` an end sends as a link's `hello` arrives.
+    /// docs/spec/sync/peers.yaml, Released: verdicts heard of a frame this end neither holds nor
+    /// has waiting, dropped, and verdicts kept beside a waiting frame.
+    pub unheld: u64,
+    pub pending: u64,
+    /// Bytes of the `Undecided` an end sends as a link's `hello` arrives.
     pub replayed: u64,
     /// Verdicts sent answering a far end's `Undecided`.
     pub answered: u64,
@@ -104,9 +108,9 @@ pub struct Counts {
     pub pushed: u64,
     /// Frames of a device the account log removed, dropped as they arrived.
     pub exiled: u64,
-    /// docs/spec/sync/peers.yaml, Signed: frames whose signature is not their author's directory
-    /// key's, each refusing its link, and turns at which two signed frames of one author
-    /// differ, each refusing both.
+    /// docs/spec/sync/peers.yaml, Signed: frames, notes and `rejected`s not signed by their
+    /// author's directory key, each refusing its link, and turns at which two signed frames of
+    /// one author differ, each refusing both.
     pub forged: u64,
     pub equivocated: u64,
     /// docs/spec/sync/reclaim.yaml, Peered: placed frames that open their author's later draw,
@@ -474,8 +478,12 @@ pub struct Links {
     /// link that told it, which hears none of them back: one message a link for every admission
     /// the effects since the last drain carry.
     told: BTreeMap<u32, (Turn, Option<u32>)>,
-    /// Verdicts on records whose frame this end does not hold yet, each taken when it is placed.
-    verdicts: BTreeMap<(u32, Turn), Verdict>,
+    /// The frames waiting at this end, by `(author, counter)`, each with the copies of it that
+    /// wait, and a verdict on each of them, heard before it placed, with the link it came over:
+    /// what verdicts make this end hold is bounded by the frames it holds
+    /// (docs/spec/sync/peers.yaml, Released).
+    arrived: BTreeMap<(u32, Turn), u32>,
+    verdicts: BTreeMap<(u32, Turn), (Verdict, u32)>,
     /// The link each author's frames last came over: the tree's way toward it.
     via: BTreeMap<u32, u32>,
     /// docs/spec/sync/peers.yaml, Keyrings: the keyrings this end holds, as its host last told it.
@@ -549,6 +557,7 @@ impl Links {
             released: BTreeMap::new(),
             kept: BTreeMap::new(),
             told: BTreeMap::new(),
+            arrived: BTreeMap::new(),
             verdicts: BTreeMap::new(),
             via: BTreeMap::new(),
             tips: Vec::new(),
@@ -612,7 +621,8 @@ impl Links {
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment answered the carried record `counter`
-    /// of `author` rejected, which goes to the session as its author's verdict would.
+    /// of `author` rejected, which goes to the session as its author's verdict would, this end's
+    /// alone: no author signed it, so it is sent on by none.
     pub fn rejected(
         &mut self,
         store: &EmbeddedStore,
@@ -624,29 +634,34 @@ impl Links {
             counter,
             rejected: true,
             inserts: Vec::new(),
+            proof: None,
         };
         self.verdict(store, verdict, None)
     }
 
     /// docs/spec/sync/peers.yaml, Signed: takes back the frame held at `(author, counter)`, whose
-    /// author signed another at it, and sends the verdict round once, however often the other
-    /// arrives.
+    /// author signed `forked` at it too, and sends the verdict round once with it, however often
+    /// it arrives.
     fn equivocated(
         &mut self,
         store: &EmbeddedStore,
-        author: u32,
-        counter: Turn,
+        (author, counter): (u32, Turn),
+        forked: (Frame, Signature),
     ) -> Result<(), StorageError> {
         if let Some(held) = store.session().frame(author, counter)?
-            && store
-                .session()
-                .verdict(&held)?
-                .is_some_and(|(rejected, _)| rejected)
+            && matches!(store.session().verdict(&held)?, Some(Decided::Rejected(_)))
         {
             return Ok(());
         }
         self.counts.equivocated += 1;
-        self.rejected(store, author, counter)
+        let verdict = Verdict {
+            author,
+            counter,
+            rejected: true,
+            inserts: Vec::new(),
+            proof: Some(Proof::Forked(Box::new(forked))),
+        };
+        self.verdict(store, verdict, None)
     }
 
     /// The links in the tree, by their peers' keys.
@@ -749,6 +764,9 @@ impl Links {
         self.stranded
             .frames
             .retain(|waiting| !gone.contains(&waiting.frame.author));
+        self.arrived.retain(|(author, _), _| !gone.contains(author));
+        self.verdicts
+            .retain(|(author, _), _| !gone.contains(author));
         self.epoch += 1;
         self.records.retain(|(author, _), _| !gone.contains(author));
         self.pushing.retain(|(author, _)| !gone.contains(author));
@@ -1041,11 +1059,14 @@ impl Links {
         rejected: bool,
         inserts: Vec<(String, String, String)>,
     ) -> Result<(), StorageError> {
+        let proof =
+            rejected.then(|| Proof::Signed(self.seed.said(&Verdict::statement(self.me, counter))));
         let verdict = Verdict {
             author: self.me,
             counter,
             rejected,
             inserts,
+            proof,
         };
         self.verdict(store, verdict, None)?;
         self.admitted(self.me, counter);
@@ -1081,6 +1102,18 @@ impl Links {
                     fault = Some(Fault::Forged);
                     break;
                 }
+                Message::Note(ref note)
+                    if !seal::said_by(&note.from, &note.statement(), &note.signature) =>
+                {
+                    self.counts.forged += 1;
+                    fault = Some(Fault::Forged);
+                    break;
+                }
+                Message::Verdict(ref verdict) if !self.vouched(verdict) => {
+                    self.counts.forged += 1;
+                    fault = Some(Fault::Forged);
+                    break;
+                }
                 Message::Frame {
                     prior,
                     signature,
@@ -1100,6 +1133,10 @@ impl Links {
                         self.counts.off_tree += 1;
                     }
                     if let Some(open) = self.ends.get_mut(&link) {
+                        *self
+                            .arrived
+                            .entry((frame.author, frame.turn()))
+                            .or_default() += 1;
                         open.waiting.frames.push(Waiting {
                             frame,
                             given,
@@ -1253,18 +1290,13 @@ impl Links {
             link,
             event: Event::Hello(Hello::Held),
         });
-        let mut replay: Vec<Vec<u8>> = self
-            .verdicts
-            .values()
-            .map(|verdict| Message::Verdict(verdict.clone()).encode())
-            .collect();
-        self.counts.verdicts += replay.len() as u64;
         let mut undecided = store.session().undecided()?;
         undecided
             .retain(|(author, counter)| open.far.get(author).is_some_and(|far| counter <= far));
-        for page in undecided.chunks(value::Limits::ARRAY_ITEMS) {
-            replay.push(Message::Undecided(page.to_vec()).encode());
-        }
+        let replay: Vec<Vec<u8>> = undecided
+            .chunks(value::Limits::ARRAY_ITEMS)
+            .map(|page| Message::Undecided(page.to_vec()).encode())
+            .collect();
         for bytes in replay {
             self.counts.replayed += bytes.len() as u64;
             self.send(link, bytes);
@@ -1392,8 +1424,28 @@ impl Links {
         let placed = store.session().place(&taken, &given, &signatures)?;
         self.epoch += 1;
         self.counts.duplicates += placed.skipped as u64;
+        for frame in &taken {
+            let key = (frame.author, frame.turn());
+            if let Some(copies) = self.arrived.get_mut(&key) {
+                *copies = copies.saturating_sub(1);
+                if *copies == 0 {
+                    self.arrived.remove(&key);
+                }
+            }
+        }
         for (author, counter) in &placed.forked {
-            self.equivocated(store, *author, *counter)?;
+            let held = store.session().frame(*author, *counter)?;
+            let forked = taken
+                .iter()
+                .zip(&signatures)
+                .find(|(frame, _)| {
+                    (frame.author, frame.turn()) == (*author, *counter)
+                        && held.as_ref() != Some(*frame)
+                })
+                .map(|(frame, signature)| (frame.clone(), *signature));
+            if let Some(forked) = forked {
+                self.equivocated(store, (*author, *counter), forked)?;
+            }
         }
         let mut rows = Vec::new();
         let mut known = false;
@@ -1445,14 +1497,12 @@ impl Links {
             rows.dedup();
             self.effects.push(Effect::Held { rows });
         }
-        let decided: Vec<Verdict> = taken
+        let heard: Vec<(Verdict, u32)> = taken
             .iter()
-            .filter_map(|frame| self.verdicts.get(&(frame.author, frame.turn())))
-            .cloned()
+            .filter_map(|frame| self.verdicts.remove(&(frame.author, frame.turn())))
             .collect();
-        for verdict in &decided {
-            self.decide(store, verdict)?;
-            self.verdicts.remove(&(verdict.author, verdict.counter));
+        for (verdict, from) in heard {
+            self.verdict(store, verdict, Some(from))?;
         }
         if !rose.is_empty() {
             let bytes = Message::Holds(rose.into_iter().collect()).encode();
@@ -1468,10 +1518,10 @@ impl Links {
         Ok(())
     }
 
-    /// Takes another author's verdict on a frame this member holds: a rejected record's cells go
-    /// back, interim; the hosted ids it names of the rows it inserted are asked of the deployment,
-    /// whose answer alone files them (docs/spec/sync/pages.yaml, Echo). A verdict that arrives before
-    /// its frame is held and taken when the frame is placed.
+    /// Takes a verdict on a frame this member holds: a rejected record's cells go back, interim,
+    /// its author's signature kept beside the frame; the hosted ids it names of the rows it
+    /// inserted are asked of the deployment, whose answer alone files them
+    /// (docs/spec/sync/pages.yaml, Echo).
     fn decide(&mut self, store: &EmbeddedStore, verdict: &Verdict) -> Result<(), StorageError> {
         let (commit, rows) = if verdict.rejected {
             let rows = store
@@ -1488,7 +1538,13 @@ impl Links {
                         })
                         .collect::<Vec<_>>()
                 });
-            let commit = store.session().retract(verdict.author, verdict.counter)?;
+            let vouch = match &verdict.proof {
+                Some(Proof::Signed(vouch)) => Some(vouch),
+                Some(Proof::Forked(_)) | None => None,
+            };
+            let commit = store
+                .session()
+                .retract(verdict.author, verdict.counter, vouch)?;
             (commit, rows)
         } else {
             let named: Vec<(String, String)> = verdict
@@ -1664,16 +1720,14 @@ impl Links {
             let Some(frame) = store.session().frame(author, counter)? else {
                 continue;
             };
-            let Some((rejected, inserts)) = store.session().verdict(&frame)? else {
+            let Some(verdict) = store
+                .session()
+                .verdict(&frame)?
+                .and_then(|decided| told(author, counter, decided))
+            else {
                 continue;
             };
-            let bytes = Message::Verdict(Verdict {
-                author,
-                counter,
-                rejected,
-                inserts,
-            })
-            .encode();
+            let bytes = Message::Verdict(verdict).encode();
             self.counts.answered += 1;
             self.send(link, bytes);
         }
@@ -1827,6 +1881,29 @@ impl Links {
         true
     }
 
+    /// Whether a `rejected` its link brought is its author's: signed by the author's directory
+    /// key, or carrying another frame the author signed at its turn; any other verdict needs no
+    /// proof (docs/spec/sync/peers.yaml, Released, Signed).
+    fn vouched(&self, verdict: &Verdict) -> bool {
+        if !verdict.rejected {
+            return true;
+        }
+        match &verdict.proof {
+            None => false,
+            Some(Proof::Signed(vouch)) => self.signers.get(&verdict.author).is_some_and(|key| {
+                seal::said_by(
+                    key,
+                    &Verdict::statement(verdict.author, verdict.counter),
+                    vouch,
+                )
+            }),
+            Some(Proof::Forked(forked)) => {
+                (forked.0.author, forked.0.turn()) == (verdict.author, verdict.counter)
+                    && self.signed(&forked.0, &forked.1)
+            }
+        }
+    }
+
     fn verdict(
         &mut self,
         store: &EmbeddedStore,
@@ -1836,24 +1913,47 @@ impl Links {
         let key = (verdict.author, verdict.counter);
         // docs/spec/sync/peers.yaml, Released: this member's own record is decided by its own
         // deployment's answer alone, so a link's word on it is not taken, kept or sent on.
-        if self.verdicts.contains_key(&key) || (from.is_some() && verdict.author == self.me) {
+        if from.is_some() && verdict.author == self.me {
             return Ok(());
         }
-        let frame = store.session().frame(verdict.author, verdict.counter)?;
-        if let Some(frame) = &frame
-            && from.is_some()
-            && store.session().verdict(frame)?.is_some()
+        let Some(frame) = store.session().frame(verdict.author, verdict.counter)? else {
+            match from {
+                Some(from) if self.arrived.contains_key(&key) => {
+                    let kept = self
+                        .verdicts
+                        .get(&key)
+                        .is_some_and(|(held, _)| held.rejected);
+                    if !kept {
+                        self.counts.pending += 1;
+                        self.verdicts.insert(key, (verdict, from));
+                    }
+                }
+                _ => self.counts.unheld += 1,
+            }
+            return Ok(());
+        };
+        match (store.session().verdict(&frame)?, &verdict.proof) {
+            (Some(Decided::Rejected(None)), Some(Proof::Signed(vouch))) if verdict.rejected => {
+                store.session().vouch(key.0, key.1, vouch)?;
+            }
+            (Some(_), _) if from.is_some() => return Ok(()),
+            (_, Some(Proof::Forked(forked))) if forked.0 == frame => {
+                self.counts.unheld += 1;
+                return Ok(());
+            }
+            _ => {
+                if from.is_some() && matches!(verdict.proof, Some(Proof::Forked(_))) {
+                    self.counts.equivocated += 1;
+                }
+                self.decide(store, &verdict)?;
+            }
+        }
+        if (!verdict.rejected && verdict.inserts.is_empty())
+            || (verdict.rejected && verdict.proof.is_none())
         {
             return Ok(());
         }
-        self.decide(store, &verdict)?;
-        if !verdict.rejected && verdict.inserts.is_empty() {
-            return Ok(());
-        }
-        let bytes = Message::Verdict(verdict.clone()).encode();
-        if frame.is_none() && verdict.author != self.me {
-            self.verdicts.insert(key, verdict);
-        }
+        let bytes = Message::Verdict(verdict).encode();
         for link in self.tree.clone() {
             if Some(link) != from {
                 self.counts.verdicts += 1;
@@ -2043,8 +2143,11 @@ impl Links {
                 continue;
             };
             open.sent.insert(frame.author, frame.turn());
-            let decided = store.session().verdict(&frame)?;
             let (author, counter) = (frame.author, frame.turn());
+            let decided = store
+                .session()
+                .verdict(&frame)?
+                .and_then(|decided| told(author, counter, decided));
             let bytes = Message::Frame {
                 prior,
                 signature,
@@ -2055,17 +2158,9 @@ impl Links {
             self.counts.frames += 1;
             self.counts.frame_bytes += bytes.len() as u64;
             out.extend_from_slice(&bytes);
-            if let Some((rejected, inserts)) = decided {
+            if let Some(verdict) = decided {
                 self.counts.verdicts += 1;
-                out.extend_from_slice(
-                    &Message::Verdict(Verdict {
-                        author,
-                        counter,
-                        rejected,
-                        inserts,
-                    })
-                    .encode(),
-                );
+                out.extend_from_slice(&Message::Verdict(verdict).encode());
             }
         }
         if !open.owed.is_empty() {
@@ -2156,13 +2251,15 @@ impl Links {
     /// docs/spec/sync/peers.yaml, Tree: its generation is a stamp of the store's clock, so a note
     /// this end makes after a restart replaces every note it made before.
     fn note(&mut self, store: &EmbeddedStore, peer: Key, open: bool) -> Result<(), StorageError> {
-        let note = Note {
+        let mut note = Note {
             from: self.key,
             author: self.me,
             to: peer,
             generation: store.session().note()?,
             open,
+            signature: [0; 64],
         };
+        note.signature = self.seed.said(&note.statement());
         self.heard(note.clone());
         let bytes = Message::Note(note).encode();
         for link in self.opened_links() {
@@ -2365,4 +2462,21 @@ impl Links {
             })
             .collect()
     }
+}
+
+/// The verdict an end sends of what it decided of `author`'s record `counter`: none for a
+/// rejection its author did not sign, which is this end's alone (docs/spec/sync/peers.yaml,
+/// Released).
+fn told(author: u32, counter: Turn, decided: Decided) -> Option<Verdict> {
+    let (rejected, inserts, proof) = match decided {
+        Decided::Rejected(vouch) => (true, Vec::new(), Some(Proof::Signed(vouch?))),
+        Decided::Inserted(inserts) => (false, inserts, None),
+    };
+    Some(Verdict {
+        author,
+        counter,
+        rejected,
+        inserts,
+        proof,
+    })
 }

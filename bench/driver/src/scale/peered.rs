@@ -691,7 +691,7 @@ fn decide(
         Fate::Refused => member.feed(vec![(logged, true)]).map(|_| ()),
         Fate::Resolved => member.feed(vec![(logged, false)]).map(|_| ()),
         Fate::Unlogged => {
-            member.store.session().retract(1, counter)?;
+            member.store.session().retract(1, counter, None)?;
             let asked = member.store.fields().asking(64)?;
             if asked.is_empty() {
                 return Err(failed("a rejected frame's row was not asked"));

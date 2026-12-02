@@ -31,7 +31,7 @@ pub use file::Stream;
 pub use key::{Device, Holder, KEY_ID, Key, agreement};
 pub use log::{Coded, Held, Labeled, Log, Recipient, committed};
 use message::Message;
-pub use seed::{Seed, framed_by};
+pub use seed::{Seed, framed_by, said_by};
 pub use text::Fingerprint;
 pub use wrap::{unwrap, wrap};
 

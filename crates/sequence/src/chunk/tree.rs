@@ -14,7 +14,7 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use value::Value;
 
 use crate::error::Error;
@@ -30,6 +30,7 @@ use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
 use super::text::{Span, count};
+use super::{Chosen, ChosenSet};
 
 /// One node of a tree as it renders: its key, its item and its parent (none: a root).
 #[derive(Clone, Debug)]
@@ -89,7 +90,7 @@ fn unentered() -> Error {
 /// and its index chunks. A node an ancestor of which holds no entry is retracted, and renders
 /// nowhere.
 pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>>, Error> {
-    let mut parents: FxHashMap<ItemId, Option<ItemId>> = FxHashMap::default();
+    let mut parents: Chosen<ItemId, Option<ItemId>> = Chosen::default();
     parents.reserve(ids.iter().map(|each| each.entries.len()).sum());
     for each in ids {
         for entry in &each.entries {
@@ -98,7 +99,7 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
         }
     }
     let keyed = keyed(chunks);
-    let mut at: FxHashMap<ItemId, usize> = FxHashMap::default();
+    let mut at: Chosen<ItemId, usize> = Chosen::default();
     at.reserve(keyed.len());
     for (index, (_, item)) in keyed.iter().enumerate() {
         at.insert(item.id, index);
@@ -197,7 +198,7 @@ struct Matched {
     marked: Bits,
     dirty: Vec<(usize, Ends)>,
     sets: Result<Vec<Op>, Error>,
-    kept: FxHashSet<ItemId>,
+    kept: ChosenSet<ItemId>,
 }
 
 /// Each written node's `_id` checked as a read gives it, standing in the view and named once, in
@@ -213,7 +214,7 @@ fn matched(
     declared: &Kind,
 ) -> Result<Matched, Error> {
     let mut marked = Bits::new(view.entries.len());
-    let mut kept = FxHashSet::default();
+    let mut kept = ChosenSet::default();
     let mut twice = None;
     let mut dirty = Vec::new();
     let mut sets = Ok(Vec::new());
@@ -851,7 +852,7 @@ struct Placing<'v, 'o, 'a> {
     ops: Vec<Op>,
     fresh: FxHashMap<usize, ItemId>,
     /// The new nodes' `_id`s a first state keeps ([`Matched`]).
-    kept: FxHashSet<ItemId>,
+    kept: ChosenSet<ItemId>,
     /// Each array's scratch, kept from one array to the next so the arrays allocate once.
     stretch: Vec<(usize, Option<ItemId>)>,
     lis: Lis,

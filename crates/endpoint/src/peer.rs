@@ -60,7 +60,8 @@ pub enum Fault {
     /// A message past the bound, or a frame stamped past 2^53 - 1 (docs/spec/sync/peers.yaml,
     /// Bounded).
     Oversize,
-    /// Bytes that do not decode.
+    /// Bytes that do not decode under the wire contract the handshake offered
+    /// (docs/spec/sync/peers.yaml, Bounded).
     Garbled,
 }
 
@@ -181,7 +182,7 @@ impl Fault {
         match self {
             Self::Forged => Effect::Refuse(Refusal::Identity),
             Self::Oversize => Effect::Refuse(Refusal::Limit),
-            Self::Garbled => Effect::Close,
+            Self::Garbled => Effect::Refuse(Refusal::Contract),
         }
     }
 }
