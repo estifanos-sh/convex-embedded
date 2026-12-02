@@ -317,7 +317,12 @@ impl Txn<'_> {
             if keys.remote_pending(&identity)? == 0 {
                 let generation = keys.generation;
                 keys.origin_clear(generation, &identity, OriginKind::QueuedBase as i64)?;
-                keys.origin_clear(generation, &identity, OriginKind::QueuedRuntimes as i64)?;
+                keys.origin_delete(
+                    generation,
+                    &identity,
+                    OriginKind::QueuedRuntimes as i64,
+                    &[],
+                )?;
             }
             Ok(())
         })

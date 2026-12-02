@@ -64,17 +64,17 @@ impl Store {
 
     /// Whether `partition` is another than the one the session is bound to.
     pub(crate) fn leaves(&self, partition: &str) -> RemoteResult<bool> {
-        Ok(self.fence()? != partition)
+        self.fenced()?;
+        Ok(!self.held.identity().named(partition))
     }
 
     /// Whether the store stands outside the partition the session is bound to: moved under the
     /// session by another identity's admission, which ends the session as a move does.
     pub(crate) fn moved(&self) -> bool {
-        let key = self.held.identity().key();
         self.partition
             .borrow()
             .as_deref()
-            .is_some_and(|bound| bound != key)
+            .is_some_and(|bound| !self.held.identity().named(bound))
     }
 
     /// The one non-generic job body. The work runs as one [`EmbeddedStore::job`], so one that
@@ -89,7 +89,7 @@ impl Store {
         work: &mut dyn FnMut(&EmbeddedStore),
     ) -> Result<(), StorageError> {
         if !unfenced {
-            self.fence()?;
+            self.fenced()?;
         }
         self.jobs.set(self.jobs.get() + 1);
         self.held.job(work)
@@ -97,16 +97,22 @@ impl Store {
 
     /// Refuses while the store stands outside the partition the session is bound to.
     fn fence(&self) -> Result<String, StorageError> {
-        let key = self.held.identity().key();
-        if self
-            .partition
-            .borrow_mut()
-            .get_or_insert_with(|| key.clone())
-            != &key
-        {
-            return Err(left());
+        self.fenced()?;
+        Ok(self.held.identity().key())
+    }
+
+    /// [`Self::fence`] without a copy of the partition's key: what every job checks.
+    fn fenced(&self) -> Result<(), StorageError> {
+        let identity = self.held.identity();
+        let mut partition = self.partition.borrow_mut();
+        match partition.as_deref() {
+            Some(bound) if identity.named(bound) => Ok(()),
+            Some(_) => Err(left()),
+            None => {
+                *partition = Some(identity.key());
+                Ok(())
+            }
         }
-        Ok(key)
     }
 
     /// docs/spec/mutations/admission.yaml, Partitioned
@@ -117,7 +123,7 @@ impl Store {
     /// The store's replica id, read from the store's own memory once the fence admits the
     /// session, and by a job only before the store holds it.
     pub(crate) fn replica(&self) -> RemoteResult<[u8; 16]> {
-        self.fence()?;
+        self.fenced()?;
         match self.held.replica_held() {
             Some(id) => Ok(id),
             None => self.read(|store| Ok(store.replica().id()?)),

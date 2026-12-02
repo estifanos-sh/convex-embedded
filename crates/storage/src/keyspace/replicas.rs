@@ -156,9 +156,7 @@ impl Keys<'_> {
         identity: &str,
     ) -> Result<Option<ReplicaRecord>, StorageError> {
         let key = self.scoped(Table::Replicas, identity)?;
-        self.read(key)?
-            .map(|bytes| ReplicaRecord::decode(&bytes))
-            .transpose()
+        self.decoded(key, ReplicaRecord::decode)
     }
 
     pub(crate) fn replica_write(

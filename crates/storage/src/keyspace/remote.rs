@@ -271,9 +271,7 @@ impl Keys<'_> {
         commit_seq: i64,
     ) -> Result<Option<Header>, StorageError> {
         let key = self.envelope_key(identity, commit_seq)?;
-        self.read(&key)?
-            .map(|bytes| Header::decode(&bytes))
-            .transpose()
+        self.decoded(&key, Header::decode)
     }
 
     /// Queues the push `header` names at `commit_seq`, which no other push holds: each commit
@@ -297,7 +295,7 @@ impl Keys<'_> {
         commit_seq: i64,
     ) -> Result<(), StorageError> {
         let entry = self.envelope_key(identity, commit_seq)?;
-        if self.read(&entry)?.is_none() {
+        if !self.holds(&entry)? {
             return Ok(());
         }
         let queue = self.envelopes(identity)?;

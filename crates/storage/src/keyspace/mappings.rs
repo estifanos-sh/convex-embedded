@@ -239,13 +239,15 @@ impl Keys<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<IdMapping>, StorageError> {
-        let Some(bytes) = self.mapping_record(identity, table, local_id)? else {
-            return Ok(None);
-        };
-        Ok(match decode(table, local_id, &bytes)? {
-            Found::Mapping(mapping, _) => Some(mapping),
-            Found::Held(_) => None,
-        })
+        let key = self.mapping_key(identity, table, local_id)?;
+        Ok(self
+            .decoded(key, |bytes| {
+                Ok(match decode(table, local_id, bytes)? {
+                    Found::Mapping(mapping, _) => Some(mapping),
+                    Found::Held(_) => None,
+                })
+            })?
+            .flatten())
     }
 
     /// The record under `table`'s id `id`, as stored.
@@ -415,13 +417,15 @@ impl Keys<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        let Some(bytes) = self.mapping_record(identity, table, local_document_id)? else {
-            return Ok(None);
-        };
-        match Self::mapped(table, local_document_id, &bytes)? {
-            Some((mapping, Some(head))) => head_decode(mapping, head).map(Some),
-            _ => Ok(None),
-        }
+        let key = self.mapping_key(identity, table, local_document_id)?;
+        Ok(self
+            .decoded(key, |bytes| {
+                match Self::mapped(table, local_document_id, bytes)? {
+                    Some((mapping, Some(head))) => head_decode(mapping, head).map(Some),
+                    _ => Ok(None),
+                }
+            })?
+            .flatten())
     }
 
     /// Writes a row's head into its mapping, which names the hosted id it reads back with.

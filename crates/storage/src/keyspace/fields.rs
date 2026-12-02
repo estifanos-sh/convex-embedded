@@ -969,11 +969,9 @@ impl Keys<'_> {
     pub(crate) fn field_replica_read(&self, identity: &str) -> Result<Replica, StorageError> {
         let key = self.scoped(Table::FieldReplica, identity)?;
         Ok(self
-            .read(key)?
-            .map(|bytes| {
-                Replica::decode(&bytes).map_err(|refusal| corrupt("a field replica", &refusal))
-            })
-            .transpose()?
+            .decoded(key, |bytes| {
+                Replica::decode(bytes).map_err(|refusal| corrupt("a field replica", &refusal))
+            })?
             .unwrap_or_default())
     }
 

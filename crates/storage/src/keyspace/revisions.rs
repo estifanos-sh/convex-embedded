@@ -164,13 +164,18 @@ impl Keys<'_> {
         identity: &str,
         row: &RowKey,
     ) -> Result<Option<Dirty>, StorageError> {
-        self.read(self.dirty_key(identity, row)?)?
-            .map(|bytes| Dirty::decode(row.clone(), &bytes))
-            .transpose()
+        self.decoded(self.dirty_key(identity, row)?, |bytes| {
+            Dirty::decode(row.clone(), bytes)
+        })
     }
 
-    pub(crate) fn dirty_has(&mut self, identity: &str, row: &RowKey) -> Result<bool, StorageError> {
-        Ok(self.read(self.dirty_key(identity, row)?)?.is_some())
+    pub(crate) fn dirty_has(
+        &mut self,
+        identity: &str,
+        table: &str,
+        document_id: &str,
+    ) -> Result<bool, StorageError> {
+        self.holds(self.rowed(Table::DirtyHeads, identity, table, document_id)?)
     }
 
     pub(crate) fn dirty_in(&mut self, identity: &str, table: &str) -> Result<bool, StorageError> {

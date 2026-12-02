@@ -36,8 +36,10 @@
 //!   changed row's alone (docs/spec/sync/pages.yaml, Unchanged).
 //! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
 //!   and while each queued mutation wrote a row of `d` bytes: the bytes allocated grow with what
-//!   the call carries (Convex's argument bound cuts it), never with what else is queued, and not
-//!   with the rows' size, which the call names only by id.
+//!   the call carries (Convex's argument bound cuts it), never with what else is queued. The call
+//!   names a row only by id, but each carried record keeps its decoded image for settlement: one
+//!   copy of each row is the floor, so a byte of row data a carried record adds costs at most 1.6
+//!   bytes allocated.
 //! - `pending`: a pull answered with what remains pending while `n` pushed mutations are queued,
 //!   each with its record unresolved: the entries the store's scans step onto and the allocations
 //!   stay those of one pending mutation, whatever is pending.
@@ -644,8 +646,8 @@ fn referring(
 
 /// The bytes allocated by the turn that connects while `n` pushed mutations are queued, each with
 /// arguments of `args` bytes and inserting its own row with a plain field of `row` bytes, every
-/// one sendable.
-fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String> {
+/// one sendable, and the records its call carried.
+fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<(u64, u64), String> {
     let (store, mut entropy) = store(dir, &format!("carried-{n}-{args}-{row}"))?;
     queued(&store, n, args, row)?;
     let mut driver = open(
@@ -685,7 +687,7 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
             "driver: dispatch of {n} queued ({args} B arguments, {row} B row): phase {phase}: {entries} entries, {blocks} allocations, {bytes} bytes allocated"
         );
     }
-    Ok(usage.allocated)
+    Ok((usage.allocated, u64::try_from(records).unwrap_or(u64::MAX)))
 }
 
 /// What one connecting turn put on the wire while `n` small pushed mutations were queued, each
@@ -2898,7 +2900,7 @@ pub fn report(
 /// The gates of a dispatch's large envelopes and of the rows they wrote.
 fn dispatches(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    let (small, large) = (
+    let ((small, _), (large, _)) = (
         carried(dir, 20, ENVELOPE_ARGS, 16)?,
         carried(dir, 200, ENVELOPE_ARGS, 16)?,
     );
@@ -2911,18 +2913,20 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
-    let (small, large) = (
+    let ((small, few), (large, many)) = (
         carried(dir, 10, 16, ROW_BYTES)?,
         carried(dir, 10, 16, 10 * ROW_BYTES)?,
     );
+    let row = ROW_BYTES as u64;
+    let added = (10 * row * many).saturating_sub(row * few);
     held &= report(
         "dispatch: a row's size",
         "bytes allocated",
         ROW_BYTES,
         as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
         as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
+        "<= 1.6 a byte of row data a carried record adds (floor: 1 copy)",
+        5 * large.saturating_sub(small) <= 8 * added,
     );
     let (few, many) = (bound(dir, 16)?, bound(dir, 160)?);
     held &= report(

@@ -770,12 +770,8 @@ impl Txn<'_> {
         document_id: &str,
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        let row = RowKey {
-            table: table.to_owned(),
-            document_id: document_id.to_owned(),
-        };
         self.driver
-            .keys(&mut |keys| keys.dirty_has(&identity, &row))
+            .keys(&mut |keys| keys.dirty_has(&identity, table, document_id))
     }
 
     pub(super) fn rev_delete_current(

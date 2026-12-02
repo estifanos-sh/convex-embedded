@@ -190,6 +190,25 @@ impl<'t> Keys<'t> {
         self.read_spelled_as(key.into(), lsm::Admit::Cache, visit)
     }
 
+    /// The value `key` holds, decoded where the engine keeps it rather than copied out first.
+    pub(crate) fn decoded<'k, T>(
+        &self,
+        key: impl Into<Spelled<'k>>,
+        decode: impl FnOnce(&[u8]) -> Result<T, StorageError>,
+    ) -> Result<Option<T>, StorageError> {
+        let mut decode = Some(decode);
+        let mut decoded = None;
+        self.read_with(key, &mut |bytes| {
+            decoded = decode.take().map(|decode| decode(bytes));
+        })?;
+        decoded.transpose()
+    }
+
+    /// Whether `key` holds a value, read without a copy.
+    pub(crate) fn holds<'k>(&self, key: impl Into<Spelled<'k>>) -> Result<bool, StorageError> {
+        self.read_with(key, &mut |_| {})
+    }
+
     fn read_spelled_as(
         &self,
         key: Spelled<'_>,
