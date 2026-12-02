@@ -428,7 +428,7 @@ impl Watch {
             Ok(store.fields().held(&touched, |holds| {
                 let settled = held
                     .transition(&mut holds.fields, transition)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                    .map_err(storage::StorageError::from)?;
                 reject(holds, &settled);
                 Ok(settled)
             })?)

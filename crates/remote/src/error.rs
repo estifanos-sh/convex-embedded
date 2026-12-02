@@ -38,6 +38,21 @@ pub enum RemoteError {
     Transport(String),
 }
 
+/// A driver failure raised inside a store job keeps its own kind: a store failure passes through
+/// whole, so its code and transience survive, and any other is an invariant of the driver.
+impl From<RemoteError> for storage::StorageError {
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn from(error: RemoteError) -> Self {
+        match error {
+            RemoteError::Storage(inner) => inner,
+            RemoteError::Closed => Self::Closed,
+            other => Self::Invariant(other.to_string()),
+        }
+    }
+}
+
 impl RemoteError {
     /// Every refusal the driver authors is built here, out of line, so a call site passes a
     /// pointer and a length rather than inlining the allocation and copy.

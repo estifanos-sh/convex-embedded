@@ -59,7 +59,9 @@ Terminal:
     only for its socket. An answer of the deployment's the device cannot take (a protocol error, a
     refusal no retry changes) or a fault of the driver's own ends replication with its typed code,
     reported once in the status and answered by every answer waiting on the deployment
-    (queries/watches.yaml, Terminal); local reads and writes go on and committed writes stay in the outbox, counted in
+    (queries/watches.yaml, Terminal); the connection state carries a narrower code where the
+    failure has one (`EMBEDDED_INVARIANT` for a fault of the driver's own, as the store's own
+    codes) and `EMBEDDED_REPLICATION` for the rest; local reads and writes go on and committed writes stay in the outbox, counted in
     flight. Only the host's next `start` or the network coming back up meets the deployment again.
   from: [Mismatch, Waiting, Ended, principles.Convex, principles.Events, principles.NoLoss]
   checked: [terminal]

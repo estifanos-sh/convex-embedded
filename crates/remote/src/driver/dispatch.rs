@@ -237,7 +237,7 @@ impl Minting {
                     return Ok(true);
                 }
                 held.keys(&mut holds.fields, &entry.held, Some(envelope.counter), born)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+                    .map_err(storage::StorageError::from)
             })?;
             if !keyed {
                 return Ok(false);
@@ -313,7 +313,7 @@ impl Minting {
             let (ops, pair, stamp, fence, writer) = fields.minted(&entry.held, |holds| {
                 let (ops, pair, stamp, fence) = held
                     .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                    .map_err(storage::StorageError::from)?;
                 let writer = holds
                     .fields
                     .get(&entry.held)
@@ -987,7 +987,7 @@ impl PushLane {
             Ok(store.fields().held(&held.flying(), |holds| {
                 let settled = held
                     .answer(&mut holds.fields, answer)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                    .map_err(storage::StorageError::from)?;
                 super::held::reject(holds, &settled);
                 Ok(settled)
             })?)
@@ -1012,7 +1012,7 @@ impl PushLane {
             Ok(store.fields().held(&deferring, |holds| {
                 let settled = held
                     .hear(&mut holds.fields, heard)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                    .map_err(storage::StorageError::from)?;
                 super::held::reject(holds, &settled);
                 Ok(settled)
             })?)
@@ -1802,7 +1802,7 @@ impl PushLane {
         } else {
             let (call, _) = fields.held(&[], |holds| {
                 held.fly(&mut holds.fields, &minting.entries, minting.fence)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+                    .map_err(storage::StorageError::from)
             })?;
             Some((carried(&call), call.forget))
         };
