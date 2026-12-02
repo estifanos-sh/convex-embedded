@@ -601,8 +601,9 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag: notes the held fields of each row `deletes` removes,
-    /// for the driver to count again; none while the fields are not read in, for a driver counts
-    /// every field at its first count.
+    /// the device's own delete or one an answer of the deployment applies, for the driver to
+    /// count again; none while the fields are not read in, for a driver counts every field at its
+    /// first count.
     pub(super) fn held_fell(&self, deletes: &[DeleteIn]) -> Result<(), StorageError> {
         self.held_moved(
             &mut deletes

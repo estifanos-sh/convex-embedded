@@ -104,6 +104,29 @@ impl Socket {
         self.exchange(&serde_json::json!({ "frame": frame }).to_string())
     }
 
+    /// Holds the deployment's scheduler: each job a later mutation schedules waits for
+    /// [`Self::release`], as Convex's scheduler runs a job only after the commit that scheduled it.
+    pub(super) fn hold(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"hold":true}"#).map(drop)
+    }
+
+    /// Runs every job the held scheduler kept, the core's session handed a transition after each,
+    /// then answers the core until it asks for nothing.
+    pub(super) fn release(&mut self, driven: &mut Driven) -> Result<(), String> {
+        let socket = self.current;
+        let frames = self.exchange(r#"{"release":true}"#)?;
+        driven.drive(
+            frames
+                .into_iter()
+                .map(|text| CoreInput::Frame {
+                    socket,
+                    text: text.into(),
+                })
+                .collect(),
+        )?;
+        self.answer(driven).map(drop)
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         for round in 0..ROUNDS {

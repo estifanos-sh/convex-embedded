@@ -1640,8 +1640,13 @@ Collected:
     only where that snapshot is its transaction's own (Snapshot), and on an older one stands until
     the next settle of one of its fields, so no pass starts on a row inserted past that snapshot; it
     passes over a row a record before it in the push wrote, which stands or whose delete started the
-    pass.
-  from: [Settled, principles.Cost]
+    pass. A field held as chunks is collected by the settle that finds its row gone, which deletes
+    the rows its log still holds unflipped, with no marker: each was applied before the delete, a
+    push that held the row in its transaction committing before it and a deferred one folding
+    before the outside write its view did not see (fields/sequencer.yaml, Lag), so its write goes
+    with the row as a Convex write committed before a delete does, its answer stands, and its
+    device's wait ends on the delete.
+  from: [Settled, principles.Cost, principles.Deterministic]
 
 Dead:
   rule: >-

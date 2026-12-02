@@ -12,9 +12,12 @@
  * whose value it moved.
  *
  * One JSON line in on stdin a frame the core sent (`{"frame": text}`), a mutation another client
- * sends over a session of its own (`{"other": text}`), or a new connection (`{"connect": true}`,
- * which clears the query set as a new session's); one JSON line out the frames it answers
- * (`{"frames": [text]}`): to another client's mutation its response alone. As Convex's sync worker
+ * sends over a session of its own (`{"other": text}`), the scheduler held (`{"hold": true}`: each
+ * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
+ * true}`: every waiting job run, each answered to the core's session with a transition), or a new
+ * connection (`{"connect": true}`, which clears the query set as a new session's); one JSON line
+ * out the frames it answers (`{"frames": [text]}`): to another client's mutation its response
+ * alone. As Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
  * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
@@ -69,6 +72,8 @@ class Socket {
   readonly #queries = new Map<number, Subscribed>();
   #set = 0;
   #ts = 0;
+  /** Whether the scheduler is held: a job a mutation schedules waits for the release. */
+  #held = false;
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<string, { runs: number; ranges: number; gets: number }>();
 
@@ -222,6 +227,13 @@ class Socket {
       }),
     ];
     if (own) frames.push(await this.#transition());
+    if (!this.#held) frames.push(...(await this.#jobs(own)));
+    return frames;
+  }
+
+  /** Every job scheduled until none is left, each answered with a transition where `own`. */
+  async #jobs(own: boolean): Promise<string[]> {
+    const frames: string[] = [];
     for (let runs = 0; this.#registry.pending; runs += 1) {
       if (runs >= JOBS)
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
@@ -230,6 +242,17 @@ class Socket {
       if (own) frames.push(await this.#transition());
     }
     return frames;
+  }
+
+  hold(): string[] {
+    this.#held = true;
+    return [];
+  }
+
+  /** The scheduler released: each waiting job run, answered to the core's session. */
+  async release(): Promise<string[]> {
+    this.#held = false;
+    return await this.#jobs(true);
   }
 
   /** A transition to the newest commit, holding each subscribed query whose value it moved. */
@@ -287,7 +310,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       ? await socket.frame(frame)
       : typeof other === "string"
         ? await socket.other(other)
-        : socket.connect();
+        : Reflect.get(Object(asked), "hold") === true
+          ? socket.hold()
+          : Reflect.get(Object(asked), "release") === true
+            ? await socket.release()
+            : socket.connect();
   process.stdout.write(`${JSON.stringify({ frames })}\n`);
 }
 Object.assign(console, quiet);

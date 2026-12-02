@@ -573,7 +573,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     `oracle: ${runs} histories, ${commits} commits, ${failures.size} failure class(es); wall ${seconds(wall)}, CPU ${seconds((used.user + used.system) / 1000)}; ${(runs / (wall / 1000)).toFixed(1)} histories/s; first failure ${firstAt === undefined ? "none" : seconds(firstAt)}\n`,
   );
   process.stdout.write(
-    `calls: ${runs} histories of application calls, ${seconds(played)} (${(played / Math.max(runs, 1)).toFixed(1)} ms a seed); ${flipped} record(s) answered applied a fold then flipped (reported, not gated)\n`,
+    `calls: ${runs} histories of application calls, ${seconds(played)} (${(played / Math.max(runs, 1)).toFixed(1)} ms a seed); ${flipped} record(s) answered applied a fold then flipped\n`,
   );
   const carried = await carry();
   const rerun = await reruns();

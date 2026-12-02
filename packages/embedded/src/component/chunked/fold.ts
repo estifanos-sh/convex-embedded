@@ -42,6 +42,7 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Framed, Front as FrontRule } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Front } from "../../sequence/chunk/slots";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
@@ -50,8 +51,8 @@ export const FLIPS = {
   held: "EMBEDDED_INVARIANT",
   /** Keyed against a first state the field did not start from (build4.md §8, Unlanded). */
   seed: "EMBEDDED_REJECTED",
-  /** Its row's field was collected after it committed (build4.md §9), or a framed op of it met a
-   * keyed chunk its principal's mark there at or past its stamp ({@link FrontRule}). */
+  /** A framed op of it met a keyed chunk its principal's mark there at or past its stamp
+   * ({@link FrontRule}). */
   collected: "EMBEDDED_REJECTED",
   /** The value, or the row's document, would pass 1 MiB. */
   bound: "EMBEDDED_INADMISSIBLE",
@@ -197,7 +198,8 @@ export class Folding {
   }
 
   /** {@link Collected} (build4.md §9): the field of a deleted row is collected, and every row it
-   * still holds flips whole, a marker each, so a device's pending record ends refused. */
+   * still holds goes with it unflipped, its records spent as writes applied before the delete
+   * ({@link Lag}). */
   async #orphans(asked: Asked, control: Stored | null): Promise<Answer> {
     if (control !== null) {
       for (const doc of await this.store.bodies(asked.field))
@@ -216,14 +218,7 @@ export class Folding {
       await this.store.delete("chunkHeads", control._id);
     }
     const rows = await this.store.rows(asked.field, UNFOLDED, this.store.snapshot, ROWS);
-    for (const row of rows) {
-      const records = Records.decode(row.records, row.writer).records;
-      await this.#mark(
-        row,
-        records.map((record) => ({ counter: record.counter, code: FLIPS.collected })),
-      );
-      await this.store.delete("chunkRows", row._id);
-    }
+    for (const row of rows) await this.store.delete("chunkRows", row._id);
     return { kind: "collected", flipped: this.#flips, more: rows.length >= ROWS };
   }
 

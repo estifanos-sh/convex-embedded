@@ -23,7 +23,9 @@
  * follow each other settled or not.
  *
  * The judge (principles.NoLoss): every record not drawn to throw is answered `merge` or `head`,
- * and one drawn to throw `rejected` with a typed code; once settled, every row holds what plain
+ * and one drawn to throw `rejected` with a typed code; no fold flips a record plain Convex's run
+ * applies, for that answer would change and its device keep a `rejected` revision of a write
+ * that applied (principles.Deterministic); once settled, every row holds what plain
  * Convex's run of the same records in order leaves, field for field (a rich text's marks painted,
  * every list and tree item's `_id` aside), so a record answered applied whose value its row does
  * not hold is a lost write; no scheduled job fails, and nothing answers `EMBEDDED_INVARIANT`.
@@ -175,7 +177,7 @@ export interface Replayed {
   readonly calls: number;
   readonly records: number;
   readonly outcomes: Readonly<Record<string, number>>;
-  /** The records a fold flipped after their answers said applied. */
+  /** The records a fold flipped after their answers said applied: each a failure. */
   readonly flipped: number;
 }
 
@@ -195,6 +197,8 @@ export class Replay {
   readonly #offs = { next: 0 };
   readonly #outcomes: Record<string, number> = {};
   readonly #flipped = new Set<number>();
+  /** The records plain Convex's run applied, by counter. */
+  readonly #applied = new Set<number>();
   readonly #origins = new Map<number, string>();
   /** The last counter the device spent: a replica's first record is its push 0. */
   #counter = -1;
@@ -309,9 +313,10 @@ export class Replay {
     this.#hold();
   }
 
-  /** docs/spec/fields/merge.yaml, Row: each record a fold flipped after its answer said applied,
-   * counted and reported, not gated: one writer's records over its own views meet no conflict, so
-   * each such flip is a finding, its cause not yet measured. */
+  /** docs/spec/fields/log.yaml, Flipped: a record a fold flipped after its answer said applied
+   * fails where plain Convex's run applied it, as every record not drawn to throw it does, for one
+   * writer's records over its own views meet no conflict and a row's delete after them takes
+   * their writes as Convex's does (docs/spec/fields/log.yaml, Collected). */
   #flips(): void {
     for (const marker of this.#store.docs("chunkMarkers")) {
       if (marker.writer !== WRITER) continue;
@@ -319,9 +324,10 @@ export class Replay {
         const counter = Number(Values.get(each, "counter"));
         if (this.#flipped.has(counter)) continue;
         this.#flipped.add(counter);
-        this.#say(
-          `fold flipped #${counter} (${this.#origins.get(counter) ?? "?"}): ${Values.text(Values.get(each, "code"))}`,
-        );
+        const said = `#${counter} (${this.#origins.get(counter) ?? "?"}): ${Values.text(Values.get(each, "code"))}`;
+        this.#say(`fold flipped ${said}`);
+        if (this.#applied.has(counter))
+          this.#fail("refused", `the fold flipped ${said}, which plain Convex's run applies`);
       }
     }
   }
@@ -495,6 +501,7 @@ export class Replay {
         `record #${record.counter} (${record.name} ${record.key}) answered ${outcome} ${code}: ${JSON.stringify(Values.get(answer, "error") ?? null).slice(0, 300)}`,
       );
     record.apply(this.#model);
+    this.#applied.add(record.counter);
     if (record.local !== undefined) {
       const inserts = Values.get(Values.get(answer, "effects") ?? null, "inserts");
       const id = Paged.decode(Values.items(inserts).map((page) => Values.items(page)))[0];

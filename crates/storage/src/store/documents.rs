@@ -741,7 +741,6 @@ impl Txn<'_> {
         let writes = std::mem::take(&mut batch.field_writes);
         #[cfg(feature = "counters")]
         let held_phase = crate::Phase::enter("held");
-        self.held_fell(&batch.deletes)?;
         let (held, writes) = self.held_split(writes)?;
         let (stamp, gated) = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
             Some(_) => {
@@ -903,6 +902,7 @@ impl Txn<'_> {
         let _rows = crate::Phase::enter("rows");
         let batch = &mut batch;
         self.store().validate_batch_placement(batch, options)?;
+        self.held_fell(&batch.deletes)?;
         self.refs_note(batch)?;
         let changed_tables = batch.tables();
         let changes = if options.includes_changes() {
