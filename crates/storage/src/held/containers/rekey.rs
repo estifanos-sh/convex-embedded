@@ -130,17 +130,18 @@ struct Lane {
     /// The log's router, which a key minted on it is minted through.
     router: Router,
     /// A list's or a tree's lane on a log born from another value, whose items pair by exact
-    /// identity alone: a key placed right after a seed item with no pair is refused.
+    /// identity alone.
     foreign: bool,
+    /// On such a log, an item of the log no seed item pairs with, which may be one a seed item
+    /// with no pair names, changed since: an op naming that seed item, or a key placed right
+    /// after it, is refused.
+    stray: bool,
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: every container's map from the seed to the landed log.
 pub(super) struct Rekey {
     addresses: Vec<Vec<String>>,
     lanes: Vec<Lane>,
-    /// The log was born from another value than the seed's, so the seed's item ids name none of
-    /// the log's.
-    foreign: bool,
 }
 
 /// The landed log a re-key reads: the heads its answer carried by address, read in place, which
@@ -259,7 +260,6 @@ impl Rekey {
         Ok(Self {
             addresses: seed.addresses.clone(),
             lanes,
-            foreign: theirs.foreign,
         })
     }
 
@@ -308,7 +308,7 @@ impl Rekey {
             for op in &edited.ops {
                 let op = owned(op, own)?;
                 let mut placed = Vec::new();
-                let rewritten = lane.op(&op, self.foreign, (author, counter), &mut placed);
+                let rewritten = lane.op(&op, (author, counter), &mut placed);
                 keyed.extend(placed.into_iter().map(|own| (at, own)));
                 if let Some(op) = rewritten? {
                     ops.push(op);
@@ -344,6 +344,7 @@ impl Lane {
             done: BTreeSet::new(),
             router: Router::new(Vec::new()),
             foreign: false,
+            stray: false,
         }
     }
 
@@ -436,10 +437,12 @@ impl Lane {
             image
         };
         let anchors = ordered_pairs(&image);
+        let stray = foreign && image.iter().flatten().count() < logged.len();
         let mut lane = Self::new(seed.sorted(), log.sorted(), image);
         lane.ids = ids;
         lane.logged = logged;
         lane.foreign = foreign;
+        lane.stray = stray;
         lane.anchored(&anchors);
         lane
     }
@@ -576,14 +579,14 @@ impl Lane {
     /// What a minted stretch from own key `first` to `last` lands between on the log: the
     /// nearest key before it with an image, the seed's kept in order or a rewritten record's,
     /// and the nearest after it. A key lands right after the one before it ([`Lane::next`]), so
-    /// on a foreign log that key being a seed item with no pair, whose place on the log is
-    /// unknown, refuses the stretch rather than land it after an earlier one.
+    /// on a foreign log holding a stray that key being a seed item with no pair, whose place on
+    /// the log is unknown, refuses the stretch rather than land it after an earlier one.
     fn anchors(&self, first: usize, last: usize) -> Result<(Image, Image), StorageError> {
         let gap = |at: usize| self.own.get(at).map_or_default(|own| own.gap);
         let image = |at: usize| self.own.get(at).and_then(|own| own.image.clone());
         let own_before = self.done.range(..first).next_back().copied();
         let after = gap(first).checked_sub(1);
-        if self.foreign
+        if self.stray
             && let Some(cell) = after
             && own_before.is_none_or(|own| gap(own) <= cell)
             && self.image.get(cell).is_some_and(Option::is_none)
@@ -732,28 +735,32 @@ impl Lane {
     }
 
     /// [`Lane::image_id`] for an op on the item, refused where a log born from another value
-    /// holds no pair of it, a drop included: the op would land on another item or none, and the
-    /// log may hold the item changed since, which no pair names, so dropping nothing would lose
-    /// the drop.
-    fn id(&self, id: &ItemId, foreign: bool) -> Result<Option<ItemId>, StorageError> {
+    /// holds no pair of it and a stray, a drop included: the stray may be the item changed
+    /// since, which no pair names, so dropping nothing would lose the drop. Where every item of
+    /// the log pairs, the log no longer holds it and the op is one of nothing.
+    fn id(&self, id: &ItemId) -> Result<Option<ItemId>, StorageError> {
         match self.image_id(id) {
-            None if foreign => Err(unpaired()),
+            None if self.stray => Err(unpaired()),
             image => Ok(image),
         }
     }
 
     /// The log's id of the parent `id` names, the seed's own where the log no longer holds it, so
-    /// the fold judges a node placed under it.
-    fn parent(&self, id: Option<ItemId>, foreign: bool) -> Result<Option<ItemId>, StorageError> {
-        id.map(|id| Ok(self.id(&id, foreign)?.unwrap_or(id)))
-            .transpose()
+    /// the fold judges a node placed under it; refused on a log born from another value, whose
+    /// ids the seed's do not name.
+    fn parent(&self, id: Option<ItemId>) -> Result<Option<ItemId>, StorageError> {
+        id.map(|id| match self.image_id(&id) {
+            Some(image) => Ok(image),
+            None if self.foreign => Err(unpaired()),
+            None => Ok(id),
+        })
+        .transpose()
     }
 
     /// `op` on the log; none where it names nothing the log holds an image of.
     fn op(
         &mut self,
         op: &Op,
-        foreign: bool,
         (author, counter): ((Author, Tie), &mut i64),
         placed: &mut Vec<usize>,
     ) -> Result<Option<Op>, StorageError> {
@@ -784,8 +791,8 @@ impl Lane {
                 spans: place(self, spans)?,
                 items: items.clone(),
             }),
-            Op::Drop { id } => self.id(id, foreign)?.map(|id| Op::Drop { id }),
-            Op::Move { id, span } => match self.id(id, foreign)? {
+            Op::Drop { id } => self.id(id)?.map(|id| Op::Drop { id }),
+            Op::Move { id, span } => match self.id(id)? {
                 Some(id) => {
                     let span = place(self, std::slice::from_ref(span))?
                         .pop()
@@ -794,7 +801,7 @@ impl Lane {
                 }
                 None => None,
             },
-            Op::Set { id, key, value } => self.id(id, foreign)?.map(|id| Op::Set {
+            Op::Set { id, key, value } => self.id(id)?.map(|id| Op::Set {
                 id,
                 key: key.clone(),
                 value: value.clone(),
@@ -804,16 +811,16 @@ impl Lane {
                 spans,
                 items,
             } => {
-                let parent = self.parent(*parent, foreign)?;
+                let parent = self.parent(*parent)?;
                 Some(Op::Nest {
                     parent,
                     spans: place(self, spans)?,
                     items: items.clone(),
                 })
             }
-            Op::Hang { id, parent, span } => match self.id(id, foreign)? {
+            Op::Hang { id, parent, span } => match self.id(id)? {
                 Some(id) => {
-                    let parent = self.parent(*parent, foreign)?;
+                    let parent = self.parent(*parent)?;
                     let span = place(self, std::slice::from_ref(span))?
                         .pop()
                         .ok_or_else(|| lost("a hang's key"))?;
@@ -825,14 +832,14 @@ impl Lane {
                 item: Some(id),
                 path,
                 edit,
-            } => self.id(id, foreign)?.map(|id| Op::Keyed {
+            } => self.id(id)?.map(|id| Op::Keyed {
                 item: Some(id),
                 path: path.clone(),
                 edit: edit.clone(),
             }),
             Op::Keyed { item: None, .. } => Some(op.clone()),
             Op::Ahead(inner) => self
-                .op(inner, foreign, (author, counter), placed)?
+                .op(inner, (author, counter), placed)?
                 .map(|inner| Op::Ahead(Box::new(inner))),
         })
     }

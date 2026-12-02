@@ -2620,20 +2620,22 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
 type Unlanding<'a> = (bool, Option<&'a [i64]>, &'a [i64]);
 
 /// [`unlanded`] with no answer, with one from before the field started, and with another writer
-/// that wrote `late` after the device seeded: a 4 appended, the 1 removed. The device inserts a 3
-/// last, between and first, and also removes an item beside it: the 1 the other writer removed
-/// too, or the 2. Red unless the record waited on its answer and was admitted, and the field ends,
-/// on the deployment and the device alike, holding each item once: the row's items neither writer
-/// removed and the items either added, no removed one back, the device's in the order it wrote. A
-/// write removing an item the other writer removed names one of the device's seed, of another
-/// value than the field was born from, that the log holds no item alike of: that drop does
-/// nothing, as a drop of an item the log no longer holds, and the rest of the write lands
-/// (docs/spec/fields/log.yaml, Unlanded). An insert placed right after an item the other writer
-/// removed is placed after a seed item with no pair, whose place on the log is unknown: its record
-/// is refused `EMBEDDED_REJECTED`, writing nothing, and the field shows the other writer's value.
+/// that wrote `late` after the device seeded: a 4 appended, the 1 removed, or both. The device
+/// inserts a 3 last, between and first, and also removes an item beside it: the 1 the other writer
+/// removed too, or the 2. Red unless the record waited on its answer and was admitted, and the
+/// field ends, on the deployment and the device alike, holding each item once: the row's items
+/// neither writer removed and the items either added, no removed one back, the device's in the
+/// order it wrote. An item the other writer removed is one of the device's seed, of another value
+/// than the field was born from, that the log holds no item alike of. Where every item of the log
+/// pairs with one of the seed, a drop of it does nothing, as a drop of an item the log no longer
+/// holds, and an insert placed right after it lands after the item before it
+/// (docs/spec/fields/log.yaml, Unlanded). Beside a stray, the 4 the seed holds no item alike of,
+/// either is refused `EMBEDDED_REJECTED`, writing nothing, and the field shows the other writer's
+/// value.
 fn unlands(red: &mut Vec<String>) {
     const LATE: &[i64] = &[1, 2, 4];
     const GONE: &[i64] = &[2];
+    const STRAY: &[i64] = &[2, 4];
     let inserts: [&[i64]; 3] = [&[1, 2, 3], &[1, 3, 2], &[3, 1, 2]];
     let mut cases: Vec<Unlanding<'_>> = Vec::new();
     for late in [None, Some(LATE), Some(GONE)] {
@@ -2644,6 +2646,9 @@ fn unlands(red: &mut Vec<String>) {
         (false, Some(LATE), &[2, 3][..]),
         (false, Some(GONE), &[2, 3][..]),
         (false, Some(GONE), &[1][..]),
+        (false, Some(STRAY), &[2, 3][..]),
+        (false, Some(STRAY), &[1, 3, 2][..]),
+        (false, Some(STRAY), &[1, 2, 3][..]),
     ]);
     let row: BTreeSet<i64> = BTreeSet::from([1, 2]);
     for (stale, late, wrote) in cases {
@@ -2666,10 +2671,14 @@ fn unlands(red: &mut Vec<String>) {
             .chain(ours.difference(&row).copied())
             .chain(theirs.difference(&row).copied())
             .collect();
+        let stray = theirs.difference(&row).next().is_some();
         let anchorless = wrote.windows(2).any(|pair| {
             matches!(pair, [anchor, item] if !row.contains(item) && row.contains(anchor) && !theirs.contains(anchor))
         });
-        if anchorless {
+        let dropped = row
+            .iter()
+            .any(|item| !theirs.contains(item) && !ours.contains(item));
+        if stray && (anchorless || dropped) {
             let shown: Vec<i64> = line
                 .get("shown")
                 .and_then(Value::as_array)
@@ -2681,7 +2690,7 @@ fn unlands(red: &mut Vec<String>) {
                 || late.is_none_or(|late| shown != late)
             {
                 red.push(format!(
-                    "kinds list unlanded (late removal, wrote {wrote:?}): an insert after an item the other writer removed is not refused unpaired"
+                    "kinds list unlanded (stray, wrote {wrote:?}): a write naming an item the other writer removed is not refused unpaired"
                 ));
             }
             continue;
@@ -2710,6 +2719,7 @@ fn unlands(red: &mut Vec<String>) {
                 match (stale, late) {
                     (true, _) => "stale answer",
                     (false, Some(LATE)) => "late append",
+                    (false, Some(STRAY)) => "stray",
                     (false, Some(_)) => "late removal",
                     (false, None) => "no answer",
                 }
