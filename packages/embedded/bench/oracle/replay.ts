@@ -16,7 +16,9 @@
  * writes a held field of its row again, edits of a plain or held field of a row an earlier call or
  * an earlier record of the same call inserted (born), each maybe reading the `count` query before
  * or after its write or writing more than its argument (replaced), edits through a nested
- * replicated call reading and writing the caller's row, and deletes, born rows among them; calls
+ * replicated call reading and writing the caller's row, a nested call stamping the text the
+ * call's earlier records left in a plain column (docs/spec/mutations/nested.yaml, Seated), and
+ * deletes, born rows among them; calls
  * follow each other settled or not.
  *
  * The judge (principles.NoLoss): every record not drawn to throw is answered `merge` or `head`,
@@ -48,7 +50,7 @@ import { Values } from "../../src/sequence/values";
 import { HeldKind } from "../../src/server/held";
 import { Paged } from "../../src/server/paged";
 import { Nested } from "../walker/nested";
-import { App, EMPTY, HELD, HELDS, type Held, column, more } from "./app";
+import { App, EMPTY, HELD, HELDS, type Held, column, more, stamped } from "./app";
 import { Random } from "./history";
 import { Registry } from "./registry";
 import { type Ctx, Versions } from "./store";
@@ -72,7 +74,7 @@ interface Born {
 
 /** One record as the device built it. */
 interface Sent {
-  readonly name: "insert" | "born" | "edit" | "nested" | "remove";
+  readonly name: "insert" | "born" | "edit" | "nested" | "peek" | "remove";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -560,6 +562,15 @@ export class Replay {
       this.#counter = counter;
       return this.#sent("remove", { key }, counter, key, false, [], undefined, (rows) => {
         rows.delete(key);
+      });
+    }
+    if (roll >= 0.92) {
+      const edited = standing.filter((each) => written.has(`${each}\u0000body`));
+      const peeked = edited.length > 0 ? random.of(edited) : key;
+      this.#counter = counter;
+      return this.#sent("peek", { key: peeked }, counter, peeked, false, [], undefined, (rows) => {
+        const row = rows.get(peeked);
+        if (row !== undefined) rows.set(peeked, { ...row, n: stamped(Values.text(row.body)) + 1 });
       });
     }
     const nested = roll >= 0.75;

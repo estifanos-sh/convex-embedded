@@ -473,8 +473,30 @@ export class Capture implements HostedWriter {
       for (const { field, value } of fields)
         fieldsOf(rows, table, id).set(field, value ?? undefined);
     for (const { table, id } of rows.values()) this.ledger.seated(table, id);
+    if (!inserted) this.#stood(rows);
     const put = await this.#put(rows, true);
     return inserted ? put : put + (await this.#lift());
+  }
+
+  /**
+   * {@link Seated}: each held field the record does not name that its reads answer from a stand,
+   * other than its row holds it, which a nested call reads from the row: seated, kept to store
+   * back, and read from its row from then on.
+   */
+  #stood(rows: Rows): void {
+    const stands = this.#stands;
+    if (stands === undefined) return;
+    for (const { table, rowId, fields } of stands.stands.read(stands.rows)) {
+      const key = memberKey(table, rowId);
+      const heads = this.#heads.get(key);
+      for (const [field, read] of fields) {
+        const at = `${key}\u0000${field}`;
+        if (this.#forgotten.has(at) || heads?.has(field) === true) continue;
+        if (this.ledger.has(table, rowId, field)) continue;
+        fieldsOf(rows, table, rowId).set(field, read);
+        this.#forgotten.add(at);
+      }
+    }
   }
 
   /**

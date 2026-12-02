@@ -5,7 +5,8 @@
  * replay: an insert (refused after it wrote, when asked), an insert that writes a held field of
  * its row again, an edit of one field (reading the `count` query before or after its write when
  * asked, and writing more than its argument when asked), an edit through a nested replicated
- * call that reads and writes the caller's row, and a delete. Each is registered in a
+ * call that reads and writes the caller's row, an edit through a nested replicated call that reads
+ * the row's text its call's earlier records wrote and stamps it in a plain column, and a delete. Each is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
  */
@@ -52,8 +53,19 @@ const schema = defineEmbeddedSchema({
 });
 
 const MODULE = "notes";
-const NAMES = ["count", "insert", "born", "edit", "write", "nested", "remove"] as const;
+const NAMES = [
+  "count",
+  "insert",
+  "born",
+  "edit",
+  "write",
+  "nested",
+  "stamp",
+  "peek",
+  "remove",
+] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
+const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
   "notes:write",
 );
@@ -109,6 +121,14 @@ export const more = (field: Column, value: Value): Value => {
 
 export const HELDS: readonly Held[] = ["body", "rich", "items", "nodes", "props", "meta"];
 const COLUMNS: readonly Column[] = ["n", ...HELDS];
+/** A text's FNV-1a digest, the number `stamp` writes of the text it reads. */
+export const stamped = (text: string): number => {
+  let hash = 0x811c9dc5;
+  for (let at = 0; at < text.length; at++)
+    hash = Math.imul(hash ^ text.charCodeAt(at), 0x01000193) >>> 0;
+  return hash;
+};
+
 /** The column `field` names. */
 export const column = (field: string): Column => {
   const found = COLUMNS.find((each) => each === field);
@@ -186,6 +206,33 @@ const notes = {
       const after = await ctx.db.get("notes", before._id);
       if (after === null) throw new ConvexError("oracle: the nested call deleted the note");
       await ctx.db.patch("notes", before._id, { n: after.n + 100 });
+      return null;
+    },
+  }),
+  stamp: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.db.patch("notes", row._id, { n: stamped(row.body) });
+      return null;
+    },
+  }),
+  peek: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      const before = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (before === null) throw new ConvexError("oracle: no note");
+      await ctx.runMutation(stamp, { key });
+      const after = await ctx.db.get("notes", before._id);
+      if (after === null) throw new ConvexError("oracle: the nested call deleted the note");
+      await ctx.db.patch("notes", before._id, { n: after.n + 1 });
       return null;
     },
   }),

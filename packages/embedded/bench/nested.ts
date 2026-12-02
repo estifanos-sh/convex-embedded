@@ -336,11 +336,12 @@ export class NestedCheck {
     const stamped = JSON.stringify(backed[0]?.spent ?? null);
     const caller = JSON.stringify(backed.at(-1)?.spent ?? null);
     console.log(`nested: backed: the nested call stamped ${stamped}, the caller read ${caller}`);
-    if (stamped !== JSON.stringify({ n: 0, body: "b" }))
+    // Convex answers an object's fields in field-name order, whatever order wrote them.
+    if (stamped !== JSON.stringify({ body: "b", n: 0 }))
       failures.push(
         `backed: the nested call did not read the text its caller's record wrote (${stamped})`,
       );
-    if (caller !== JSON.stringify({ read: { n: 0, body: "b" } }))
+    if (caller !== JSON.stringify({ read: { body: "b", n: 0 } }))
       failures.push(`backed: the caller did not read the nested call's write (${caller})`);
 
     const saved: Record<string, unknown>[] = [];
