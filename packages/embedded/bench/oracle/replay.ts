@@ -582,13 +582,15 @@ export class Replay {
    * in the write: the row stores every node under the `_id` its commit assigned and each parent by
    * that `_id` (docs/spec/fields/kinds.yaml, Opaque), so a device reading it places a node under
    * one, and its record applies, the row then holding the device's node under that parent.
+   * `blocks`: a list the field log holds, of objects nesting a text, inserted alike: the row holds
+   * every item under its `_id` (docs/spec/fields/merge.yaml, Assigned).
    */
-  async planted(by: "hosted" | "device"): Promise<Planted> {
+  async planted(by: "hosted" | "device", field: "nodes" | "blocks" = "nodes"): Promise<Planted> {
     return await this.#quiet(async () => {
       const key = this.#key();
       const nodes = (): Value => {
         const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
-        return Registry.value(doc?.nodes ?? null);
+        return Registry.value(doc?.[field] ?? null);
       };
       const named = (value: Value): string | undefined => {
         const items = Values.items(value);
@@ -605,14 +607,17 @@ export class Replay {
       };
       try {
         await this.#guard(async () => {
-          const written = [{ k: "a" }, { k: "b", parent: 0 }, { k: "c", parent: 1 }, { k: "d" }];
-          const args = { key, field: "nodes", value: written };
+          const written =
+            field === "blocks"
+              ? [{ t: "a" }, { t: "b" }]
+              : [{ k: "a" }, { k: "b", parent: 0 }, { k: "c", parent: 1 }, { k: "d" }];
+          const args = { key, field, value: written };
           if (by === "hosted") {
             await this.#registry.mutation("notes:born", args);
             const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
             if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
             this.#ids.set(key, String(doc._id));
-            this.#model.set(key, { ...EMPTY, key, nodes: written });
+            this.#model.set(key, { ...EMPTY, key, [field]: written });
           } else {
             this.#counter += 1;
             const born = this.#sent(
@@ -624,7 +629,7 @@ export class Replay {
               [],
               this.#local(),
               (model) => {
-                model.set(key, { ...EMPTY, key, nodes: written });
+                model.set(key, { ...EMPTY, key, [field]: written });
               },
             );
             let left = [born];
@@ -637,7 +642,8 @@ export class Replay {
           await this.#settle();
           this.#say(`${by} insert of ${key}'s tree; the row holds ${JSON.stringify(nodes())}`);
           const read = named(nodes());
-          if (read !== undefined) this.#fail("read", `the ${by} insert's tree: ${read}`);
+          if (read !== undefined) this.#fail("read", `the ${by} insert's ${field}: ${read}`);
+          if (field === "blocks") return;
           const under = Values.items(nodes()).find((node) => Values.get(node, "k") === "b");
           const parent = Values.get(under ?? null, "_id");
           if (typeof parent !== "string") this.#fail("read", "the row holds no node b");
@@ -1342,9 +1348,11 @@ export class Replay {
       )) !== undefined ||
         this.#store.docs("chunkRows").some((row) => row.field === ref));
     if (!this.#settled && (await documented())) await this.#settle();
+    // A row the device inserted holds the items its insert's commit named (docs/spec/fields/
+    // merge.yaml, Assigned), which its records key on.
     const seed: Value =
       local !== undefined
-        ? (born.get(key)?.values[field] ?? blank(field))
+        ? await Field.named(kind, born.get(key)?.values[field] ?? blank(field))
         : this.#rowValue(key, field);
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);

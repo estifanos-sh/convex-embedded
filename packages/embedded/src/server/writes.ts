@@ -105,7 +105,7 @@ export class Writes {
   async hosting(entry: Entry): Promise<Hosting> {
     const { table, rowId, field, ref, kind, value } = entry;
     const { lineages } = this.capture;
-    const head = await this.#held(entry);
+    const head = entry.inserted ? undefined : await this.#held(entry);
     const based = head === undefined ? undefined : lineages.placed(table, field, head);
     const written = value === undefined ? undefined : lineages.placed(table, field, value);
     return {

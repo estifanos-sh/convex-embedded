@@ -7,8 +7,10 @@
 import type { Value } from "convex/values";
 
 import type { Path, Step } from "./op";
+import { Values } from "./values";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Removed } from "../../../../docs/spec/fields/log.yaml";
+import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 
 export type Kind =
   | { readonly kind: "text" }
@@ -83,6 +85,32 @@ export class Schema {
     if (kind.kind === "map")
       return kind.fields.reduce((sum, [, nested]) => sum + Schema.containers(nested), 0);
     return 0;
+  }
+
+  /** {@link Assigned}: whether `value` holds a list item or tree node without an `_id`, at any
+   * depth, which its commit names. `crates/storage/src/fields/names.rs` (`Names::unnamed`) is the
+   * same. */
+  static unnamed(kind: Kind, value: Value | undefined): boolean {
+    switch (kind.kind) {
+      case "map": {
+        const fields = Values.object(value);
+        return (
+          fields !== undefined &&
+          kind.fields.some(([name, inner]) => Schema.unnamed(inner, fields[name]))
+        );
+      }
+      case "list":
+      case "tree":
+        return (
+          !Schema.plain(kind) &&
+          Array.isArray(value) &&
+          value.some(
+            (item) => Values.get(item, "_id") === undefined || Schema.unnamed(kind.item, item),
+          )
+        );
+      default:
+        return false;
+    }
   }
 
   /** An item's or node's kind. */

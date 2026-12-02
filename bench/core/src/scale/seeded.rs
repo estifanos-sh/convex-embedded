@@ -22,7 +22,9 @@
 //!   Stated).
 //!
 //! In every case each record lands: none is refused, the device's queue ends, and the deployment's
-//! text holds every keystroke.
+//! text holds every keystroke. In `fed` and `same` the row's list items, inserted without `_id`s,
+//! each hold the one its commit assigned, the same on the deployment as on the device
+//! (docs/spec/fields/merge.yaml, Assigned).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -89,6 +91,10 @@ struct Seeded {
     data: u64,
     text: String,
     items: usize,
+    /// The row's list items each name an `_id`, the device's read of them the same ones.
+    named: bool,
+    /// The `_id`s of the note's list items as the device's store held them once it inserted it.
+    device: Vec<Option<String>>,
     sown: u64,
     let_go: u64,
     queued: Option<bool>,
@@ -107,6 +113,7 @@ impl Seeded {
                 Case::Fed | Case::Same => {
                     self.text == text
                         && self.items == ITEMS
+                        && self.named
                         && self.replaced == 0
                         && self.sown == sown
                         && self.let_go == let_go
@@ -158,15 +165,47 @@ fn query(
     Ok(value.clone())
 }
 
-/// The rich text and the list items the deployment holds of note `id`.
-fn held(socket: &mut Socket, id: &str) -> Result<(String, usize), String> {
+/// The rich text the deployment holds of note `id`, and its list items' `_id`s.
+fn held(socket: &mut Socket, id: &str) -> Result<(String, Vec<Option<String>>), String> {
     let whole = query(socket, "notes:whole", &serde_json::json!({ "id": id }))?;
     let text = whole["body"]["text"]
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| format!("notes:whole answered {whole}"))?;
-    let items = whole["doc"]["items"].as_array().map_or(0, Vec::len);
+    let items = whole["doc"]["items"]
+        .as_array()
+        .map_or_else(Vec::new, |items| {
+            items
+                .iter()
+                .map(|item| item["_id"].as_str().map(str::to_owned))
+                .collect()
+        });
     Ok((text, items))
+}
+
+/// The `_id`s of note `id`'s list items as the device's store holds them, read offline, where the
+/// store is the device's whole truth, before its push is answered.
+fn read(driven: &mut Driven, id: &Value) -> Result<Vec<Option<String>>, String> {
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    let whole = driven
+        .call(
+            CallKind::Query,
+            "notes:whole",
+            &object(&[("id", id.clone())]),
+        )?
+        .ok_or_else(|| "notes:whole did not settle on the device".to_owned())?;
+    let Some(Value::Array(items)) = whole.get("doc").and_then(|doc| doc.get("items")) else {
+        return Err(format!("the device read note {id:?} as {whole:?}"));
+    };
+    let read = items
+        .iter()
+        .map(|item| match item.get("_id") {
+            Some(Value::String(id)) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    Ok(read)
 }
 
 /// Holds `run`'s first note on a hosted watch, its page pulled, so the device keeps the row it
@@ -271,6 +310,7 @@ fn drove(
         Case::Fed => {
             watched(driven, socket, run)?;
             let note = born(driven, run, "hello", ITEMS, None)?;
+            seeded.device = read(driven, &note)?;
             socket.answer(driven)?;
             let at = hosted(socket, run)?;
             socket.write(
@@ -291,6 +331,7 @@ fn drove(
         }
         Case::Same => {
             let note = born(driven, run, "hello", ITEMS, Some("Q"))?;
+            seeded.device = read(driven, &note)?;
             socket.answer(driven)?;
             typed(driven, &note, "z")?;
             socket.heard = Some(Vec::new());
@@ -371,10 +412,19 @@ fn seeded(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Seeded, S
                     .extend(status.failure.map(|failure| failure.message));
             }
         }
-        if let Some(id) = id {
-            (seeded.text, seeded.items) = held(&mut socket, &id)?;
-        }
         (seeded.sown, seeded.let_go) = counted(&driven);
+        if let Some(id) = id {
+            let (text, items) = held(&mut socket, &id)?;
+            seeded.text = text;
+            seeded.items = items.len();
+            seeded.named = items.iter().all(Option::is_some) && items == seeded.device;
+            if !seeded.named {
+                seeded.failures.push(format!(
+                    "items' _ids: deployment {items:?}, device {:?}",
+                    seeded.device
+                ));
+            }
+        }
         Ok(seeded)
     })();
     socket.close();
@@ -404,6 +454,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "ratio": format!("{:.2}", seeded.ratio()),
                         "text": seeded.text,
                         "items": seeded.items,
+                        "named": seeded.named,
                         "sown": seeded.sown,
                         "letGo": seeded.let_go,
                         "queued": seeded.queued,

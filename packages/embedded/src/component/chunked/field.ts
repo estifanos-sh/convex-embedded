@@ -55,10 +55,11 @@ import { Parts } from "./parts";
 import { type Nested, State } from "./state";
 import { type Fields, type Reads, stored } from "./store";
 import { writerTie } from "./records";
+import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
 import { FIRST, UNFOLDED, digest } from "./version";
 import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
-import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Assigned, Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
   Adopted,
@@ -435,6 +436,19 @@ export class Field {
       bodies,
       maps: [],
     };
+  }
+
+  /** {@link Assigned}: `value` as its first state renders it ({@link Born}), each list item and
+   * tree node it holds without an `_id` named by the one that state gives it and each parent by
+   * that `_id`: what a row inserted holding `value` holds. A value naming every item stands. */
+  static async named(this: void, kind: Kind, value: Value): Promise<Value> {
+    if (!Schema.unnamed(kind, value)) return value;
+    const place = { field: "", table: "", rowId: "", name: "" };
+    const reads = new Snapshot(Snapshot.born("", "", 0n));
+    const field = Field.seeded(reads, Field.first(place, kind, value), kind, value);
+    if ((await field.adopted(value)).length === 0) return value;
+    await field.finish(field.control.version.counter + 1);
+    return await field.render();
   }
 
   /** An unstarted field as its first state `first` stands, which a device keys against until a

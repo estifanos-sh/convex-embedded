@@ -155,6 +155,11 @@ export class Ledger {
   }
 
   /** Each row the run wrote, in the order it first wrote them. */
+  /** Whether the run or a nested call of it inserted row `id`. */
+  inserted(table: string, id: string): boolean {
+    return this.#rows.get(key(table, id))?.inserted === true;
+  }
+
   rows(): IterableIterator<Readonly<Touched>> {
     this.#sort();
     return this.#rows.values();

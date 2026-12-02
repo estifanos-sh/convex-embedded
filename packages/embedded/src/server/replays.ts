@@ -57,7 +57,8 @@ import type { Mutation } from "./mutation";
 import { Settles, valueOf } from "./settles";
 import { Transport } from "./transport";
 import type { Marks } from "./marks";
-import { type Hosting, type Verdict, Writes } from "./writes";
+import { type Entry, type Hosting, type Verdict, Writes } from "./writes";
+import { Schema } from "../sequence/schema";
 import type {
   Adopted,
   Born,
@@ -71,6 +72,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type {
@@ -402,7 +404,8 @@ export class Replays {
     const holding = new Set(
       (replay.heads ?? []).map(({ table, rowId, name }) => Lineage.ref(table, rowId, name)),
     );
-    const unheld = (await author.entries()).filter(({ table, rowId, field, ref, kind, value }) => {
+    const entries = await author.entries();
+    const unheld = entries.filter(({ table, rowId, field, ref, kind, value }) => {
       const stood = capture.stood(table, rowId)?.get(field);
       return (
         HeldKind.decode(kind) !== undefined &&
@@ -410,9 +413,17 @@ export class Replays {
         !(stood !== undefined && Values.equal(value ?? null, stood))
       );
     });
+    const starts = entries.filter(
+      ({ inserted, kind, value }) =>
+        inserted &&
+        kind !== undefined &&
+        HeldKind.decode(kind) === undefined &&
+        Schema.unnamed(kind, value),
+    );
     const joined = run.joined;
     await run.close();
-    const rendering = this.#rendering(capture, verdicts, run, joined) || unheld.length > 0;
+    const rendering =
+      this.#rendering(capture, verdicts, run, joined) || unheld.length > 0 || starts.length > 0;
     const named = run.source?.rows ?? [];
     if (rendering) await capture.again(named);
     const started = await this.#started(verdicts, run);
@@ -484,6 +495,23 @@ export class Replays {
         kind,
         step,
       })),
+      ...(starts.length === 0
+        ? {}
+        : {
+            starts: await Promise.all(
+              starts.map(async (entry) => {
+                const { field, owner, kind, written, ids, digest } = await author.hosting(entry);
+                return {
+                  field,
+                  owner,
+                  kind,
+                  digest,
+                  ...(written === undefined ? {} : { written }),
+                  ...(ids === undefined ? {} : { ids }),
+                };
+              }),
+            ),
+          }),
     };
     const deferred = {
       push: args,
@@ -556,6 +584,7 @@ export class Replays {
     const digests = new Map<string, string>();
     if (rendering) {
       const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
+      writes.push(...(await this.#begun(capture, starts, logged.rendered)));
       await capture.render(await this.mutation.hold(ctx, capture, unheld));
       capture.leave(replay.heads ?? []);
       await capture.unseat();
@@ -775,6 +804,27 @@ export class Replays {
           },
         };
     }
+  }
+
+  /** {@link Assigned}: each row `starts` inserted, its field the first state its start renders. */
+  async #begun(
+    capture: Capture,
+    starts: readonly Entry[],
+    rendered: readonly { field: string; cuts: Cut[]; log: string; digest?: string }[],
+  ): Promise<{ log: string; digest: string; raises: boolean }[]> {
+    const held = new Map(rendered.map((entry) => [entry.field, entry]));
+    const writes: { log: string; digest: string; raises: boolean }[] = [];
+    const renders: Render[] = [];
+    for (const { table, rowId, field, ref } of starts) {
+      const entry = held.get(ref);
+      if (entry === undefined) continue;
+      const value = await this.mutation.rendered(capture, {}, table, field, entry.cuts);
+      renders.push({ table, rowId, field, value });
+      const digest = hashValue(Domain.PLAIN, value ?? null);
+      if (entry.digest !== digest) writes.push({ log: entry.log, digest, raises: false });
+    }
+    await capture.render(renders);
+    return writes;
   }
 
   /** {@link Rendered}, {@link Adopted} */

@@ -484,3 +484,33 @@ Born:
     row its records left (fields/log.yaml, Born).
   from:
     [Holds, Unlogged, fields/log.Paged, fields/ids.Expected, principles.OnePath, principles.Cost]
+
+Assigned:
+  rule: >-
+    A row inserted holding a field whose value holds a list item or tree node without an `_id`, a
+    node naming its parent by its index in the write among them, holds that field as its first
+    state renders it: each such item under the `_id` that state gives it, each parent named by it,
+    so every new `_id` is assigned at the insert's commit and carried by the next read
+    (fields/kinds.yaml, Opaque). A held field's first state is a pure function of the value (Born),
+    so the deployment's run of the insert, a device's own or the deployment's, and a device
+    committing it name the same `_id`s with no document of the field and no answer between them:
+    the field stays bare (fields/log.yaml, Born, Hosted), the row's one write holding them, and
+    every later start, on either side, starts from that named value, keeping each `_id` it names
+    (Born), so no record keyed on it meets another state (`lean/Embedded/RichBorn.lean`,
+    `named_reads`, `named_lands`). A log-kind field's ids are its rows' dots, which a later start
+    re-mints, so it starts at the insert, in the insert's transaction, a hosted run's or a push's
+    alike: from the empty value by the deployment's row at counter 1, the seed a device's insert
+    lays (fields/log.yaml, Born, Seeded), so the row holds what that seed renders and a device
+    laying it renders the same `_id`s, its seed digest that render's, which the deployment's first
+    row names (`started_reads`, `started_lands`). A value naming every item is stored as written,
+    and its field stays bare.
+  from:
+    [
+      Born,
+      fields/kinds.Opaque,
+      fields/log.Born,
+      fields/log.Seeded,
+      principles.OnePath,
+      principles.Cost,
+    ]
+  checked: [hosted]

@@ -670,11 +670,14 @@ Born:
     nothing is lost and no row waits on a settle that was never woken. A row no view places, forged or
     not, never reaches the fold: Faithful fails and the record is a Head (Dead).
     A log-kind field (rich text, a list, a tree, an object) of a row a device's record inserts is
-    bare in the same way, and the record carries no row of it: the row is its only copy. The device
+    bare in the same way, save one whose value holds an item without an `_id`, which the push
+    starts at the insert (fields/merge.yaml, Assigned), and the record carries no row of it: the
+    row is its only copy. The device
     holds the field on the seed every start of the unmoved row writes, the deployment's first row
     taking the empty value to the row's (Seeded), as its first landed row, each item `_id` the
     value names kept as a held field's seed keeps it, and every later record of the field is an
-    ordinary row on that seed carrying the seed value's 16-byte digest (`lean/Embedded/RichBorn.lean`).
+    ordinary row on that seed carrying the 16-byte digest of what the seed renders
+    (`lean/Embedded/RichBorn.lean`).
     A push meeting the bare field starts it from the row when the row renders that digest, the
     record merging as any other; a row a plain write moved first renders another, and the record
     runs at head (fields/merge.yaml, Head). The feed's first row of the field ends the seed's

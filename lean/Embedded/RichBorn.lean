@@ -172,4 +172,98 @@ example :
         some [1, 5] :=
   ⟨born_lands _ _, by decide⟩
 
+/-! ## Ids a row's insert assigns (`docs/spec/fields/merge.yaml, Assigned`)
+
+A list or tree value inserted with items that name no `_id` (a tree's parents by index) holds
+none on the row until a start names them: every other reader reads no id to place an item by,
+and draws a tree flat. Every new `_id` is assigned at commit (`docs/spec/fields/kinds.yaml,
+Opaque`). The ids the field's first state gives the value are a function of the value alone
+(`seed`), so the row the insert writes is that state's render (`named`), on the deployment as on
+the device, with no answer between them.
+
+- A held field stays bare on the named row: every start keeps each id a row names (`start`,
+  `Embedded.Bare.start_ids`), so the device's start of its named row and the deployment's later
+  start of the row are one state (`named_same`), the row reads the inserted value (`named_reads`),
+  names an id for every item (`named_ids`), and the device's records land as it folded them
+  (`named_lands`). A row whose value no plain write moved stands; one moved runs them at head
+  (`named_moved`).
+- A log field's start re-mints the value it adopts (`Embedded.Bare.stripStart`), so a bare named
+  row would meet a start whose ids are not the row's (`Embedded.Bare.strip_refuses`,
+  `strip_moves`): it starts at the insert instead, with the seed every start writes, the one the
+  device laid (`seed_same`), and the row holds its render (`started_reads`, `started_lands`).
+-/
+
+/-- The row as the insert stores a value: as written, its items naming no id, or named by the
+ids its first state gives them. -/
+inductive Row (V : Type) where
+  | raw (v : List V)
+  | named (r : List (Id × V))
+
+/-- The ids a reader of the row can place an item by. -/
+def ids : Row V → List Id
+  | .raw _ => []
+  | .named r => r.map (·.1)
+
+/-- What the insert of `v` stores under the rule: the render of `v`'s first state. -/
+def named (v : List V) : List (Id × V) := render (seed v)
+
+omit [DecidableEq V] in
+/-- Stored raw, no item of a non-empty value has an id a reader can place by. -/
+theorem raw_unnamed (v : List V) : ids (.raw v) = [] := rfl
+
+omit [DecidableEq V] in
+/-- Named, every item has one. -/
+theorem named_ids (v : List V) : (ids (.named (named v))).length = v.length := by
+  simp only [ids, named, render, seed]
+  rw [List.length_map, ← List.length_map (f := (·.2)), mint_text]
+
+omit [DecidableEq V] in
+/-- The named row reads the inserted value. -/
+theorem named_reads (v : List V) : (named v).map (·.2) = v := seed_text v
+
+omit [DecidableEq V] in
+/-- The device's start of the row it named and the deployment's start of the row it named are
+one state, holding every id the first state gave. -/
+theorem named_same (v : List V) :
+    start (named v) = seed v ∧ liveIds (start (named v)) = liveIds (seed v) :=
+  ⟨rfl, rfl⟩
+
+/-- A push of the device's ops `os`, keyed on its start of the named row `d`, onto the bare
+field whose row is `r`: an unmoved row starts as `d` does and folds them; a moved one runs them
+at head. -/
+def landNamed (d : List (Id × V)) (os : List (Op V)) (r : List (Id × V)) : Landed V :=
+  if r = d then .merged (run (start r) os) else .head
+
+/-- The device's records land as its own fold of them on its start of the named row. -/
+theorem named_lands (v : List V) (os : List (Op V)) :
+    landNamed (named v) os (named v) = .merged (run (start (named v)) os) := by
+  simp [landNamed]
+
+/-- A plain write moved the row: the records run at head. -/
+theorem named_moved (v : List V) (r : List (Id × V)) (os : List (Op V)) (h : r ≠ named v) :
+    landNamed (named v) os r = .head := by
+  simp [landNamed, h]
+
+omit [DecidableEq V] in
+/-- A log field started at the insert with the seed reads the inserted value, each item under
+the id the seed gave it. -/
+theorem started_reads (v : List V) :
+    read (.started (seed v)) = v ∧ render (begin (.started (seed v))) = named v :=
+  ⟨seed_text v, rfl⟩
+
+/-- The device's records, keyed on the seed it laid, fold past the start the insert made. -/
+theorem started_lands (v : List V) (os : List (Op V)) :
+    land v os (.started (seed v)) = .merged (device v os) := rfl
+
+/-- At its smallest: a tree's `[a, b]`, `b` under `a` by index on the raw row, names `a` and `b`
+as `⟨0, 1⟩` and `⟨0, 2⟩`; the device's node under `b` by that id lands on the deployment's start
+of the row. -/
+example :
+    ids (.raw [(1 : Nat), 2]) = [] ∧ ids (.named (named [(1 : Nat), 2])) = [⟨0, 1⟩, ⟨0, 2⟩] ∧
+      landNamed (named [1, 2]) [.ins (some ⟨0, 2⟩) ⟨2, 1⟩ 5] (named [(1 : Nat), 2]) =
+        .merged (some ⟨[(⟨0, 1⟩, 1), (⟨0, 2⟩, 2), (⟨2, 1⟩, 5)], []⟩) := by
+  refine ⟨rfl, rfl, ?_⟩
+  rw [named_lands]
+  exact congrArg Landed.merged (by decide)
+
 end Embedded.RichBorn

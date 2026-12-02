@@ -499,13 +499,17 @@ const removed = async (): Promise<boolean> => {
   return held;
 };
 
-/** `planted [device]`: a tree a hosted run inserts, its parents named by index, read back by
- * `_id` and written under by a device ({@link Replay.planted}); `device`, the device inserting it. */
-const planted = async (by: "hosted" | "device" = "hosted"): Promise<boolean> => {
+/** `planted [device] [blocks]`: a tree a hosted run inserts, its parents named by index, read
+ * back by `_id` and written under by a device ({@link Replay.planted}); `device`, the device
+ * inserting it; `blocks`, a list the field log holds, read back by `_id`. */
+const planted = async (
+  by: "hosted" | "device" = "hosted",
+  field: "nodes" | "blocks" = "nodes",
+): Promise<boolean> => {
   const replay = new Replay(1);
-  const left = await replay.planted(by);
+  const left = await replay.planted(by, field);
   process.stdout.write(
-    `planted ${by}: the row's tree ${JSON.stringify(left.nodes)}: ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
+    `planted ${by} ${field}: the row's ${JSON.stringify(left.nodes)}: ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
   );
   if (left.failure !== undefined)
     for (const line of replay.lines) process.stdout.write(`${line}\n`);
@@ -558,7 +562,12 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "behind") return (await behind()) ? 0 : 1;
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "planted")
-    return (await planted(args[1] === "device" ? "device" : "hosted")) ? 0 : 1;
+    return (await planted(
+      args.includes("device") ? "device" : "hosted",
+      args.includes("blocks") ? "blocks" : "nodes",
+    ))
+      ? 0
+      : 1;
   if (args[0] === "bulk")
     return (await bulk(Number(args[1] ?? 20), Number(args[2] ?? 125_829), Number(args[3] ?? 10)))
       ? 0
@@ -687,7 +696,11 @@ const main = async (args: readonly string[]): Promise<number> => {
   const rerun = await reruns();
   const behinds = await behind();
   const removal = await removed();
-  const plant = await planted();
+  const plant =
+    (await planted()) &&
+    (await planted("device")) &&
+    (await planted("hosted", "blocks")) &&
+    (await planted("device", "blocks"));
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );

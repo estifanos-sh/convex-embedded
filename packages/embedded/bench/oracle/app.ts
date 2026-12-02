@@ -46,6 +46,9 @@ export type Held = keyof typeof HELD;
 /** The optional held text no draw writes, which {@link App}'s `note` sets and removes (the
  * `removed` shape). */
 export const NOTE = "note";
+/** A list of objects nesting a text, which the field log holds, no draw writes, and only the
+ * `planted` shape inserts. */
+export const BLOCKS = "blocks";
 /** A field a device views: a drawn held field, or {@link NOTE}. */
 export type Viewable = Held | typeof NOTE;
 export type Column = Held | "n";
@@ -61,6 +64,7 @@ const schema = defineEmbeddedSchema({
     props: e.object(v.object({ a: v.optional(v.string()), b: v.optional(v.string()) })),
     meta: e.object(v.object({ title: v.optional(e.text()), m: v.optional(v.string()) })),
     note: v.optional(e.text()),
+    blocks: v.optional(e.list(v.object({ t: e.text() }))),
   }).index("by_key", ["key"]),
 });
 
@@ -177,7 +181,7 @@ const notes = {
     args: { key: v.string(), field: v.string(), value: v.any() },
     handler: async (ctx, { key, field, value }) => {
       const id = await ctx.db.insert("notes", { key, ...FIRST });
-      await ctx.db.patch("notes", id, { [column(field)]: value });
+      await ctx.db.patch("notes", id, { [field === BLOCKS ? BLOCKS : column(field)]: value });
       return null;
     },
   }),

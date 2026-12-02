@@ -16,7 +16,7 @@ use super::Txn;
 use crate::error::StorageError;
 use crate::fields::Kinds;
 use crate::held::{Field, Mutation};
-use crate::keyspace::fields::Place;
+use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::Turn;
 use crate::push::HeldRow;
 use crate::types::{
@@ -330,13 +330,44 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// Whether `place`'s row is one the batch inserts, which records nothing of its fields; one
+    /// holding an item its first state names shows that state's render, each such item under the
+    /// `_id` it gives (docs/spec/fields/merge.yaml, Assigned).
+    fn held_born(
+        &self,
+        batch: &WriteBatch<'_>,
+        rendered: &mut Vec<(FieldPlace, Value)>,
+        (table, document_id, field): (&str, &str, &str),
+        value: &Value,
+    ) -> Result<bool, StorageError> {
+        if !batch
+            .fresh_ids
+            .iter()
+            .any(|fresh| fresh.table == table && fresh.document_id == document_id)
+        {
+            return Ok(false);
+        }
+        let kind = self.fields_kind(table, field)?;
+        if crate::fields::Names::unnamed(&kind, value) {
+            let name = super::reference(table, document_id, field);
+            let shown = Field::seed(&kind, Some(value), &name)?.read()?;
+            if shown != *value {
+                let place = (table.to_owned(), document_id.to_owned(), field.to_owned());
+                rendered.push((place, shown));
+            }
+        }
+        Ok(true)
+    }
+
     /// A pushed `mutation`'s writes of held fields: a record of each against its base, the field
     /// as its client was handed it at `handed` with this device's own calls when the write is a
     /// declared argument's, its document showing the view after it. With no pushed mutation, a
     /// job's run on a device that does not replicate, each record folds into its field's head
     /// at once (docs/spec/mutations/scheduler.yaml, Unreplicated). A row the batch inserts writes
     /// its value plainly: its field's first state is the seed of that value on both sides, so the
-    /// insert records nothing (`arch/writers/wcutover-wire.md`, Inserts). Each record takes
+    /// insert records nothing (`arch/writers/wcutover-wire.md`, Inserts), its document holding the
+    /// value as that seed renders it, each item it names no `_id` of under the one the seed
+    /// gives it (docs/spec/fields/merge.yaml, Assigned). Each record takes
     /// `stamp`, its frame's, which ranks it as the frame does (docs/spec/sync/peers.yaml, Stamp).
     pub(super) fn held_commit(
         &self,
@@ -358,11 +389,7 @@ impl Txn<'_> {
         let mut written = Vec::new();
         for FieldWrite { row, field, value } in writes {
             let RowKey { table, document_id } = row;
-            if batch
-                .fresh_ids
-                .iter()
-                .any(|fresh| fresh.table == table && fresh.document_id == document_id)
-            {
+            if self.held_born(batch, &mut rendered, (&table, &document_id, &field), &value)? {
                 continue;
             }
             let name = super::reference(&table, &document_id, &field);

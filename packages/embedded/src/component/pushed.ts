@@ -43,6 +43,16 @@ const writeValidator = () =>
     ),
   });
 
+const startValidator = () =>
+  v.object({
+    field: v.string(),
+    owner: ownerValidator(),
+    kind: v.any(),
+    written: v.optional(v.any()),
+    digest: v.string(),
+    ids: v.optional(v.array(positionsValidator())),
+  });
+
 export const tailsValidator = () => v.array(v.object({ field: v.string(), tail: tailValidator() }));
 
 export const pushedValidator = () =>
@@ -78,4 +88,8 @@ export const pushedValidator = () =>
         step: stepValidator(),
       }),
     ),
+    /** Each log-kind field of a row the record inserted whose value holds an item without an
+     * `_id`, started in the push's transaction from the empty value (docs/spec/fields/merge.yaml,
+     * Assigned). */
+    starts: v.optional(v.array(startValidator())),
   });

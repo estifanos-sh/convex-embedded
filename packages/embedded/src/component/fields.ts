@@ -671,6 +671,14 @@ const logged = async (
   const appending = spent.now();
   for (const { step, ...named } of args.adopted)
     await writing.apply({ ...named, started: false }, step);
+  for (const start of args.starts ?? []) {
+    const { field, owner, kind } = start;
+    const begun = await writing.start({ field, owner, kind, started: false }, start);
+    if (begun?.written?.row === undefined) continue;
+    const row = Row.decode(Bytes.of(begun.written.row));
+    const log = await writing.hosted(field, row, begun.written.digest);
+    await stamped(field, begun.cuts, log, false, { value: undefined });
+  }
   for (const row of Paged.decode(args.fence)) await writing.fence(row);
   for (const row of Paged.decode(args.bump)) await writing.bump(row);
   for (const { compile, at, refused, cap, upTo, rendered: cuts, held, ...named } of args.fields) {

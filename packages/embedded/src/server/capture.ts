@@ -29,6 +29,7 @@ import type { Change, Digests } from "./digests";
 import type { Seat } from "./batch";
 import { Folds } from "./folds";
 import { digest } from "../component/chunked/version";
+import { Field } from "../component/chunked/field";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
@@ -52,6 +53,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
@@ -252,12 +254,33 @@ export class Capture implements HostedWriter {
       return await this.turn.after(async () => await this.writer().insert(table, handed));
     ensureReplicatedTable(this.installation.tableNames, table);
     const value = Capture.#unversioned(this.installation.mergeFields.get(table), owned(handed));
+    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
+      const held = fieldValue(value, field);
+      if (held !== undefined) assignField(value, field, await this.#named(table, field, held));
+    }
     const stored = bounded(value, (shortest) => this.idLength(table, shortest));
     const id = await this.turn.after(async () => await this.writer().insert(table, value));
     this.#inserted.set(memberKey(table, id), { ...stored, _id: id });
     this.ledger.insert(table, id);
     this.recordInitialMerge(table, id, value);
     return id;
+  }
+
+  /** {@link Assigned}: `value` of `field` in a row the run inserts, a held field's items its
+   * first state names, so the row holds the `_id`s its commit assigns, as a device's insert of it
+   * holds them. */
+  async #named(table: string, field: string, value: ConvexValue): Promise<ConvexValue> {
+    const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(field));
+    return kind === undefined ? value : await Field.named(kind, value);
+  }
+
+  /** {@link Assigned}: `value` of `field` in a row the run inserted, as {@link Capture.#named}
+   * names it, decoded only where its kind holds items an `_id` names. */
+  async #seated(table: string, field: string, value: unknown): Promise<unknown> {
+    const kind = this.installation.kinds.get(table)?.get(field)?.kind;
+    return kind === "list" || kind === "tree" || kind === "map"
+      ? await this.#named(table, field, Value.convex(Value.json(value)))
+      : value;
   }
 
   async patch(
@@ -486,7 +509,12 @@ export class Capture implements HostedWriter {
       fieldsOf(rows, table, rowId).set(field, value);
     for (const { table, id, fields } of this.ledger.unseated(inserted, this.#born))
       for (const { field, value } of fields)
-        fieldsOf(rows, table, id).set(field, value ?? undefined);
+        fieldsOf(rows, table, id).set(
+          field,
+          value === null || value === undefined || !this.ledger.inserted(table, id)
+            ? (value ?? undefined)
+            : await this.#seated(table, field, value),
+        );
     for (const { table, id } of rows.values()) this.ledger.seated(table, id);
     const stood = inserted ? new Set<string>() : this.#stood(rows);
     const put = await this.#put(rows, true, new Map(), stood);

@@ -774,7 +774,9 @@ impl Txn<'_> {
     /// inserts it carries no row of it and every later record is an ordinary row on that seed.
     /// A value whose row would author only presence seeds none, as no start on the deployment
     /// logs one, so no later record names a seed never logged (docs/spec/fields/log.yaml, Stated).
-    /// Answers what the field renders.
+    /// The seed's digest is of what that row renders, which names each item the value left
+    /// unnamed as the deployment's start at the insert does (docs/spec/fields/merge.yaml,
+    /// Assigned). Answers what the field renders.
     #[inline(never)]
     fn fields_born(
         &self,
@@ -801,6 +803,12 @@ impl Txn<'_> {
             return self.fields_landed_render(place, kind, value, false);
         }
         fold.settle(&deployment, 1, 1).map_err(engine)?;
+        // docs/spec/fields/merge.yaml, Assigned
+        let shown = if Names::unnamed(kind, value) {
+            Some(fold.value(None).map_err(engine)?)
+        } else {
+            None
+        };
         let key = self.fields_key(place)?;
         self.store().fields.lock().put(key, fold);
         let row = Row {
@@ -814,7 +822,7 @@ impl Txn<'_> {
         meta.known.raise(deployment, 1);
         replica.landed += 1;
         meta.shown = replica.landed;
-        meta.seed = Some(self.fields_proved(place, value.clone())?);
+        meta.seed = Some(self.fields_proved(place, shown.unwrap_or_else(|| value.clone()))?);
         let logged = Logged::Settled(row, Frontier::default());
         self.driver.keys(&mut |keys| {
             keys.field_row_file(at, 0, replica.landed, &logged)?;

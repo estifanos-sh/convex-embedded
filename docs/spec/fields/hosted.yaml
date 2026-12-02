@@ -13,12 +13,12 @@ Write:
 Inserted:
   rule: >-
     A field of a row the run inserts is bare, as a device's insert leaves it (fields/log.yaml,
-    Born), save one whose value holds a list item or tree node without an `_id`, a node naming its
-    parent by its index in the write among them: the run writes that field as Write states, from
-    the empty value, so each such item takes the `_id` its commit assigns and the row holds it, each
-    parent named by it (fields/kinds.yaml, Opaque), as a device names the items its write adds. A row
-    whose items all name their `_id`s stays bare, its start keeping each id it names.
-  from: [Write, fields/log.Born, fields/kinds.Opaque, principles.OnePath]
+    Born), save as fields/merge.yaml, Assigned states for one whose value holds a list item or tree
+    node without an `_id`: a held field's row holds what its first state renders, writing no state
+    of the component, and a log-kind field starts in the run's transaction from the empty value, as
+    a device's push of the same insert starts it, so each such item takes the `_id` its commit
+    assigns and the row holds it, each parent named by it (fields/kinds.yaml, Opaque).
+  from: [fields/log.Born, fields/merge.Assigned, fields/kinds.Opaque, principles.OnePath]
   checked: [hosted]
 
 Atomicity:
