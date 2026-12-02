@@ -31,6 +31,45 @@ export const bump = replicated.mutation({
   },
 });
 
+/** Rewrites row `id`'s body; refused on the deployment once another client deleted the row. */
+export const edit = replicated.mutation({
+  args: { id: v.id("reads"), body: v.string() },
+  handler: async (ctx, { id, body }) => {
+    await ctx.db.patch(id, { body });
+    return null;
+  },
+});
+
+/** Deletes row `n` of `run`. */
+export const remove = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.delete(row._id);
+    return null;
+  },
+});
+
+/**
+ * Row `n` of `run` holding `body` unless the run holds one already: then no row, or with
+ * `refuse` a refusal.
+ */
+export const claim = replicated.mutation({
+  args: { run: v.string(), n: v.number(), body: v.string(), refuse: v.boolean() },
+  handler: async (ctx, { run, n, body, refuse }) => {
+    const held = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .first();
+    if (held === null) return await ctx.db.insert("reads", { run, n, body });
+    if (refuse) throw new ConvexError("taken");
+    return null;
+  },
+});
+
 /** Moves row `from` of `run` to `to`, out of any range reading `from`. */
 export const shift = replicated.mutation({
   args: { run: v.string(), from: v.number(), to: v.number() },

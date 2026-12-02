@@ -100,7 +100,9 @@ Answered:
     inside the image of a row the record writes is the id the device minted for a row the call's
     records inserted so far, as the deployment spells it to compare. Its answer names a row the run left as that digest names it
     by the digest's place alone, with the values the row holds of its collaborative fields, which
-    the image leaves out. No answer names a creation time: a row the record inserted keeps the one
+    the image leaves out. The device takes up a row an answer names, and the row each record it
+    answers wrote, by the id it files the row under when it takes the answer up: a row an earlier
+    record of the same call inserted, by the hosted id that record's settlement bound it to. No answer names a creation time: a row the record inserted keeps the one
     its device gave it, whole or not, until a page answers the row as the deployment holds it
     (sync/pages.yaml, Applied), since Convex stamps an insert's `_creationTime` from its
     transaction's start and every insert before it (`CreationTime::increment`), which only a read

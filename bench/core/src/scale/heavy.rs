@@ -87,6 +87,13 @@ impl Socket {
         }
     }
 
+    /// The frames the deployment answers `frame` with over a connection of its own, a new
+    /// session's: the core's session is left behind.
+    pub(super) fn read(&mut self, frame: &str) -> Result<Vec<String>, String> {
+        self.exchange(r#"{"connect":true}"#)?;
+        self.exchange(&serde_json::json!({ "frame": frame }).to_string())
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         for round in 0..ROUNDS {

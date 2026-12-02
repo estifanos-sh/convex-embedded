@@ -1,6 +1,7 @@
 //! Settling one record's answer: checked against the queued mutation it answers and bound to
 //! local addresses, then written with the record's own answer in one store transaction.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use storage::{AuthoritativeRow, EmbeddedStore, Filing};
@@ -38,7 +39,7 @@ impl Settlement<'_> {
         let answer = self.answer;
         let committed_at = self.committed_at;
         let observed = session.observed();
-        let settled = session.store.write(|store| {
+        let (settled, ended) = session.store.write(|store| {
             let queued = self.envelope;
             let projections = authoritative_projections(store, queued, answer, now, committed_at)?;
             let (outcome, rows) = match self.settled {
@@ -73,15 +74,13 @@ impl Settlement<'_> {
                         data: answer.data.as_ref().map(std::sync::Arc::clone),
                         reclaimed: code == RejectionCode::Reclaimed,
                     };
-                    (
-                        rejected(store, queued, code.rejection(), projections)?,
-                        rows,
-                    )
+                    let outcome = rejected(store, queued, code.rejection(), projections)?;
+                    (outcome, rows)
                 }
             };
             #[cfg(feature = "counters")]
             let _store = storage::Phase::enter("store settle");
-            Ok(store
+            let settled = store
                 .remote()
                 .settlement()
                 .write(&storage::RemoteSettlementWrite {
@@ -91,7 +90,8 @@ impl Settlement<'_> {
                     outcome,
                     rows: Some(rows),
                     observed,
-                })?)
+                })?;
+            Ok((settled, ended(store, queued)?))
         })?;
         let mut tick = RemoteTick::default();
         let cause = self.answer.reason.as_deref().map(|reason| {
@@ -117,7 +117,7 @@ impl Settlement<'_> {
             }
         };
         tick.projected(&settled.projection, false);
-        tick.ended(&self.envelope.local_images);
+        tick.ended(&ended);
         let mut retained_revisions = settled.projection.reroots;
         retained_revisions.extend(settled.flipped);
         tick.revisions(retained_revisions.iter().cloned());
@@ -146,6 +146,17 @@ impl Settlement<'_> {
             })
             .collect()
     }
+}
+
+/// docs/spec/queries/watches.yaml, Pending: each row `queued` wrote, its write now ended, by the
+/// id the store files it under, which an earlier record of its batch may have moved to its hosted
+/// id.
+fn ended(store: &EmbeddedStore, queued: &PushEnvelope) -> RemoteResult<Vec<(String, String)>> {
+    queued
+        .local_images
+        .iter()
+        .map(|(table, row_id)| Ok((table.clone(), filed(store, table, row_id)?)))
+        .collect()
 }
 
 /// A refused record's outcome, each row it wrote named by the id the store files it under now:
@@ -195,8 +206,8 @@ fn authoritative_projections(
         own: &rows.minted,
     };
     for change in &answer.authoritative {
-        let (table, server_id) = addressed(queued, answer, change)?;
-        let Some(local_id) = rows.local_id(store, queued, table, server_id)? else {
+        let (table, server_id) = addressed(store, queued, answer, change)?;
+        let Some(local_id) = rows.local_id(store, queued, table, &server_id)? else {
             continue;
         };
         let (row, plain_hash) = answered(store, queued, answer, change, &minted)?;
@@ -204,7 +215,7 @@ fn authoritative_projections(
             table: table.to_owned(),
             local_document_id: Some(local_id),
             plain_hash,
-            server_document_id: server_id.to_owned(),
+            server_document_id: server_id.into_owned(),
             row,
             logical_clock: committed_at.map(i64::from),
             received_time: now_ms,
@@ -223,12 +234,15 @@ fn authoritative_projections(
 }
 
 /// The table and hosted id of the row `change` names, its shape checked: a row the device holds
-/// no row of is passed by these alone, never built.
+/// no row of is passed by these alone, never built. A row an earlier record of the batch
+/// inserted went by the id its device minted, which that record's settlement has bound to its
+/// hosted id by now (docs/spec/storage/ids.md, Behind).
 fn addressed<'a>(
+    store: &EmbeddedStore,
     queued: &'a PushEnvelope,
     answer: &'a RecordAnswer,
     change: &'a AuthoritativeChange,
-) -> RemoteResult<(&'a str, &'a str)> {
+) -> RemoteResult<(&'a str, Cow<'a, str>)> {
     match change {
         AuthoritativeChange::Whole {
             table,
@@ -238,7 +252,7 @@ fn addressed<'a>(
             Some(fields) if !object(fields) => {
                 Err(RemoteError::protocol("an answered row is not an object"))
             }
-            _ => Ok((table, row_id)),
+            _ => Ok((table, Cow::Borrowed(row_id.as_str()))),
         },
         AuthoritativeChange::Same { at, fields } => {
             let Some(wrote) = queued.rows.get(*at) else {
@@ -268,10 +282,12 @@ fn addressed<'a>(
                         .iter()
                         .find(|insert| insert.ordinal == ordinal && insert.table == wrote.table)
                 });
-            Ok((
-                &wrote.table,
-                inserted.map_or(&wrote.key, |insert| &insert.id),
-            ))
+            let hosted = match inserted {
+                Some(insert) => Cow::Borrowed(insert.id.as_str()),
+                None => hosted_id_of(store, &wrote.table, &wrote.key)?
+                    .map_or(Cow::Borrowed(wrote.key.as_str()), Cow::Owned),
+            };
+            Ok((&wrote.table, hosted))
         }
     }
 }
@@ -432,10 +448,10 @@ fn bound_value(value: &mut Value, minted: &Minted<'_>) -> RemoteResult<bool> {
 
 /// The rows a push names by hosted id, looked up once for every authoritative row it answers:
 /// each insert the run made, by the device ordinal it took, and each row the push wrote, by the
-/// local row it holds.
+/// id the store files it under now (docs/spec/storage/ids.md, Behind).
 struct Rows<'a> {
     inserted: BTreeMap<(&'a str, &'a str), usize>,
-    written: BTreeMap<String, (&'a str, &'a str)>,
+    written: BTreeMap<String, (&'a str, String)>,
     /// The hosted id each row the record inserted took, by the id its device minted for it.
     minted: BTreeMap<&'a str, &'a str>,
 }
@@ -454,14 +470,13 @@ impl<'a> Rows<'a> {
         let mut written = BTreeMap::new();
         // docs/spec/mutations/settlement.yaml, Written
         for (table, row_id) in &queued.local_images {
-            let hosted = match value::RowId::decode(row_id) {
-                Some(value::RowId::Hosted { .. }) => Some(row_id.clone()),
+            let local = filed(store, table, row_id)?;
+            let hosted = match value::RowId::decode(&local) {
+                Some(value::RowId::Hosted { .. }) => Some(local.clone()),
                 _ => hosted_id_of(store, table, row_id)?,
             };
             if let Some(hosted) = hosted {
-                written
-                    .entry(hosted)
-                    .or_insert((table.as_str(), row_id.as_str()));
+                written.entry(hosted).or_insert((table.as_str(), local));
             }
         }
         let minted = answer
@@ -503,7 +518,7 @@ impl<'a> Rows<'a> {
             .get(server_id)
             .filter(|(written, _)| *written == table)
         {
-            return Ok(Some((*row_id).to_owned()));
+            return Ok(Some(row_id.clone()));
         }
         let Some(local_id) = value::RowId::decode(server_id)
             .map(|id| store.id().local().read(table, id))

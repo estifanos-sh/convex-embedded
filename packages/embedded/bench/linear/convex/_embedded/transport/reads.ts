@@ -12,14 +12,31 @@ const $transports = new Transports($app, "reads").register([
   "blocked",
   "bulk",
   "bump",
+  "claim",
+  "edit",
   "gated",
   "heavy",
   "insert",
   "listed",
+  "remove",
   "shift",
   "view",
 ]);
 
-export const { all, blocked, bulk, bump, gated, heavy, insert, listed, shift, view } = $transports;
+export const {
+  all,
+  blocked,
+  bulk,
+  bump,
+  claim,
+  edit,
+  gated,
+  heavy,
+  insert,
+  listed,
+  remove,
+  shift,
+  view,
+} = $transports;
 
 export const embeddedRun = Runs.of($app, "reads");

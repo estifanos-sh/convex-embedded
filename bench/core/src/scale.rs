@@ -33,6 +33,8 @@
 //!   answered by the same deployment (`devtools.rs`).
 //! - `rejected <pack> <socket> [dir]`: a write the same deployment refuses on rows its push
 //!   inserted, rolled back to the deployment's answer (`rejected.rs`).
+//! - `mixed <pack> <socket> [seeds] [dir]`: seeded pushes mixing inserts, edits, deletes and
+//!   refused writes, settled to the same deployment's rows, each refusal kept (`mixed.rs`).
 //! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
 //!   deployment's copy lands (`owned.rs`).
 //! - `fielded`: what the meter predicts a record's replay reads over the rows its fields name
@@ -71,6 +73,7 @@ mod host;
 mod inserted;
 mod masked;
 mod members;
+mod mixed;
 mod owned;
 mod rejected;
 mod reopen;
@@ -152,6 +155,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("heavy") => heavy::run(&args[1..]),
         Some("devtools") => devtools::run(&args[1..]),
         Some("rejected") => rejected::run(&args[1..]),
+        Some("mixed") => mixed::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),
@@ -165,7 +169,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }
