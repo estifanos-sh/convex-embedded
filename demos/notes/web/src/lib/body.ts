@@ -4,8 +4,10 @@ import { ConvexError, type Value } from "convex/values";
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
+import type { Blocks } from "./blocks";
+
 import { Pages } from "../../../lib/pages";
-import { marked, mapped, scalarAt, utf16, type Mark } from "../../../lib/rich";
+import { mapped, scalarAt, utf16, type Mark } from "../../../lib/rich";
 import {
   lists,
   matching,
@@ -17,7 +19,7 @@ import {
   type Props,
 } from "../../../lib/kinds";
 import { caretOf, edge, move, moves, replace, textOf, type Caret } from "../editor/text";
-import { Block, type BlockRow, type Holder } from "./block";
+import { Block, opened, type BlockRow, type Holder } from "./block";
 import { Signal } from "../../../lib/signal";
 import { Upload } from "./upload";
 
@@ -131,10 +133,9 @@ function decodeCopied(input: unknown): Copied[] | undefined {
 }
 
 /**
- * A document's body as its rows of blocks, each shown by its own native input and written by the
- * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:edit` of its block,
- * and Enter, Backspace at a block's start, indenting, moving, formatting and uploads are each one
- * intent the handler carries out on the rows. The editor renders what the rows hold and keeps the
+ * A page's body as its rows of blocks, each shown by its own native input and written through
+ * {@link Blocks}: a keystroke is one edit of its block, and Enter, Backspace at a block's start,
+ * indenting, moving, formatting and uploads are each one intent carried out on the rows. The editor renders what the rows hold and keeps the
  * caret; it never computes text, marks or placement itself.
  */
 export class Body implements Holder {
@@ -204,7 +205,7 @@ export class Body implements Holder {
 
   constructor(
     private readonly client: ConvexEmbeddedClient,
-    readonly space: Id<"spaces">,
+    private readonly blocks: Blocks,
     readonly page: Id<"pages">,
     private readonly notify: (notice: UploadNotice) => void,
   ) {}
@@ -587,7 +588,7 @@ export class Body implements Holder {
     const now = right.children.blocks ?? [];
     return (
       left.type === right.type &&
-      left.props.start === right.props.start &&
+      opened(left).props.start === opened(right).props.start &&
       was.length === now.length &&
       was.every((id, at) => id === now[at])
     );
@@ -631,13 +632,7 @@ export class Body implements Holder {
     const refiled = this.#refiled(held);
     for (const row of rows) {
       const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
-      if (block === undefined)
-        this.#blocks.set(
-          row._id,
-          new Block(this, row, (id, content) =>
-            this.client.mutation(api.blocks.edit, { id, content }),
-          ),
-        );
+      if (block === undefined) this.#blocks.set(row._id, new Block(this, row, this.blocks));
       else {
         this.#blocks.set(row._id, block);
         block.read(row);
@@ -765,7 +760,7 @@ export class Body implements Holder {
         if (block === undefined || seen.has(id)) continue;
         seen.add(id);
         const { row } = block;
-        const start = row.props.start;
+        const start = block.props.start;
         number =
           row.type !== "numberedListItem"
             ? 0
@@ -915,12 +910,12 @@ export class Body implements Holder {
     block.show(text.slice(prefix.length), { start: 0, end: 0 });
     this.#moving(
       () =>
-        this.client.mutation(api.blocks.convert, {
-          id: block.id,
-          type: kind.type,
-          props: turned(block.row.props, kind.type, kind.props),
-          strip: prefix,
-        }),
+        this.blocks.convert(
+          block.id,
+          kind.type,
+          turned(block.props, kind.type, kind.props),
+          prefix,
+        ),
       () => block.row.type === kind.type || this.#gone(block),
     );
     return true;
@@ -956,12 +951,12 @@ export class Body implements Holder {
       const strip = typed.slice(0, end);
       this.#moving(
         () =>
-          this.client.mutation(api.blocks.convert, {
-            id: block.id,
-            type: kind.type,
-            props: turned(block.row.props, kind.type, kind.props),
+          this.blocks.convert(
+            block.id,
+            kind.type,
+            turned(block.props, kind.type, kind.props),
             strip,
-          }),
+          ),
         () => block.row.type === kind.type || this.#gone(block),
       );
       return;
@@ -970,22 +965,19 @@ export class Body implements Holder {
     if (kind.type !== "divider") return this.set(block.id, kind.type, kind.props);
     void this.#run(async () =>
       this.#follow(
-        await this.client.mutation(api.blocks.insert, {
-          space: this.space,
-          page: this.page,
-          parent: this.entry(block.id)?.parent ?? null,
-          after: block.id,
-          type: "divider",
-          props: {},
-          text: "",
-        }),
+        await this.blocks.insert(
+          { parent: this.entry(block.id)?.parent ?? null, after: block.id },
+          "divider",
+          {},
+          { text: "", marks: [] },
+        ),
       ),
     );
   }
 
   /** Enter at `caret`: an empty list item leaves its list, anything else splits there. */
   enter(block: Block, caret: Caret): void {
-    const { row } = block;
+    const { row, props } = block;
     let text = block.text;
     if (caret.start !== caret.end) {
       text = text.slice(0, caret.start) + text.slice(caret.end);
@@ -1001,34 +993,17 @@ export class Body implements Holder {
     const next = lists.has(row.type)
       ? {
           type: row.type,
-          props: row.type === "checkListItem" ? { ...row.props, checked: false } : row.props,
+          props: row.type === "checkListItem" ? { ...props, checked: false } : props,
         }
       : { type: "paragraph", props: paragraph };
     this.#moving(
       async () => {
         const now = block.text;
         const split = cut(text, now, at);
-        const content = block.row.content;
+        const content = block.content;
         const marks = content.text === now ? rest(now, content.marks, split) : [];
-        const created = this.#follow(
-          await this.client.mutation(api.blocks.split, {
-            id: block.id,
-            at: split,
-            next,
-            base: now,
-          }),
-        );
+        const created = this.#follow(await this.blocks.split(block.id, split, next, now, marks));
         this.#reach(clicks, created, { start: 0, end: 0 });
-        if (marks.length > 0) {
-          try {
-            await this.client.mutation(api.blocks.edit, {
-              id: created,
-              content: { text: now.slice(split), marks },
-            });
-          } catch (error) {
-            this.failed(error);
-          }
-        }
       },
       () => this.#placed,
     );
@@ -1046,7 +1021,7 @@ export class Body implements Holder {
     const clicks = this.#clicks;
     this.#moving(
       async () => {
-        await this.client.mutation(api.blocks.merge, { id: block.id, into: into.id });
+        await this.blocks.merge(block.id, into.id);
         this.#left(block.id);
         this.#reach(clicks, into.id, { start: at, end: at });
       },
@@ -1062,7 +1037,7 @@ export class Body implements Holder {
     const clicks = this.#clicks;
     this.#moving(
       async () => {
-        await this.client.mutation(api.blocks.merge, { id: next.id, into: block.id });
+        await this.blocks.merge(next.id, block.id);
         this.#left(next.id);
         this.#reach(clicks, block.id, { start: at, end: at });
       },
@@ -1076,7 +1051,7 @@ export class Body implements Holder {
     this.#caret = { id: block.id, caret };
     this.#carried = { id: block.id, caret };
     this.#moving(
-      () => this.client.mutation(api.blocks.indent, { id: block.id }),
+      () => this.blocks.indent(block.id),
       () => block.row.parent !== parent || this.#gone(block),
     );
   }
@@ -1087,14 +1062,14 @@ export class Body implements Holder {
     this.#caret = { id: block.id, caret };
     this.#carried = { id: block.id, caret };
     this.#moving(
-      () => this.client.mutation(api.blocks.outdent, { id: block.id }),
+      () => this.blocks.outdent(block.id),
       () => block.row.parent !== parent || this.#gone(block),
     );
   }
 
   /** Whether `key` covers every character from `start` to `end` of the block's row. */
   marked(block: Block, key: string, caret: Caret): boolean {
-    const { text, marks } = block.row.content;
+    const { text, marks } = block.content;
     if (caret.end <= caret.start || text !== block.text) return false;
     const covered = new Uint8Array(caret.end - caret.start);
     for (const mark of marks) {
@@ -1110,15 +1085,12 @@ export class Body implements Holder {
   mark(block: Block, caret: Caret, key: string, value: Value = true): void {
     if (caret.start === caret.end) return;
     const clear = value === true && this.marked(block, key, caret);
-    const { text, marks } = block.view;
+    const view = block.view;
     const [from, to] = [caret.start, caret.end].map((at) =>
-      scalarAt(text, mapped(text, block.text, at)),
+      scalarAt(view.text, mapped(view.text, block.text, at)),
     );
     void this.#run(() =>
-      this.client.mutation(api.blocks.edit, {
-        id: block.id,
-        content: { text, marks: marked(marks, from ?? 0, to ?? 0, key, clear ? null : value) },
-      }),
+      this.blocks.mark(block.id, view, from ?? 0, to ?? 0, key, clear ? null : value),
     );
   }
 
@@ -1126,25 +1098,17 @@ export class Body implements Holder {
     const block = this.#blocks.get(id);
     if (block === undefined) return;
     this.#moving(
-      () =>
-        this.client.mutation(api.blocks.set, {
-          id,
-          type,
-          props: turned(block.row.props, type, props),
-        }),
+      () => this.blocks.set(id, type, turned(block.props, type, props)),
       () => block.row.type === type || this.#gone(block),
     );
   }
 
   check(id: BlockId): void {
-    const row = this.#blocks.get(id)?.row;
-    if (row === undefined) return;
+    const block = this.#blocks.get(id);
+    if (block === undefined) return;
+    const { props } = block;
     void this.#run(() =>
-      this.client.mutation(api.blocks.set, {
-        id,
-        type: row.type,
-        props: { ...row.props, checked: row.props.checked !== true },
-      }),
+      this.blocks.set(id, block.row.type, { ...props, checked: props.checked !== true }),
     );
   }
 
@@ -1163,14 +1127,9 @@ export class Body implements Holder {
     }
     void this.#run(async () => {
       const created = this.#follow(
-        await this.client.mutation(api.blocks.insert, {
-          space: this.space,
-          page: this.page,
-          parent: null,
-          after: last ?? null,
-          type: "paragraph",
-          props: paragraph,
+        await this.blocks.insert({ parent: null, after: last ?? null }, "paragraph", paragraph, {
           text: "",
+          marks: [],
         }),
       );
       this.focus(created, { start: 0, end: 0 });
@@ -1200,7 +1159,7 @@ export class Body implements Holder {
     const parent = first ? above.id : (above?.parent ?? null);
     if (this.#within(id, parent)) return;
     const after = first ? null : (above?.id ?? null);
-    void this.#run(() => this.client.mutation(api.blocks.move, { id, parent, after }));
+    void this.#run(() => this.blocks.move(id, parent, after));
   }
 
   /** Selects `id` alone, or with `extend` every block from where the selection grew to `id`. */
@@ -1252,10 +1211,10 @@ export class Body implements Holder {
   /** The selected blocks as the clipboard holds them: their text, and the blocks themselves. */
   copy(): { text: string; blocks: string } {
     const copied: Copied[] = this.chosen.flatMap((id) => {
-      const row = this.#blocks.get(id)?.row;
-      return row === undefined
-        ? []
-        : [{ type: row.type, props: row.props, text: row.content.text, marks: row.content.marks }];
+      const block = this.#blocks.get(id);
+      if (block === undefined) return [];
+      const { text, marks } = block.content;
+      return [{ type: block.row.type, props: block.props, text, marks }];
     });
     return {
       text: copied.map((block) => block.text).join("\n"),
@@ -1268,7 +1227,7 @@ export class Body implements Holder {
     this.selected.write(none);
     if (ids.length === 0) return;
     void this.#run(async () => {
-      await this.client.mutation(api.blocks.remove, { ids });
+      await this.blocks.remove(ids);
       for (const id of ids) this.#left(id);
     });
   }
@@ -1299,21 +1258,11 @@ export class Body implements Holder {
       let previous = after ?? this.#order?.at(-1) ?? null;
       for (const row of rows) {
         const created = this.#follow(
-          await this.client.mutation(api.blocks.insert, {
-            space: this.space,
-            page: this.page,
-            parent,
-            after: previous,
-            type: row.type,
-            props: row.props,
+          await this.blocks.insert({ parent, after: previous }, row.type, row.props, {
             text: row.text,
+            marks: row.marks,
           }),
         );
-        if (row.marks.length > 0)
-          await this.client.mutation(api.blocks.edit, {
-            id: created,
-            content: { text: row.text, marks: row.marks },
-          });
         previous = created;
       }
       const end = rows.at(-1)?.text.length ?? 0;
@@ -1341,17 +1290,7 @@ export class Body implements Holder {
           preview = undefined;
         }
       }
-      const upload = new Upload(
-        this.client,
-        this.space,
-        this.page,
-        file,
-        parent,
-        previous,
-        preview,
-        width,
-        height,
-      );
+      const upload = new Upload(this.blocks, file, parent, previous, preview, width, height);
       if (preview !== undefined) this.#previews.set(upload.url, preview);
       this.uploads.write([...this.uploads.get(), upload]);
       const id = await this.store(upload);

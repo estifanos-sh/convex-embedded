@@ -79,7 +79,6 @@ catalog:
   "@rspack/core": ^2.3.4
   # The browser demo's menus, popovers and dialogs, and its icons.
   "@base-ui/react": ^1.9.0
-  lucide-react: ^1.79.0
   "@vitejs/plugin-react": ^6.3.0
   # The browser demo's React runtime: the Vite plugin aliases react and react-dom to it.
   "@tanstack/redact": ^0.3.1

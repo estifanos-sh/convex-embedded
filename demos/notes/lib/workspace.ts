@@ -189,3 +189,28 @@ export function opened(pages: readonly Page[], query: string): Result[] {
     })
     .map((page): Result => ({ kind: "page", page }));
 }
+
+/**
+ * The pages above `page` in a space's tree, the topmost first, as a breadcrumb names them; empty
+ * for a top-level page or one the tree does not hold.
+ */
+export function ancestors(
+  nodes: readonly {
+    readonly _id?: string;
+    readonly parent?: string | number;
+    readonly page: Id<"pages">;
+  }[],
+  page: Id<"pages">,
+): Id<"pages">[] {
+  const byKey = new Map<string, (typeof nodes)[number]>();
+  for (const node of nodes) if (node._id !== undefined) byKey.set(node._id, node);
+  const chain: Id<"pages">[] = [];
+  let at = nodes.find((node) => node.page === page);
+  const seen = new Set<string>();
+  while (at !== undefined && typeof at.parent === "string" && !seen.has(at.parent)) {
+    seen.add(at.parent);
+    at = byKey.get(at.parent);
+    if (at !== undefined) chain.unshift(at.page);
+  }
+  return chain;
+}

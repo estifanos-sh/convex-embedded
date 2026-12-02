@@ -23,6 +23,8 @@ import { UploadView } from "./editor/media";
 import { caretOf } from "./editor/text";
 import { Body, blocksType, type EditorStatus, type UploadNotice } from "./lib/body";
 import { client } from "./lib/client";
+import { PlainBlocks } from "./lib/plain";
+import { SealedBlocks } from "./lib/sealed";
 import type { Signal } from "../../lib/signal";
 import { useSignal } from "./lib/signal";
 import type { Upload } from "./lib/upload";
@@ -36,6 +38,8 @@ export interface EditorPaneHandle {
 
 interface EditorPaneProps {
   space: Id<"spaces">;
+  /** A private space's blocks are sealed: they are written through `local/blocks.ts`. */
+  sealed: boolean;
   documentId: Id<"pages">;
   empty: ReactElement;
   reopenNonce: number;
@@ -83,12 +87,20 @@ function Placed(props: {
  */
 const EditorPane = memo(
   forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(props, ref): ReactElement {
-    const { space, documentId, onUpload, reportError, reopenNonce, status } = props;
+    const { space, sealed, documentId, onUpload, reportError, reopenNonce, status } = props;
     const [retry, setRetry] = useState(0);
     // A restored revision and a retry each open the body afresh.
     const body = useMemo(
-      () => new Body(client, space, documentId, onUpload),
-      [space, documentId, onUpload, reopenNonce, retry],
+      () =>
+        new Body(
+          client,
+          sealed
+            ? new SealedBlocks(client, space, documentId)
+            : new PlainBlocks(client, space, documentId),
+          documentId,
+          onUpload,
+        ),
+      [space, sealed, documentId, onUpload, reopenNonce, retry],
     );
     const listRef = useRef<HTMLDivElement | null>(null);
     const fileRef = useRef<HTMLInputElement | null>(null);

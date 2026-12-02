@@ -237,7 +237,10 @@ signs the demo's users in):
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
 import { Held } from "./held";
+import { Peers } from "./peers";
+import { Router } from "./route";
 import { Session } from "./session";
+import { Titles } from "./titles";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
 
@@ -249,58 +252,45 @@ export const held = new Held(client);
 
 The demo hands the client to `ConvexProvider` (`web/src/main.tsx`), and Convex's own hooks read
 and write through it. A query answers and every change to it re-renders, and a mutation commits on
-the device at once. The demo's page details read a page's tags and lock and write them
-(`api` comes from `convex/_generated/api`):
+the device at once. The demo's page reads a page with `useQuery(api.pages.get, { id })`, and its properties row
+writes the page's tags (`api` comes from `convex/_generated/api`):
 
-<!-- sample: demos/notes/web/src/document-meta.tsx -->
-
-```ts
-/**
- * A page's tags and lock. Tags are a collaborative set written as plain values, so tags added on
- * every device merge; a locked page refuses every block write.
- */
-export const DocumentMeta = memo(function DocumentMeta(props: {
-  documentId: Id<"pages">;
-  reportError: (error: unknown) => void;
-}): ReactElement {
-  const { documentId, reportError } = props;
-  const held = useQuery(api.pages.get, { id: documentId })?.meta ?? null;
-  const updateTags = useMutation(api.pages.tag);
-  const updateLock = useMutation(api.pages.lock);
-  const [tagDraft, setTagDraft] = useState("");
-  const tags = [...(held?.tags ?? [])].sort();
-
-  const run = (write: Promise<unknown>): void => void write.catch(reportError);
-  const addTag = (): void => {
-    const tag = tagDraft.trim();
-    if (tag === "") return;
-    setTagDraft("");
-    run(updateTags({ id: documentId, tag, present: true }));
-  };
-```
-
-The page follows the connection with `useConvexConnectionState()`; a write the device committed
-counts in `inflightMutations` until the deployment settles it:
-
-<!-- sample: demos/notes/web/src/app.tsx -->
+<!-- sample: demos/notes/web/src/page.tsx -->
 
 ```tsx
-function RemoteStatus(props: { body: Signal<EditorStatus | null> }): ReactElement {
-  const body = useSignal(props.body);
+/** Tags as chips and the lock badge. Tags merge across devices; a locked page refuses edits. */
+function Properties(props: { page: Id<"pages">; meta: Meta; sealed: boolean }): ReactElement {
+  const shell = useShell();
+  const tag = useMutation(api.pages.tag);
+  const [draft, setDraft] = useState<string | null>(null);
+  const tags = [...(props.meta?.tags ?? [])].sort();
+```
+
+The status pill follows the connection with `useConvexConnectionState()`; a write the device
+committed counts in `inflightMutations` until the deployment settles it:
+
+<!-- sample: demos/notes/web/src/pill.tsx -->
+
+```tsx
+export function Pill(props: { quiet: boolean }): ReactElement {
   const connection = useConvexConnectionState();
-  const link: Link = connection.isWebSocketConnected
-    ? "online"
-    : connection.hasEverConnected || connection.connectionRetries > 0
-      ? "offline"
-      : "starting";
-  // A write the deployment has not settled is still syncing, whether or not the body has seen its
-  // rows come back.
-  const syncing = body?.saving === true || connection.inflightMutations > 0;
+  const session = useSyncExternalStore(peers.subscribe, () => peers.state);
+  const outdated = useProtocol() === "mismatched";
+  const unsent = connection.inflightMutations;
+  const link: Link = outdated
+    ? "outdated"
+    : connection.isWebSocketConnected
+      ? unsent > 0
+        ? "syncing"
+        : "synced"
+      : connection.hasEverConnected || connection.connectionRetries > 0
+        ? "offline"
+        : "connecting";
 ```
 
 A device-only function is a Convex function reference too, imported from its module instead of
-`api`: the demo lists its pinned pages with `useQuery(pinned)` and pins one with
-`client.mutation(toggle, { page })`, both imported from `local/pins`.
+`api`: the demo lists its pinned pages with `usePaginatedQuery(pinned, {}, …)` and pins one with
+`useMutation(toggle)`, both imported from `local/pins`.
 
 **9. Generate, deploy and run**, in this order:
 

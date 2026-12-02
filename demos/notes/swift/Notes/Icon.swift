@@ -41,6 +41,26 @@ enum Icon: String {
   case table
   case settings
   case account
+  case heading1
+  case heading2
+  case heading3
+  case bold
+  case italic
+  case underline
+  case strike
+  case link
+  case copy
+  case turn
+  case open
+  case close
+  case back
+  case expand
+  case check
+  case home
+  case sidebar
+  case signOut
+  case reaction
+  case keyboard
 
   var symbol: String {
     switch self {
@@ -84,6 +104,26 @@ enum Icon: String {
     case .table: "tablecells"
     case .settings: "gearshape"
     case .account: "person.crop.circle"
+    case .heading1: "textformat.size.larger"
+    case .heading2: "textformat.size"
+    case .heading3: "textformat.size.smaller"
+    case .bold: "bold"
+    case .italic: "italic"
+    case .underline: "underline"
+    case .strike: "strikethrough"
+    case .link: "link"
+    case .copy: "doc.on.doc"
+    case .turn: "arrow.triangle.swap"
+    case .open: "arrow.up.right.square"
+    case .close: "xmark"
+    case .back: "chevron.left"
+    case .expand: "chevron.down"
+    case .check: "checkmark"
+    case .home: "house"
+    case .sidebar: "sidebar.left"
+    case .signOut: "rectangle.portrait.and.arrow.right"
+    case .reaction: "face.smiling"
+    case .keyboard: "keyboard"
     }
   }
 }

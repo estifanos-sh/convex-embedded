@@ -2,32 +2,9 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { Toolbar } from "@base-ui/react/toolbar";
-import {
-  Bold,
-  CheckSquare,
-  ChevronRight,
-  Code,
-  Copy,
-  Heading1,
-  Heading2,
-  Heading3,
-  ImageIcon,
-  Italic,
-  Lightbulb,
-  Link,
-  List,
-  ListOrdered,
-  Minus,
-  Pilcrow,
-  Quote,
-  Repeat2,
-  SquareCode,
-  Strikethrough,
-  Trash2,
-  Underline,
-  type LucideIcon,
-} from "lucide-react";
 
+import type { icons as meanings } from "../../../lib/icons";
+import { Icon } from "../icon";
 import type { Block } from "../lib/block";
 import type { Body } from "../lib/body";
 import { useSignal } from "../lib/signal";
@@ -36,20 +13,20 @@ import styles from "./editor.module.css";
 import { kinds, matching } from "../../../lib/kinds";
 import { caretOf, rangeAt, type Caret } from "./text";
 
-const icons: Record<string, LucideIcon> = {
-  text: Pilcrow,
-  h1: Heading1,
-  h2: Heading2,
-  h3: Heading3,
-  bullet: List,
-  number: ListOrdered,
-  todo: CheckSquare,
-  toggle: ChevronRight,
-  quote: Quote,
-  code: SquareCode,
-  divider: Minus,
-  callout: Lightbulb,
-  image: ImageIcon,
+const icons: Record<string, keyof typeof meanings> = {
+  text: "text",
+  h1: "heading1",
+  h2: "heading2",
+  h3: "heading3",
+  bullet: "bulleted",
+  number: "numbered",
+  todo: "todo",
+  toggle: "toggle",
+  quote: "quote",
+  code: "code",
+  divider: "divider",
+  callout: "callout",
+  image: "image",
 };
 
 /** A rectangle the popup is placed against: where a caret or a selection is drawn. */
@@ -87,7 +64,6 @@ export function SlashMenu(): ReactElement | null {
                 <div className={styles.menuEmpty}>No matching blocks</div>
               ) : (
                 found.map((kind, at) => {
-                  const Icon = icons[kind.id] ?? Pilcrow;
                   return (
                     <button
                       key={kind.id}
@@ -102,7 +78,7 @@ export function SlashMenu(): ReactElement | null {
                       onClick={() => editor.choose(kind)}
                     >
                       <span className={styles.menuIcon}>
-                        <Icon size={17} />
+                        <Icon name={icons[kind.id] ?? "text"} size={18} />
                       </span>
                       <span className={styles.menuCopy}>
                         <strong>{kind.label}</strong>
@@ -122,12 +98,12 @@ export function SlashMenu(): ReactElement | null {
 
 type Selected = { block: Block; caret: Caret };
 
-const marks: { key: string; label: string; icon: LucideIcon }[] = [
-  { key: "bold", label: "Bold", icon: Bold },
-  { key: "italic", label: "Italic", icon: Italic },
-  { key: "underline", label: "Underline", icon: Underline },
-  { key: "strike", label: "Strikethrough", icon: Strikethrough },
-  { key: "code", label: "Code", icon: Code },
+const marks: { key: string; label: string; icon: keyof typeof meanings }[] = [
+  { key: "bold", label: "Bold", icon: "bold" },
+  { key: "italic", label: "Italic", icon: "italic" },
+  { key: "underline", label: "Underline", icon: "underline" },
+  { key: "strike", label: "Strikethrough", icon: "strike" },
+  { key: "code", label: "Code", icon: "code" },
 ];
 
 /** The text selected inside one block's input, when there is some. */
@@ -224,7 +200,7 @@ export function FormatBar(): ReactElement | null {
               </form>
             ) : (
               <Toolbar.Root className={styles.toolbar} aria-label="Format">
-                {marks.map(({ key, label, icon: Icon }) => (
+                {marks.map(({ key, label, icon }) => (
                   <Toolbar.Button
                     key={key}
                     className={styles.barButton}
@@ -233,7 +209,7 @@ export function FormatBar(): ReactElement | null {
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => body.mark(block, caret, key)}
                   >
-                    <Icon size={15} />
+                    <Icon name={icon} size={16} />
                   </Toolbar.Button>
                 ))}
                 <Toolbar.Separator className={styles.barSeparator} />
@@ -247,7 +223,7 @@ export function FormatBar(): ReactElement | null {
                     else body.linking.write(true);
                   }}
                 >
-                  <Link size={15} />
+                  <Icon name="link" size={16} />
                 </Toolbar.Button>
               </Toolbar.Root>
             )}
@@ -270,7 +246,7 @@ export function SelectionBar(): ReactElement | null {
       </span>
       <Menu.Root>
         <Menu.Trigger className={styles.barButton} aria-label="Turn into">
-          <Repeat2 size={15} />
+          <Icon name="turn" size={16} />
           Turn into
         </Menu.Trigger>
         <Menu.Portal>
@@ -279,7 +255,6 @@ export function SelectionBar(): ReactElement | null {
               {kinds
                 .filter((kind) => kind.type !== "divider" && kind.type !== "image")
                 .map((kind) => {
-                  const Icon = icons[kind.id] ?? Pilcrow;
                   return (
                     <Menu.Item
                       key={kind.id}
@@ -287,7 +262,7 @@ export function SelectionBar(): ReactElement | null {
                       onClick={() => body.turn(kind.type, kind.props)}
                     >
                       <span className={styles.menuIcon}>
-                        <Icon size={16} />
+                        <Icon name={icons[kind.id] ?? "text"} size={16} />
                       </span>
                       <span className={styles.menuCopy}>
                         <strong>{kind.label}</strong>
@@ -308,7 +283,7 @@ export function SelectionBar(): ReactElement | null {
           void navigator.clipboard.writeText(text);
         }}
       >
-        <Copy size={15} />
+        <Icon name="copy" size={16} />
       </button>
       <button
         className={styles.barButton}
@@ -316,7 +291,7 @@ export function SelectionBar(): ReactElement | null {
         aria-label="Delete"
         onClick={() => body.remove()}
       >
-        <Trash2 size={15} />
+        <Icon name="trash" size={16} />
       </button>
     </div>
   );

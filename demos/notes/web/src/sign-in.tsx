@@ -1,64 +1,42 @@
-import { memo, useState, useSyncExternalStore, type ReactElement } from "react";
-import { LogIn, LogOut, UserRound } from "lucide-react";
+import { useState, useSyncExternalStore, type ReactElement } from "react";
 
+import { Icon } from "./icon";
 import type { Session, SessionState } from "./lib/session";
 
-/** Signs the device in under a name, or shows who it is signed in as. */
-export const SignInBar = memo(function SignInBar(props: { session: Session }): ReactElement {
-  const { session } = props;
-  const state = useSession(session);
+/**
+ * Signing in by name: the demo mints its own token for the name (`lib/signin.ts`), which the
+ * deployment verifies against the key in `convex/auth.config.ts`.
+ */
+export function SignIn(props: { session: Session }): ReactElement {
   const [draft, setDraft] = useState("");
-
-  if (state.name !== null) {
-    return (
-      <div className="signIn" data-auth={state.accepted ? "accepted" : "pending"}>
-        <UserRound className="shrink" size={14} />
-        <span className="signInName" title={state.accepted ? "Signed in" : "Signing in"}>
-          {state.name}
-        </span>
-        <small>{state.accepted ? "signed in" : "signing in…"}</small>
-        <button
-          className="iconButton"
-          type="button"
-          aria-label="Sign out"
-          title="Sign out"
-          onClick={() => session.signOut()}
-        >
-          <LogOut size={14} />
-        </button>
-      </div>
-    );
-  }
   return (
-    <form
-      className="signIn"
-      data-auth="signed-out"
-      onSubmit={(event) => {
-        event.preventDefault();
-        session.signIn(draft);
-        setDraft("");
-      }}
-    >
-      <UserRound className="shrink" size={14} />
-      <input
-        aria-label="Your name"
-        placeholder="Your name"
-        maxLength={40}
-        value={draft}
-        onChange={(event) => setDraft(event.currentTarget.value)}
-      />
-      <button
-        className="iconButton"
-        type="submit"
-        aria-label="Sign in"
-        title="Sign in"
-        disabled={draft.trim() === ""}
+    <main className="signIn">
+      <form
+        className="signInCard"
+        onSubmit={(event) => {
+          event.preventDefault();
+          props.session.signIn(draft);
+        }}
       >
-        <LogIn size={14} />
-      </button>
-    </form>
+        <Icon name="page" size={48} className="accent" />
+        <h1 className="signInTitle">Notes</h1>
+        <p className="body">Your pages, on every device, online or not.</p>
+        <input
+          className="input"
+          aria-label="Your name"
+          placeholder="Your name"
+          autoFocus
+          maxLength={40}
+          value={draft}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+        />
+        <button className="button primary block" type="submit" disabled={draft.trim() === ""}>
+          Continue
+        </button>
+      </form>
+    </main>
   );
-});
+}
 
 export function useSession(session: Session): SessionState {
   return useSyncExternalStore(session.subscribe, () => session.state);

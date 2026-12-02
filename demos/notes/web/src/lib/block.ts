@@ -3,10 +3,12 @@ import type { FunctionReturnType } from "convex/server";
 import type { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
+import type { Props } from "../../../lib/kinds";
 import { typed, type Rich } from "../../../lib/rich";
 import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
 import { Signal } from "../../../lib/signal";
+import type { Blocks } from "./blocks";
 
 /** A block's row as `pages:blocks` answers it. */
 export type BlockRow = FunctionReturnType<typeof api.pages.blocks>["page"][number];
@@ -14,9 +16,17 @@ export type BlockRow = FunctionReturnType<typeof api.pages.blocks>["page"][numbe
 /** What a block's chrome renders: its type, props and table, one object while they are unchanged. */
 export type Look = {
   readonly type: string;
-  readonly props: BlockRow["props"];
+  readonly props: Props;
   readonly table: unknown;
 };
+
+/**
+ * A row's text and props as the editor shows them: a shared block's own, a private one's opened
+ * `sealed` value, which holds both (`convex/schema.ts`).
+ */
+export function opened(row: BlockRow): { readonly content: Rich; readonly props: Props } {
+  return row.sealed ?? row;
+}
 
 /** What a block reports to the body that holds it. */
 export interface Holder {
@@ -51,13 +61,14 @@ function looks(left: Look, right: BlockRow): boolean {
   return (
     left.type === right.type &&
     JSON.stringify(left.table) === JSON.stringify(right.table) &&
-    JSON.stringify(left.props) === JSON.stringify(right.props)
+    JSON.stringify(left.props) === JSON.stringify(opened(right).props)
   );
 }
 
 /**
  * One block: its row as last read, and the native input that shows and edits its text. A
- * keystroke is one `blocks:edit` of the content it makes on this device's view of the row, the latest text winning while one is in flight ({@link Title});
+ * keystroke is one {@link Blocks.edit} of the content it makes on this device's view of the row,
+ * the latest text winning while one is in flight ({@link Title});
  * a row is laid into the input once no keystroke is still to be written, the caret kept on its
  * character.
  */
@@ -84,20 +95,31 @@ export class Block {
   constructor(
     private readonly holder: Holder,
     row: BlockRow,
-    write: (id: Id<"blocks">, content: Rich) => Promise<unknown>,
+    blocks: Blocks,
   ) {
+    const shown = opened(row);
     this.#row = row;
-    this.#view = row.content;
+    this.#view = shown.content;
     this.key = row._id;
     this.#previous = row._id;
-    this.look = new Signal<Look>({ type: row.type, props: row.props, table: row.table });
+    this.look = new Signal<Look>({ type: row.type, props: shown.props, table: row.table });
     this.title = new Title(async (edit) => {
       const reads = this.#reads;
       const content = typed(this.#view, edit.base, edit.next);
-      await write(this.id, content);
+      await blocks.edit(this.id, content, edit.base, edit.next);
       if (this.#reads === reads) this.#view = content;
       return undefined;
-    }, row.content.text);
+    }, shown.content.text);
+  }
+
+  /** The text and marks of the row as last read. */
+  get content(): Rich {
+    return opened(this.#row).content;
+  }
+
+  /** The props of the row as last read. */
+  get props(): Props {
+    return opened(this.#row).props;
   }
 
   /** The content the device holds for the block. */
@@ -136,7 +158,7 @@ export class Block {
     if (element === this.#element) return;
     this.#element = element;
     if (element === null) return;
-    const { content } = this.#row;
+    const { content } = this;
     const pending = this.title.pending || this.title.draft !== content.text;
     this.#shown = pending ? undefined : JSON.stringify(content);
     lay(element, pending ? { text: this.title.draft, marks: [] } : content);
@@ -149,10 +171,10 @@ export class Block {
     if (row !== this.#row) {
       this.#previous = this.#row._id;
       this.#row = row;
-      this.#view = row.content;
+      this.#view = this.content;
       this.#reads++;
       if (!looks(this.look.get(), row))
-        this.look.write({ type: row.type, props: row.props, table: row.table });
+        this.look.write({ type: row.type, props: this.props, table: row.table });
     }
     this.#relay();
   }
@@ -229,7 +251,7 @@ export class Block {
   #relay(): void {
     const element = this.#element;
     if (element !== null && textOf(element) !== this.title.draft) return;
-    const { content } = this.#row;
+    const { content } = this;
     if (this.title.pending || this.title.failed || this.#composing || this.#outdated) {
       this.#owed = true;
       return;

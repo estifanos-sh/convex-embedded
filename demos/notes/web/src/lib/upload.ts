@@ -1,9 +1,7 @@
-import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
-
 import type { Id } from "~convex/_generated/dataModel";
-import { image } from "~local/attachments";
 
 import { Signal } from "../../../lib/signal";
+import type { Blocks } from "./blocks";
 
 /** Where an upload stands: storing its bytes on the device, or refused with why. */
 export type UploadState = { kind: "storing" } | { kind: "failed"; message: string };
@@ -21,9 +19,7 @@ export class Upload {
   readonly state = new Signal<UploadState>({ kind: "storing" });
 
   constructor(
-    private readonly client: ConvexEmbeddedClient,
-    private readonly space: Id<"spaces">,
-    private readonly page: Id<"pages">,
+    private readonly blocks: Blocks,
     readonly file: File,
     public parent: Id<"blocks"> | null,
     public after: Id<"blocks"> | null,
@@ -45,22 +41,16 @@ export class Upload {
   }
 
   /**
-   * Stores the bytes with `ctx.storage` and places the block in one local action
-   * (`local/attachments:image`), offline included: the device uploads the file before the
-   * block's replay reaches the deployment. Resolves with the block's id, or `undefined` refused.
+   * Stores the bytes and places the block, offline included (`Blocks.store`). Resolves with the
+   * block's id, or `undefined` refused.
    */
   async store(): Promise<string | undefined> {
     this.state.write({ kind: "storing" });
     try {
-      return await this.client.action(image, {
-        bytes: await this.file.arrayBuffer(),
-        contentType: this.file.type || "application/octet-stream",
-        space: this.space,
-        page: this.page,
-        name: this.file.name,
+      return await this.blocks.store({
+        file: this.file,
         token: this.token,
-        parent: this.parent,
-        after: this.after,
+        place: { parent: this.parent, after: this.after },
         width: this.width,
         height: this.height,
       });

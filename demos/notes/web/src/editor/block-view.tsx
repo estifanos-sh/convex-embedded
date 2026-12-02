@@ -1,8 +1,8 @@
 import { memo, useSyncExternalStore, type KeyboardEvent, type ReactElement } from "react";
-import { ChevronRight, GripVertical, Lightbulb } from "lucide-react";
 
 import type { Id } from "~convex/_generated/dataModel";
 
+import { Icon } from "../icon";
 import type { Block } from "../lib/block";
 import { blocksType, type Body } from "../lib/body";
 import { useSignal } from "../lib/signal";
@@ -247,13 +247,13 @@ function Marker(props: {
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => body.toggle(props.id)}
         >
-          <ChevronRight size={16} />
+          <Icon name="disclosure" size={16} />
         </button>
       );
     case "callout":
       return (
         <span className={styles.calloutIcon} aria-hidden="true">
-          <Lightbulb size={17} />
+          <Icon name="callout" size={18} />
         </span>
       );
     default:
@@ -345,7 +345,7 @@ function Present(props: {
           if (row !== null) event.dataTransfer.setDragImage(row, 0, 12);
         }}
       >
-        <GripVertical size={15} />
+        <Icon name="drag" size={16} />
       </button>
       <div className={styles.body} data-level={level}>
         {content}

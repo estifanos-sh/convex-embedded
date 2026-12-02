@@ -1,10 +1,10 @@
 import { useState, type ReactElement } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { useQuery } from "convex/react";
-import { FileText, Loader2, RotateCcw, Share2, TriangleAlert, X } from "lucide-react";
 
 import { api } from "~convex/_generated/api";
 
+import { Icon } from "../icon";
 import { useSignal } from "../lib/signal";
 import { filePath, type Upload } from "../lib/upload";
 import { useEditor } from "./context";
@@ -74,10 +74,10 @@ function Viewer(props: { src: string; name: string; onClose: () => void }): Reac
                 aria-label="Share"
                 onClick={() => void share()}
               >
-                <Share2 size={18} />
+                <Icon name="open" size={18} />
               </button>
               <Dialog.Close className={styles.viewerButton} aria-label="Close">
-                <X size={18} />
+                <Icon name="close" size={18} />
               </Dialog.Close>
             </div>
             <img
@@ -116,7 +116,7 @@ export function ImageView(props: { props: Props }): ReactElement {
       >
         {src === undefined ? (
           <span className={styles.frameLoading}>
-            <Loader2 className="spin" size={16} />
+            <span className="spinner" />
           </span>
         ) : (
           <img
@@ -153,7 +153,7 @@ export function FileView(props: { props: Props }): ReactElement {
       rel="noreferrer"
       aria-disabled={src === undefined}
     >
-      <FileText size={18} />
+      <Icon name="file" size={18} />
       <span>{name}</span>
     </a>
   );
@@ -191,7 +191,7 @@ export function UploadView(props: { upload: Upload }): ReactElement {
         <figure className={styles.figure} data-state={state.kind}>
           {upload.preview === undefined ? (
             <div className={styles.file}>
-              <FileText size={18} />
+              <Icon name="file" size={18} />
               <span>{upload.file.name}</span>
             </div>
           ) : (
@@ -218,19 +218,19 @@ export function UploadView(props: { upload: Upload }): ReactElement {
           <figcaption className={styles.uploadState} role="status">
             {state.kind === "storing" ? (
               <>
-                <Loader2 className="spin" size={14} />
+                <span className="spinner" />
                 Saving on this device
               </>
             ) : (
               <>
-                <TriangleAlert size={14} />
+                <Icon name="refused" size={16} />
                 <span>{state.message}</span>
                 <button
                   className={styles.uploadButton}
                   type="button"
                   onClick={() => void body.store(upload)}
                 >
-                  <RotateCcw size={13} />
+                  <Icon name="restore" size={16} />
                   Retry
                 </button>
                 <button

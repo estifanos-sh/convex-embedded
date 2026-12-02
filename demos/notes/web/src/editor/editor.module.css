@@ -1,9 +1,9 @@
+/* The gutter (a handle of 24 and a gap of 2) sits left of the page column, so text aligns with the title. */
 .editor {
   position: relative;
-  max-width: 760px;
   min-height: 100%;
-  margin: 0 auto;
-  padding: 28px 48px 0 20px;
+  margin: 0 0 0 -26px;
+  padding: 0;
   outline: none;
   color: var(--content-primary);
   font-size: var(--type-text);
@@ -583,5 +583,11 @@
 
   .handle {
     opacity: 0.6;
+  }
+}
+
+@media (max-width: 767px) {
+  .editor {
+    margin-left: -16px;
   }
 }
