@@ -903,6 +903,49 @@ impl Held {
         self.behind = Some(push);
     }
 
+    /// docs/spec/storage/ids.md, Settled: each held field the store refiled under its row's
+    /// hosted id, `(minted, hosted)`, held under the hosted name with its records, every read of
+    /// the minted name asked again under it.
+    pub fn renamed(&mut self, renamed: Vec<(String, String)>) {
+        for (from, to) in renamed {
+            mark(&mut self.dirty, &from);
+            mark(&mut self.dirty, &to);
+            if let Some(holding) = self.fields.remove(&from) {
+                match self.fields.get_mut(&to) {
+                    Some(into) => into.pending.extend(holding.pending),
+                    None => {
+                        self.fields.insert(to.clone(), holding);
+                    }
+                }
+            }
+            for (name, _) in self.order.values_mut() {
+                if *name == from {
+                    to.clone_into(name);
+                }
+            }
+            for (_, name, _) in self.flight.iter_mut().flatten() {
+                if *name == from {
+                    to.clone_into(name);
+                }
+            }
+            let costs: Vec<_> = self
+                .cost
+                .range((from.clone(), i64::MIN)..=(from.clone(), i64::MAX))
+                .map(|((_, counter), micros)| (*counter, *micros))
+                .collect();
+            for (counter, micros) in costs {
+                self.cost.remove(&(from.clone(), counter));
+                self.cost.insert((to.clone(), counter), micros);
+            }
+            if self.lagged.remove(&from) {
+                self.lagged.insert(to.clone());
+            }
+            if self.gated.remove(&from) {
+                self.gated.insert(to);
+            }
+        }
+    }
+
     /// Whether a record waited on its field's chunk answer since this last answered.
     pub fn waited(&mut self) -> bool {
         std::mem::take(&mut self.waiting)

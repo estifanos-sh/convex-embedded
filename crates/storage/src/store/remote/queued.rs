@@ -319,7 +319,9 @@ impl Txn<'_> {
             return Ok(None);
         };
         let identity = self.identity_key.read();
-        self.queued_named(self.driver.generation(), &identity, &mut push)?;
+        let generation = self.driver.generation();
+        self.queued_named(generation, &identity, &mut push)?;
+        self.push_held_named(generation, &identity, &mut push)?;
         Ok(Some(push))
     }
 

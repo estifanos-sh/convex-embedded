@@ -186,6 +186,30 @@ impl Txn<'_> {
     /// or file whose settlement filed it under its hosted id by that hosted id: its rows' ids and
     /// images, its reads and its revisions. Its arguments stay as its mutation ran, so its
     /// fingerprint does; they are bound as the push is sent.
+    /// docs/spec/storage/ids.md, Queued: each held row of `push`, as `identity`'s partition of
+    /// `generation` holds it, of a row whose settlement filed it under its hosted id, named by
+    /// that id and the held field the settlement refiled with it (Settled).
+    pub(super) fn push_held_named(
+        &self,
+        generation: i64,
+        identity: &str,
+        push: &mut Push,
+    ) -> Result<(), StorageError> {
+        for row in &mut push.held {
+            if Minted::decode(&row.row_id).is_none() {
+                continue;
+            }
+            let hosted = self.driver.keys(&mut |keys| {
+                keys.lineage_read_at(generation, identity, &row.table, &row.row_id)
+            })?;
+            if let Some(hosted) = hosted {
+                row.field = super::reference(&row.table, &hosted, &row.name);
+                row.row_id = hosted;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn push_named(
         &self,
         generation: i64,
@@ -401,6 +425,7 @@ impl Txn<'_> {
         drop(identity);
         if fielded {
             self.fields_resident_moved(row.table, row.minted, row.hosted)?;
+            self.held_rekeyed(row.table, row.minted, row.hosted)?;
         }
         self.origin_rekey(row)?;
         let held = self.refs_take(row.table, row.minted)?;

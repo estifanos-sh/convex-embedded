@@ -813,7 +813,7 @@ impl PushLane {
         session: &Session,
         writer: Writer,
     ) -> RemoteResult<(&'h mut Held, HeldCall)> {
-        let held = match slot.take() {
+        let mut held = match slot.take() {
             Some(held) if held.writer == writer => held,
             Some(mut held) if held.succeeds(writer) => {
                 session.store.write(|store| {
@@ -828,6 +828,7 @@ impl PushLane {
             }
             _ => Self::resumed(session, writer)?,
         };
+        held.renamed(session.store.read(|store| Ok(store.fields().renamed()?))?);
         let bound = HeldCall::new(
             value::Hex::encode(&writer.0),
             watch.marked(&held.revised()),
@@ -926,6 +927,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
         };
+        held.renamed(session.store.read(|store| Ok(store.fields().renamed()?))?);
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));
         }

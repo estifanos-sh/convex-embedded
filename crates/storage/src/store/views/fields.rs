@@ -340,6 +340,13 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_standing(names))
     }
 
+    /// docs/spec/storage/ids.md, Settled: each held field a settlement refiled since this last
+    /// answered, as `(minted, hosted)` references.
+    pub fn renamed(&self) -> Result<Vec<(String, String)>, StorageError> {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.held_renamed()))
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag: the held fields whose row a commit deleted, or a
     /// refusal put back, since this last answered.
     pub fn fallen(&self) -> Result<Vec<String>, StorageError> {

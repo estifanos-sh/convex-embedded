@@ -2,7 +2,9 @@
 //! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
 //! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin sealed`: a retired writer sealed
-//! while a field log owes its row, `twin/sealed.rs`; `twin archived`: a refused
+//! while a field log owes its row, `twin/sealed.rs`; `twin declared`: the argument a push names
+//! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
+//! refiled with its row when the row's insert settles, `twin/settled.rs`; `twin archived`: a refused
 //! held record's archive, `twin/archived.rs`; `twin shown [from] [count]`: each seed's drawn
 //! field-log case alone, `twin/shown.rs`, which every history also runs; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs). A history (`twin/history.rs`, the TypeScript oracle's draw
@@ -46,6 +48,7 @@
 //! write's handler drawn plain, then steps by halves.
 
 mod archived;
+mod declared;
 mod deployment;
 mod drain;
 mod growth;
@@ -57,6 +60,7 @@ mod pairs;
 mod read;
 mod removed;
 mod sealed;
+mod settled;
 mod shown;
 mod spread;
 mod values;
@@ -2788,6 +2792,20 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("settled") {
+        return if settled::settled() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("declared") {
+        return if declared::declared() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("sealed") {
         return if sealed::sealed() {
             ExitCode::SUCCESS
@@ -3086,7 +3104,9 @@ pub fn run(args: &[String]) -> ExitCode {
         frames[9]
     );
     let grown = growth::sweep(&mut model, None, None);
-    if unlisted == 0 && stale == 0 && grown {
+    let named = declared::declared();
+    let refiled = settled::settled();
+    if unlisted == 0 && stale == 0 && grown && named && refiled {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

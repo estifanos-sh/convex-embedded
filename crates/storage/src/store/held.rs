@@ -83,6 +83,9 @@ pub struct Holds {
     /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
     /// put back, since the driver last took them.
     fallen: BTreeSet<String>,
+    /// docs/spec/storage/ids.md, Settled: each field a settlement refiled, as `(minted, hosted)`
+    /// references, since the driver last took them.
+    renamed: Vec<(String, String)>,
 }
 
 impl Holds {
@@ -448,26 +451,18 @@ impl Txn<'_> {
     }
 }
 
-/// The declared argument a write of `written` took as its whole value: the function's one
-/// declared collaborative argument, or among several the one whose value the handler wrote, else
-/// none.
+/// docs/spec/fields/base.yaml, Declared: the declared argument whose value a write of `written`
+/// took whole, else none, though the function declares only one: its handler may write another
+/// held field of the row with a value it made (`blocks:edit` writes `children` beside `content`).
 fn argument<'a>(
     args: &Value,
     declared: &'a [(String, String)],
     written: &Value,
 ) -> Option<&'a str> {
-    let mut values = declared
+    declared
         .iter()
-        .filter_map(|(arg, _)| Some((arg.as_str(), args.get(arg)?)));
-    let (first, value) = values.next()?;
-    let mut rest = values.peekable();
-    if rest.peek().is_none() {
-        return Some(first);
-    }
-    std::iter::once((first, value))
-        .chain(rest)
-        .find(|(_, value)| *value == written)
-        .map(|(arg, _)| arg)
+        .find(|(arg, _)| args.get(arg) == Some(written))
+        .map(|(arg, _)| arg.as_str())
 }
 
 #[cold]
@@ -653,6 +648,52 @@ impl Txn<'_> {
 
     /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
     /// put back, since this last answered.
+    /// docs/spec/storage/ids.md, Settled: the held fields of `table`'s row `minted`, refiled with
+    /// the row under `hosted` in the settlement's transaction, as its keyspace already is; none
+    /// while the fields are not read in, for their first read names them by the row's filing.
+    pub(super) fn held_rekeyed(
+        &self,
+        table: &str,
+        minted: &str,
+        hosted: &str,
+    ) -> Result<(), StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let mut held = self.store().held.lock();
+        if !held.loaded {
+            return Ok(());
+        }
+        for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
+            if !holds(kind) {
+                continue;
+            }
+            let from = super::reference(table, minted, &def.field);
+            let Some(field) = held.fields.remove(&from) else {
+                continue;
+            };
+            let to = super::reference(table, hosted, &def.field);
+            held.fields.insert(to.clone(), field);
+            if let Some(mut place) = held.places.remove(&from) {
+                hosted.clone_into(&mut place.row);
+                held.places.insert(to.clone(), place);
+            }
+            if let Some(landings) = held.landings.remove(&from) {
+                held.landings.insert(to.clone(), landings);
+            }
+            if held.trailing.remove(&from) {
+                held.trailing.insert(to.clone());
+            }
+            if held.fallen.remove(&from) {
+                held.fallen.insert(to.clone());
+            }
+            held.renamed.push((from, to));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn held_renamed(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.store().held.lock().renamed)
+    }
+
     pub(crate) fn held_fallen(&self) -> Vec<String> {
         std::mem::take(&mut self.store().held.lock().fallen)
             .into_iter()

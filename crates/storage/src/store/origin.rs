@@ -464,6 +464,7 @@ impl Txn<'_> {
         push: &mut Push,
     ) -> Result<(), StorageError> {
         self.queued_named(generation, identity, push)?;
+        self.push_held_named(generation, identity, push)?;
         self.queued_whole(generation, identity, push)
     }
 

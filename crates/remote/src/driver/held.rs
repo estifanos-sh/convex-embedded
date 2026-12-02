@@ -178,8 +178,10 @@ struct Open {
 #[derive(Default)]
 pub(crate) struct Watch {
     open: BTreeMap<Want, Open>,
-    /// The read each open query is, to find the ones a transition moved.
-    queries: BTreeMap<QueryId, Want>,
+    /// The reads each open query is, to find the ones a transition moved: two reads of one
+    /// field under its minted and hosted names ask the same query until the minted one closes
+    /// (docs/spec/storage/ids.md, Settled).
+    queries: BTreeMap<QueryId, BTreeSet<Want>>,
     /// What each held field last asked for and the writer it asked as, and how many fields read
     /// each writer's status.
     asked: BTreeMap<String, (Writer, Wants)>,
@@ -352,10 +354,8 @@ impl Watch {
         let mut answered: BTreeMap<Want, SubscriberId> = results
             .since(self.seen)
             .chain(unread)
-            .filter_map(|query| {
-                let want = self.queries.get(&query)?;
-                Some((want.clone(), self.open.get(want)?.subscriber))
-            })
+            .flat_map(|query| self.queries.get(&query).into_iter().flatten())
+            .filter_map(|want| Some((want.clone(), self.open.get(want)?.subscriber)))
             .collect();
         self.seen = latest;
         let (markers_moved, ahead) = self.admit(session, held, &mut answered, &mut transition)?;
@@ -628,7 +628,13 @@ impl Watch {
             self.sealed.remove(writer);
         }
         if let Some(open) = self.open.remove(want) {
-            self.queries.remove(&open.subscriber.query());
+            let query = open.subscriber.query();
+            if let Some(wants) = self.queries.get_mut(&query) {
+                wants.remove(want);
+                if wants.is_empty() {
+                    self.queries.remove(&query);
+                }
+            }
             session.base.unsubscribe(open.subscriber);
         }
     }
@@ -639,7 +645,7 @@ impl Watch {
         if session.base.latest_results().stamp(&subscriber).is_some() {
             self.unread.insert(query);
         }
-        self.queries.insert(query, want.clone());
+        self.queries.entry(query).or_default().insert(want.clone());
         self.open.insert(want, Open { subscriber });
         Ok(())
     }

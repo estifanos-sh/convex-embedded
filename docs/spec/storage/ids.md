@@ -16,7 +16,9 @@ a hosted id naming it lands meanwhile as the minted id, so indexes, filters and 
 ## Settled
 
 The settlement answering the hosted id refiles the row in one transaction (document, index, order and
-search entries, mapping, head, pending change, revisions, fields, accepted base), keeps the minted id
+search entries, mapping, head, pending change, revisions, fields, accepted base), each held field with
+its records under the name the hosted id gives it, so a write before the settlement and one after
+are records of one field, keeps the minted id
 as lineage, and rewrites the rows naming it, in a plain or a collaborative value, through their
 `[Refs]` entries, never a scan: each such row changes for every read of it, its collaborative values
 now rendering the hosted id by lineage. The replica's feed and snapshot install of each field the
@@ -31,7 +33,8 @@ file not yet held lands as an alias, its hosted id's mapping, which the file ado
 ## Queued
 
 A queued push keeps its mutation's ids and bases, read through their lineage, so a settlement
-rewrites no push and a keystroke records nothing. A row's kept accepted base keeps the ids the
+rewrites no push and a keystroke records nothing; a held row it carries is read alike, naming the
+field the settlement refiled, whose chunks the device asks under that name. A row's kept accepted base keeps the ids the
 applied write it advanced to named (docs/spec/sync/pages.yaml, Rejected) and is read alike, so a rollback, a
 page or a watch reading it names each row it names where the store files that row now.
 
