@@ -142,6 +142,8 @@ export class Folding {
   #born = false;
   /** The push's own rows folded ({@link Holding}). */
   #held = false;
+  /** The digest of the value the last fold was handed, as its row holds it. */
+  #handed: string | undefined;
   /** Each writer's index, or none where the dictionary has none, read once a fold however many of
    * its rows the slice holds. */
   readonly #named = new Map<string, number | undefined>();
@@ -156,6 +158,19 @@ export class Folding {
   /** The field's control as this fold last wrote it, none before it wrote one. */
   get control(): Stored | undefined {
     return this.#control;
+  }
+
+  /** `folded` without its value, for a row that holds it already ({@link Holding}). */
+  static kept(
+    this: void,
+    { value: _, ...folded }: Extract<Answer, { kind: "folded" }>,
+  ): Omit<Extract<Answer, { kind: "folded" }>, "value"> {
+    return folded;
+  }
+
+  /** The digest of the value the last fold that wrote a control was handed. */
+  get handed(): string | undefined {
+    return this.#handed;
   }
 
   /** The dictionary entries of the writers not read yet, read together. */
@@ -391,6 +406,7 @@ export class Folding {
     );
     const version: Version = { counter, nonce: this.store.nonce() };
     const handed = field.digest(asked.value);
+    this.#handed = handed;
     const digested = field.digest(value);
     const shown = outside || digested !== handed;
     const placed = field.state;

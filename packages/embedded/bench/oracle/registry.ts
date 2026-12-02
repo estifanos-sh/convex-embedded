@@ -23,7 +23,7 @@ import * as rev from "../../src/component/rev";
 import * as rows from "../../src/component/rows";
 import * as steps from "../../src/component/steps";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import type { Ctx, Doc, Versions } from "./store";
+import type { Ctx, Doc, Used, Versions } from "./store";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
@@ -53,6 +53,11 @@ export class Registry {
   readonly ran = new Map<string, number>();
   /** Each nested mutation's calls and the bytes of the arguments handed them, by name. */
   readonly handed = new Map<string, { calls: number; bytes: number }>();
+  /** Where set, each function call's arguments and result as Convex's JSON carries them, by
+   * name: what crosses between functions (`large`). */
+  crossings: Map<string, { calls: number; args: number; result: number }> | undefined;
+  /** What the last {@link mutation} spent. */
+  used: Used | undefined;
 
   constructor(private readonly store: Versions) {
     for (const [module, exports] of Object.entries({
@@ -144,11 +149,19 @@ export class Registry {
         options?: { useStaleSnapshot?: boolean },
       ) => {
         const { name: called, run } = this.#handler(reference);
-        if (options?.useStaleSnapshot === true)
-          return await this.store.read(this.store.now, async (read) =>
-            crossed(await run(this.ctx(read, called, false), crossed(args ?? {}))),
-          );
-        return crossed(await run(this.ctx(ctx, called, false), crossed(args ?? {})));
+        const given = crossed(args ?? {});
+        const answered =
+          options?.useStaleSnapshot === true
+            ? await this.store.read(this.store.now, async (read) =>
+                crossed(await run(this.ctx(read, called, false), given)),
+              )
+            : crossed(await run(this.ctx(ctx, called, false), given));
+        this.#cross(
+          options?.useStaleSnapshot === true ? `${called} (stale)` : called,
+          given,
+          answered,
+        );
+        return answered;
       },
       runMutation: async (reference: unknown, args?: unknown) => {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
@@ -160,7 +173,9 @@ export class Registry {
         this.handed.set(called, handed);
         const restore = ctx.mark();
         try {
-          return crossed(await run(this.ctx(ctx, called, true), given));
+          const answered = crossed(await run(this.ctx(ctx, called, true), given));
+          this.#cross(called, given, answered);
+          return answered;
         } catch (error) {
           restore();
           throw error;
@@ -169,12 +184,24 @@ export class Registry {
     };
   }
 
+  #cross(name: string, args: unknown, result: unknown): void {
+    const crossings = this.crossings;
+    if (crossings === undefined) return;
+    const held = crossings.get(name) ?? { calls: 0, args: 0, result: 0 };
+    held.calls += 1;
+    held.args += JSON.stringify(convexToJson(Registry.value(args))).length;
+    held.result += JSON.stringify(convexToJson(Registry.value(result))).length;
+    crossings.set(name, held);
+  }
+
   /** The mutation `name` run on its own, committed unless it throws. */
   async mutation(name: string, args: unknown): Promise<unknown> {
     const { run } = this.#handler(Registry.reference(name));
-    return await this.store.write(async (ctx) =>
-      crossed(await run(this.ctx(ctx, name, true), crossed(args))),
-    );
+    return await this.store.write(async (ctx) => {
+      const answered = crossed(await run(this.ctx(ctx, name, true), crossed(args)));
+      this.used = { ...ctx.used };
+      return answered;
+    });
   }
 
   /** The query `name` at the newest version. */

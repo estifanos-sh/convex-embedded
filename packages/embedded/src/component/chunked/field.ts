@@ -352,8 +352,15 @@ export class Field {
   /** The first state of an unstarted field: a text's {@link seed}; any other kind's containers
    * holding nothing, which the row's value is then adopted into as an outside write is (build5.md
    * §2.2), every index an `_id` of it names reserved, so its adoption and every writer after it
-   * index past them ({@link Born}). Its seed is the row value's digest either way. */
-  static first(this: void, place: Place, kind: Kind, value: Value): First {
+   * index past them ({@link Born}). Its seed is the row value's digest either way, `seed` where the
+   * caller holds it. */
+  static first(
+    this: void,
+    place: Place,
+    kind: Kind,
+    value: Value,
+    seed: string = digest(value),
+  ): First {
     const common = {
       field: place.field,
       table: place.table,
@@ -361,7 +368,7 @@ export class Field {
       name: place.name,
       version: FIRST,
       writers: Fold.reserve(kind, value),
-      seed: digest(value),
+      seed,
       cursor: UNFOLDED,
     };
     if (kind.kind === "text") {
@@ -371,7 +378,12 @@ export class Field {
       if (head === undefined)
         throw new EmbeddedInvariantError("chunked: a seed with no head chunk");
       return {
-        control: { ...common, digest: digest(text), next, bytes: utf8(text) },
+        control: {
+          ...common,
+          digest: text === value ? seed : digest(text),
+          next,
+          bytes: utf8(text),
+        },
         state: new State(Field.router(router), undefined, head.encode(), []),
         bodies: chunks
           .filter((chunk) => chunk !== head)

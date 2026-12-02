@@ -56,6 +56,7 @@ import { Nested } from "../walker/nested";
 import { App, EMPTY, HELD, HELDS, type Held, column, more, stamped } from "./app";
 import { Random } from "./history";
 import { Registry } from "./registry";
+import type { Hashed } from "./hashed";
 import { type Ctx, Versions } from "./store";
 import type { Failure } from "./system";
 
@@ -79,7 +80,16 @@ interface Born {
 
 /** One record as the device built it. */
 interface Sent {
-  readonly name: "insert" | "born" | "edit" | "nested" | "peek" | "glance" | "remove" | "grow";
+  readonly name:
+    | "insert"
+    | "born"
+    | "edit"
+    | "nested"
+    | "peek"
+    | "glance"
+    | "remove"
+    | "grow"
+    | "large";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -192,6 +202,22 @@ export interface Behind {
   /** The module's runs, and the bytes of the arguments handed them. */
   readonly runs: number;
   readonly handed: number;
+}
+
+/** What one push of the `large` shape spent ({@link Replay.large}): what crossed between
+ * functions, by name, what its transaction read, and what it hashed. */
+export interface Large {
+  readonly failure?: Failure;
+  readonly pushes: readonly {
+    readonly stand: "unstarted" | "started";
+    readonly crossed: ReadonlyMap<string, { calls: number; args: number; result: number }>;
+    readonly read: { readonly documents: number; readonly bytes: number };
+    readonly hashed: {
+      readonly bytes: number;
+      readonly wholes: number;
+      readonly sites: ReadonlyMap<string, number>;
+    };
+  }[];
 }
 
 export class Replay {
@@ -329,6 +355,104 @@ export class Replay {
         return { calls, runs: after.calls - before.calls, handed: after.bytes - before.bytes };
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, calls: 0, runs: 0, handed: 0 };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The live `nested` check's `large` stage (`bench/nested.ts`) over the whole push path: `rows`
+   * rows each inserted holding a text of `text` characters, then one record of `notes:large`
+   * writing the first `writes` texts and the first again through a nested call, pushed and settled
+   * twice, its fields unstarted and then started; each push counted while `hashed` is open.
+   */
+  async large(text: number, rows: number, writes: number, hashed: Hashed): Promise<Large> {
+    return await this.#quiet(async () => {
+      const pushes: Large["pushes"][number][] = [];
+      try {
+        const keys: string[] = [];
+        await this.#guard(async () => {
+          for (let n = 0; n < rows; n += 1) {
+            const key = this.#key();
+            keys.push(key);
+            const local = this.#local();
+            this.#counter += 1;
+            const value = String.fromCharCode(0x61 + (n % 26)).repeat(text);
+            await this.#push([
+              this.#sent(
+                "born",
+                { key, field: "body", value },
+                this.#counter,
+                key,
+                false,
+                [],
+                local,
+                (model) => {
+                  model.set(key, { ...EMPTY, key, body: value });
+                },
+              ),
+            ]);
+          }
+          await this.#settle();
+        });
+        for (const stand of ["unstarted", "started"] as const)
+          await this.#guard(async () => {
+            const views = new Map<string, Viewed>();
+            this.#counter += 1;
+            const counter = this.#counter;
+            const values = new Map<string, string>();
+            const held: HeldSent[] = [];
+            for (const [n, key] of keys.slice(0, writes).entries()) {
+              const viewed = await this.#view(key, "body", new Map(), views);
+              const read = Values.text(await viewed.field.render());
+              const value = n === 0 ? `${read}!?` : `${read}!`;
+              values.set(key, value);
+              held.push(await this.#held(viewed, "body", value, counter, true));
+            }
+            const first = keys[0] ?? "";
+            const record = this.#sent(
+              "large",
+              { keys, writes },
+              counter,
+              first,
+              false,
+              held,
+              undefined,
+              (model) => {
+                for (const [key, value] of values) {
+                  const row = model.get(key);
+                  if (row !== undefined)
+                    model.set(key, {
+                      ...row,
+                      body: value,
+                      n: Number(row.n) + (key === first ? 2 : 0),
+                    });
+                }
+              },
+            );
+            const crossed = new Map<string, { calls: number; args: number; result: number }>();
+            this.#registry.crossings = crossed;
+            const [bytes, wholes] = [hashed.bytes, hashed.wholes];
+            hashed.sites.clear();
+            const { answered } = await this.#push([record]);
+            this.#registry.crossings = undefined;
+            if (answered !== 1) this.#fail("threw", `the large record answered ${answered}`);
+            const used = this.#registry.used;
+            pushes.push({
+              stand,
+              crossed,
+              read: { documents: used?.documentsRead ?? 0, bytes: used?.bytesRead ?? 0 },
+              hashed: {
+                bytes: hashed.bytes - bytes,
+                wholes: hashed.wholes - wholes,
+                sites: new Map(hashed.sites),
+              },
+            });
+            await this.#settle();
+          });
+        return { pushes };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, pushes };
         throw error;
       }
     });

@@ -344,6 +344,24 @@ const foldedValidator = () =>
     v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   );
 
+/** A held field's fold as its push's hold answers it: a folded value its row already holds, what
+ * the call's runs left there or the value the hold was handed, goes unanswered ({@link Holding}). */
+const heldValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("idle") }),
+    v.object({
+      kind: v.literal("folded"),
+      value: v.optional(v.any()),
+      version: versionValidator(),
+      shown: v.boolean(),
+      records: v.number(),
+      flipped: v.number(),
+      more: v.boolean(),
+    }),
+    v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
+  );
+type Held = Infer<ReturnType<typeof heldValidator>>;
+
 /** {@link Isolated}: a slice of one record folds in a nested call of its own, and an invariant it
  * breaks there flips the record in this one. */
 export const fold = mutation({
@@ -408,6 +426,7 @@ export const hold = mutation({
           adoption: v.optional(adoptionValidator()),
           unstarted: v.optional(v.literal(true)),
           read: v.optional(v.any()),
+          left: v.optional(v.string()),
           answer: v.optional(
             v.object({
               version: v.optional(versionValidator()),
@@ -425,7 +444,7 @@ export const hold = mutation({
   get returns() {
     return pagedValidator(
       v.object({
-        folded: foldedValidator(),
+        folded: heldValidator(),
         held: v.boolean(),
         chunks: v.optional(shippedValidator()),
       }),
@@ -439,7 +458,7 @@ export const hold = mutation({
     const ready = new Map<string, number | undefined>();
     const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
     const adoptions = new Adoptions(store);
-    for (const { answer, stood, level, adoption, unstarted, ...asked } of fields) {
+    for (const { answer, stood, level, adoption, unstarted, left, ...asked } of fields) {
       if (
         adoption !== undefined &&
         (stood === undefined ||
@@ -475,8 +494,14 @@ export const hold = mutation({
             folding.control,
           )
         : undefined;
+      const told: Held =
+        folded.kind === "folded" &&
+        folded.shown &&
+        folding.control?.digest === (left ?? folding.handed)
+          ? Folding.kept(folded)
+          : folded;
       if (chunks?.kind !== "started") {
-        answers.push({ folded, held });
+        answers.push({ folded: told, held });
         continue;
       }
       const ship = shipped(chunks);
@@ -491,7 +516,7 @@ export const hold = mutation({
         });
       }
       answers.push({
-        folded,
+        folded: told,
         held,
         chunks: ship.members === undefined ? ship : { ...ship, members },
       });

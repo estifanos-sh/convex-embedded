@@ -135,6 +135,8 @@ interface Held {
     row?: { readonly rest: number; readonly entries?: Value; readonly bytes: number };
   };
   readonly logged: Logged[];
+  /** The last value of the field digested, and its digest: a value is hashed once while it stands. */
+  digested?: { readonly value: Value; readonly digest: string };
   /** Records prepared and not judged yet, in the call's order, each with what it was prepared;
    * `unkeyed`, one whose ops were dropped, keyed on a seed the field moved off ({@link Unlanded}). */
   readonly pending: {
@@ -372,8 +374,8 @@ export class Heads {
             const field = checked.fields[index.get(place) ?? -1];
             if (field === undefined)
               throw hostedError("EMBEDDED_INVARIANT", "a call's view answered fewer fields");
-            const { value, entry, bytes } = field;
-            return { value, ...(entry === undefined ? {} : { entry }), bytes };
+            const { value, digest: hashed, entry, bytes } = field;
+            return { value, digest: hashed, ...(entry === undefined ? {} : { entry }), bytes };
           });
     if (this.call.whole || read.length === 0)
       take(
@@ -427,8 +429,10 @@ export class Heads {
     for (const place of this.places) {
       const kind = this.installation.kinds.get(place.table)?.get(place.name);
       if (writer === undefined || kind === undefined || !this.#born(place)) continue;
+      const value = valueOf(null, place.name, kind);
       viewed.set(place.field, {
-        value: valueOf(null, place.name, kind),
+        value,
+        digest: digest(value),
         snap: Snapshot.join(Snapshot.born(place.field, this.call.writer, now), writer),
         bytes: 0,
         current: true,
@@ -448,11 +452,12 @@ export class Heads {
     if (checked === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unviewed");
     const written = await value(place);
     const at = written ?? checked.value;
+    const hashed = written === undefined ? checked.digest : digest(written);
     const asked = {
       field: held.field,
       kind,
       writer: this.call.writer,
-      digest: digest(at),
+      digest: hashed,
       ops: this.#ops.get(held.field) ?? [],
       ...(this.#born(place) ? { born: true } : {}),
     };
@@ -460,12 +465,18 @@ export class Heads {
     return {
       place,
       kind,
-      checked: { ...checked, value: at },
+      checked: {
+        value: at,
+        snap: checked.snap,
+        bytes: checked.bytes,
+        ...(checked.entry === undefined ? {} : { entry: checked.entry }),
+      },
       ...(written === undefined && checked.current ? { stored: true as const } : {}),
-      ...(written !== undefined || checked.current ? { physical: digest(at) } : {}),
+      ...(written !== undefined || checked.current ? { physical: hashed } : {}),
       head,
       started: checked.snap.heads.length > 0,
-      row: digest(at),
+      row: hashed,
+      digested: { value: at, digest: hashed },
       logged: [],
       pending: [],
       ahead: 0,
@@ -482,7 +493,7 @@ export class Heads {
       field: place.field,
       kind,
       writer: this.call.writer,
-      digest: digest(checked.value),
+      digest: Heads.#digest(holding, checked.value),
       ops: [],
       ...(this.#born(place) ? { born: true } : {}),
     };
@@ -568,12 +579,18 @@ export class Heads {
     return holding.shown;
   }
 
+  /** `value`'s digest, hashed only where it is not the value `holding` last digested. */
+  static #digest(this: void, holding: Held, value: Value): string {
+    if (holding.digested?.value !== value) holding.digested = { value, digest: digest(value) };
+    return holding.digested.digest;
+  }
+
   /** {@link Carried}: a read that is the row's value as the call's check read it on the call's own
    * snapshot, which the record reads from its row. */
   static #stored(this: void, holding: Held, read: Value): boolean {
     return (
       holding.stored === true &&
-      holding.physical === digest(holding.checked.value) &&
+      holding.physical === Heads.#digest(holding, holding.checked.value) &&
       Values.equal(read, holding.checked.value)
     );
   }
@@ -1088,7 +1105,7 @@ export class Heads {
           last: last.counter,
           ...(identity === undefined ? {} : { principal: identity }),
           ...(holding.pair === undefined ? {} : { pair: holding.pair }),
-          ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
+          ...(holding.started ? {} : { seed: Heads.#digest(holding, holding.checked.value) }),
           ...(kept === undefined ? {} : { kept }),
           ...(holding.started && field.adopting
             ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }

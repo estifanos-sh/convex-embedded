@@ -103,6 +103,8 @@ export class Capture implements HostedWriter {
   readonly #stored = new Set<string>();
   /** {@link Seated}: the seats `leave` left for the call's hold, by row and field. */
   readonly #left = new Set<string>();
+  /** The last value of each held field digested, by row and field, with its digest. */
+  readonly #digests = new Map<string, { readonly value: unknown; readonly digest: string }>();
   /** {@link Collected} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
   /** The rows nested queries read, each disclosed by its own handler, by id. */
@@ -638,6 +640,17 @@ export class Capture implements HostedWriter {
     }
   }
 
+  /** `value`'s digest as `table`'s row `rowId` holds it in `name`, hashed once while the field
+   * holds that same value: a record's judge and its seat digest what the run left once. */
+  digest(table: string, rowId: string, name: string, value: unknown): string {
+    const at = `${memberKey(table, rowId)}\u0000${name}`;
+    const held = this.#digests.get(at);
+    if (held !== undefined && held.value === value) return held.digest;
+    const hashed = digest(value);
+    this.#digests.set(at, { value, digest: hashed });
+    return hashed;
+  }
+
   /** {@link Seated}: each seat {@link Capture.leave} left, by row and field, with its row as the
    * run leaves it once it stored back the rest. */
   get seats(): Map<string, Seat> {
@@ -650,7 +663,7 @@ export class Capture implements HostedWriter {
       const value: unknown = current?.[name];
       if (current === undefined || current === null || value === undefined) continue;
       out.set(at, {
-        digest: digest(value),
+        digest: this.digest(table, rowId, name, value),
         rest: Folds.rest(current, name),
         ...(current[EMBEDDED] === undefined ? {} : { entries: current[EMBEDDED] }),
         bytes: DocumentSize.value(current),

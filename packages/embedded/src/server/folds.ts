@@ -127,6 +127,8 @@ interface Asking {
  * size as Convex measures a read of it, which its hold reads again ({@link Replay}). */
 export interface Stored {
   readonly value: Value;
+  /** `value`'s digest, hashed once where the check read it. */
+  readonly digest: string;
   readonly entry?: Version;
   readonly bytes: number;
 }
@@ -257,8 +259,10 @@ export class Folds {
           read.set(key, row);
           const value = valueOf(row, name, kind);
           const entry = entryOf(row, name);
+          const hashed = digest(value);
           rows.push({
             value,
+            digest: hashed,
             ...(entry === undefined ? {} : { entry }),
             bytes: row === null ? 0 : DocumentSize.value(row),
           });
@@ -266,7 +270,7 @@ export class Folds {
             field,
             rowId,
             kind,
-            digest: digest(value),
+            digest: hashed,
             ops,
             ...(unstarted === undefined ? {} : { unstarted }),
           });
@@ -440,7 +444,7 @@ export class Folds {
       fields: Paged.encode(
         asking.fields.map((field, at) => {
           const row = rows?.[at];
-          return row === undefined ? field : { ...field, digest: digest(row.value) };
+          return row === undefined ? field : { ...field, digest: row.digest };
         }),
       ),
     };
@@ -449,12 +453,12 @@ export class Folds {
       : ctx.runQuery(Folds.CHECK, args));
     return {
       ...checked,
-      fields: Paged.decode(fields).map(({ value, entry, bytes, snap }, at) => {
+      fields: Paged.decode(fields).map(({ value, digest: hashed, entry, bytes, snap }, at) => {
         const row = rows?.[at];
         if (row !== undefined) return { ...row, snap };
-        if (value === undefined || bytes === undefined)
+        if (value === undefined || hashed === undefined || bytes === undefined)
           throw hostedError("EMBEDDED_INVARIANT", "a call's check answered a field unread");
-        return { value, ...(entry === undefined ? {} : { entry }), bytes, snap };
+        return { value, digest: hashed, ...(entry === undefined ? {} : { entry }), bytes, snap };
       }),
     };
   }
@@ -484,8 +488,10 @@ export class Folds {
       if (kind === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
       const row = read.get(`${table}\u0000${rowId}`) ?? null;
       const entry = entryOf(row, name);
+      const value = valueOf(row, name, kind);
       return {
-        value: valueOf(row, name, kind),
+        value,
+        digest: digest(value),
         ...(entry === undefined ? {} : { entry }),
         bytes: row === null ? 0 : DocumentSize.value(row),
       };
@@ -511,22 +517,23 @@ export class Folds {
     });
   }
 
-  /** The row's field, where it {@link shows}, and its version entry patched over the row's
-   * `entries`; answers the entries the row now holds, which a later patch of another field of the
-   * row starts from. */
+  /** The row's field, where it {@link shows} and the hold answered it, and its version entry
+   * patched over the row's `entries`; answers the entries the row now holds, which a later patch of
+   * another field of the row starts from. A value the hold left unanswered is the one the row holds
+   * ({@link Holding}). */
   static async #shown(
     ctx: Mutation,
     place: Place,
     { id, present, kind }: { id: GenericId<string>; present: boolean; kind: Kind },
     entries: unknown,
-    { value, version }: { value: Value; version: Version },
+    { value, version }: { value?: Value; version: Version },
   ): Promise<Record<string, unknown>> {
     const embedded = {
       ...(typeof entries === "object" && entries !== null ? entries : {}),
       [place.name]: version,
     };
     await ctx.db.patch(place.table, id, {
-      ...(present || !Values.equal(value, Schema.empty(kind) ?? null)
+      ...(value !== undefined && (present || !Values.equal(value, Schema.empty(kind) ?? null))
         ? { [place.name]: value }
         : {}),
       embedded,
@@ -615,6 +622,7 @@ export class Folds {
           rest: seat.row.rest,
           present: true,
           restore: seat.base,
+          left: seat.digest,
         });
         continue;
       }
@@ -632,7 +640,7 @@ export class Folds {
         entries: row.embedded,
         rest: Folds.rest(row, place.name),
         present: row[place.name] !== undefined,
-        ...(seated ? { restore: seat.base } : {}),
+        ...(seated ? { restore: seat.base, left: seat.digest } : {}),
       });
     }
     if (holding.length === 0) return out;
@@ -654,6 +662,7 @@ export class Folds {
               value,
               rest,
               entries,
+              left,
             }) => {
               const entry = entryOf(
                 entries === undefined ? null : { embedded: entries },
@@ -672,6 +681,7 @@ export class Folds {
                 ...(adoption === undefined ? {} : { adoption }),
                 ...(unstarted === undefined ? {} : { unstarted }),
                 ...(answer === undefined ? {} : { answer }),
+                ...(left === undefined ? {} : { left }),
               };
             },
           ),

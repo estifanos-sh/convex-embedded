@@ -51,8 +51,9 @@ Seated:
     concurrent reader, only where a device behind on a field it named did not write it. A seat of a
     field held as chunks that the record names, whose row held before it the value the call knows
     the row holds and still holds a value, is not stored back: the record's answer names it, with
-    the row as the run left it and its size, and the call's hold stores over it the field's fold, starting from
-    the value the row held before it, or that value where the hold writes none, patching the row
+    the row as the run left it, the digest of its value and its size, and the call's hold stores over it the
+    field's fold, starting from the value the row held before it, its version entry alone where the
+    fold's value is the one the seat left (fields/log.yaml, Holding), or that value where the hold writes none, patching the row
     without reading it again while no later run of the call wrote it; a seat no hold stores over is
     stored back by the call where its row still holds it. A nested
     call carries in its arguments how far its caller has counted, and for a device's record its

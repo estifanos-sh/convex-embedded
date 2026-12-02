@@ -8,7 +8,7 @@
  * line states the wall and CPU time it took, and the last the histories a second. Each seed also
  * draws a history of application calls through the whole push path ({@link Replay}); `calls <n>`
  * runs one with its log; `behind` the behind check's push, every run ending after its record
- * ({@link Behind}).
+ * ({@link Behind}); `large [texts...]` the live `nested` check's large stage, counted.
  */
 import { performance } from "node:perf_hooks";
 
@@ -17,6 +17,7 @@ import { type History, Histories, SIZES, type Step } from "./history";
 import { AXES, Growth, KINDS } from "./growth";
 import { Behind } from "./behind";
 import { FIELDED } from "./fielded";
+import { Hashed } from "./hashed";
 import { Replay } from "./replay";
 import { type Failure, System } from "./system";
 import { LIMITS } from "../../src/lib/limits";
@@ -450,8 +451,48 @@ const behind = async (): Promise<boolean> => {
   return held;
 };
 
+/** `large [texts...]`: the live `nested` check's `large` stage at each text size, 10 rows, 6
+ * written, through the whole push path ({@link Replay.large}): per push, what crossed between
+ * functions, what its transaction read, and what it hashed. */
+const large = async (texts: readonly number[]): Promise<boolean> => {
+  let held = true;
+  for (const text of texts) {
+    const hashed = new Hashed(text).open();
+    const ran = await new Replay(1).large(text, 10, 6, hashed).finally(() => hashed.close());
+    for (const { stand, crossed, read, hashed: spent } of ran.pushes) {
+      const calls = [...crossed].sort(([, a], [, b]) => b.args + b.result - a.args - a.result);
+      const total = calls.reduce((sum, [, each]) => sum + each.args + each.result, 0);
+      process.stdout.write(
+        `large ${text} ${stand}: crossed ${total} B in ${calls.reduce((sum, [, each]) => sum + each.calls, 0)} calls; read ${read.bytes} B in ${read.documents} documents; hashed ${spent.bytes} B, ${spent.wholes} input(s) of ${text} B or more\n`,
+      );
+      for (const [site, count] of [...spent.sites].sort(([, a], [, b]) => b - a))
+        process.stdout.write(`large ${text} ${stand}:   hashed whole ${count}x at ${site}\n`);
+      for (const [name, each] of calls.slice(0, 8))
+        process.stdout.write(
+          `large ${text} ${stand}:   ${name} x${each.calls}: args ${each.args} B, result ${each.result} B\n`,
+        );
+    }
+    if (ran.failure !== undefined) {
+      held = false;
+      process.stdout.write(
+        `large ${text}: ${ran.failure.check} at ${ran.failure.step}: ${ran.failure.message}\n`,
+      );
+    }
+  }
+  return held;
+};
+
 const main = async (args: readonly string[]): Promise<number> => {
   const began = performance.now();
+  if (args[0] === "large")
+    return (await large(
+      args
+        .slice(1)
+        .map(Number)
+        .filter((text) => text > 0),
+    ))
+      ? 0
+      : 1;
   if (args[0] === "carry") return (await carry()) ? 0 : 1;
   if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
   if (args[0] === "behind") return (await behind()) ? 0 : 1;

@@ -55,7 +55,6 @@ import { Taken } from "../component/sequenced/taken";
 import { Run } from "./run";
 import type { Mutation } from "./mutation";
 import { Settles, valueOf } from "./settles";
-import { digest } from "../component/chunked/version";
 import { Transport } from "./transport";
 import type { Marks } from "./marks";
 import { type Hosting, type Verdict, Writes } from "./writes";
@@ -516,7 +515,13 @@ export class Replays {
               ...(capture.lifted(table, rowId, name) ? { seated: true as const } : {}),
               ...(moved === true ? { kept: true as const } : {}),
             }
-          : Replays.#wrote({ table, rowId, name }, left, expected, unminted);
+          : Replays.#wrote(
+              { table, rowId, name },
+              left,
+              capture.digest(table, rowId, name, left),
+              expected,
+              unminted,
+            );
       heads.push(wrote);
       const ref = Lineage.ref(table, rowId, name);
       const exact = left !== undefined && left !== null && Replays.#exact(wrote);
@@ -728,10 +733,10 @@ export class Replays {
     this: void,
     place: { table: string; rowId: string; name: string },
     left: unknown,
+    at: string,
     expected: string,
     unminted: string | undefined,
   ): Wrote {
-    const at = digest(left);
     if (at === expected) return place;
     if (at === unminted) return { ...place, unminted: true };
     return { ...place, written: left };

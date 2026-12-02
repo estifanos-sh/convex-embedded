@@ -712,7 +712,10 @@ Holding:
     fold would flip rolls back the call's folds of every field, one transaction for them all, their
     rows logged for the settle to flip (Settled). The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
-    Versioned), and its read set gains only the controls of the fields it folds,
+    Versioned); the hold answers a field's folded value only where its digest differs from what the
+    row holds, the value the hold was handed or, for a seat, the digest of what the call's runs left
+    there (mutations/nested.yaml, Seated), so a value the row holds already crosses no call and the
+    push patches only its version entry. Its read set gains only the controls of the fields it folds,
     the adoption logs of the row's fields and the writer's dictionary entries of them, each read
     once a row as the check reads them (Behind), the field's rows at or below its snapshot and, for
     an order-dependent record, the log's range past it (a field its check read unstarted on the
