@@ -489,9 +489,14 @@ impl Txn<'_> {
             Origin::RemoteProjection {
                 mut head,
                 row: kept,
+                applied,
             } => {
                 row.hosted.clone_into(&mut head.local_document_id);
-                Origin::RemoteProjection { head, row: kept }
+                Origin::RemoteProjection {
+                    head,
+                    row: kept,
+                    applied,
+                }
             }
             held => held,
         };

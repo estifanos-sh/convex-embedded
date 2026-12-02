@@ -170,8 +170,9 @@ impl Txn<'_> {
     ///
     /// `written`, the after-image of `table`'s row `local_id` in an applied record whose answer
     /// did not carry the row, replaces the plain fields of its kept accepted row, which keeps its
-    /// `_id`, its `_creationTime` and its collaborative fields. A row with no kept accepted row
-    /// reads its documents, which hold the write already.
+    /// `_id`, its `_creationTime` and its collaborative fields, as the row the record applied: the
+    /// row as the deployment last answered it stays beside it for the write's release. A row with
+    /// no kept accepted row reads its documents, which hold the write already.
     pub(super) fn origin_base_advance(
         &self,
         table: &str,
@@ -196,7 +197,8 @@ impl Txn<'_> {
         let Some(record) = record else {
             return Ok(());
         };
-        let Origin::RemoteProjection { head, row } = Origin::decode(record.kind, &record.payload)?
+        let Origin::RemoteProjection { head, row, applied } =
+            Origin::decode(record.kind, &record.payload)?
         else {
             return Ok(());
         };
@@ -210,7 +212,7 @@ impl Txn<'_> {
                     .iter()
                     .any(|def| def.field == field)
         };
-        let kept = match row {
+        let kept = match applied.or_else(|| row.clone()) {
             Some(Value::Object(kept)) => kept,
             _ => Object::new(),
         };
@@ -233,7 +235,7 @@ impl Txn<'_> {
         self.origin_write(
             OriginKind::RemoteProjection,
             &key,
-            &Origin::projection_payload(&head, Some(&Value::Object(accepted))),
+            &Origin::projection_payload(&head, row.as_ref(), Some(&Value::Object(accepted))),
         )
     }
 
@@ -277,12 +279,36 @@ impl Txn<'_> {
     }
 
     /// The row the server last accepted for `table`'s row `local_id`: the one its origin record
-    /// keeps while a pending write stands on the row, read through the lineage of the ids it
+    /// keeps while a pending write stands on the row, the row an applied record wrote that its
+    /// answer did not carry over the one last answered, read through the lineage of the ids it
     /// names (docs/spec/storage/ids.md, Queued), else the one the documents hold.
     pub(super) fn origin_accepted_row(
         &self,
         table: &str,
         local_id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        self.origin_kept_row(table, local_id, true)
+    }
+
+    /// docs/spec/sync/pages.yaml, Applied
+    ///
+    /// The row a released write takes: [`Self::origin_accepted_row`] as a page or settlement last
+    /// answered it, never the plain fields an applied record wrote that its answer did not carry,
+    /// since every held page has answered at or after that record's commit, each the row as the
+    /// deployment holds it then.
+    pub(super) fn origin_answered_row(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        self.origin_kept_row(table, local_id, false)
+    }
+
+    fn origin_kept_row(
+        &self,
+        table: &str,
+        local_id: &str,
+        applied: bool,
     ) -> Result<Option<value::Value>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
@@ -295,15 +321,19 @@ impl Txn<'_> {
         })?;
         drop(identity);
         if let Some(record) = record {
-            return match Origin::decode(record.kind, &record.payload)? {
-                Origin::RemoteProjection {
-                    row: Some(mut row), ..
-                } => {
-                    self.refs_named(&mut row)?;
-                    Ok(Some(row))
-                }
-                _ => Ok(None),
+            let Origin::RemoteProjection {
+                row,
+                applied: written,
+                ..
+            } = Origin::decode(record.kind, &record.payload)?
+            else {
+                return Ok(None);
             };
+            let Some(mut row) = (if applied { written.or(row) } else { row }) else {
+                return Ok(None);
+            };
+            self.refs_named(&mut row)?;
+            return Ok(Some(row));
         }
         match self.remote_doc_read(table, local_id)? {
             Some(head) => self.documents_accepted_row(&head),

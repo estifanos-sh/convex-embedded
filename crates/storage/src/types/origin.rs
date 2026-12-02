@@ -47,10 +47,13 @@ pub(crate) enum Origin {
     /// A candidate queue policy's mark on a record its rejected queue depends on.
     Marker,
     /// A row's head and the row the server last accepted, kept while a pending local write
-    /// stands on the row.
+    /// stands on the row or an applied one waits for its release: `row` as a page or settlement
+    /// last answered it, `applied` the row with the plain fields of the writes applied since that
+    /// their answers did not carry (docs/spec/sync/pages.yaml, Rejected).
     RemoteProjection {
         head: RowHead,
         row: Option<value::Value>,
+        applied: Option<value::Value>,
     },
     /// A row's queued base image.
     QueuedBase(value::Value),
@@ -99,8 +102,8 @@ impl Origin {
                             .text(&runtime.contract_id)
                     })
             }
-            Self::RemoteProjection { head, row } => {
-                return Self::projection_payload(head, row.as_ref());
+            Self::RemoteProjection { head, row, applied } => {
+                return Self::projection_payload(head, row.as_ref(), applied.as_ref());
             }
         }
         .into_bytes()
@@ -108,20 +111,32 @@ impl Origin {
 
     /// The payload of a row's projection record, written from the head and row as they are.
     #[must_use]
-    pub(crate) fn projection_payload(head: &RowHead, row: Option<&value::Value>) -> Vec<u8> {
-        Self::projection_record(head, |record| record.opt_value(row))
+    pub(crate) fn projection_payload(
+        head: &RowHead,
+        row: Option<&value::Value>,
+        applied: Option<&value::Value>,
+    ) -> Vec<u8> {
+        Self::projection_record(head, |record| record.opt_value(row), applied)
     }
 
     /// [`Self::projection_payload`] of a row already encoded as the value encoding writes it.
     #[must_use]
     pub(crate) fn projection_payload_encoded(head: &RowHead, row: Option<&[u8]>) -> Vec<u8> {
-        Self::projection_record(head, |record| match row {
-            Some(row) => record.flag(true).bytes(row),
-            None => record.flag(false),
-        })
+        Self::projection_record(
+            head,
+            |record| match row {
+                Some(row) => record.flag(true).bytes(row),
+                None => record.flag(false),
+            },
+            None,
+        )
     }
 
-    fn projection_record(head: &RowHead, row: impl Fn(Record) -> Record) -> Vec<u8> {
+    fn projection_record(
+        head: &RowHead,
+        row: impl Fn(Record) -> Record,
+        applied: Option<&value::Value>,
+    ) -> Vec<u8> {
         let write = |record: Record| {
             row(record
                 .text(&head.table)
@@ -132,6 +147,7 @@ impl Origin {
                 .opt_packed(head.server_base.as_deref()))
             .int(head.logical_clock)
             .int(head.updated_time)
+            .opt_value(applied)
         };
         write(Record::with_capacity(write(Record::measure()).size())).into_bytes()
     }
@@ -184,6 +200,8 @@ impl Origin {
         let held = values.flag()?;
         let server_base = values.opt_packed()?;
         let row = values.opt_value()?;
+        let logical_clock = values.int()?;
+        let updated_time = values.int()?;
         Ok(Self::RemoteProjection {
             head: RowHead {
                 table,
@@ -192,10 +210,11 @@ impl Origin {
                 server_document_id,
                 held,
                 server_base,
-                logical_clock: values.int()?,
-                updated_time: values.int()?,
+                logical_clock,
+                updated_time,
             },
             row,
+            applied: values.opt_value()?,
         })
     }
 }

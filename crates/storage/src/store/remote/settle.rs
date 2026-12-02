@@ -343,7 +343,7 @@ impl Txn<'_> {
             projection.kept.push(kept);
             return Ok(());
         }
-        let accepted = self.origin_accepted_row(&member.table, local_id)?;
+        let accepted = self.origin_answered_row(&member.table, local_id)?;
         let live = accepted.is_some();
         let restored =
             self.adopt_accepted_row(&member.table, local_id, accepted, head.updated_time)?;

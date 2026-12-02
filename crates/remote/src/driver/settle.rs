@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use storage::{AuthoritativeRow, EmbeddedStore, Filing};
 
 use super::{
-    dispatch::{filed, hosted_id_of, named},
+    dispatch::{filed, filing, hosted_id_of, named},
     outcome::Verdict,
     session::Session,
 };
@@ -39,7 +39,8 @@ impl Settlement<'_> {
         let answer = self.answer;
         let committed_at = self.committed_at;
         let observed = session.observed();
-        let (settled, ended) = session.store.write(|store| {
+        let mut tick = RemoteTick::default();
+        let settled = session.store.write(|store| {
             let queued = self.envelope;
             let projections = authoritative_projections(store, queued, answer, now, committed_at)?;
             let (outcome, rows) = match self.settled {
@@ -91,9 +92,10 @@ impl Settlement<'_> {
                     rows: Some(rows),
                     observed,
                 })?;
-            Ok((settled, ended(store, queued)?))
+            tick.projected(&settled.projection, false);
+            ended(store, queued, &mut tick)?;
+            Ok(settled)
         })?;
-        let mut tick = RemoteTick::default();
         let cause = self.answer.reason.as_deref().map(|reason| {
             match self.answer.data.as_deref().and_then(described) {
                 Some((inner, message)) => RemoteMutationCause::new(Some(inner), message),
@@ -116,8 +118,6 @@ impl Settlement<'_> {
                 (RemoteMutationOutcome::Rejected(code), Vec::new())
             }
         };
-        tick.projected(&settled.projection, false);
-        tick.ended(&ended);
         let mut retained_revisions = settled.projection.reroots;
         retained_revisions.extend(settled.flipped);
         tick.revisions(retained_revisions.iter().cloned());
@@ -148,15 +148,13 @@ impl Settlement<'_> {
     }
 }
 
-/// docs/spec/queries/watches.yaml, Pending: each row `queued` wrote, its write now ended, by the
-/// id the store files it under, which an earlier record of its batch may have moved to its hosted
-/// id.
-fn ended(store: &EmbeddedStore, queued: &PushEnvelope) -> RemoteResult<Vec<(String, String)>> {
-    queued
-        .local_images
-        .iter()
-        .map(|(table, row_id)| Ok((table.clone(), filed(store, table, row_id)?)))
-        .collect()
+/// Each row `queued` wrote, its write now ended, by the id the store files it under, which an
+/// earlier record of its batch may have moved to its hosted id (docs/spec/storage/ids.md, Behind).
+fn ended(store: &EmbeddedStore, queued: &PushEnvelope, tick: &mut RemoteTick) -> RemoteResult<()> {
+    for (table, row_id) in &queued.local_images {
+        tick.ended(table, filed(store, table, row_id)?);
+    }
+    Ok(())
 }
 
 /// A refused record's outcome, each row it wrote named by the id the store files it under now:
@@ -451,7 +449,7 @@ fn bound_value(value: &mut Value, minted: &Minted<'_>) -> RemoteResult<bool> {
 /// id the store files it under now (docs/spec/storage/ids.md, Behind).
 struct Rows<'a> {
     inserted: BTreeMap<(&'a str, &'a str), usize>,
-    written: BTreeMap<String, (&'a str, String)>,
+    written: BTreeMap<String, (&'a str, Cow<'a, str>)>,
     /// The hosted id each row the record inserted took, by the id its device minted for it.
     minted: BTreeMap<&'a str, &'a str>,
 }
@@ -470,10 +468,24 @@ impl<'a> Rows<'a> {
         let mut written = BTreeMap::new();
         // docs/spec/mutations/settlement.yaml, Written
         for (table, row_id) in &queued.local_images {
-            let local = filed(store, table, row_id)?;
-            let hosted = match value::RowId::decode(&local) {
-                Some(value::RowId::Hosted { .. }) => Some(local.clone()),
-                _ => hosted_id_of(store, table, row_id)?,
+            let (local, hosted) = match filing(store, table, row_id)? {
+                Some(filing) => {
+                    let moved = filing.id() != row_id;
+                    let hosted = filing.hosted();
+                    let local = match (&hosted, moved) {
+                        (Some(hosted), true) => Cow::Owned(hosted.clone()),
+                        _ => Cow::Borrowed(row_id.as_str()),
+                    };
+                    (local, hosted)
+                }
+                None => (
+                    Cow::Borrowed(row_id.as_str()),
+                    matches!(
+                        value::RowId::decode(row_id),
+                        Some(value::RowId::Hosted { .. })
+                    )
+                    .then(|| row_id.clone()),
+                ),
             };
             if let Some(hosted) = hosted {
                 written.entry(hosted).or_insert((table.as_str(), local));
@@ -518,7 +530,7 @@ impl<'a> Rows<'a> {
             .get(server_id)
             .filter(|(written, _)| *written == table)
         {
-            return Ok(Some(row_id.clone()));
+            return Ok(Some(row_id.as_ref().to_owned()));
         }
         let Some(local_id) = value::RowId::decode(server_id)
             .map(|id| store.id().local().read(table, id))

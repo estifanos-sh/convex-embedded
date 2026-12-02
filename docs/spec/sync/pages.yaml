@@ -466,7 +466,10 @@ Applied:
     An applied write's rows, collaborative-only writes included, are released once every held page
     a scope of this session names has answered at or after its commit, both the deployment's
     nanosecond timestamps compared exactly, the row taking the
-    deployment's last answer, every such row in the turn that answer lands, since no later event
+    deployment's last answer: as those pages hold it, a row an applied record wrote that its answer
+    did not carry (Rejected) included, so a page that answered it unchanged past that commit
+    releases it as the deployment holds it, never as that record wrote it; every such row in the
+    turn that answer lands, since no later event
     is owed to release the rest (principles.Events); until then the write answers over a held result read before its
     commit, as a pending one does. A page no scope names yet (CatchUp) waits on nothing, and keeps
     the rows it lists.

@@ -1969,12 +1969,21 @@ pub(super) fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Op
     ))
 }
 
+/// Where the row a push wrote, `row_id` of `table`, is filed, when this device minted its id.
+pub(super) fn filing<'a>(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &'a str,
+) -> RemoteResult<Option<Filing<'a>>> {
+    Ok(match minted(row_id) {
+        Some(id) => Some(store.id().resolve(table, id)?),
+        None => None,
+    })
+}
+
 /// The id the row a push wrote, `row_id` of `table`, is filed under.
 pub(super) fn filed(store: &EmbeddedStore, table: &str, row_id: &str) -> RemoteResult<String> {
-    Ok(match minted(row_id) {
-        Some(id) => store.id().resolve(table, id)?.into_id(),
-        None => row_id.to_owned(),
-    })
+    Ok(filing(store, table, row_id)?.map_or_else(|| row_id.to_owned(), Filing::into_id))
 }
 
 /// The hosted id a push names `table`'s row `text` by, when this device minted it for a row whose

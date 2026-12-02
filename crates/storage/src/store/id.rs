@@ -216,10 +216,10 @@ impl Txn<'_> {
                 if minted != table || self.store().validate_id_mapping_table(minted).is_err() {
                     return Ok(Filing::Unbound(std::borrow::Cow::Borrowed(text)));
                 }
-                if let Some(mapping) = self.id_read(minted, text)? {
+                if let Some(mapping) = self.id_content(minted, text)? {
                     return Ok(Filing::Minted {
                         id: std::borrow::Cow::Borrowed(text),
-                        hosted: mapping.mapping.into_convex_id(),
+                        hosted: mapping.into_convex_id(),
                     });
                 }
                 Ok(self.lineage_read(minted, text)?.map_or(

@@ -288,18 +288,16 @@ impl RemoteTick {
         }
     }
 
-    /// Each row a settled record wrote: its pending write ended, a change whatever value the
-    /// settlement left it, so a watch waiting on that write runs again though no commit moved it
-    /// (docs/spec/queries/watches.yaml, Pending).
-    pub(crate) fn ended(&mut self, rows: &[(String, String)]) {
-        self.events.extend(rows.iter().map(|(table, id)| {
-            TickEvent::Row(ChangedRow {
-                table: table.clone(),
-                id: id.clone(),
-                fields: Vec::new(),
-                paged: false,
-                deleted: false,
-            })
+    /// A row a settled record wrote, by the id the store files it under now: its pending write
+    /// ended, a change whatever value the settlement left it, so a watch waiting on that write
+    /// runs again though no commit moved it (docs/spec/queries/watches.yaml, Pending).
+    pub(crate) fn ended(&mut self, table: &str, id: String) {
+        self.events.push(TickEvent::Row(ChangedRow {
+            table: table.to_owned(),
+            id,
+            fields: Vec::new(),
+            paged: false,
+            deleted: false,
         }));
     }
 

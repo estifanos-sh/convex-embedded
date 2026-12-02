@@ -141,8 +141,8 @@ impl Txn<'_> {
             | Origin::QueuedRuntimes(_)
             | Origin::PushAuthor(_)
             | Origin::PushReads(_) => Ok(()),
-            Origin::RemoteProjection { head, row } => {
-                self.materialize_remote_projection(&head, row)
+            Origin::RemoteProjection { head, row, applied } => {
+                self.materialize_remote_projection(&head, applied.or(row))
             }
             Origin::Threshold(_) | Origin::Marker => Err(StorageError::IncompatibleStore(
                 "candidate queue policy metadata reached materialization".to_owned(),

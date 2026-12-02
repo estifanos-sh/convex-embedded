@@ -319,6 +319,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             .map(|full| Origin::RemoteProjection {
                 head: head(full),
                 row: full.then(value),
+                applied: full.then(value),
             })
             .to_vec(),
         OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
