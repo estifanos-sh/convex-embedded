@@ -1,3 +1,5 @@
+import type { Value } from "convex/values";
+
 import type { Touched as Row } from "./batch";
 import type { Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
@@ -19,7 +21,7 @@ interface Touched {
  * call having written it; `seated` once its row holds it.
  */
 interface Entry {
-  value: unknown;
+  value: Value | undefined;
   known: boolean;
   seated: boolean;
   order: number;
@@ -33,7 +35,7 @@ interface Written {
 }
 
 /** The value a field's row holds, `null` for none. */
-type Reader = (table: string, id: string, field: string) => Promise<unknown>;
+type Reader = (table: string, id: string, field: string) => Promise<Value>;
 
 type Counters = { order: number; inserts: number; tables: Record<string, number> };
 
@@ -103,7 +105,7 @@ export class Ledger {
     return this.#rows.get(key(table, id))?.plain === true;
   }
 
-  write(table: string, id: string, field: string, value: unknown, seated = false): void {
+  write(table: string, id: string, field: string, value: Value, seated = false): void {
     const { fields } = this.#written(table, id);
     const order = fields.get(field)?.order ?? this.#order++;
     fields.set(field, { value, known: true, seated, order });
@@ -111,7 +113,7 @@ export class Ledger {
   }
 
   /** The value an insert of row `id` wrote: the row holds it, until `write` replaces it. */
-  seed(table: string, id: string, field: string, value: unknown): void {
+  seed(table: string, id: string, field: string, value: Value): void {
     this.write(table, id, field, value, true);
   }
 
@@ -144,7 +146,11 @@ export class Ledger {
 
   /** The row's field as the run left it, a nested call's write read from its row; none where
    * neither the run nor its calls wrote it. */
-  async left(table: string, id: string, field: string): Promise<{ value: unknown } | undefined> {
+  async left(
+    table: string,
+    id: string,
+    field: string,
+  ): Promise<{ value: Value | undefined } | undefined> {
     const entry = this.#values.get(key(table, id))?.fields.get(field);
     if (entry === undefined) return undefined;
     if (!entry.known) {
@@ -154,12 +160,12 @@ export class Ledger {
     return { value: entry.value };
   }
 
-  /** Each row the run wrote, in the order it first wrote them. */
   /** Whether the run or a nested call of it inserted row `id`. */
   inserted(table: string, id: string): boolean {
     return this.#rows.get(key(table, id))?.inserted === true;
   }
 
+  /** Each row the run wrote, in the order it first wrote them. */
   rows(): IterableIterator<Readonly<Touched>> {
     this.#sort();
     return this.#rows.values();
@@ -228,7 +234,11 @@ export class Ledger {
   unseated(
     inserted: boolean,
     born: ReadonlySet<string> = new Set(),
-  ): Array<{ table: string; id: string; fields: Array<{ field: string; value: unknown }> }> {
+  ): Array<{
+    table: string;
+    id: string;
+    fields: Array<{ field: string; value: Value | undefined }>;
+  }> {
     return [...this.#unseated].flatMap((row) => {
       const written = this.#values.get(row);
       const whole = !inserted || this.#rows.get(row)?.inserted === true;

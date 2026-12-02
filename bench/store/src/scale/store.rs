@@ -37,6 +37,9 @@
 //!   counted in the bytes the store holds.
 //! - `commit` (D2, S3): a replicated insert, and a patch of a queued row, counted in the point
 //!   reads and writes the commit made by keyspace, its allocations and the bytes its files took.
+//! - `born rows` (S16): one push inserting `n` rows, each holding a held list whose item names no
+//!   `_id`, counted in the comparisons its lookups of the batch's rows took, a row's share, and its
+//!   allocations: the commit finds each row among the batch's by one probe.
 //! - `uploads`: the next upload claimed past a walk's place once the walk holds the `n` before it,
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 
@@ -52,6 +55,7 @@ use value::Object;
 use crate::HEAP;
 use crate::fixture::fresh;
 
+pub mod born;
 pub mod commit;
 pub mod corrupt;
 pub mod cut;
@@ -307,7 +311,7 @@ fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
 
 /// Every gate group `store` runs, in its order.
 pub fn run(dir: &Path) -> Result<(), StorageError> {
-    let groups: [&Group<'_>; 8] = [
+    let groups: [&Group<'_>; 9] = [
         &plans,
         &counts,
         &settles,
@@ -316,6 +320,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         &sessions,
         &stamp::stamps,
         &commit,
+        &born::borns,
     ];
     let mut flat = true;
     for group in groups {

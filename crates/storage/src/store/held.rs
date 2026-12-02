@@ -13,6 +13,7 @@ use sequence::Kind;
 use value::Value;
 
 use super::Txn;
+use super::batch::BatchRows;
 use crate::error::StorageError;
 use crate::fields::Kinds;
 use crate::held::{Field, Mutation};
@@ -330,23 +331,15 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Whether `place`'s row is one the batch inserts, which records nothing of its fields; one
-    /// holding an item its first state names shows that state's render, each such item under the
-    /// `_id` it gives (docs/spec/fields/merge.yaml, Assigned).
+    /// A held field of a row the batch inserts, which records nothing of its fields: one holding
+    /// an item its first state names shows that state's render, each such item under the `_id` it
+    /// gives (docs/spec/fields/merge.yaml, Assigned).
     fn held_born(
         &self,
-        batch: &WriteBatch<'_>,
         rendered: &mut Vec<(FieldPlace, Value)>,
         (table, document_id, field): (&str, &str, &str),
         value: &Value,
-    ) -> Result<bool, StorageError> {
-        if !batch
-            .fresh_ids
-            .iter()
-            .any(|fresh| fresh.table == table && fresh.document_id == document_id)
-        {
-            return Ok(false);
-        }
+    ) -> Result<(), StorageError> {
         let kind = self.fields_kind(table, field)?;
         if crate::fields::Names::unnamed(&kind, value) {
             let name = super::reference(table, document_id, field);
@@ -356,7 +349,7 @@ impl Txn<'_> {
                 rendered.push((place, shown));
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// A pushed `mutation`'s writes of held fields: a record of each against its base, the field
@@ -387,9 +380,11 @@ impl Txn<'_> {
         let mut before = BTreeMap::new();
         let mut commands = 0;
         let mut written = Vec::new();
+        let fresh = BatchRows::new(batch);
         for FieldWrite { row, field, value } in writes {
             let RowKey { table, document_id } = row;
-            if self.held_born(batch, &mut rendered, (&table, &document_id, &field), &value)? {
+            if fresh.fresh(&table, &document_id) {
+                self.held_born(&mut rendered, (&table, &document_id, &field), &value)?;
                 continue;
             }
             let name = super::reference(&table, &document_id, &field);

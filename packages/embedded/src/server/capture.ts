@@ -274,15 +274,6 @@ export class Capture implements HostedWriter {
     return kind === undefined ? value : await Field.named(kind, value);
   }
 
-  /** {@link Assigned}: `value` of `field` in a row the run inserted, as {@link Capture.#named}
-   * names it, decoded only where its kind holds items an `_id` names. */
-  async #seated(table: string, field: string, value: unknown): Promise<unknown> {
-    const kind = this.installation.kinds.get(table)?.get(field)?.kind;
-    return kind === "list" || kind === "tree" || kind === "map"
-      ? await this.#named(table, field, Value.convex(Value.json(value)))
-      : value;
-  }
-
   async patch(
     tableOrId: string,
     idOrValue: GenericId<string> | PatchValue<GenericDocument>,
@@ -513,7 +504,7 @@ export class Capture implements HostedWriter {
           field,
           value === null || value === undefined || !this.ledger.inserted(table, id)
             ? (value ?? undefined)
-            : await this.#seated(table, field, value),
+            : await this.#named(table, field, value),
         );
     for (const { table, id } of rows.values()) this.ledger.seated(table, id);
     const stood = inserted ? new Set<string>() : this.#stood(rows);
@@ -1192,7 +1183,7 @@ export class Capture implements HostedWriter {
           "EMBEDDED_INVALID_ARGUMENT",
           `${table}.${field} is a collaborative field, which holds no null`,
         );
-      this.ledger.write(table, id, field, named ? value[field] : null);
+      this.ledger.write(table, id, field, named ? (value[field] ?? null) : null);
     }
   }
 

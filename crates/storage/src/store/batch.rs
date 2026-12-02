@@ -21,6 +21,8 @@ impl<'a> BatchRows<'a> {
     }
 
     pub(super) fn fresh(&self, table: &str, id: &str) -> bool {
+        #[cfg(feature = "counters")]
+        crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.fresh.contains(&(table, id))
     }
 

@@ -27,6 +27,7 @@ fn scale(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("store") => stores(args, &store::run),
         Some("stamp") => stores(args, &store::stamp::run),
+        Some("born") => stores(args, &store::born::run),
         Some("cipher") => stores(args, &cipher::run),
         Some("search") => stores(args, &search::run),
         Some("order") => stores(args, &|dir| {
@@ -39,7 +40,7 @@ fn scale(args: &[String]) -> ExitCode {
         Some("outbox") => outbox::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-store scale store | stamp | cipher | search | order | seal | lsm | memtable | misheld | outbox"
+                "usage: bench-store scale store | stamp | born | cipher | search | order | seal | lsm | memtable | misheld | outbox"
             );
             ExitCode::FAILURE
         }

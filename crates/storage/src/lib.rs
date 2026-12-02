@@ -70,7 +70,8 @@ pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
-/// Comparisons a session frame's lookups of its inserts and unsets took, which the bench reads.
+/// Comparisons a session frame's lookups of its inserts and unsets took, and a commit's lookups of
+/// its batch's rows, which the bench reads.
 #[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Every file operation the store's files took, by class, which the bench reads.
