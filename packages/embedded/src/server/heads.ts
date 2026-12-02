@@ -39,7 +39,7 @@ import type { Bare, HeldVerdicts, Refused } from "../component/sequenced/answers
 import { compare } from "../lib/compare";
 import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "./batch";
 import type { Landed } from "./batch";
-import { type Checked, Folds, type Place, type Wake } from "./folds";
+import { type Checked, Folds, type Place, type Stored, type Wake } from "./folds";
 import { Settles, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
@@ -62,6 +62,7 @@ import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Resent } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -122,7 +123,10 @@ interface Held {
   /** {@link SeatedLaw}: a run's seat of the field the call's hold stores over, `checked.value`
    * standing for what the row held before it; with the row as that run left it, until a later run
    * writes the row. */
-  seat?: { readonly digest: string; row?: { readonly rest: number; readonly entries?: Value } };
+  seat?: {
+    readonly digest: string;
+    row?: { readonly rest: number; readonly entries?: Value; readonly bytes: number };
+  };
   readonly logged: Logged[];
   /** Records prepared and not judged yet, in the call's order, each with what it was prepared;
    * `unkeyed`, one whose ops were dropped, keyed on a seed the field moved off ({@link Unlanded}). */
@@ -304,7 +308,9 @@ export class Heads {
    * past the writer's last answered call the device names, if it names one, the call's log then
    * reading the writer's admission again, and read again in the transaction for each field whose
    * stale `S` does not know every chunk the call's rows name; every field read in the transaction
-   * where none is trusted, and for a call sent again whole. A field of a row a record of the call
+   * where none is trusted, and for a call sent again whole. The rows are read on the stale snapshot
+   * alone where it is the transaction's own, so a check in the transaction reads `S` and no row
+   * ({@link Replay}). A field of a row a record of the call
    * inserts is read nowhere: it holds no document and its row no value before the call
    * ({@link Born}), so the check reads only the writer's documents for it, in the transaction where
    * no other field's read is trusted. */
@@ -335,7 +341,27 @@ export class Heads {
       }
     };
     const read = this.places.filter((place) => !this.#born(place));
-    if (this.call.whole || read.length === 0) take(read, await Folds.check(this.ctx, asking(read)));
+    const index = new Map(read.map((place, at) => [place, at] as const));
+    const stored = (checked: Checked, places: readonly Place[]): Stored[] | undefined =>
+      checked.at !== now
+        ? undefined
+        : places.map((place) => {
+            const field = checked.fields[index.get(place) ?? -1];
+            if (field === undefined)
+              throw hostedError("EMBEDDED_INVARIANT", "a call's view answered fewer fields");
+            const { value, entry, bytes } = field;
+            return { value, ...(entry === undefined ? {} : { entry }), bytes };
+          });
+    if (this.call.whole || read.length === 0)
+      take(
+        read,
+        await Folds.check(
+          this.ctx,
+          asking(read),
+          false,
+          read.length === 0 ? undefined : await Folds.stored(this.ctx, this.installation, read),
+        ),
+      );
     else {
       const stale = await Folds.check(this.ctx, asking(read), true);
       const behind = read.filter((_, at) => stale.fields[at]?.snap.behind === true);
@@ -354,7 +380,12 @@ export class Heads {
         };
         take(read, stale);
         if (behind.length > 0) {
-          const again = await Folds.check(this.ctx, asking(behind, unstarted));
+          const again = await Folds.check(
+            this.ctx,
+            asking(behind, unstarted),
+            false,
+            stored(stale, behind),
+          );
           take(behind, again);
           for (const [at, { field }] of behind.entries()) {
             const stood = before.get(field)?.snap;
@@ -368,7 +399,7 @@ export class Heads {
               });
           }
         }
-      } else take(read, await Folds.check(this.ctx, asking(read)));
+      } else take(read, await Folds.check(this.ctx, asking(read), false, stored(stale, read)));
     }
     for (const place of this.places) {
       const kind = this.installation.kinds.get(place.table)?.get(place.name);
@@ -606,6 +637,18 @@ export class Heads {
   /** A held field as the call holds it, which the push's meter predicts its hold by: its value, `S`
    * rendered past the records the call prepared, else its row's as the call's check read it; and
    * whether the check read it started. None for a field the call has not opened. */
+  /** {@link Replay}: what the call's hold reads at most of the rows of the fields its records
+   * logged so far ({@link Folds.reads}). */
+  get hold(): number {
+    return Folds.reads(
+      [...this.#fields.values()].flatMap(({ logged, place, seat, checked }) =>
+        logged.length === 0
+          ? []
+          : [{ place, ...(seat === undefined ? {} : { seat }), bytes: checked.bytes }],
+      ),
+    );
+  }
+
   held(
     field: string,
   ): { readonly value: Value; readonly started: boolean; readonly bytes: number } | undefined {
@@ -891,7 +934,7 @@ export class Heads {
         holding.physical = seated;
         holding.seat = {
           digest: seated,
-          row: { rest: row.rest, entries: row.entries },
+          row: { rest: row.rest, entries: row.entries, bytes: row.bytes },
         };
       } else if (left?.seated === true) holding.physical = undefined;
       if (left?.written !== undefined) holding.row = digest(left.written);

@@ -128,7 +128,12 @@ export type Stood = Infer<ReturnType<typeof stoodValidator>>;
 
 /** A seat a run left in its row for the call's hold (`wroteValidator`). */
 export const seatValidator = () =>
-  v.object({ digest: v.string(), rest: v.number(), entries: v.optional(v.any()) });
+  v.object({
+    digest: v.string(),
+    rest: v.number(),
+    entries: v.optional(v.any()),
+    bytes: v.number(),
+  });
 export type Seat = Infer<ReturnType<typeof seatValidator>>;
 
 /** What a record's handler left of a field held as chunks, absent when that is its `expected`:
@@ -148,7 +153,7 @@ export const wroteValidator = () =>
     seated: v.optional(v.literal(true)),
     /** The run left its seat of the field, the call's hold storing over it: the digest of the value
      * it left, and its row as the hold patches it, the bytes beside the field's and its version
-     * entries ({@link SeatedLaw}). */
+     * entries, and its whole size, which the hold's patch reads ({@link SeatedLaw}). */
     seat: v.optional(seatValidator()),
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;

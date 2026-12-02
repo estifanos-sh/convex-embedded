@@ -338,7 +338,9 @@ struct Hold {
     keyed: usize,
     bodies: usize,
     /// The bytes of its row's document, which the hold reads again on the row's first field and
-    /// patches once a field, Convex measuring a patch's read of its row whole (`Bodied.bytes`).
+    /// patches once a field, Convex measuring a patch's read of its row whole (`Bodied.bytes`): the
+    /// read again always, for the device cannot know whether the deployment's run leaves a seat
+    /// over the row, which the hold reads only by its patches (`Folds.reads`).
     row: usize,
 }
 

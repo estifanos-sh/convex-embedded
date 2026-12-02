@@ -23,6 +23,7 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
 import type { Kind } from "../../src/sequence/schema";
 import { Folds } from "../../src/server/folds";
+import { Settles } from "../../src/server/settles";
 import { Pull } from "../../src/server/pull";
 import { Returns } from "./returns";
 import type { Ctx, Versions } from "./store";
@@ -94,6 +95,7 @@ export class Deployment {
     for (const [reference, registration] of [
       [Folds.CHECK, Reflect.get(Object(folds), "checking")],
       [Folds.FURTHER, Reflect.get(Object(folds), "further")],
+      [Settles.ROWS, Reflect.get(Object(folds), "rows")],
       [chunks.view, view],
       [chunks.bodies, bodies],
       [chunks.log, log],

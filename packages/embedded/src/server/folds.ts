@@ -54,6 +54,8 @@ import type {
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
+import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
 
@@ -98,8 +100,15 @@ export type Wake = ObjectType<ReturnType<typeof wakeArgs>>;
 const rowArgs = () => ({ ...wakeArgs(), rest: v.optional(v.array(v.object(wakeArgs()))) });
 export type Job = ObjectType<ReturnType<typeof rowArgs>>;
 
+/** `digest`, the field's value as the call read its row on the stale snapshot, which the check
+ * then reads no row for ({@link Snapshot}). */
 const askedArgs = () =>
-  v.object({ ...placeArgs(), ops: v.array(v.bytes()), unstarted: v.optional(v.boolean()) });
+  v.object({
+    ...placeArgs(),
+    ops: v.array(v.bytes()),
+    unstarted: v.optional(v.boolean()),
+    digest: v.optional(v.string()),
+  });
 
 const checkArgs = () => ({
   writer: v.string(),
@@ -114,14 +123,16 @@ interface Asking {
   readonly fields: readonly Infer<ReturnType<typeof askedArgs>>[];
 }
 
+/** A held field's row as the check read it: its value of the field, its version entry, and its
+ * size as Convex measures a read of it, which its hold reads again ({@link Replay}). */
+export interface Stored {
+  readonly value: Value;
+  readonly entry?: Version;
+  readonly bytes: number;
+}
+
 export interface Checked {
-  readonly fields: readonly {
-    readonly value: Value;
-    readonly entry?: Version;
-    readonly snap: Snap;
-    /** The row's size as Convex measures a read of it, which its hold reads again ({@link Replay}). */
-    readonly bytes: number;
-  }[];
+  readonly fields: readonly (Stored & { readonly snap: Snap })[];
   /** The writer's documents, read once a call, which each field's `snap` stands beside
    * (`Snapshot.join`). */
   readonly writer: Snap;
@@ -151,8 +162,11 @@ export interface Seated {
   readonly row?: { readonly rest: number; readonly entries?: Value };
 }
 
-/** {@link Checked} as it crosses the call, its fields {@link Paged}. */
-type Crossing = Omit<Checked, "fields"> & { readonly fields: Checked["fields"][number][][] };
+/** {@link Checked} as it crosses the call, its fields {@link Paged}: a field asked by its
+ * `digest` answers its `S` alone. */
+type Crossing = Omit<Checked, "fields"> & {
+  readonly fields: (Partial<Stored> & { readonly snap: Snap })[][];
+};
 
 export class Folds {
   static readonly CHECK = makeFunctionReference<
@@ -193,6 +207,13 @@ export class Folds {
   /** A wake or a link of a row's held fields: each one's stale decision, then the fold of each
    * that does not exit, and the row written once ({@link Woken}). */
   readonly settle: RegisteredMutation<"internal", Job, Promise<null>>;
+  /** {@link Stale}: the rows a record named, in one read ({@link Room}); under `standing`, only
+   * each row's `_id`, for a caller that asks only whether it stands. */
+  readonly rows: RegisteredQuery<
+    "internal",
+    { rows: { table: string; id: string }[]; standing?: true },
+    Promise<{ rows: (GenericDocument | null)[]; at: bigint }>
+  >;
 
   constructor(installation: Pick<Installation, "component" | "kinds">) {
     const { component } = installation;
@@ -207,7 +228,7 @@ export class Folds {
       },
       handler: async (ctx: Query, { writer, whole, fields: pages }) => {
         const fields = Paged.decode(pages);
-        const rows: { value: Value; entry: Version | undefined; bytes: number }[] = [];
+        const rows: (Stored | undefined)[] = [];
         const asked: {
           field: string;
           rowId: string;
@@ -217,15 +238,28 @@ export class Folds {
           unstarted?: boolean;
         }[] = [];
         const read = new Map<string, GenericDocument | null>();
-        for (const { field, table, rowId, name, ops, unstarted } of fields) {
+        for (const { field, table, rowId, name, ops, unstarted, digest: given } of fields) {
           const kind = kindOf({ table, name });
+          if (given !== undefined) {
+            rows.push(undefined);
+            asked.push({
+              field,
+              rowId,
+              kind,
+              digest: given,
+              ops,
+              ...(unstarted === undefined ? {} : { unstarted }),
+            });
+            continue;
+          }
           const key = `${table}\u0000${rowId}`;
           const row = read.has(key) ? (read.get(key) ?? null) : await rowOf(ctx, table, rowId);
           read.set(key, row);
           const value = valueOf(row, name, kind);
+          const entry = entryOf(row, name);
           rows.push({
             value,
-            entry: entryOf(row, name),
+            ...(entry === undefined ? {} : { entry }),
             bytes: row === null ? 0 : DocumentSize.value(row),
           });
           asked.push({
@@ -264,18 +298,31 @@ export class Folds {
         }
         return {
           fields: Paged.encode(
-            rows.map(({ value, entry, bytes }, at) => ({
-              value,
-              ...(entry === undefined ? {} : { entry }),
-              bytes,
-              snap: snaps[at] ?? Folds.#unviewed(),
-            })),
+            rows.map((row, at) => ({ ...row, snap: snaps[at] ?? Folds.#unviewed() })),
           ),
           writer: written,
           at: ctx.meta.getSnapshotTs(),
           stamp,
         };
       },
+    });
+    this.rows = internalQueryGeneric({
+      get args() {
+        return {
+          rows: v.array(v.object({ table: v.string(), id: v.string() })),
+          standing: v.optional(v.literal(true)),
+        };
+      },
+      handler: async (ctx: Query, { rows, standing }) => ({
+        rows: await Promise.all(
+          rows.map(async ({ table, id }) => {
+            const held = ctx.db.normalizeId(table, id);
+            const row = held === null ? null : await ctx.db.get(table, held);
+            return row === null || standing !== true ? row : { _id: row._id };
+          }),
+        ),
+        at: ctx.meta.getSnapshotTs(),
+      }),
     });
     this.further = internalQueryGeneric({
       get args() {
@@ -378,18 +425,71 @@ export class Folds {
     });
   }
 
-  /** {@link Snapshot}: the push's check of `asking`, on its stale snapshot where `stale`. */
+  /** {@link Snapshot}: the push's check of `asking`, on its stale snapshot where `stale`; of the
+   * `S` alone where `rows` hands each field's row as the stale snapshot read it, the
+   * transaction's own, so the check reads no row in the transaction ({@link Replay}). */
   static async check(
     this: void,
     ctx: Pick<Mutation, "runQuery">,
     asking: Asking,
     stale = false,
+    rows?: readonly Stored[],
   ): Promise<Checked> {
-    const args = { ...asking, fields: Paged.encode(asking.fields) };
+    const args = {
+      ...asking,
+      fields: Paged.encode(
+        asking.fields.map((field, at) => {
+          const row = rows?.[at];
+          return row === undefined ? field : { ...field, digest: digest(row.value) };
+        }),
+      ),
+    };
     const { fields, ...checked } = await (stale
       ? ctx.runQuery(Folds.CHECK, args, { useStaleSnapshot: true })
       : ctx.runQuery(Folds.CHECK, args));
-    return { ...checked, fields: Paged.decode(fields) };
+    return {
+      ...checked,
+      fields: Paged.decode(fields).map(({ value, entry, bytes, snap }, at) => {
+        const row = rows?.[at];
+        if (row !== undefined) return { ...row, snap };
+        if (value === undefined || bytes === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "a call's check answered a field unread");
+        return { value, ...(entry === undefined ? {} : { entry }), bytes, snap };
+      }),
+    };
+  }
+
+  /** {@link Snapshot}: each of `places`' rows as the stale snapshot holds it, read in no
+   * transaction, where that snapshot is the transaction's own; none where it is older. */
+  static async stored(
+    this: void,
+    ctx: Pick<Mutation, "runQuery" | "meta">,
+    installation: Pick<Installation, "kinds">,
+    places: readonly Place[],
+  ): Promise<Stored[] | undefined> {
+    const keys = [
+      ...new Map(
+        places.map(({ table, rowId }) => [`${table}\u0000${rowId}`, { table, id: rowId }]),
+      ).entries(),
+    ];
+    const { rows, at } = await ctx.runQuery(
+      Settles.ROWS,
+      { rows: keys.map(([, row]) => row) },
+      { useStaleSnapshot: true },
+    );
+    if (at !== ctx.meta.getSnapshotTs()) return undefined;
+    const read = new Map(keys.map(([key], k) => [key, rows[k] ?? null]));
+    return places.map(({ table, rowId, name }) => {
+      const kind = installation.kinds.get(table)?.get(name);
+      if (kind === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
+      const row = read.get(`${table}\u0000${rowId}`) ?? null;
+      const entry = entryOf(row, name);
+      return {
+        value: valueOf(row, name, kind),
+        ...(entry === undefined ? {} : { entry }),
+        bytes: row === null ? 0 : DocumentSize.value(row),
+      };
+    });
   }
 
   static #unviewed(this: void): never {
@@ -445,6 +545,28 @@ export class Folds {
       if (value === undefined || digest(value) !== seat.digest) return;
     }
     await ctx.db.patch(place.table, id, { [place.name]: seat.base });
+  }
+
+  /** {@link Replay}: the bytes {@link Folds.hold} reads of `fields`' rows at most: each row's
+   * document once where a field of it holds no seat with the row as its run left it, which the
+   * hold then reads, and once for each field it patches into it, Convex measuring a patch's read of
+   * its row whole: a seat's row at the size its run left it, any other at `bytes`, the size the
+   * check read. */
+  static reads(
+    this: void,
+    fields: readonly { place: Place; seat?: { row?: { bytes: number } }; bytes: number }[],
+  ): number {
+    const read = new Set<string>();
+    let bytes = 0;
+    for (const { place, seat, bytes: row } of fields) {
+      const left = seat?.row?.bytes;
+      bytes += left ?? row;
+      const key = `${place.table}\u0000${place.rowId}`;
+      if (left !== undefined || read.has(key)) continue;
+      read.add(key);
+      bytes += row;
+    }
+    return bytes;
   }
 
   /** Whether `error` is an unread throw, which ends the call rolled back whole. */

@@ -109,30 +109,8 @@ const FLIP = 0;
 
 /** {@link Settled}, {@link Exit} */
 export class Settle {
-  /** {@link Stale}: the rows a record named, in one read ({@link Room}); under `standing`, only
-   * each row's `_id`, for a caller that asks only whether it stands. */
-  readonly rows: RegisteredQuery<
-    "internal",
-    { rows: { table: string; id: string }[]; standing?: true },
-    Promise<{ rows: (GenericDocument | null)[]; at: bigint }>
-  > = internalQueryGeneric({
-    get args() {
-      return {
-        rows: v.array(v.object({ table: v.string(), id: v.string() })),
-        standing: v.optional(v.literal(true)),
-      };
-    },
-    handler: async (ctx: GenericQueryCtx<GenericDataModel>, { rows, standing }) => ({
-      rows: await Promise.all(
-        rows.map(async ({ table, id }) => {
-          const held = ctx.db.normalizeId(table, id);
-          const row = held === null ? null : await ctx.db.get(table, held);
-          return row === null || standing !== true ? row : { _id: row._id };
-        }),
-      ),
-      at: ctx.meta.getSnapshotTs(),
-    }),
-  });
+  /** {@link Folds.rows} */
+  readonly rows: Folds["rows"];
 
   /** {@link Stale}, {@link Snapshot}, {@link Collected}: of each of `rows`, whether it stands,
    * read on the stale snapshot alone: a row that snapshot lacks is gone only where it is the
@@ -170,6 +148,7 @@ export class Settle {
   constructor({ component, analysis }: Omit<ModuleOptions, "manifest">) {
     const installation = new Installation({ component, schema: new Serialized(analysis) });
     this.folds = new Folds(installation);
+    this.rows = this.folds.rows;
     this.driving = internalQueryGeneric({
       get args() {
         return drivingArgs();

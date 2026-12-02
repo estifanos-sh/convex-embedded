@@ -608,6 +608,7 @@ export class Capture implements HostedWriter {
         digest: digest(value),
         rest: Folds.rest(current, name),
         ...(current[EMBEDDED] === undefined ? {} : { entries: current[EMBEDDED] }),
+        bytes: DocumentSize.value(current),
       });
     }
     return out;

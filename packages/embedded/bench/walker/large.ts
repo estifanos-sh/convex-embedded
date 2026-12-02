@@ -1,7 +1,9 @@
 /**
  * {@link Convex}: one push call of one record of `nests:large` over `ROWS` held texts of `text`
  * characters each, over a counted model of the call's transaction: the call's check
- * (`Folds.checking`) of the fields the record names, the shared run (`Runs.run`), whose handler
+ * (`Folds.check`) of the fields the record names, their rows read on the stale snapshot, which
+ * Convex charges no transaction for, and their `S` in the transaction, as a call sent whole reads
+ * it, the shared run (`Runs.run`), whose handler
  * reads every row, writes `WRITTEN` of them whole, then calls a nested mutation writing the first,
  * and the call's hold (`Folds.hold`) of each field the record wrote, as `Heads.log` hands it. Counts
  * the documents and bytes each reads, by the line of `src/server` that read them, against the
@@ -43,7 +45,14 @@ const BOUND = 1.6;
 
 type Row = Record<string, unknown>;
 type Read = { documents: number; bytes: number; sites: Record<string, number> };
-type Cost = { plain: Read; check: Read; run: Read; hold: Read; landed: number };
+type Cost = {
+  plain: Read;
+  check: Read;
+  run: Read;
+  hold: Read;
+  reserve: { held: number; before: number };
+  landed: number;
+};
 
 export class LargeCost {
   static #site(this: void): string {
@@ -150,6 +159,7 @@ export class LargeCost {
       new Declared({}, undefined),
     );
     const transport = new Replays(callee, false).registered();
+    const { checking } = new Folds(installation);
     const wrote = new Map<string, string>();
     const ctx = {
       db: {
@@ -189,11 +199,28 @@ export class LargeCost {
         getFunctionMetadata: async () => ({ name: NAME, visibility: "public" }),
         getRequestMetadata: async () => ({ requestId: "large", ip: null, userAgent: null }),
       },
-      runQuery: async (_reference: object, args: { fields?: unknown[][] }) => ({
-        snaps: Paged.encode(Paged.decode(args.fields ?? []).map(() => ({}))),
-        writer: {},
-        stamp: "",
-      }),
+      runQuery: async (reference: object, args: unknown, options?: object): Promise<unknown> => {
+        const name = String(Reflect.get(reference, Symbol.for("functionName")) ?? "");
+        if (name.endsWith(":checking")) return await LargeCost.#call(checking, ctx, args);
+        if (name.endsWith(":rows")) {
+          if (Reflect.get(Object(options), "useStaleSnapshot") !== true)
+            throw new EmbeddedInvariantError("large: rows read in the transaction");
+          const asked: unknown = Reflect.get(Object(args), "rows");
+          return {
+            rows: (Array.isArray(asked) ? asked : []).map((each) =>
+              row(String(Reflect.get(Object(each), "id"))),
+            ),
+            at: 1n,
+          };
+        }
+        return {
+          snaps: Paged.encode(
+            Paged.decode(Reflect.get(Object(args), "fields") ?? []).map(() => ({})),
+          ),
+          writer: {},
+          stamp: "",
+        };
+      },
       runMutation: async (reference: object, args: { records?: unknown[] }): Promise<unknown> => {
         const name = String(Reflect.get(reference, Symbol.for("toReferencePath")) ?? "");
         const path = String(Reflect.get(reference, Symbol.for("functionName")) ?? name);
@@ -286,11 +313,17 @@ export class LargeCost {
     for (const [at, id] of ids.slice(0, WRITTEN).entries())
       wrote.set(id, at === 0 ? `${body(at)}!?` : `${body(at)}!`);
     const stubs: object = { ctx };
-    await LargeCost.#call(new Folds(installation).checking, Reflect.get(stubs, "ctx"), {
-      writer: "1".repeat(32),
-      whole: true,
-      fields: Paged.encode(named.map((place) => ({ ...place, ops: [] }))),
-    });
+    const called = Reflect.get(stubs, "ctx");
+    const checked = await Folds.check(
+      called,
+      {
+        writer: "1".repeat(32),
+        whole: true,
+        fields: named.map((place) => ({ ...place, ops: [] })),
+      },
+      false,
+      await Folds.stored(called, installation, named),
+    );
     spent = run;
     const ran = await new Runs(
       Reflect.get(stubs, "ctx"),
@@ -306,8 +339,20 @@ export class LargeCost {
         seat === undefined ? [] : [[rowId, seat] as const],
       ),
     );
+    const holding = named.map((place, at) => {
+      const seat = seats.get(place.rowId);
+      return {
+        place,
+        ...(seat === undefined ? {} : { seat: { row: { bytes: seat.bytes } } }),
+        bytes: checked.fields[at]?.bytes ?? 0,
+      };
+    });
+    const reserve = {
+      held: Folds.reads(holding),
+      before: Folds.reads(holding.map(({ place, bytes }) => ({ place, bytes }))),
+    };
     await Folds.hold(
-      Reflect.get(stubs, "ctx"),
+      called,
       installation,
       named.map((place, at) => {
         const seat = seats.get(place.rowId);
@@ -327,7 +372,7 @@ export class LargeCost {
         };
       }),
     );
-    return { plain, check, run, hold, landed: ran.answers.length };
+    return { plain, check, run, hold, reserve, landed: ran.answers.length };
   }
 
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
@@ -335,20 +380,23 @@ export class LargeCost {
     const lines: string[] = [];
     let flat = true;
     for (const text of sizes) {
-      const { plain, check, run, hold, landed } = await LargeCost.run(text);
+      const { plain, check, run, hold, reserve, landed } = await LargeCost.run(text);
       const call = {
         documents: check.documents + run.documents + hold.documents,
         bytes: check.bytes + run.bytes + hold.bytes,
       };
       const ratio = call.bytes / plain.bytes;
-      const pass = landed === 1 && ratio <= BOUND;
+      const spent = check.bytes + run.bytes;
+      const held = reserve.held >= hold.bytes && spent + reserve.held <= Limit.OF.bytesRead;
+      const pass = landed === 1 && ratio <= BOUND && held;
       flat &&= pass;
       lines.push(
         `large ${text}: plain ${JSON.stringify(plain)}`,
         `large ${text}: check ${JSON.stringify(check)}`,
         `large ${text}: run ${JSON.stringify(run)}`,
         `large ${text}: hold ${JSON.stringify(hold)}`,
-        `gate ${JSON.stringify({ item: "large", gate: "a held record's call reads beside plain Convex's", unit: "bytes read", text, plain: plain.bytes, check: check.bytes, run: run.bytes, hold: hold.bytes, call: call.bytes, documents: call.documents, ratio: Number(ratio.toFixed(2)), bound: BOUND, landed, pass })}`,
+        `gate ${JSON.stringify({ item: "large", gate: "a held record's call reads beside plain Convex's", unit: "bytes read", text, plain: plain.bytes, check: check.bytes, run: run.bytes, hold: hold.bytes, call: call.bytes, documents: call.documents, ratio: Number(ratio.toFixed(2)), bound: BOUND, landed, pass: landed === 1 && ratio <= BOUND })}`,
+        `gate ${JSON.stringify({ item: "large reserve", gate: "the call's hold reserve once its record ran: at least the hold's reads, and within Convex's bytes read past the check and run", unit: "bytes read", text, spent, reserve: reserve.held, unseated: reserve.before, hold: hold.bytes, limit: Limit.OF.bytesRead, pass: held })}`,
       );
     }
     return { lines, flat };

@@ -84,7 +84,6 @@ type Entry = Batch["records"][number];
 /** What a shared run holds of each record it runs, to settle it and to cut the run to size. */
 interface Held {
   pushed: Entry;
-  rows: Partial<Usage>;
   record: Entry;
   refs: ReadonlySet<string>;
   names: ReadonlySet<string>;
@@ -343,7 +342,7 @@ export class Call {
     const rows = this.#rows(pushed);
     this.#hold = Meter.max(this.#hold, rows);
     const reserve = Meter.plus(
-      Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#folds),
+      Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#reserve),
       Meter.plus(Meter.plus(rows, Call.#stands(pushed)), this.#admits),
     );
     const { args, reads: _reads, ...rest } = pushed;
@@ -458,7 +457,7 @@ export class Call {
       this.#marks.add("alone", alone);
       this.#counted(began, replayed, pushed);
       Transport.why("record", at, "alone");
-      await this.#settled(pushed, rows, replayed, await this.#judged(holdingRecord, replayed));
+      await this.#settled(pushed, replayed, await this.#judged(holdingRecord, replayed));
       return 0;
     } catch (error) {
       return await this.#failed(error, at, pushed, shared, failed, fields);
@@ -497,7 +496,10 @@ export class Call {
         seq: next + 1,
         pushed: { ...other, fields },
         need: Meter.plus(
-          Meter.plus(Meter.plus(Call.#LATER, this.#folds), Meter.plus(rows, Call.#stands(record))),
+          Meter.plus(
+            Meter.plus(Call.#LATER, this.#reserve),
+            Meter.plus(rows, Call.#stands(record)),
+          ),
           Meter.record(0),
         ),
         rows,
@@ -509,7 +511,6 @@ export class Call {
       const refs = Call.#refs(fields);
       held.push({
         pushed: record,
-        rows,
         record: holdingRecord,
         refs,
         names: new Set([
@@ -652,12 +653,7 @@ export class Call {
       const record = held[k];
       if (record === undefined) break;
       this.#learned(replayed, record.pushed);
-      await this.#settled(
-        record.pushed,
-        record.rows,
-        replayed,
-        await this.#judged(record.record, replayed),
-      );
+      await this.#settled(record.pushed, replayed, await this.#judged(record.record, replayed));
     }
     this.#heads?.unrun();
     const chain = new Chain(run.chain);
@@ -773,7 +769,7 @@ export class Call {
       if (this.#ran !== undefined)
         this.#most = Meter.most(this.#most, this.#ran, await this.#meter.used());
       this.#ran = undefined;
-      this.#most = Meter.plus(this.#most, Meter.times(this.#folds, 1 / this.#answers.length));
+      this.#most = Meter.plus(this.#most, Meter.times(this.#reserve, 1 / this.#answers.length));
     }
     const left =
       LIMITS.pushContexts -
@@ -787,7 +783,7 @@ export class Call {
             this.#meter,
             this.#most,
             this.#ran,
-            Meter.plus(this.#folds, this.#hold),
+            Meter.plus(this.#reserve, this.#hold),
             this.#lookedMost,
             this.#result,
           ),
@@ -985,12 +981,7 @@ export class Call {
     );
   }
 
-  async #settled(
-    pushed: Entry,
-    rows: Partial<Usage>,
-    replayed: Replayed,
-    held?: readonly HeldAnswer[],
-  ): Promise<void> {
+  async #settled(pushed: Entry, replayed: Replayed, held?: readonly HeldAnswer[]): Promise<void> {
     const {
       heads: _heads,
       written: wrote,
@@ -1011,7 +1002,7 @@ export class Call {
       this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(tail));
     for (const { field, job } of moved) this.#woken.set(field, job);
     for (const { field, kind } of started) this.#born.set(field, kind);
-    const holds = this.#holds(pushed);
+    const holds = this.#holds(pushed, true);
     for (const { field, table, rowId, name } of pushed.held ?? []) {
       this.#logged.fields.add(field);
       this.#logged.rows.add(`${table}\u0000${rowId}`);
@@ -1021,11 +1012,11 @@ export class Call {
       );
     }
     if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
-      this.#folds = Meter.plus(this.#folds, rows);
+      this.#folds = Meter.plus(this.#folds, Meter.plus(this.#folding(pushed), holds));
     else this.#folds = Meter.plus(this.#folds, holds);
     // {@link Replay}: a record's run can grow a field past what was held back before it, so the
     // call refuses typed, writing nothing, rather than cross a limit in its hold untyped.
-    Meter.held(await this.#meter.metrics(), this.#folds);
+    Meter.held(await this.#meter.metrics(), this.#reserve);
     const digested = { ...replied, rows: this.#digested(pushed, replied) };
     this.#answer(
       held === undefined || held.length === 0
@@ -1158,6 +1149,12 @@ export class Call {
     };
   }
 
+  /** {@link Replay}: what the call holds back for its log and hold of the held fields its records
+   * ran so far, their rows' bytes as {@link Heads.hold} holds them. */
+  get #reserve(): Partial<Usage> {
+    return Meter.plus(this.#folds, { bytesRead: this.#heads?.hold ?? 0 });
+  }
+
   static #stands(this: void, pushed: Entry): Partial<Usage> {
     return Meter.gone(pushed.fields.length > 0);
   }
@@ -1166,8 +1163,9 @@ export class Call {
    * fields and rows no record the call ran before held, a started one's hold writing no start and
    * reading what its start wrote ({@link Meter.RESUMED}); and
    * the documents each of its fields' holds writes past what the call's records before it were
-   * predicted to leave them holding. Those of a row it inserts read nothing ({@link Born}). */
-  #holds(pushed: Entry): Partial<Usage> {
+   * predicted to leave them holding. Those of a row it inserts read nothing ({@link Born}). Its
+   * rows' bytes read are the most before it `ran`, and after, those {@link Heads.hold} holds. */
+  #holds(pushed: Entry, ran = false): Partial<Usage> {
     const inserted = new Set(
       pushed.held === undefined || pushed.held.length === 0
         ? []
@@ -1186,7 +1184,7 @@ export class Call {
       const woke = !this.#logged.rows.has(row) && !counted.rows.has(row);
       if (!this.#logged.rows.has(row)) counted.rows.add(row);
       if (counted !== read) continue;
-      const size = this.#heads?.held(field)?.bytes ?? 0;
+      const size = ran ? 0 : (this.#heads?.held(field)?.bytes ?? 0);
       bytes += (woke ? size : 0) + (fresh ? size : 0);
       bodies += Math.max(0, this.#bodies(field, table, name) - (this.#bodied.get(field) ?? 0));
       if (!fresh || this.#heads?.held(field)?.started !== true) continue;

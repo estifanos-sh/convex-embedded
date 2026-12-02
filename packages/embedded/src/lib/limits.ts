@@ -64,7 +64,7 @@ export const LIMITS = {
   heldBytesRead: 1280,
   heldDocumentsWritten: 2,
   heldBytesWritten: 512,
-  heldRowIndexRanges: 6,
+  heldRowIndexRanges: 5,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
   heldFieldDocumentsWritten: 4,

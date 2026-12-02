@@ -165,7 +165,13 @@ Replay:
     `minters` row, the receipt and the admission row; its settle reads no row the record's own run
     inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
     inserted, so an insert spends an index range only as its `mints` page's share. A record writing fields held as chunks (fields/merge.yaml, Holds) is
-    checked on a stale read of its rows and their `S` before its handler, and its call logs and
+    checked on a stale read of its rows and their `S` before its handler, the one read of its
+    rows: a stale answer stands only where its snapshot is the transaction's own, which Convex may
+    choose older (runtime/meta.yaml, Stale), so the check reads a row in its transaction only where
+    it is older, and a check in the transaction (of a call sent whole, or of a field whose stale
+    `S` is behind) on its own snapshot reads their `S` and no row; a row is read in the
+    transaction otherwise only by the handler that reads it and the writes that patch it, as plain
+    Convex's run reads it, the stale read charging nothing; and its call logs and
     holds them after its last record: what that reads and writes once a call, and for each held
     field and row, a field's writes by the value it holds, the device's as its record wrote it and
     the deployment's as its call holds it (each container's documents as a fold that writes the
@@ -173,10 +179,14 @@ Replay:
     chunk bound each chunk a re-key halves it into and its map, a text's parts counted as though
     each char were as wide as its widest, for a re-key halves it by chars, each index or entry chunk
     a split halves it into), and a field's and its row's reads by how it stands, besides the
-    row's whole document read again once by its hold and once for each field the hold patches
-    into it, Convex measuring a patch's read of its row whole (the deployment's by the size its
-    check read, the device's by the row it holds), the most it reads, for a hold handed the row
-    its run left reads it only by its patches (mutations/nested.yaml, Seated): a field the call's
+    row's whole document read again once by its hold, where no seat its run left stands over the
+    row with the row as the run left it (mutations/nested.yaml, Seated), and once for each field
+    the hold patches into it, Convex measuring a patch's read of its row whole: a seat's row at
+    the size its run left it, any other at the size the call's check read, the device's by the row
+    it holds. The call holds back the hold's read of a row before its record runs and, once it ran,
+    only where the run left no seat over it, the record's answer naming each seat it left; the
+    device, which cannot know whether the deployment's run leaves its seat, a seat staying only
+    where the call's check read the row on its transaction's snapshot, holds the read back always. A field the call's
     check read started writing no start and reading its row's adoptions and names and its control
     alone; the device, which cannot know a start it holds was not collected since (fields/log.yaml,
     Collected), holds back both stands' most. The push holds that back before the record runs,

@@ -173,8 +173,10 @@ export const LIMITS_DECLARATION = {
    * `chunks/hold`, the `_settle` module's load and the chunks component's (`callIndexRanges`), and
    * what they read and write of the writer's once (its markers and admission row, the state's
    * stamp, the receipt its verdicts are kept on, the capability secret the hold opens);
-   * `heldRowIndexRanges`, each row of those fields: the row, read by the stale check, the
-   * check's transaction and the hold, the check's ranges of its controls, twice unstarted, and the
+   * `heldRowIndexRanges`, each row of those fields: the row, read once by the check, in its
+   * transaction where its stale snapshot is older than the transaction's own and on that snapshot,
+   * charging nothing, where it is the same (`runtime/meta.yaml`, Stale), and once by the hold, the
+   * check's ranges of its controls, twice unstarted, and the
    * writer's unfolded rows, the newest holding the state its last call kept, which every field of
    * the row shares (`component/chunked/reads.ts`, `by_row`, `by_writer_row`); a field's hold
    * reads its log past its control's cursor (`Meter.LOGGED`), and a started field's check and
@@ -243,7 +245,7 @@ export const LIMITS_DECLARATION = {
   heldBytesRead: 1280,
   heldDocumentsWritten: 2,
   heldBytesWritten: 512,
-  heldRowIndexRanges: 6,
+  heldRowIndexRanges: 5,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
   heldFieldDocumentsWritten: 4,
