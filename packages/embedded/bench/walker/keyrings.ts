@@ -9,18 +9,28 @@
  * documents each append reads and writes.
  */
 import { Hex } from "../../src/lib/digest";
+import { LIMITS } from "../../src/lib/limits";
 import type { Op } from "../../src/lib/sealed";
 import { append } from "../../src/component/keyrings";
 import { Versions, type Ctx } from "../oracle/store";
 import { Ring, type Wrapped } from "../ring";
 import { Signer } from "../signer";
-import type { Appended, Attributed } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Attributed, Paged } from "../../../../docs/spec/sync/keys.yaml";
 
 const ZERO = new Uint8Array(32);
 const MEMBERS = 200;
+/** The entries, wraps or staged `Remove`s a device sends a call ({@link Paged}). */
+const PAGE = LIMITS.indexRanges / 4;
 
-type Counts = { read: number; written: number };
+/** Documents read and written, and index ranges read: each query's range and each `get`. */
+type Counts = { read: number; written: number; ranges: number };
 type Outcome = { admitted: boolean; refusal?: string; counts: Counts };
+type Call = {
+  root?: string;
+  entries: ArrayBuffer[];
+  wraps?: Wrapped[];
+  stage?: { key: string; device: string; entries: ArrayBuffer[] };
+};
 
 interface Account {
   readonly user: string;
@@ -57,6 +67,7 @@ class Scan implements AsyncIterable<unknown> {
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<unknown> {
+    this.counts.ranges += 1;
     for await (const doc of this.inner) {
       this.counts.read += 1;
       yield doc;
@@ -101,12 +112,35 @@ export class KeyringAppends {
     return run.#failed === 0;
   }
 
+  /**
+   * {@link Paged}: at each of `sizes` members, an audience rooted with its `Add`s {@link PAGE} a
+   * call, its first generation staged {@link PAGE} wraps a call with its `Key` beside the last
+   * page, and a re-key staged so: every call within Convex's 4,096 index ranges, each costing what
+   * it touches. Beside them, counted and not judged, the shape the keyrings check sent before: a
+   * first page staged, then the `Key` with every other wrap in one call.
+   */
+  static async paged(sizes: readonly number[]): Promise<boolean> {
+    let failed = 0;
+    for (const members of sizes) {
+      const run = new KeyringAppends();
+      await run.#pages(members);
+      for (const line of run.#lines) process.stdout.write(`${line}\n`);
+      failed += run.#failed;
+    }
+    return failed === 0;
+  }
+
   /** One `append` call as `user`, in one transaction the store discards whole when it throws. */
-  async #append(
-    user: string,
-    call: { root?: string; entries: ArrayBuffer[]; wraps?: Wrapped[] },
-  ): Promise<Outcome> {
-    const counts = { read: 0, written: 0 };
+  async #append(user: string, call: Call): Promise<Outcome> {
+    return await this.#appends([{ user, call }]);
+  }
+
+  /**
+   * `calls` in one transaction, which a run of many accounts' roots takes so the versioned store
+   * keeps one version for them all.
+   */
+  async #appends(calls: ReadonlyArray<{ user: string; call: Call }>): Promise<Outcome> {
+    const counts = { read: 0, written: 0, ranges: 0 };
     const handler: unknown = Reflect.get(Object(append), "_handler");
     if (typeof handler !== "function") throw new TypeError("keyrings: append has no handler");
     try {
@@ -115,6 +149,7 @@ export class KeyringAppends {
           ...ctx.db,
           query: (table: string) => new Scan(ctx.db.query(table), counts),
           get: async (table: string, id?: string) => {
+            counts.ranges += 1;
             const held = await ctx.db.get(table, id);
             if (held !== null) counts.read += 1;
             return held;
@@ -133,12 +168,13 @@ export class KeyringAppends {
           },
         };
         const scheduler = { runAfter: async () => "job" };
-        await Promise.resolve(
-          Reflect.apply(handler, undefined, [
-            { ...ctx, db, scheduler },
-            { principal: user, wraps: [], senders: [], ...call },
-          ]),
-        );
+        for (const { user, call } of calls)
+          await Promise.resolve(
+            Reflect.apply(handler, undefined, [
+              { ...ctx, db, scheduler },
+              { principal: user, wraps: [], senders: [], ...call },
+            ]),
+          );
       });
       return { admitted: true, counts };
     } catch (error) {
@@ -159,8 +195,10 @@ export class KeyringAppends {
     return this.#store.count(table);
   }
 
-  async #walk(members: number): Promise<void> {
+  /** `members` accounts, each its log rooted and keyed; none where a root was refused. */
+  async #accounts(members: number): Promise<Account[] | undefined> {
     const accounts: Account[] = [];
+    const calls: Array<{ user: string; call: Call }> = [];
     for (let at = 0; at < members; at += 1) {
       const signer = await Signer.open();
       const ring = new Ring();
@@ -174,16 +212,154 @@ export class KeyringAppends {
         },
         ring.rekey(),
       );
-      const rooted = await this.#append(each.user, {
-        entries: chained,
-        wraps: [ring.wrap("device", Hex.encode(signer.key), random(32))],
+      calls.push({
+        user: each.user,
+        call: {
+          entries: chained,
+          wraps: [ring.wrap("device", Hex.encode(signer.key), random(32))],
+        },
       });
-      if (!rooted.admitted) {
-        this.#expect(`account ${at} rooted`, rooted, true);
-        return;
-      }
       accounts.push(each);
     }
+    const rooted = await this.#appends(calls);
+    if (rooted.admitted) return accounts;
+    this.#expect(`${members} accounts rooted`, rooted, true);
+    return undefined;
+  }
+
+  /** One line for a phase's calls: each admitted, and the most index ranges one spent. */
+  #phase(members: number, what: string, outcomes: readonly Outcome[], judged: boolean): void {
+    const admitted = outcomes.every((outcome) => outcome.admitted);
+    const ranges = Math.max(...outcomes.map((outcome) => outcome.counts.ranges));
+    const read = Math.max(...outcomes.map((outcome) => outcome.counts.read));
+    const written = outcomes.reduce((sum, outcome) => sum + outcome.counts.written, 0);
+    const pass = !judged || (admitted && ranges <= LIMITS.indexRanges);
+    if (!pass) this.#failed += 1;
+    const refusal = outcomes.find((outcome) => outcome.refusal !== undefined)?.refusal;
+    this.#lines.push(
+      `keyrings paged ${JSON.stringify({ members, what, calls: outcomes.length, admitted, ranges, read, written, ...(judged ? { pass } : {}), ...(refusal === undefined ? {} : { refusal: refusal.split("\n")[0] }) })}`,
+    );
+  }
+
+  async #pages(members: number): Promise<void> {
+    const accounts = await this.#accounts(members);
+    const owner = accounts?.[0];
+    if (accounts === undefined || owner === undefined) return;
+    const audience = new Ring();
+    audience.signer = owner.signer;
+    audience.anchor = { length: owner.ring.length, tip: owner.ring.tip };
+    const device = Hex.encode(owner.signer.key);
+    const chained = await audience.chain(
+      {
+        op: "root",
+        name: { kind: "audience", table: "teams", row: `paged-${members}` },
+        member: { kind: "account", key: Hex.decode(owner.ring.root) ?? ZERO },
+      },
+      ...accounts.slice(1).map((each) => account(each)),
+    );
+    const rooted: Outcome[] = [];
+    for (let at = 0; at < chained.length; at += PAGE)
+      rooted.push(
+        await this.#append(owner.user, {
+          ...(at === 0 ? {} : { root: audience.root }),
+          entries: chained.slice(at, at + PAGE),
+        }),
+      );
+    this.#phase(members, "root and Adds", rooted, true);
+    const stage = () => ({ key: Hex.encode(audience.key ?? ZERO), device, entries: [] });
+    const wraps = (from: number, to: number, filed: boolean) =>
+      accounts.slice(from, to).map((each) => ({
+        ...audience.wrap("account", each.ring.root, each.public),
+        ...(filed ? { filed: true as const } : {}),
+      }));
+    const staged = async (entries: ArrayBuffer[], filed: boolean): Promise<Outcome[]> => {
+      const pages = Math.ceil(accounts.length / PAGE);
+      const outcomes: Outcome[] = [];
+      for (let at = 0; at < pages; at += 1)
+        outcomes.push(
+          await this.#append(owner.user, {
+            root: audience.root,
+            entries: at === pages - 1 ? entries : [],
+            wraps: wraps(at * PAGE, (at + 1) * PAGE, filed),
+            stage: stage(),
+          }),
+        );
+      return outcomes;
+    };
+    this.#phase(
+      members,
+      "first generation staged, Key beside its last page",
+      await staged(await audience.chain(audience.rekey()), true),
+      true,
+    );
+    this.#phase(
+      members,
+      "re-key staged, Key beside its last page",
+      await staged(await audience.chain(audience.rekey()), false),
+      true,
+    );
+    const next = audience.rekey();
+    const first = await this.#append(owner.user, {
+      root: audience.root,
+      entries: [],
+      wraps: wraps(0, PAGE, false),
+      stage: stage(),
+    });
+    const whole = await this.#append(owner.user, {
+      root: audience.root,
+      entries: await audience.chain(next),
+      wraps: wraps(PAGE, accounts.length, false),
+      stage: stage(),
+    });
+    this.#phase(
+      members,
+      "re-key, a page staged, Key beside every other wrap",
+      [first, whole],
+      false,
+    );
+    const last = audience.rekey();
+    const pages: Outcome[] = [];
+    for (let at = 0; at < accounts.length - 1; at += PAGE)
+      pages.push(
+        await this.#append(owner.user, {
+          root: audience.root,
+          entries: [],
+          wraps: wraps(at, Math.min(at + PAGE, accounts.length - 1), false),
+          stage: stage(),
+        }),
+      );
+    this.#phase(members, "re-key staged but for one member's wrap", pages, true);
+    const { tip, length } = audience;
+    const short = await this.#append(owner.user, {
+      root: audience.root,
+      entries: await audience.chain(last),
+      stage: stage(),
+    });
+    audience.tip = tip;
+    audience.length = length;
+    this.#phase(members, "its Key without that wrap", [short], false);
+    if (short.admitted || !String(short.refusal).includes("EMBEDDED_INVALID_ARGUMENT")) {
+      this.#failed += 1;
+      this.#lines.push(`keyrings paged a Key short of a wrap was not refused: ${short.refusal}`);
+    }
+    this.#phase(
+      members,
+      "its Key beside that wrap",
+      [
+        await this.#append(owner.user, {
+          root: audience.root,
+          entries: await audience.chain(last),
+          wraps: wraps(accounts.length - 1, accounts.length, false),
+          stage: stage(),
+        }),
+      ],
+      true,
+    );
+  }
+
+  async #walk(members: number): Promise<void> {
+    const accounts = await this.#accounts(members);
+    if (accounts === undefined) return;
     const [owner, removed, joining, forger] = [
       accounts[0],
       accounts[1],

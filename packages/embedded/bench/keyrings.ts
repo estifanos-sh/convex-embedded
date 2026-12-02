@@ -141,7 +141,10 @@ class Account {
  * The wraps held after the rotations are one a member, an entry whose `prev` is not the head is
  * refused, a second device's `Add` of a member already added is answered and writes nothing
  * ({@link Added}), a removed member reads no wrap, any user reads an account's log, and each op's documents per
- * member at 10N stay within {@link LINEAR} of N's. A member's `Remove` of the joined member signed
+ * member at 10N stay within {@link LINEAR} of N's. Each op's queries past its members' stay no more
+ * at 10N than at N ({@link Paged}): a member a create's wraps touch costs one index range (the wrap
+ * already filed; its `Add` named it in the call), and one a re-key's wraps touch two (its newest
+ * entries and the wrap already filed). A member's `Remove` of the joined member signed
  * by no device of its own leaves that member reading the entries and its wrap, so does its `Key`
  * signed so, which moves no current generation, a `Reset` in an audience is refused, and so is an
  * account's entry a device its `Reset` dismissed signs ({@link Attributed}).
@@ -342,16 +345,13 @@ export class KeyringsCheck {
         await refused("a staged wrap sent again with other bytes", () =>
           call({ wraps: [{ ...one, bytes: buffer(random(WRAPPED)) }], stage: stage() }),
         );
+      await staged([], named.slice(PAGE, -1));
       await refused("a Key whose staging lacks a member's wrap", async () =>
-        call({
-          entries: await ring.chain(next),
-          wraps: named.slice(PAGE, -1).map((each) => wrapped(each)),
-          stage: stage(),
-        }),
+        call({ entries: await ring.chain(next), stage: stage() }),
       );
       await call({
         entries: await ring.chain(next),
-        wraps: named.slice(PAGE).map((each) => wrapped(each)),
+        wraps: named.slice(-1).map((each) => wrapped(each)),
         stage: stage(),
       });
 
@@ -1011,9 +1011,9 @@ export class KeyringsCheck {
       measured.push({ members, ops, held, entries: audience.length, unchanged });
       last = { owner, usage };
       queries.push({
-        create: create.queries,
-        remove: remove.queries - (remaining.length + 1),
-        rotate: rotate.queries - remaining.length,
+        create: create.queries - named.length,
+        remove: remove.queries - 2 * remaining.length,
+        rotate: rotate.queries - 2 * remaining.length,
       });
       // Last, since a deployment that admits it dismisses every member.
       await refused("a `Reset` in an audience", async () =>
@@ -1053,17 +1053,12 @@ export class KeyringsCheck {
           failures.push(`${name} at 10N is ${ratio.toFixed(2)}x N's, past ${LINEAR}x: not linear`);
       }
     const [fewer, more] = queries;
-    if (fewer !== undefined && more !== undefined) {
-      if (!((more.create ?? 0) <= LINEAR * (fewer.create ?? 0)))
-        failures.push(
-          `create makes ${fewer.create} queries at ${scale} members and ${more.create} at ${10 * scale}: its queries grow with the audience`,
-        );
-      for (const name of ["remove", "rotate"])
+    if (fewer !== undefined && more !== undefined)
+      for (const name of ["create", "remove", "rotate"])
         if (!((more[name] ?? 0) <= (fewer[name] ?? 0)))
           failures.push(
-            `${name} makes ${fewer[name]} queries beyond one a member at ${scale} members and ${more[name]} at ${10 * scale}: its other queries grow with the audience`,
+            `${name} makes ${fewer[name]} queries beyond its members' at ${scale} members and ${more[name]} at ${10 * scale}: its other queries grow with the audience`,
           );
-    }
     if (last !== undefined)
       measured.push({ paged: await this.paged(last.owner, last.usage, run, failures) });
     marks.close();

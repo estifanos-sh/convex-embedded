@@ -12,6 +12,7 @@ import { number, record, text } from "../src/lib/record";
 import type { Rendered, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
 import type { Deferred } from "../../../docs/spec/fields/log.yaml";
 import type { Held } from "../../../docs/spec/storage/ids.md";
+import type { Holds, Unlogged } from "../../../docs/spec/fields/merge.yaml";
 
 const own = makeFunctionReference<"mutation">("kinds:own");
 const staff = makeFunctionReference<"mutation">("kinds:staff");
@@ -68,14 +69,16 @@ class Lineages {
  * than the component placed them. One device on the addon, holding the run's row by a watch
  * ({@link Held}), its network cut, runs `kinds:own`, two notes and a `kinds` row; once they landed
  * it runs `kinds:staff`, whose only effects are the row's nested and page documents
- * ({@link Deferred}, so a settle folds each log naming the notes by the ids the device minted): a
- * list item naming the first as `owner` and the second in its `editors` set, which the component
- * places owner first and the deployment's objects hold editors first, and a tree naming the first
- * at its root and the second at the root's child (a flat item whose `parent` is the root's `_id`). Once the device is idle and every settle the
- * pushes scheduled ran, the deployment's row must name each note by its own hosted id at each
- * position, and each field's log must place both notes by the ids the device minted
- * ({@link Unhosted}), the tree's child as its root. It writes `PREFIX.backend.SCALE.owners.json`
- * and exits 1 when red.
+ * ({@link Deferred}, so a settle folds the page's log naming the notes by the ids the device
+ * minted): a list item naming the first as `owner` and the second in its `editors` set, which the
+ * component places owner first and the deployment's objects hold editors first, and a tree naming
+ * the first at its root and the second at the root's child (a flat item whose `parent` is the
+ * root's `_id`). Once the device is idle and every settle the pushes scheduled ran, the
+ * deployment's row must name each note by its own hosted id at each position, and the page's log
+ * must place both notes by the ids the device minted ({@link Unhosted}), the tree's child as its
+ * root. The nested object, whose list items hold a value and a set, is held ({@link Holds}) and
+ * has no log ({@link Unlogged}): only its row names its notes. It writes
+ * `PREFIX.backend.SCALE.owners.json` and exits 1 when red.
  */
 export class OwnersCheck {
   constructor(private readonly setting: Setting) {}
@@ -170,7 +173,6 @@ export class OwnersCheck {
       editor: held?.editor,
       root: held?.root,
       child: held?.child,
-      list: await logged("nested"),
       tree: await logged("page"),
     };
     const [one, two] = [named.get("first"), named.get("second")];
@@ -180,7 +182,6 @@ export class OwnersCheck {
       editor: two,
       root: one,
       child: two,
-      list: lineages,
       tree: lineages,
     };
     if (named.size !== 2 || JSON.stringify(found) !== JSON.stringify(wanted))
