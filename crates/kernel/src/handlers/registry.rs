@@ -37,6 +37,10 @@ pub(crate) struct Function {
     pub(crate) kind: Kind,
     pub(crate) internal: bool,
     pub(crate) placement: Placement,
+    /// The index ranges its module's reused context adds to a deployment's transaction at each
+    /// call, which the build counted from the bundle Convex deploys
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded).
+    pub(crate) context: usize,
     /// Where its description lies among the registry's.
     at: usize,
     declared: OnceCell<Declared>,
@@ -140,12 +144,20 @@ impl Registry {
                 Some("local") => Placement::Local,
                 _ => Placement::Replicated,
             };
+            let context = match (placement, item.get("context")) {
+                (Placement::Local, _) => 0,
+                (_, Some(Value::Float64(count))) if *count >= 0.0 && count.fract() == 0.0 => {
+                    *count as usize
+                }
+                _ => return Err(malformed()),
+            };
             functions.insert(
                 name.to_owned(),
                 Function {
                     kind,
                     internal: item.get("internal").and_then(Value::as_bool) == Some(true),
                     placement,
+                    context,
                     at: held.len(),
                     declared: OnceCell::new(),
                 },

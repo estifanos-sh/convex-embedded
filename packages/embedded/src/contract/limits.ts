@@ -82,8 +82,10 @@ export const LIMITS_DECLARATION = {
    * costs the push (3 on a cloud deployment, 2026-11-25), each row read again besides as large as a
    * document may be; `callIndexRanges`, what the transaction holds free as a run's first nested
    * call of a module starts: the most a record's first two calls' modules read together on a
-   * cloud deployment, its transport's 12 index ranges and the component's 5, a call of a module
-   * already loaded in the transaction reading none (2026-11-25), so it holds any one call's load;
+   * cloud deployment, its transport's 12 index ranges and the component's 5 (2026-11-25), so it
+   * holds any one call's load; every call besides, the first and each later one, spends its
+   * module's reused context, which the build counts into the pack beside each function
+   * (`docs/spec/runtime/limits/transactions.yaml`, Guarded);
    * checked as the call starts, never held to the end. A device's run of a record it will push,
    * and of a page, checks the same.
    */
@@ -153,7 +155,7 @@ export const LIMITS_DECLARATION = {
    * first, its load among them, and 1 for each later one, 2026-11-10).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
    * calls, the most measured on a cloud deployment: a transport module's 12, the component's 5
-   * (2026-11-25);
+   * (2026-11-25); each call spends its module's reused context besides, which the build counts;
    * `foldIndexRanges`, `bornIndexRanges` and `bornContainerIndexRanges`, what a push holds back to
    * fold the fields a record names (`fields/born`): the fold's call once a record, and
    * each field's reads in it, its log, root and rendered (3 to 5 on the local backend by kind), and

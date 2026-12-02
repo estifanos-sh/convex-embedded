@@ -16,6 +16,7 @@ import { writeSchema } from "../storage/call";
 import { encodeSchema } from "../storage/shape";
 import { RuntimeSchema } from "../schema/runtime";
 import type { Bundle, EmbeddedFunctionManifest } from "./bundle";
+import { Contexts } from "./contexts";
 import { CURRENT_RUNTIME_CONTRACT_ID } from "./contract";
 import { DEVICE_ENTRY, Device } from "./device";
 import type { Registration } from "./evaluate";
@@ -157,9 +158,11 @@ export class Packer {
     try {
       const js = path.join(out, "js");
       const plugins = [server(), rev(path.join(functions, REV_FILE))];
+      const { convexDir, transportDir } = bundle.project;
       const held = {
         functions: hosted(bundle.manifest, node),
         tables: bundle.project.analysis.placements.remoteTables,
+        contexts: (await Contexts.open(convexDir, transportDir, new Set(Object.keys(node)))).reads,
       };
       await new Device(root(), functions, files, plugins, held).write(js);
       await writeFile(path.join(out, "schema"), store);

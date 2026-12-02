@@ -590,14 +590,20 @@ impl Meter {
     /// (docs/spec/runtime/limits/transactions.yaml, Replay): the call's admit, its first component
     /// call, before any handler, which loads the component and reads the stamp's row and the
     /// replica's admission, and stamps the state only while the device's pushes name no epoch; the
-    /// load of the record's own call; the replay's settle and what settling the record refused
+    /// load of the record's own call and the `context` its module's reused context adds
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded); the replay's settle and what settling the record refused
     /// reads, calls of the module the admit loaded on the admission row the call holds
     /// (docs/spec/mutations/replay.yaml, Held), so neither loads nor reads that row; while no
     /// record of the replica was answered, its root's last ancestry row, which its bind and each
     /// of the two settles read, and its ancestry's write; the stamp's writes; then the binding of
     /// `args`. No call's load is held to the end: each call checks it as it starts
     /// ([`Self::called`]).
-    pub(crate) fn replays(&mut self, args: &Value, held: Held) -> Result<(), StorageError> {
+    pub(crate) fn replays(
+        &mut self,
+        args: &Value,
+        held: Held,
+        context: usize,
+    ) -> Result<(), StorageError> {
         self.replay = Some(Replay::default());
         self.runs = vec![FxHashSet::default()];
         let stamped = usize::from(!held.epoch);
@@ -617,6 +623,7 @@ impl Meter {
                 Limits::START_INDEX_RANGES
                     + stamped * Limits::STAMP_INDEX_RANGES
                     + Limits::LOAD_INDEX_RANGES
+                    + context
                     + filed * Limits::SETTLE_INDEX_RANGES,
             ),
             (
@@ -1102,8 +1109,9 @@ impl Meter {
     /// A nested call of `name` in a guarded run, a replay's or a page's: refused unless a call's load
     /// is free where it is the first call of `name` its run makes, as the deployment's guard of that
     /// run holds it (docs/spec/runtime/limits/transactions.yaml, Guarded); then the modules it loads,
-    /// once a function, since a call's reads of them merge with the last's, which a page's run
-    /// spends and a replay predicts; for a replay, besides, for a mutation of the component's, the
+    /// once a function, since a call's reads of them merge with the last's, and its module's
+    /// `context` at every call, which Convex adds by count, both of which a
+    /// page's run spends and a replay predicts; for a replay, besides, for a mutation of the component's, the
     /// revision it names; for an application function's, the seat of what the run wrote since its
     /// last (docs/spec/mutations/nested.yaml, Seated), and a frame of its own once nothing refused it.
     pub(crate) fn called(
@@ -1111,6 +1119,7 @@ impl Meter {
         name: &str,
         mutation: bool,
         arguments: usize,
+        context: usize,
     ) -> Result<(), StorageError> {
         if self.replay.is_none() && !self.page {
             return Ok(());
@@ -1131,7 +1140,7 @@ impl Meter {
                 run.insert(module.to_owned());
             }
         }
-        let load = Self::load(&mut self.loaded, name);
+        let load = Self::load(&mut self.loaded, name) + context;
         if replaying {
             self.predict(&[(Metric::DatabaseQueries, load)])?;
             if mutation && component {
@@ -1232,7 +1241,7 @@ impl Meter {
     }
 
     /// What a fresh replay is predicted to spend and what a page's run reserves, for the scale
-    /// gates.
+    /// gates, besides what its module's reused context adds, which the application's build counts.
     #[cfg(feature = "counters")]
     pub(crate) fn predicted() -> Result<crate::Predicted, StorageError> {
         let mut replay = Self::new(true);
@@ -1242,6 +1251,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
+            0,
         )?;
         let mut page = Self::new(true);
         page.pages();
@@ -1274,6 +1284,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
+            0,
         )?;
         let merged = [RunMerged {
             field: Arc::from("body"),
@@ -1307,6 +1318,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
+            0,
         )?;
         for at in 0..rows {
             let mut bits = [7u8; 16];
@@ -1327,6 +1339,41 @@ impl Meter {
             spent(Metric::BytesRead),
             spent(Metric::DocumentsWritten),
         ])
+    }
+
+    /// What a fresh replay is predicted to spend, its index ranges with those its run read, once
+    /// its record made `calls` nested calls of one application mutation, each patching the held
+    /// text of a row of its own `size` bytes long, as `ceilings:saves` does, each module's reused
+    /// context adding `context`, for the scale gates.
+    #[cfg(feature = "counters")]
+    pub(crate) fn nesting(calls: usize, size: usize, context: usize) -> Result<u64, StorageError> {
+        const WRITE: &str = "ceilings:write";
+        let mut replay = Self::new(true);
+        replay.replays(
+            &Value::Null,
+            Held {
+                epoch: true,
+                answered: true,
+            },
+            context,
+        )?;
+        let merged = [RunMerged {
+            field: Arc::from("body"),
+            containers: 0,
+            held: true,
+            keyed: false,
+            bodies: 1,
+        }];
+        for at in 0..calls {
+            let id = format!("nests:{at}");
+            replay.called(WRITE, true, size, context)?;
+            replay.point("nests", &id)?;
+            replay.rewritten("nests", &id, size, size, &merged, false)?;
+            replay.returned(WRITE);
+            replay.answered(WRITE)?;
+        }
+        let ranges = Metric::DatabaseQueries.at();
+        Ok(replay.used[ranges] + replay.predicted[ranges])
     }
 
     /// Whether the run is held to its record's replay besides.

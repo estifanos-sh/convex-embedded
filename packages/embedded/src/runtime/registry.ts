@@ -6,10 +6,15 @@ import type { Lazy } from "../../../../docs/spec/runtime/modules.yaml";
 /** What kind of function a registration is, as Convex names it. */
 export type Kind = "query" | "mutation" | "action";
 
-/** What the deployment holds that the pack names and never holds: its functions and tables. */
+/**
+ * What the deployment holds that the pack names and never holds: its functions and tables, and
+ * the index ranges each module's reused context adds to a call, by the Convex module id a device
+ * names the call by.
+ */
 export interface Hosted {
   functions: Record<string, Kind>;
   tables: string[];
+  contexts: Record<string, number>;
 }
 
 /** Where a function runs: on the device and the deployment, or on the device alone. */
@@ -156,7 +161,7 @@ export class Registry {
     files: Record<string, string>,
     private readonly loader: Loader,
     evaluated: Record<string, Record<string, unknown>>,
-    private readonly hosted: Hosted = { functions: {}, tables: [] },
+    private readonly hosted: Hosted = { functions: {}, tables: [], contexts: {} },
   ) {
     this.unloaded = new Map(Object.entries(files));
     for (const [module, exports] of Object.entries(evaluated)) this.register(module, exports);
@@ -180,6 +185,7 @@ export class Registry {
         returns: registered.returns,
         declared: registered.declared,
         sealed: registered.sealed,
+        context: this.hosted.contexts[name.split(":")[0] ?? name],
       })),
       ...Object.entries(this.hosted.functions).map(([name, kind]) => ({
         name,

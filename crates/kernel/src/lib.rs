@@ -161,6 +161,18 @@ pub fn meter_fielded(rows: usize, size: usize, held: bool) -> Result<[u64; 4], S
     handlers::meter_fielded(rows, size, held).map_err(|error| error.to_string())
 }
 
+/// The index ranges the device's meter holds, read and predicted, for a record whose run makes
+/// `calls` nested calls of one application mutation, each patching the held text of a row of its
+/// own `size` bytes long, each call's module's reused context adding `context` index ranges, for
+/// the scale gates.
+///
+/// # Errors
+/// The meter's refusal, in Convex's words, where the prediction crosses a limit.
+#[cfg(feature = "counters")]
+pub fn meter_nested(calls: usize, size: usize, context: usize) -> Result<u64, String> {
+    handlers::meter_nested(calls, size, context).map_err(|error| error.to_string())
+}
+
 /// What the device's meter predicts the replay of a record spends that inserts `rows` rows of a
 /// table no collaborative value names, each `size` bytes long, under one minted prefix, as
 /// `[index ranges, documents read, bytes read, documents written]`, for the scale gates.

@@ -32,6 +32,16 @@ pub(crate) fn meter_fielded(
     meter::Meter::fielded(rows, size, held)
 }
 
+/// `meter_nested` in `lib.rs`.
+#[cfg(feature = "counters")]
+pub(crate) fn meter_nested(
+    calls: usize,
+    size: usize,
+    context: usize,
+) -> Result<u64, storage::StorageError> {
+    meter::Meter::nesting(calls, size, context)
+}
+
 /// `meter_inserted` in `lib.rs`.
 #[cfg(feature = "counters")]
 pub(crate) fn meter_inserted(rows: usize, size: usize) -> Result<[u64; 4], storage::StorageError> {
@@ -596,6 +606,7 @@ fn replays(
     store: &EmbeddedStore,
     state: &mut State,
     args: &Value,
+    context: usize,
 ) -> Result<(), storage::StorageError> {
     if state.replay.is_none() {
         return Ok(());
@@ -604,7 +615,7 @@ fn replays(
         epoch: matches!(store.deployment().epoch()?, Some(storage::Epoch::Named(_))),
         answered: store.fields().acked()?.is_some(),
     };
-    state.meter.replays(args, held)
+    state.meter.replays(args, held, context)
 }
 
 /// A thrown failure in the shape the store records it, which the deployment's replay reads.
@@ -1016,6 +1027,7 @@ impl Handlers {
             return Ran::failed(message);
         }
         let placement = function.placement;
+        let context = function.context;
         let declared = match self.registry.declared(function) {
             Ok(declared) => declared,
             Err(error) => return Ran::failed(typed(error)),
@@ -1069,7 +1081,7 @@ impl Handlers {
                             checkpoints: Vec::new(),
                             files: Vec::new(),
                         });
-                        if let Err(error) = replays(cx.store, &mut state, &args) {
+                        if let Err(error) = replays(cx.store, &mut state, &args, context) {
                             return Ran::failed(typed(error));
                         }
                     }

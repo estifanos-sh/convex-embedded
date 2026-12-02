@@ -114,7 +114,8 @@ Undercounted:
     did, maybe one within its bounds' slack. What it cannot see (a `B` whose log past its base costs
     more than its bound, replay reads of rows it lacked, a seated row stored again where its push
     rendered other than its run wrote, a view the first call seats where it moves the value, a
-    lookup of more minted ids than a push starts a record naming (Started), the stamp of a state
+    lookup of more minted ids than a push starts a record naming (Started), a context a deployment
+    bundled other than its build counted (Guarded), the stamp of a state
     whose contract rotated while every table a reset clears stood empty, which a push naming the
     state's epoch reaches) the replay refuses and archives, never lost.
   from: [Predicted, principles.NoLoss]
@@ -194,7 +195,15 @@ Guarded:
     `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a limit as
     its modules load fails the transaction uncatchably; the run's later calls of a function of that
     module, and a replay's calls of the component module its push's admit loaded (Replay), load
-    nothing and start free. Each call is checked once, as it starts, never held to the end.
+    nothing and start free. Each call is checked once, as it starts, never held to the end. Every
+    call of a module that keeps its context, the record's own, a nested call's and a component
+    call's, its first and each later one, spends that module's context reads as it starts, for
+    Convex adds a context's reads to the transaction by count at each call, whatever the
+    transaction read before (Predicted). The build counts them from the bundle Convex deploys, built
+    as the Convex CLI builds it, into the pack beside each function: one `_modules` read for every
+    output the module's static imports reach, itself among them, and the 3 its initialization reads
+    (the `_udf_config` row, its environment's scope, the canonical URLs); a function counted none is
+    no pack the device opens.
     A call the handler makes counts the transaction as the handler reads its metrics, each read on
     the snapshot spent as the read it stands for (fields/log.yaml, Snapshot), so where a push read
     `B` changes no outcome the handler sees, and that check covers the module the call reaches (a
@@ -207,6 +216,19 @@ Guarded:
     not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none.
   from: [Convex, Predicted, principles.Deterministic]
   checked: [ceiling]
+  source:
+    - name: convex-backend TransactionReadSet::merge
+      what: a merged read set's intervals added by count, never merged with the transaction's own
+      url: https://github.com/get-convex/convex-backend/blob/3d1e62a/crates/database/src/reads.rs
+    - name: convex-backend validate_reused_context
+      what: a reused context's module reads applied to the transaction at each call
+      url: https://github.com/get-convex/convex-backend/blob/3d1e62a/crates/isolate/src/environment/udf/mod.rs
+    - name: convex-backend PreloadedEnvVars::load
+      what: a context's initialization reads besides its modules, its environment and canonical URLs
+      url: https://github.com/get-convex/convex-backend/blob/3d1e62a/crates/udf/src/environment.rs
+    - name: convex CLI innerEsbuild
+      what: the bundle Convex deploys, whose chunks a module's imports reach
+      url: https://github.com/get-convex/convex-js/blob/main/src/bundler/debugBundle.ts
 
 Started:
   rule: >-

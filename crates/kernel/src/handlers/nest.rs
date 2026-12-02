@@ -148,7 +148,7 @@ impl Session<'_, '_> {
         {
             return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
         }
-        let arguments = self.metered(&name, kind == Kind::Mutation, &args)?;
+        let arguments = self.metered(&name, kind == Kind::Mutation, function.context, &args)?;
         let staged = self.staged();
         let limits = match self
             .revision_args(&name, &mut args)
@@ -215,7 +215,9 @@ impl Session<'_, '_> {
     fn session(&mut self, argument: &Value) -> Result<Value, Fault> {
         let empty = Value::Object(Object::new());
         let args = argument.get("args").unwrap_or(&empty);
-        self.metered(SESSION_NAME, false, args)?;
+        // Convex Auth's modules keep no context (`experimental_reuseContext`), so a call's loads
+        // read in the transaction itself, where a later call's dedupe with them.
+        self.metered(SESSION_NAME, false, 0, args)?;
         let asked = args.get("sessionId").and_then(Value::as_str);
         let own = self
             .state
@@ -269,11 +271,17 @@ impl Session<'_, '_> {
     }
 
     /// The bytes of a call's `args`, which the meter counts.
-    fn metered(&mut self, name: &str, mutation: bool, args: &Value) -> Result<usize, Fault> {
+    fn metered(
+        &mut self,
+        name: &str,
+        mutation: bool,
+        context: usize,
+        args: &Value,
+    ) -> Result<usize, Fault> {
         let arguments = 2 + args.size();
         self.state
             .meter
-            .called(name, mutation, arguments)
+            .called(name, mutation, arguments, context)
             .map_err(typed)?;
         Ok(arguments)
     }

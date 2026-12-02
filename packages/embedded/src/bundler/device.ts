@@ -9,11 +9,13 @@ import type { Wasm } from "../../../../docs/spec/runtime/globals.yaml";
 
 /**
  * What the deployment holds that the pack names and never holds: its functions by Convex path
- * and kind, and its tables.
+ * and kind, its tables, and the index ranges each module's reused context adds to a call
+ * (`Contexts`).
  */
 export interface Hosted {
   functions: Record<string, "query" | "mutation" | "action">;
   tables: string[];
+  contexts: Record<string, number>;
 }
 
 /** The pack's entry module, which the engine evaluates first. */
@@ -69,7 +71,7 @@ export class Device {
     dir: string,
     modules: Record<string, string>,
     plugins: Plugin[] = [],
-    hosted: Hosted = { functions: {}, tables: [] },
+    hosted: Hosted = { functions: {}, tables: [], contexts: {} },
   ) {
     this.root = root;
     this.dir = dir;
@@ -94,10 +96,11 @@ export class Device {
           .join("/");
         return `  ${JSON.stringify(id)}: ${JSON.stringify(`${APP}/${file.replace(/\.[^./]+$/, "")}.js`)},`;
       });
-    const { functions, tables } = this.hosted;
+    const { functions, tables, contexts } = this.hosted;
     const hosted = {
       functions: Object.fromEntries(Object.entries(functions).sort(([a], [b]) => (a < b ? -1 : 1))),
       tables: [...tables].sort(),
+      contexts: Object.fromEntries(Object.entries(contexts).sort(([a], [b]) => (a < b ? -1 : 1))),
     };
     return [
       `import { device } from ${JSON.stringify(`./${SHIM}.js`)};`,
