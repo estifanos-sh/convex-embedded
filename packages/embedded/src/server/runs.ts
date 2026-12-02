@@ -30,6 +30,7 @@ import {
   runValidator,
 } from "./batch";
 import { Crossed } from "./crossed";
+import { Inserts } from "./inserts";
 import { Mutation } from "./mutation";
 import { type Logging, type Logs, Replays } from "./replays";
 import { Stands } from "./stands";
@@ -243,12 +244,21 @@ export class Runs {
         costliest = Math.max(costliest, opened.count - opening);
         ran += 1;
         chain.step(record, from);
+        const took = Inserts.taken(
+          record.pushed.inserts,
+          ("deferred" in replayed ? replayed.deferred.push.effects : replayed.effects)?.inserts ??
+            "",
+        );
         for (const row of replayed.written) written.add(Runs.#key(row));
+        for (const { table, id } of took) written.add(`${table}\u0000${id}`);
         for (const { field, job } of "deferred" in replayed
           ? replayed.deferred.woken
           : replayed.woken)
           woken.set(field, job);
-        named = replayed.named;
+        named = [
+          ...replayed.named,
+          ...took.map(({ table, id, localId }) => ({ table, id, lineage: localId })),
+        ];
         numbers = replayed.numbers;
         unmetered = Meter.more(unmetered, replayed.unmetered);
         if ("deferred" in replayed) {

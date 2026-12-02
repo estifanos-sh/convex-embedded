@@ -4,7 +4,8 @@ import type { Infer } from "convex/values";
 import { Value } from "../client/value";
 import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { fingerprint, hashDocument, hashValue } from "../lib/hash";
+import { hashValue } from "../lib/hash";
+import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
 import type { changeValidator } from "../component/model";
 import type { Installation } from "./installation";
@@ -18,6 +19,7 @@ export type Change = Infer<ReturnType<typeof changeValidator>>;
  */
 export class Digests {
   readonly #at = new Map<string, number>();
+  readonly #prints = new Prints();
 
   /** `minted`, the call's own map, is read in place: copying it for each record is quadratic. */
   constructor(
@@ -43,9 +45,9 @@ export class Digests {
     const plain =
       row === null
         ? hashValue(Domain.PLAIN, null)
-        : hashDocument(this.minted.size === 0 ? row : this.#local(row), merged);
+        : this.#prints.plain(this.minted.size === 0 ? row : this.#local(row), [...merged]);
     const named = this.minted.get(rowId) ?? rowId;
-    return { plain, print: fingerprint(table, named, plain, [], []) };
+    return { plain, print: this.#prints.member(table, named, plain, [], []) };
   }
 
   /**
@@ -54,13 +56,28 @@ export class Digests {
    */
   #local(value: unknown): unknown {
     if (typeof value === "string") return this.minted.get(value) ?? value;
-    if (Array.isArray(value)) return value.map((item) => this.#local(item));
+    if (Array.isArray(value)) {
+      const items = value.map((item) => this.#local(item));
+      return items.some((item, at) => item !== value[at]) ? items : value;
+    }
     const fields = value instanceof ArrayBuffer ? undefined : record(value);
     if (fields === undefined) return value;
-    const local: Record<string, unknown> = {};
-    for (const [name, field] of Object.entries(fields))
-      Value.put(local, this.minted.get(name) ?? name, this.#local(field));
-    return local;
+    let local: Record<string, unknown> | undefined;
+    for (const name of Object.keys(fields)) {
+      const field = fields[name];
+      const named = this.minted.get(name) ?? name;
+      const held = this.#local(field);
+      if (local === undefined && named === name && held === field) continue;
+      if (local === undefined) {
+        local = {};
+        for (const before of Object.keys(fields)) {
+          if (before === name) break;
+          Value.put(local, before, fields[before]);
+        }
+      }
+      Value.put(local, named, held);
+    }
+    return local ?? value;
   }
 
   /**

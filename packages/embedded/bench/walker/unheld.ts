@@ -135,7 +135,7 @@ export class UnheldCheck {
             logicalFingerprint: "",
             mutationTime: 1,
             randomSeed: "0".repeat(32),
-            inserts: [],
+            inserts: "",
             schedules: [],
             uploads: [],
             files: [],

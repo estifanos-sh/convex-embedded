@@ -1,5 +1,7 @@
 import { Hex } from "./digest";
 
+const encoder = new TextEncoder();
+
 /**
  * A document id the device mints, `<table>|<36 lowercase hex>` (`Minted` in `crates/value`): a
  * table name that is not empty and holds no `|`, then the sixteen bytes its first 32 digits spell,
@@ -66,7 +68,7 @@ export class Minted {
       low = (low + byte) & 0xff;
       high = (high + low) & 0xff;
     };
-    for (const byte of new TextEncoder().encode(table)) add(byte);
+    for (const byte of encoder.encode(table)) add(byte);
     for (const byte of bits) add(byte);
     return low | (high << 8);
   }

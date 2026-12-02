@@ -230,12 +230,11 @@ export class Capture implements HostedWriter {
   }
 
   /**
-   * The length of the id the deployment will give `row` in `table`, its table number's. Only a row
-   * whose size lies between what the shortest and the longest id make of it depends on which, so
-   * only that row asks; every other answer is the same.
+   * The length of the id the deployment will give a row of `table` `shortest` bytes long with the
+   * shortest id, its table number's. Only a row whose size lies between what the shortest and the
+   * longest id make of it depends on which, so only that row asks; every other answer is the same.
    */
-  private idLength(table: string, row: Record<string, unknown>): number {
-    const shortest = DocumentSize.measure(row, LIMITS.shortestId);
+  private idLength(table: string, shortest: number): number {
     const longest = shortest - LIMITS.shortestId + LIMITS.longestId;
     if (DocumentSize.refusal(shortest) !== undefined || DocumentSize.refusal(longest) === undefined)
       return LIMITS.shortestId;
@@ -248,12 +247,9 @@ export class Capture implements HostedWriter {
       return await this.turn.after(async () => await this.writer().insert(table, handed));
     ensureReplicatedTable(this.installation.tableNames, table);
     const value = Capture.#unversioned(this.installation.mergeFields.get(table), owned(handed));
-    bounded(value, this.idLength(table, value));
+    const stored = bounded(value, (shortest) => this.idLength(table, shortest));
     const id = await this.turn.after(async () => await this.writer().insert(table, value));
-    this.#inserted.set(
-      memberKey(table, id),
-      Object.fromEntries(Object.entries({ ...value, _id: id }).filter(([, v]) => v !== undefined)),
-    );
+    this.#inserted.set(memberKey(table, id), { ...stored, _id: id });
     this.ledger.insert(table, id);
     this.recordInitialMerge(table, id, value);
     return id;
@@ -1120,12 +1116,22 @@ const DELETE_FIELD = Symbol("delete field");
 
 /**
  * Refuses a row past Convex's document size with Convex's own text, typed, as the device refuses
- * it.
+ * it, answering the fields it stores. `id` is the length of the hosted id the row takes, or what
+ * decides it from the row's size with the shortest one.
  */
-export function bounded(row: Record<string, unknown>, id: number): void {
-  const stored = Object.fromEntries(
-    Object.entries(row).filter(([, value]) => value !== undefined && value !== DELETE_FIELD),
-  );
+export function bounded(
+  row: Record<string, unknown>,
+  id: number | ((shortest: number) => number),
+): Record<string, unknown> {
+  let stored = row;
+  for (const field of Object.keys(row)) {
+    const value = row[field];
+    if (value !== undefined && value !== DELETE_FIELD) continue;
+    stored = Object.fromEntries(
+      Object.entries(row).filter(([, held]) => held !== undefined && held !== DELETE_FIELD),
+    );
+    break;
+  }
   let nesting: number;
   try {
     ({ nesting } = Value.measure(stored));
@@ -1133,15 +1139,21 @@ export function bounded(row: Record<string, unknown>, id: number): void {
     if (error instanceof EmbeddedError) throw hostedFailure(error);
     throw error;
   }
-  const oversized = DocumentSize.refusal(DocumentSize.measure(stored, id)) ?? Value.nested(nesting);
+  const shortest = DocumentSize.measure(stored, LIMITS.shortestId);
+  const length = typeof id === "number" ? id : id(shortest);
+  const bytes = stored._id === undefined ? shortest - LIMITS.shortestId + length : shortest;
+  const oversized = DocumentSize.refusal(bytes) ?? Value.nested(nesting);
   if (oversized !== undefined) throw inadmissible("limitExceeded", oversized);
+  return stored;
 }
 
 /** {@link Owned}: a write's value as the run keeps it, a patch's removed fields kept as `undefined`. */
 function owned<V extends PatchValue<GenericDocument>>(value: V): V {
   const copy: V = { ...value };
-  for (const [field, held] of Object.entries(value))
-    if (held !== undefined) assignField(copy, field, Value.clone(held));
+  for (const field of Object.keys(value)) {
+    const held: unknown = value[field];
+    if (typeof held === "object" && held !== null) assignField(copy, field, Value.clone(held));
+  }
   return copy;
 }
 

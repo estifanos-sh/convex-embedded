@@ -134,7 +134,7 @@ export class AttachedCost {
           logicalFingerprint: "",
           mutationTime: at + 1,
           randomSeed: "0".repeat(32),
-          inserts: [],
+          inserts: "",
           schedules: [],
           uploads: [],
           files: [],

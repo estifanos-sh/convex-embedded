@@ -41,7 +41,7 @@ import {
 } from "./batch";
 import { Crossed } from "./crossed";
 import { Judged } from "../component/sequenced/judged";
-import { Taken } from "../component/sequenced/taken";
+import { Inserts } from "./inserts";
 import { Paged } from "./paged";
 import { Chain } from "./chain";
 import { Heads, type Preparing } from "./heads";
@@ -238,9 +238,7 @@ export class Call {
     const inserted = request.records
       .filter(({ counter }) => counter > this.#through)
       .flatMap(({ inserts }) =>
-        inserts.flatMap(({ table, localId }) =>
-          localId === undefined ? [] : [{ table, rowId: localId }],
-        ),
+        Inserts.decode(inserts).map(({ table, localId }) => ({ table, rowId: localId })),
       );
     const bound = await this.#lineages.bindFields<{ table: string; rowId: string }>([
       ...rows,
@@ -351,9 +349,7 @@ export class Call {
     const { args, reads: _reads, ...rest } = pushed;
     lineages.clear();
     const ids = [args, pushed.fields.map(({ rowId }) => rowId)];
-    const inserting = pushed.inserts.flatMap(({ localId }) =>
-      localId === undefined ? [] : [localId],
-    );
+    const inserting = Inserts.decode(pushed.inserts);
     const looked = lineages.asked(ids, inserting);
     this.#lookedMost = Math.max(this.#lookedMost, looked);
     const need = Meter.plus(reserve, Meter.record(looked));
@@ -460,7 +456,7 @@ export class Call {
         ),
       );
       this.#marks.add("alone", alone);
-      this.#counted(began, replayed);
+      this.#counted(began, replayed, pushed);
       Transport.why("record", at, "alone");
       await this.#settled(pushed, rows, replayed, await this.#judged(holdingRecord, replayed));
       return 0;
@@ -655,7 +651,7 @@ export class Call {
     for (const [k, replayed] of done.answers.entries()) {
       const record = held[k];
       if (record === undefined) break;
-      this.#learned(replayed);
+      this.#learned(replayed, record.pushed);
       await this.#settled(
         record.pushed,
         record.rows,
@@ -1044,15 +1040,13 @@ export class Call {
    * answer binds it.
    */
   #digested(pushed: Entry, answered: Pick<RecordAnswer, "rows" | "effects">): RecordAnswer["rows"] {
-    const ids = Taken.decode(answered.effects?.inserts ?? "");
     const taken = new Set<string>();
-    for (const { ordinal, localId } of pushed.inserts) {
-      const id = ids[ordinal];
-      if (localId === undefined || id === undefined || id === null) continue;
+    for (const { id, localId } of Inserts.taken(pushed.inserts, answered.effects?.inserts ?? "")) {
       taken.add(id);
       this.#minted.set(id, localId);
     }
-    if (this.#minted.size === 0) return answered.rows;
+    if (this.#minted.size === 0 || answered.rows.every((change) => "at" in change))
+      return answered.rows;
     const digests = new Digests(pushed.rows, this.#minted);
     return answered.rows.map((change) => {
       if ("at" in change) return change;
@@ -1066,15 +1060,23 @@ export class Call {
     });
   }
 
-  #learned({ unmetered: snapshot, named: known, numbers }: Replayed): void {
+  /** What a record's replay learned, and the rows its inserts took, which its answer names by its
+   * effects alone (`Inserts.taken`). */
+  #learned({ unmetered: snapshot, named: known, numbers, effects }: Replayed, pushed: Entry): void {
     this.#unmetered = Meter.more(this.#unmetered, snapshot);
-    this.#lineages.hand(known, numbers);
+    const took = Inserts.taken(pushed.inserts, effects?.inserts ?? "");
+    for (const { table, id } of took)
+      this.#written.set(`${table}\u0000${id}`, { table, rowId: id });
+    this.#lineages.hand(
+      [...known, ...took.map(({ table, id, localId }) => ({ table, id, lineage: localId }))],
+      numbers,
+    );
   }
 
-  #counted(began: number, replayed: Replayed): void {
+  #counted(began: number, replayed: Replayed, pushed: Entry): void {
     this.#opened.count += replayed.contexts;
     this.#costliest = Math.max(this.#costliest, this.#opened.count - began);
-    this.#learned(replayed);
+    this.#learned(replayed, pushed);
   }
 
   /** {@link Born} */
@@ -1167,9 +1169,9 @@ export class Call {
    * predicted to leave them holding. Those of a row it inserts read nothing ({@link Born}). */
   #holds(pushed: Entry): Partial<Usage> {
     const inserted = new Set(
-      pushed.inserts.flatMap(({ table, localId }) =>
-        localId === undefined ? [] : [`${table}\u0000${localId}`],
-      ),
+      pushed.held === undefined || pushed.held.length === 0
+        ? []
+        : Inserts.decode(pushed.inserts).map(({ table, localId }) => `${table}\u0000${localId}`),
     );
     const read = { fields: new Set<string>(), rows: new Set<string>() };
     const born = { fields: new Set<string>(), rows: new Set<string>() };

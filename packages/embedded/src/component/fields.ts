@@ -569,7 +569,13 @@ const logged = async (
   const counter = args.envelope.mutationId;
   if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
   const dot = counter + 1;
-  await insertions.insert(Paged.decode(args.inserted), counter, args.root);
+  await insertions.insert(
+    args.envelope.inserts,
+    args.effects?.inserts ?? "",
+    new Set(args.filed),
+    counter,
+    args.root,
+  );
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);
   const writing = new Writing(ctx.db, snapshot);

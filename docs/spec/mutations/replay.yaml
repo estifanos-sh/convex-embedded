@@ -244,7 +244,12 @@ Inserts:
   rule: >-
     Per table the device's inserts take the run's in order: the settlement names each by the device's
     ordinal, bound to its hosted id, and rows the run did not make leave in the settling transaction.
-  from: [Truth, storage/ids.Settled]
+    The hosted ids by ordinal (`effects.inserts`, one string) are how a taken row travels inside the
+    deployment too: beside the record's own minted ids (`i`, the one string the device sent) they are what the call and the next record
+    take as the rows it wrote and the pairs it learned, and what the component files (fields/lineage.yaml, Filed),
+    so a run's answer and its push name no taken row one by one and an insert crosses each call as
+    the bytes of its two ids.
+  from: [Truth, storage/ids.Settled, principles.Cost]
 
 Extra:
   rule: >-

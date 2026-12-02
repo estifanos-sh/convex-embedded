@@ -407,7 +407,7 @@ export class Walked {
                 logicalFingerprint: "walked",
                 mutationTime: 1,
                 randomSeed: "seed",
-                inserts: [],
+                inserts: "",
                 schedules: [],
                 uploads: [],
                 files: [],
@@ -420,7 +420,7 @@ export class Walked {
               epoch: null,
               outcome: "merge",
               effects: { inserts: [], schedules: [], uploads: [], revisions: [] },
-              inserted: [],
+              filed: [],
               seq: at + 1,
               fields: [
                 {

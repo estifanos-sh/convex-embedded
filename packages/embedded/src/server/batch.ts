@@ -3,6 +3,7 @@ import { type Infer, v } from "convex/values";
 import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
 import { Minted } from "../lib/minted";
+import { Inserts } from "./inserts";
 import { Packed } from "./packed";
 import { Paged, pagedValidator } from "./paged";
 import {
@@ -182,10 +183,12 @@ export const pushedValidator = () =>
     idPaths: v.optional(v.any()),
     mutationTime: v.number(),
     randomSeed: v.string(),
-    /** The rows it inserted, in order, each with the id the device minted for it. */
-    inserts: v.array(
-      v.object({ ordinal: v.number(), table: v.string(), localId: v.optional(v.string()) }),
-    ),
+    /**
+     * The id the device minted for each row it inserted, in order, joined by `,` as it sends them
+     * (`i`): each names its row's table (`Inserts.decode`), and an insert crosses each call as its
+     * id's bytes.
+     */
+    inserts: v.string(),
     /** One ordinal a function it scheduled, and an upload URL it made. */
     schedules: v.array(v.object({ ordinal: v.number() })),
     uploads: v.array(v.object({ ordinal: v.number() })),
@@ -268,12 +271,10 @@ export function decodeSent(sent: SentRecord): Pushed {
       "EMBEDDED_INVALID_ARGUMENT",
       "A record's prints are its fingerprint's eight bytes and eight bytes a row.",
     );
-  const inserts = (sent.i === undefined ? [] : sent.i.split(",")).map((localId, ordinal) => {
-    const table = Minted.owner(localId);
-    if (table === undefined)
+  const inserts = sent.i ?? "";
+  for (const localId of Inserts.minted(inserts))
+    if (Minted.owner(localId) === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's insert names no minted id.");
-    return { ordinal, table, localId };
-  });
   return {
     functionName: sent.n,
     args: sent.a,
@@ -789,7 +790,7 @@ export class Envelopes {
       localSchedules: pushed.schedules,
       uploads: pushed.uploads,
       revisionCheckpoints: pushed.revisionCheckpoints,
-      inserts: pushed.inserts.map(({ localId }) => localId).join(","),
+      inserts: pushed.inserts,
     };
   }
 }

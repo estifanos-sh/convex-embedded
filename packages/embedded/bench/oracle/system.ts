@@ -797,7 +797,7 @@ export class System {
       logicalFingerprint: "",
       mutationTime: 0,
       randomSeed: "",
-      inserts: [],
+      inserts: "",
       schedules: [],
       uploads: [],
       files: [],

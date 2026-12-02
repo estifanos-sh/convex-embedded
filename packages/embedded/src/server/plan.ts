@@ -8,6 +8,7 @@ import { hashValue } from "../lib/hash";
 import { record as recordOf } from "../lib/record";
 import { fieldValue } from "../schema/field";
 import type { Batch, RunRequest } from "./batch";
+import { Inserts } from "./inserts";
 import { Bases, type Prepared, type RecordField, type Seen } from "./bases";
 import type { Installation } from "./installation";
 import type { Lineages } from "./lineage";
@@ -100,9 +101,7 @@ export class Plan {
         }
         if (fields.some((row) => this.written.has(key(row)))) return { stop: "written" };
         if (fields.some((row) => this.#missing.has(key(row)))) return { stop: "missing" };
-        const inserting = pushed.inserts.flatMap(({ localId }) =>
-          localId === undefined ? [] : [localId],
-        );
+        const inserting = Inserts.minted(pushed.inserts);
         for (const id of inserting) inserted.add(id);
         return { entry: { at, fields, inserting } };
       },

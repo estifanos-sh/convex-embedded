@@ -33,12 +33,13 @@ export class Prints {
     merge: readonly Record<string, unknown>[],
     files: readonly (readonly [string, string | null])[],
   ): Uint8Array {
+    // Its fields in the order the encoding writes them, so the writer sorts none.
     return this.#hash(Domain.MEMBER, {
-      table,
-      rowId,
-      plainHash,
-      merge: merge.map(({ cap: _sealed, ...manifest }) => manifest),
       files,
+      merge: merge.map(({ cap: _sealed, ...manifest }) => manifest),
+      plainHash,
+      rowId,
+      table,
     }).slice(0, 8);
   }
 

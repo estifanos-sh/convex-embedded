@@ -320,9 +320,7 @@ export class Replays {
             (pairs) => capture().lineages.hand(pairs, []),
             async (table: string, rowId: string) => await capture().base(table, rowId),
             replay.tails,
-            replay.pushed.inserts.flatMap(({ localId }) =>
-              localId === undefined ? [] : [localId],
-            ),
+            Inserts.minted(replay.pushed.inserts),
             replay.run,
             log === undefined ? undefined : async () => (await log()).handed,
           ),
@@ -373,17 +371,26 @@ export class Replays {
     run.schedules.finish();
     run.uploads.finish();
     const capture = run.capture;
-    const inserts = Inserts.match(pushed.inserts, capture.ledger.inserts());
-    const hosted = new Map(
-      inserts.taken.flatMap(({ table, id, localId }) =>
-        localId === undefined ? [] : [[`${table}\u0000${localId}`, id] as const],
-      ),
-    );
-    for (const { table, id, localId } of inserts.taken)
-      if (localId !== undefined) capture.lineages.inserted(table, id, localId);
+    const inserts = Inserts.match(Inserts.decode(pushed.inserts), capture.ledger.inserts());
+    // The rows the device's inserts took go by `effects.inserts` alone (Inserts.taken).
+    const took = new Set<string>();
+    const minted = new Map<string, string>();
+    for (const { table, id, localId } of inserts.taken) {
+      took.add(memberKey(table, id));
+      if (localId === undefined) continue;
+      minted.set(id, localId);
+      capture.lineages.inserted(table, id, localId);
+    }
+    let hosted: ReadonlyMap<string, string> | undefined;
     const author = new Writes(capture, this.mutation.installation);
-    const names = (table: string, rowId: string): string =>
-      hosted.get(`${table}\u0000${rowId}`) ?? rowId;
+    const names = (table: string, rowId: string): string => {
+      hosted ??= new Map(
+        inserts.taken.flatMap(({ table: owner, id, localId }) =>
+          localId === undefined ? [] : [[`${owner}\u0000${localId}`, id] as const],
+        ),
+      );
+      return hosted.get(`${table}\u0000${rowId}`) ?? rowId;
+    };
     const verdicts = await author.verdicts(pushed.fields, names);
     const holding = new Set(
       (replay.heads ?? []).map(({ table, rowId, name }) => Lineage.ref(table, rowId, name)),
@@ -441,12 +448,8 @@ export class Replays {
         uploads: run.uploads.list().map((url, ordinal) => ({ ordinal, url })),
         revisions: run.revisions.named(),
       },
-      inserted: Paged.encode(
-        inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
-          localId === undefined
-            ? []
-            : [{ table, id, ordinal, lineage: localId, named: this.installation.named.has(table) }],
-        ),
+      filed: [...new Set(inserts.taken.map(({ table }) => table))].filter((table) =>
+        this.installation.named.has(table),
       ),
       seq: replay.seq,
       fields: await Promise.all(
@@ -510,20 +513,11 @@ export class Replays {
               return seat === undefined ? head : { ...head, seat };
             }),
           }),
-      rows: await capture.changes(
-        new Digests(
-          pushed.rows,
-          new Map(
-            inserts.taken.flatMap(({ id, localId }) =>
-              localId === undefined ? [] : [[id, localId] as const],
-            ),
-          ),
-        ),
-      ),
+      rows: await capture.changes(new Digests(pushed.rows, minted)),
       written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
-        rendering || plain ? [{ table, rowId: id }] : [],
+        (rendering || plain) && !took.has(memberKey(table, id)) ? [{ table, rowId: id }] : [],
       ),
-      named: capture.lineages.learned(replay.named),
+      named: capture.lineages.learned(replay.named, took),
       numbers: capture.lineages.numbers,
       unmetered: run.unmetered,
       contexts: opened.count,

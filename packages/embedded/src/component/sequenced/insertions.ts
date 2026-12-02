@@ -2,6 +2,7 @@ import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Lineage } from "./lineage";
+import { Taken } from "./taken";
 import type { Filed } from "../../../../../docs/spec/fields/lineage.yaml";
 
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
@@ -22,22 +23,20 @@ export class Insertions extends Lineage {
   }
 
   /**
-   * File the rows a record's replay inserted, each under the id its replica minted: each id must be
-   * one minted for its row's table and name no other row. Each `(table, prefix, counter)` names
-   * one row, and each prefix belongs to `owner`, the root of the replica that first inserted under
-   * it. A lineage id is its table, prefix and counter, so the `mints` page of its counter alone
-   * says whether a row holds it; a row the replay inserted is new to this transaction, so no
-   * filing names it yet. Each page and prefix the rows share is read and written once. Only a row
-   * a collaborative value may name, `named`, files its `insertions` row ({@link Filed}).
+   * File the rows a record's replay inserted, each under the id its replica minted: `minted`, the
+   * record's inserts as its envelope joins them, and `taken`, the hosted id each took by its place
+   * (`Taken`), an insert the run made no row for empty. Each id must be one minted for a table
+   * and name no other row. Each `(table, prefix, counter)` names one row, and each prefix belongs
+   * to `owner`, the root of the replica that first inserted under it. A lineage id is its table,
+   * prefix and counter, so the `mints` page of its counter alone says whether a row holds it; a
+   * row the replay inserted is new to this transaction, so no filing names it yet. Each page and
+   * prefix the rows share is read and written once. Only a row of `filed`, a table a
+   * collaborative value may name, files its `insertions` row ({@link Filed}).
    */
   async insert(
-    rows: readonly {
-      table: string;
-      id: string;
-      ordinal: number;
-      lineage: string;
-      named: boolean;
-    }[],
+    minted: string,
+    taken: string,
+    filed: ReadonlySet<string>,
     counter: number,
     owner: string,
   ): Promise<void> {
@@ -46,17 +45,25 @@ export class Insertions extends Lineage {
       { table: string; prefix: string; page: number; entries: { counter: number; rowId: string }[] }
     >();
     const randoms = new Set<string>();
-    for (const row of rows) {
-      const parts = Insertions.minted(row.lineage);
-      if (parts?.table !== row.table)
-        throw claimRefused(
-          `A replay's insert into ${row.table} claims ${row.lineage}, no id minted for it.`,
-        );
+    const ids = Taken.decode(taken);
+    const rows: { table: string; id: string; ordinal: number; lineage: string }[] = [];
+    for (const [ordinal, lineage] of (minted.length === 0 ? [] : minted.split(",")).entries()) {
+      const id = ids[ordinal];
+      if (id === undefined || id === null || lineage.length === 0) continue;
+      const parts = Insertions.minted(lineage);
+      if (parts === undefined)
+        throw claimRefused(`A replay's insert claims ${lineage}, no id minted for it.`);
+      rows.push({ table: parts.table, id, ordinal, lineage });
       randoms.add(parts.random);
       const page = Math.floor(parts.counter / LIMITS.mintPage);
-      const key = `${row.table}\u0000${parts.prefix}\u0000${page}`;
-      const held = pages.get(key) ?? { table: row.table, prefix: parts.prefix, page, entries: [] };
-      held.entries.push({ counter: parts.counter, rowId: row.id });
+      const key = `${parts.table}\u0000${parts.prefix}\u0000${page}`;
+      const held = pages.get(key) ?? {
+        table: parts.table,
+        prefix: parts.prefix,
+        page,
+        entries: [],
+      };
+      held.entries.push({ counter: parts.counter, rowId: id });
       pages.set(key, held);
     }
     await Promise.all([...randoms].map(async (random) => await this.#mint(random, owner)));
@@ -78,8 +85,8 @@ export class Insertions extends Lineage {
         this.#pages.set(key, Promise.resolve({ id, rows }));
       }),
     );
-    for (const { table, id, ordinal, lineage, named } of rows)
-      if (named)
+    for (const { table, id, ordinal, lineage } of rows)
+      if (filed.has(table))
         await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
   }
 

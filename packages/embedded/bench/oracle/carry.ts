@@ -42,6 +42,7 @@ import {
   transportedValidator,
 } from "../../src/server/batch";
 import { Crossed } from "../../src/server/crossed";
+import { Inserts } from "../../src/server/inserts";
 import { Paged } from "../../src/server/paged";
 import { Minted } from "../../src/lib/minted";
 import { Judged } from "../../src/component/sequenced/judged";
@@ -267,7 +268,7 @@ export interface Lists {
   /** The bytes of the record, the answer, the transport and its answer as they go. */
   readonly bytes: number;
   /** The lists of its `fields/push` that grow with its rows, as `server/replays.ts` spells them
-   * (`inserted`, `effects.inserts`, `fence`, `bump`, the answer's `born` and `effects.inserts`),
+   * (`effects.inserts`, `fence`, `bump`, the answer's `born` and `effects.inserts`),
    * and `fields/collect`'s, one bytes value. */
   readonly push: { readonly flat: number; readonly sent: number };
   /** One held field writing one row a container, as many as the call's rows, in a record as its
@@ -350,7 +351,7 @@ export class Carry {
       logicalFingerprint: "",
       mutationTime: 0,
       randomSeed: "",
-      inserts: [],
+      inserts: "",
       schedules: [],
       uploads: [],
       files: [],
@@ -1016,7 +1017,7 @@ export class Carry {
     };
     const decoded = decodeSent(sent);
     const pushed = Carry.#pushed(held[0] ?? Carry.#none());
-    const inserted = decoded.inserts.map(({ ordinal, table }, at) => ({
+    const inserted = Inserts.decode(decoded.inserts).map(({ ordinal, table }, at) => ({
       ordinal,
       table,
       id: `${TABLE}:${at + 1}`,
@@ -1064,18 +1065,11 @@ export class Carry {
     };
     const returned = Crossed.encode(transportedValidator(), replayed);
     const rowsOf = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
-    const lineages = inserted.map(({ ordinal, table, id }) => ({
-      table,
-      id,
-      ordinal,
-      lineage: ids[ordinal] ?? "",
-      named: true,
-    }));
     const fields = inserted.map(({ id }) => Lineage.ref(TABLE, id, "f0"));
     const push = {
       flat: Versions.most({
-        envelope: { inserts: decoded.inserts },
-        inserted: lineages,
+        envelope: { inserts: ids },
+        filed: [TABLE],
         effects: { inserts: inserted },
         fence: rowsOf,
         bump: rowsOf,
@@ -1083,7 +1077,7 @@ export class Carry {
       }),
       sent: Versions.most({
         envelope: Envelopes.of(WRITER, CURRENT_WIRE_CONTRACT_ID, decoded),
-        inserted: Paged.encode(lineages),
+        filed: [TABLE],
         effects: { inserts: Taken.encode(inserted) },
         fence: Paged.encode(rowsOf),
         bump: Paged.encode(rowsOf),
@@ -1118,10 +1112,7 @@ export class Carry {
       record: {
         flat: Versions.most({ ...record, i: ids, h: held }),
         sent: Versions.most(sent),
-        decoded:
-          decoded.inserts.length === rows &&
-          decoded.inserts.every(({ localId }, at) => localId === ids[at]) &&
-          same(decoded.held ?? [], held),
+        decoded: decoded.inserts === ids.join(",") && same(decoded.held ?? [], held),
       },
       answer: {
         flat: Versions.most({ ...answer, effects: { inserts: ids }, held: ids }),

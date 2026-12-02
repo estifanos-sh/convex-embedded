@@ -281,11 +281,13 @@ export class Lineages {
   }
 
   /** {@link Shared}, {@link Calls} */
-  async find(values: unknown, inserting: readonly string[]): Promise<void> {
-    for (const id of inserting) {
-      const table = Minted.owner(id);
-      if (table !== undefined && !this.#found.has(`${table}\u0000${id}`))
-        this.#find(`${table}\u0000${id}`, null);
+  async find(
+    values: unknown,
+    inserting: readonly { table: string; localId?: string | undefined }[],
+  ): Promise<void> {
+    for (const { table, localId } of inserting) {
+      if (localId !== undefined && !this.#found.has(`${table}\u0000${localId}`))
+        this.#find(`${table}\u0000${localId}`, null);
     }
     await this.#look([...this.#mints(values).values()]);
   }
@@ -298,22 +300,25 @@ export class Lineages {
   }
 
   /** How many minted ids {@link find} of `values` would look up. */
-  asked(values: unknown, inserting: readonly string[]): number {
-    const own = new Set(inserting);
-    return [...this.#mints(values).values()].filter(
-      ({ table, lineage }) => !own.has(lineage) && !this.#found.has(`${table}\u0000${lineage}`),
-    ).length;
+  asked(values: unknown, inserting: readonly { localId?: string | undefined }[]): number {
+    const unfound = [...this.#mints(values).values()].filter(
+      ({ table, lineage }) => !this.#found.has(`${table}\u0000${lineage}`),
+    );
+    if (unfound.length === 0) return 0;
+    const own = new Set(inserting.map(({ localId }) => localId));
+    return unfound.filter(({ lineage }) => !own.has(lineage)).length;
   }
 
   /** {@link Shared} */
-  known(): Named[] {
+  known(taken: ReadonlySet<string> = new Set()): Named[] {
     const out = new Map<string, Named>();
     const add = (key: string, lineage: string | null | undefined): void => {
       const [table, id] = key.split("\u0000");
       if (table === undefined || id === undefined || typeof lineage !== "string") return;
       out.set(key, { table, id, lineage });
     };
-    for (const held of [this.#inserted, this.#read, this.#lineaged])
+    for (const [key, lineage] of this.#inserted) if (!taken.has(key)) add(key, lineage);
+    for (const held of [this.#read, this.#lineaged])
       for (const [key, lineage] of held) add(key, lineage);
     for (const [key, id] of this.#found) {
       const [table, lineage] = key.split("\u0000");
@@ -423,11 +428,11 @@ export class Lineages {
    * {@link Shared}: the pairs known that `handed` did not give, with each hosted id a lookup found
    * names itself, which holds while the record runs and {@link clear} forgets after it.
    */
-  learned(handed: readonly Named[]): Named[] {
+  learned(handed: readonly Named[], taken: ReadonlySet<string> = new Set()): Named[] {
     const given = new Set(
       handed.map(({ table, id, lineage }) => `${table}\u0000${id}\u0000${lineage}`),
     );
-    const known = this.known();
+    const known = this.known(taken);
     const mapped = new Set(known.map(({ table, id }) => `${table}\u0000${id}`));
     const selves = [...this.#lineaged].flatMap(([key, lineage]) => {
       const [table, id] = key.split("\u0000");

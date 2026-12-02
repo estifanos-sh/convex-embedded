@@ -63,15 +63,9 @@ export const pushedValidator = () =>
     epoch: epochValidator(),
     outcome: settledValidator(),
     effects: v.optional(effectsValidator()),
-    inserted: pagedValidator(
-      v.object({
-        table: v.string(),
-        id: v.string(),
-        ordinal: v.number(),
-        lineage: v.string(),
-        named: v.boolean(),
-      }),
-    ),
+    /** The tables of its inserts whose rows file their lineage (`insertions`); each insert's
+     * row is what `effects.inserts` names by its place in `envelope.inserts`. */
+    filed: v.array(v.string()),
     seq: v.number(),
     fields: v.array(writeValidator()),
     rendering: v.boolean(),
