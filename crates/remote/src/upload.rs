@@ -3,9 +3,9 @@ use storage::{Epoch, PendingUpload};
 use crate::{
     RemoteError, RemoteResult,
     codec::Object,
-    fields::Fields,
+    fields::Spans,
     push::{ReplicaId, RuntimeWireIdentity, epoch},
-    sync::Value,
+    sync::Returned,
 };
 
 /// A file to POST: the host reads its bytes a chunk at a time by the operation that posts it.
@@ -45,10 +45,10 @@ impl RemoteUploadReceipt {
                 RemoteError::Protocol(message)
             });
         }
-        let stored = storage::json::value(&reply.body)
+        let stored = storage::json::encode(&reply.body)
             .ok()
-            .and_then(|value| {
-                Fields::open(value, "upload response")
+            .and_then(|bytes| {
+                Spans::open(&bytes, "upload response")
                     .ok()?
                     .string("storageId")
                     .ok()
@@ -60,12 +60,15 @@ impl RemoteUploadReceipt {
     }
 
     fn authored(body: &str) -> bool {
-        let Ok(Value::Object(fields)) = storage::json::value(body) else {
+        let Ok(bytes) = storage::json::encode(body) else {
+            return false;
+        };
+        let Ok(fields) = Spans::open(&bytes, "upload refusal") else {
             return false;
         };
         ["code", "message"]
             .iter()
-            .all(|name| matches!(fields.get(name), Some(Value::String(_))))
+            .all(|name| fields.present(name).and_then(<[u8]>::first) == Some(&::value::Tag::STRING))
     }
 }
 
@@ -118,8 +121,12 @@ pub(crate) enum Reservation {
 }
 
 impl Reservation {
-    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(value, "upload reservation", &["uploadUrl", "storageId"])?;
+    pub(crate) fn decode(value: &Returned) -> RemoteResult<Self> {
+        let fields = Spans::exact(
+            value.bytes(),
+            "upload reservation",
+            &["uploadUrl", "storageId"],
+        )?;
         match (
             fields.present_string("uploadUrl")?,
             fields.present_string("storageId")?,
@@ -133,7 +140,7 @@ impl Reservation {
     }
 
     /// The file a binding answers: `{ storageId }`.
-    pub(crate) fn bound(value: Value) -> RemoteResult<String> {
-        Fields::exact(value, "upload binding", &["storageId"])?.string("storageId")
+    pub(crate) fn bound(value: &Returned) -> RemoteResult<String> {
+        Spans::exact(value.bytes(), "upload binding", &["storageId"])?.string("storageId")
     }
 }

@@ -15,7 +15,7 @@ use super::{
 use crate::{
     RemoteError, RemoteResult, RemoteTick, protocol,
     push::ReplicaId,
-    sync::{FunctionResult, Value},
+    sync::{FunctionResult, Returned, Value},
     upload::{RemoteUploadReceipt, RemoteUploadReply, RemoteUploadRequest, Reservation, Upload},
 };
 
@@ -79,7 +79,7 @@ enum Step {
 /// binding's new reservation and POST may cure; or its rejection of the file a binding names,
 /// `EMBEDDED_REJECTED`, which no attempt cures (docs/spec/files/upload.yaml, Bind).
 enum Answer {
-    Value(Value),
+    Value(Returned),
     Refused(RemoteError),
     Rejected(RemoteError),
 }
@@ -202,7 +202,7 @@ impl Uploads {
         match std::mem::take(&mut self.step) {
             Step::Reserving { upload, content } => {
                 let reserved = match Self::classify(result) {
-                    Ok(Answer::Value(reserved)) => Reservation::decode(reserved).map(Some),
+                    Ok(Answer::Value(reserved)) => Reservation::decode(&reserved).map(Some),
                     Ok(Answer::Refused(error) | Answer::Rejected(error)) => {
                         tick.diagnostic(error.cause());
                         Ok(None)
@@ -593,7 +593,7 @@ impl Uploads {
     ) -> RemoteResult<Option<RemoteError>> {
         match Self::classify(result)? {
             Answer::Value(bound) => {
-                self.complete(session, tick, upload, Reservation::bound(bound)?, "posted")?;
+                self.complete(session, tick, upload, Reservation::bound(&bound)?, "posted")?;
                 Ok(None)
             }
             Answer::Refused(error) => {
@@ -643,7 +643,7 @@ impl Uploads {
                 let FunctionResult::Value(value) = result else {
                     return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
                 };
-                return Ok(Answer::Value(value.value()?));
+                return Ok(Answer::Value(value));
             }
         };
         Ok(answer(function_result_error(WIRE_ENDPOINT_PUSH, &result)))

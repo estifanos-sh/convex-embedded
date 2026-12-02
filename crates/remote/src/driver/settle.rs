@@ -228,8 +228,10 @@ fn addressed<'a>(
             row_id,
             fields,
         } => match fields {
-            None | Some(Value::Object(_)) => Ok((table, row_id)),
-            Some(_) => Err(RemoteError::protocol("an answered row is not an object")),
+            Some(fields) if !object(fields) => {
+                Err(RemoteError::protocol("an answered row is not an object"))
+            }
+            _ => Ok((table, row_id)),
         },
         AuthoritativeChange::Same { at, fields } => {
             let Some(wrote) = queued.rows.get(*at) else {
@@ -238,7 +240,8 @@ fn addressed<'a>(
                 ));
             };
             match (&wrote.value, fields) {
-                (None, _) | (Some(Value::Object(_)), None | Some(Value::Object(_))) => {}
+                (None, _) | (Some(Value::Object(_)), None) => {}
+                (Some(Value::Object(_)), Some(fields)) if object(fields) => {}
                 (Some(Value::Object(_)), Some(_)) => {
                     return Err(RemoteError::protocol(
                         "an answered row's fields are not an object",
@@ -266,6 +269,11 @@ fn addressed<'a>(
     }
 }
 
+/// Whether `fields` encodes an object.
+fn object(fields: &value::Shared) -> bool {
+    fields.bytes().first() == Some(&value::Tag::OBJECT)
+}
+
 /// docs/spec/sync/push.yaml, Answered: the row `change` names as the deployment holds it, and
 /// the plain hash the store keeps of it, a row the record inserted with the creation time its
 /// device gave it: a row the record left as its device holds it is the device's own, with the
@@ -284,17 +292,18 @@ fn answered(
             row_id,
             fields,
         } => {
-            let object = match fields {
-                Some(Value::Object(object)) => Some(object),
-                _ => None,
-            };
             let def = store.table(table)?;
             let collaborative: Vec<&str> = def
                 .merge_fields
                 .iter()
                 .map(|field| field.field.as_str())
                 .collect();
-            let plain = AuthoritativeRow::plain(object, &collaborative);
+            let entries = fields
+                .as_ref()
+                .map(|fields| value::Entries::new(fields.bytes()))
+                .transpose()
+                .map_err(|_| RemoteError::protocol("an answered row is not an object"))?;
+            let plain = AuthoritativeRow::plain_encoded(entries, &collaborative);
             let created = answer
                 .inserts
                 .iter()
@@ -310,11 +319,10 @@ fn answered(
             let row = fields
                 .as_ref()
                 .map(|fields| match &created {
-                    Some(created) => value::Entries::patched(
-                        &fields.encode(),
-                        &mut [("_id", None), ("_creationTime", Some(created))],
-                    ),
-                    None => value::Entries::patched(&fields.encode(), &mut [("_id", None)]),
+                    Some(created) => {
+                        fields.patched(&mut [("_id", None), ("_creationTime", Some(created))])
+                    }
+                    None => fields.patched(&mut [("_id", None)]),
                 })
                 .transpose()
                 .map_err(|_| RemoteError::protocol("an answered row is not an object"))?
@@ -336,17 +344,15 @@ fn answered(
                         plain = Some(AuthoritativeRow::plain(Some(&row), &[]));
                     }
                     row.insert("_creationTime", Value::Float64(wrote.creation_time));
-                    match fields {
-                        None => {}
-                        Some(Value::Object(collaborative)) => {
-                            for (name, value) in collaborative.iter() {
-                                row.insert(name, value.clone());
-                            }
-                        }
-                        Some(_) => {
-                            return Err(RemoteError::protocol(
-                                "an answered row's fields are not an object",
-                            ));
+                    if let Some(collaborative) = fields {
+                        let entries = value::Entries::new(collaborative.bytes()).map_err(|_| {
+                            RemoteError::protocol("an answered row's fields are not an object")
+                        })?;
+                        for (name, bytes) in entries {
+                            let value = Value::decode(bytes).map_err(|_| {
+                                RemoteError::protocol("an answered row's field is not a value")
+                            })?;
+                            row.insert(name, value);
                         }
                     }
                     Some(value::Shared::from(&Value::Object(row)))

@@ -1039,6 +1039,22 @@ impl AuthoritativeRow {
         value::Hex::encode(&hasher.finish())
     }
 
+    /// [`Self::plain`] of a row read off its encoding.
+    #[must_use]
+    pub fn plain_encoded(row: Option<value::Entries<'_>>, collaborative: &[&str]) -> String {
+        let mut hasher = value::Hasher::new(value::Domain::PLAIN);
+        match row {
+            None => hasher.value(&value::Value::Null),
+            Some(row) => {
+                let kept = |(name, _): &(&str, &[u8])| {
+                    *name != "_id" && *name != "_creationTime" && !collaborative.contains(name)
+                };
+                hasher.entries(row.clone().filter(kept).count(), &mut row.filter(kept))
+            }
+        };
+        value::Hex::encode(&hasher.finish())
+    }
+
     /// The record with `row` in place of its own, every other field copied.
     #[must_use]
     pub(crate) fn with_row(&self, row: Option<value::Shared>) -> Self {

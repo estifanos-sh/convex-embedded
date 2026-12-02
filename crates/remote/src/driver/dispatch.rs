@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use sequence::Writer;
 use storage::{EmbeddedStore, Filing, WIRE_ENDPOINT_PUSH};
-use value::{Limits, Value};
+use value::Limits;
 
 use super::{
     held::Taken,
@@ -46,7 +46,7 @@ struct Call {
     /// Whether its held member asked the check to read every chunk, as an unread call goes again.
     whole: bool,
     /// The chunks of each held field the call folded in its write, by wire reference.
-    landed: Vec<(String, Value)>,
+    landed: Vec<(String, value::Shared)>,
     /// What each record of `sent` went as.
     went: VecDeque<Entry>,
     /// Whether it carries a retired writer's records (docs/spec/sync/reclaim.yaml, Fresh), whose
@@ -1310,7 +1310,7 @@ impl PushLane {
             return Ok(false);
         };
         let value = match result {
-            FunctionResult::Value(value) => value.value()?,
+            FunctionResult::Value(value) => value,
             // docs/spec/sync/push.yaml, Untyped
             failed => return self.rolled(session, tick, &failed),
         };
@@ -1319,7 +1319,7 @@ impl PushLane {
             answers,
             room,
             landed,
-        } = RecordAnswer::decode_batch(value, call.sent.iter().map(|sent| &**sent))?;
+        } = RecordAnswer::decode_batch(&value, call.sent.iter().map(|sent| &**sent))?;
         call.room = room;
         call.landed = landed;
         // docs/spec/fields/conflicts.yaml, Front: a record settled by this commit or before it

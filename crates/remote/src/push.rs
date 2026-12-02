@@ -9,9 +9,9 @@ use crate::{
     RemoteError, RemoteResult,
     codec::{Number, Object},
     driver::outcome::{Answer, Verdict},
-    fields::Fields,
+    fields::Spans,
     json::Json,
-    sync::{SerializedArgs, Value},
+    sync::{Returned, SerializedArgs, Value},
 };
 
 /// The keys a sent record names its mutation's function and seed under
@@ -936,11 +936,14 @@ pub enum AuthoritativeChange {
     Whole {
         table: String,
         row_id: String,
-        fields: Option<Value>,
+        fields: Option<value::Shared>,
     },
     /// The record's row `at` as its device holds it, with the values the row holds of its
     /// collaborative fields.
-    Same { at: usize, fields: Option<Value> },
+    Same {
+        at: usize,
+        fields: Option<value::Shared>,
+    },
 }
 
 /// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
@@ -951,7 +954,7 @@ pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 pub(crate) struct Batched {
     pub(crate) answers: Vec<RecordAnswer>,
     pub(crate) room: usize,
-    pub(crate) landed: Vec<(String, Value)>,
+    pub(crate) landed: Vec<(String, value::Shared)>,
 }
 
 /// One record's answer, decoded.
@@ -984,11 +987,17 @@ impl RecordAnswer {
     /// A batch call's answers, one per record of `sent` it ran, in order, the room its transaction
     /// held past them (docs/spec/sync/push.yaml, Carried), and the chunks of each held field it
     /// folded in its write, by the field's wire reference (docs/spec/fields/log.yaml, Holding).
+    /// Each is read off the answer's encoding, and what a record keeps of it names its part.
     pub(crate) fn decode_batch<'a>(
-        value: Value,
+        answer: &Returned,
         sent: impl ExactSizeIterator<Item = &'a PushEnvelope>,
     ) -> RemoteResult<Batched> {
-        let mut batch = Fields::exact(value, "batch answer", &["answers", "room", "chunks"])?;
+        let shared = answer.shared();
+        let batch = Spans::exact(
+            shared.bytes(),
+            "batch answer",
+            &["answers", "room", "chunks"],
+        )?;
         let room = batch.index("room")?;
         let answers = batch.array("answers")?;
         if answers.len() > sent.len() {
@@ -997,16 +1006,16 @@ impl RecordAnswer {
             ));
         }
         let answers = answers
-            .into_iter()
             .zip(sent)
-            .map(|(answer, record)| Self::decode(answer, record))
+            .map(|(answer, record)| Self::decode(shared, answer, record))
             .collect::<RemoteResult<_>>()?;
         let mut landed = Vec::new();
-        if batch.peek("chunks").is_some() {
-            for each in batch.pages("chunks")? {
-                let mut each = Fields::exact(each, "landed chunks", &["field", "chunks"])?;
-                landed.push((each.string("field")?, each.required("chunks")?));
-            }
+        for each in batch.paged("chunks")? {
+            let each = Spans::exact(each, "landed chunks", &["field", "chunks"])?;
+            landed.push((
+                each.string("field")?,
+                part(shared, each.required("chunks")?)?,
+            ));
         }
         Ok(Batched {
             answers,
@@ -1015,12 +1024,12 @@ impl RecordAnswer {
         })
     }
 
-    /// `record`'s answer (docs/spec/sync/push.yaml, Answered): a `readyThrough` it leaves absent
-    /// is the record's own counter, and each insert it names, by its place, the table of
-    /// `record`'s insert there.
-    pub fn decode(value: Value, record: &PushEnvelope) -> RemoteResult<Self> {
-        let mut wire = Fields::exact(
-            value,
+    /// `record`'s answer (docs/spec/sync/push.yaml, Answered), `bytes` a part of `shared`: a
+    /// `readyThrough` it leaves absent is the record's own counter, and each insert it names, by
+    /// its place, the table of `record`'s insert there.
+    fn decode(shared: &value::Shared, bytes: &[u8], record: &PushEnvelope) -> RemoteResult<Self> {
+        let wire = Spans::exact(
+            bytes,
             "record answer",
             &[
                 "outcome",
@@ -1035,7 +1044,7 @@ impl RecordAnswer {
             ],
         )?;
         let outcome = wire.string("outcome")?;
-        let ready_through = match wire.peek("readyThrough") {
+        let ready_through = match wire.present("readyThrough") {
             None => i64::try_from(record.counter).unwrap_or(i64::MAX),
             Some(_) => wire.integer("readyThrough")?,
         };
@@ -1049,24 +1058,29 @@ impl RecordAnswer {
         let error = wire
             .present("error")
             .map(|error| {
-                let mut error = Fields::exact(
+                let error = Spans::exact(
                     error,
                     "record refusal",
                     &["code", "reason", "refusal", "data"],
                 )?;
+                let data = error
+                    .present("data")
+                    .map(|data| Value::decode(data).map_err(|_| error.invalid("data", "a value")))
+                    .transpose()?;
                 Ok::<_, RemoteError>((
                     error.string("code")?,
                     error.present_string("reason")?,
                     error.present_string("refusal")?,
-                    error.present("data"),
+                    data,
                 ))
             })
             .transpose()?;
-        let effects = wire.present("effects");
-        let authoritative = each(wire.pages("rows")?, AuthoritativeChange::decode)?;
+        let authoritative = each(wire.paged("rows")?, |row| {
+            AuthoritativeChange::decode(shared, row)
+        })?;
         let stamp = wire.optional_count("stamp")?;
-        let named = Self::named(wire.pages("fields")?)?;
-        let held = each(wire.pages("held")?, held_verdict)?;
+        let named = Self::named(wire.paged("fields")?)?;
+        let held = each(wire.paged("held")?, held_verdict)?;
         let mut answer = Self {
             outcome: Answer::Applied(Verdict::None),
             ready_through,
@@ -1082,7 +1096,7 @@ impl RecordAnswer {
             named,
             held,
         };
-        if let Some(effects) = effects {
+        if let Some(effects) = wire.present("effects") {
             answer.effects(effects, record)?;
         }
         answer.outcome = match (outcome.as_str(), error) {
@@ -1108,39 +1122,37 @@ impl RecordAnswer {
         Ok(answer)
     }
 
-    fn named(items: Vec<Value>) -> RemoteResult<Vec<storage::FieldAnswer>> {
+    fn named(items: Vec<&[u8]>) -> RemoteResult<Vec<storage::FieldAnswer>> {
         each(items, |answered| {
-            let mut answered = Fields::exact(
+            let answered = Spans::exact(
                 answered,
                 "answered field",
                 &["field", "row", "carried", "spent"],
             )?;
             let field = answered.string("field")?;
             let row = match answered.present("row") {
-                None | Some(Value::Boolean(false)) => None,
-                Some(Value::Bytes(row)) => Some(row),
-                Some(_) => return Err(answered.invalid("row", "bytes or false")),
+                None | Some([::value::Tag::FALSE]) => None,
+                Some(_) => Some(
+                    answered
+                        .bytes("row")
+                        .map_err(|_| answered.invalid("row", "bytes or false"))?,
+                ),
             };
-            let carried = match answered.present("carried") {
+            let carried = match answered.listed("carried")? {
                 None => Vec::new(),
-                Some(Value::Array(rows)) => each(rows, |row| match row {
-                    Value::Bytes(row) => Ok(row),
+                Some(rows) => each(rows, |row| match Value::decode(row) {
+                    Ok(Value::Bytes(row)) => Ok(row),
                     _ => Err(RemoteError::protocol(
                         "embedded:push answered field's carried row is not bytes",
                     )),
                 })?,
-                Some(_) => return Err(answered.invalid("carried", "array")),
             };
-            let spent = match answered.present("spent") {
+            let spent = match answered.listed("spent")? {
                 None => Vec::new(),
-                Some(Value::Array(rows)) => each(rows, |entry| {
-                    let mut entry = Fields::exact(entry, "spent row", &["writer", "counter"])?;
-                    let Some(Value::Bytes(writer)) = entry.present("writer") else {
-                        return Err(entry.invalid("writer", "bytes"));
-                    };
-                    Ok((writer, entry.count("counter")?))
+                Some(rows) => each(rows, |entry| {
+                    let entry = Spans::exact(entry, "spent row", &["writer", "counter"])?;
+                    Ok((entry.bytes("writer")?, entry.count("counter")?))
                 })?,
-                Some(_) => return Err(answered.invalid("spent", "array")),
             };
             Ok(storage::FieldAnswer {
                 field,
@@ -1186,13 +1198,13 @@ impl RecordAnswer {
     /// docs/spec/sync/push.yaml, Answered: each list the run made nothing in is absent, and the
     /// inserts name the hosted id each of `record`'s inserts took by its place, `null` for one the
     /// run made no row for.
-    fn effects(&mut self, effects: Value, record: &PushEnvelope) -> RemoteResult<()> {
-        let mut effects = Fields::exact(
+    fn effects(&mut self, effects: &[u8], record: &PushEnvelope) -> RemoteResult<()> {
+        let effects = Spans::exact(
             effects,
             "record effects",
             &["inserts", "schedules", "uploads", "revisions"],
         )?;
-        let inserts = effects.pages("inserts")?;
+        let inserts = effects.paged("inserts")?;
         if inserts.len() > record.inserts.len() {
             return Err(RemoteError::protocol(
                 "applied push inserts name more rows than the record inserted",
@@ -1200,9 +1212,9 @@ impl RecordAnswer {
         }
         self.inserts = Vec::with_capacity(inserts.len());
         for (ordinal, (id, declared)) in inserts.into_iter().zip(&record.inserts).enumerate() {
-            match id {
-                Value::Null => {}
-                Value::String(id) => self.inserts.push(SettledInsert {
+            match Value::decode(id) {
+                Ok(Value::Null) => {}
+                Ok(Value::String(id)) => self.inserts.push(SettledInsert {
                     ordinal,
                     table: declared.table.clone(),
                     id,
@@ -1214,55 +1226,72 @@ impl RecordAnswer {
                 }
             }
         }
-        self.schedules = each(effects.listed("schedules")?, |value| {
-            let mut fields = Fields::exact(value, "settled schedule", &["ordinal", "id"])?;
-            Ok(SettledSchedule {
-                ordinal: fields.index("ordinal")?,
-                id: fields.string("id")?,
-            })
-        })?;
-        self.uploads = each(effects.listed("uploads")?, |value| {
-            let mut fields = Fields::exact(value, "settled upload", &["ordinal", "url"])?;
-            Ok(SettledUpload {
-                ordinal: fields.index("ordinal")?,
-                url: fields.string("url")?,
-            })
-        })?;
-        self.revisions = each(effects.listed("revisions")?, |value| {
-            let mut fields = Fields::exact(value, "settled revision", &["ordinal", "revId"])?;
-            Ok(storage::RemoteRevisionMapping {
-                ordinal: fields.index("ordinal")?,
-                rev_id: fields.string("revId")?,
-            })
-        })?
-        .into();
+        if let Some(schedules) = effects.listed("schedules")? {
+            self.schedules = each(schedules, |value| {
+                let fields = Spans::exact(value, "settled schedule", &["ordinal", "id"])?;
+                Ok(SettledSchedule {
+                    ordinal: fields.index("ordinal")?,
+                    id: fields.string("id")?,
+                })
+            })?;
+        }
+        if let Some(uploads) = effects.listed("uploads")? {
+            self.uploads = each(uploads, |value| {
+                let fields = Spans::exact(value, "settled upload", &["ordinal", "url"])?;
+                Ok(SettledUpload {
+                    ordinal: fields.index("ordinal")?,
+                    url: fields.string("url")?,
+                })
+            })?;
+        }
+        if let Some(revisions) = effects.listed("revisions")? {
+            self.revisions = each(revisions, |value| {
+                let fields = Spans::exact(value, "settled revision", &["ordinal", "revId"])?;
+                Ok(storage::RemoteRevisionMapping {
+                    ordinal: fields.index("ordinal")?,
+                    rev_id: fields.string("revId")?,
+                })
+            })?
+            .into();
+        }
         Ok(())
     }
 }
 
 impl AuthoritativeChange {
-    fn decode(value: Value) -> RemoteResult<Self> {
-        let mut row = Fields::open(value, "authoritative change")?;
-        if row.peek("at").is_some() {
+    fn decode(shared: &value::Shared, bytes: &[u8]) -> RemoteResult<Self> {
+        let row = Spans::open(bytes, "authoritative change")?;
+        let fields = row
+            .present("fields")
+            .map(|fields| part(shared, fields))
+            .transpose()?;
+        if row.present("at").is_some() {
             row.only(&["at", "fields"])?;
             return Ok(Self::Same {
                 at: row.index("at")?,
-                fields: row.present("fields"),
+                fields,
             });
         }
         row.only(&["table", "rowId", "fields"])?;
         Ok(Self::Whole {
             table: row.string("table")?,
             row_id: row.string("rowId")?,
-            fields: row.present("fields"),
+            fields,
         })
     }
 }
 
+/// The part `bytes` of the answer `shared` holds, sharing its buffer.
+fn part(shared: &value::Shared, bytes: &[u8]) -> RemoteResult<value::Shared> {
+    shared
+        .part(bytes)
+        .ok_or_else(|| RemoteError::protocol("an answer's part lies outside it"))
+}
+
 /// Every item of a wire array, each decoded by `decode`.
-fn each<T>(
-    items: Vec<Value>,
-    decode: impl FnMut(Value) -> RemoteResult<T>,
+fn each<'a, T>(
+    items: impl IntoIterator<Item = &'a [u8]>,
+    decode: impl FnMut(&'a [u8]) -> RemoteResult<T>,
 ) -> RemoteResult<Vec<T>> {
     items.into_iter().map(decode).collect()
 }
@@ -1270,11 +1299,11 @@ fn each<T>(
 /// One held field's verdict, at its field's place in the record's held fields:
 /// `{ verdict, correction?, code? }`; `replaced` with no correction is a record retracted
 /// (docs/spec/fields/log.yaml, Prepared).
-fn held_verdict(value: Value) -> RemoteResult<crate::held::Verdict> {
-    let mut entry = Fields::exact(value, "held verdict", &["verdict", "correction", "code"])?;
+fn held_verdict(bytes: &[u8]) -> RemoteResult<crate::held::Verdict> {
+    let entry = Spans::exact(bytes, "held verdict", &["verdict", "correction", "code"])?;
     Ok(match entry.string("verdict")?.as_str() {
         "applied" => crate::held::Verdict::Applied,
-        "replaced" if entry.peek("correction").is_none() => crate::held::Verdict::Retracted,
+        "replaced" if entry.present("correction").is_none() => crate::held::Verdict::Retracted,
         "replaced" => {
             let bytes = entry.bytes("correction")?;
             // Checked, not kept: the chunks the answer carries hold the correction, and the tie a

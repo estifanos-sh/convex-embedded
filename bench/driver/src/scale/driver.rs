@@ -3258,6 +3258,15 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
         );
     });
     accepted(&mut driver)?;
+    let frame = u64::try_from(text.len()).unwrap_or(u64::MAX).max(1);
+    let per = usage.allocated * 100 / frame;
+    println!(
+        "settle: a row at {n} rows: {frame} frame bytes, {} allocations, {} bytes allocated, {}.{:02} B allocated a frame byte",
+        usage.blocks,
+        usage.allocated,
+        per / 100,
+        per % 100
+    );
     Ok(usage.blocks)
 }
 

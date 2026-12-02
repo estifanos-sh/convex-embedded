@@ -1,158 +1,5 @@
 use crate::{RemoteError, RemoteResult, codec::Number, sync::Value};
 
-/// A function result's fields, taken one at a time and each read as the one type it holds, so a
-/// result decodes from the Convex value the sync protocol delivered, through this one reader.
-pub(crate) struct Fields {
-    map: ::value::Object,
-    what: &'static str,
-}
-
-impl Fields {
-    /// The fields of `value`, an object; `what` names it in a refusal.
-    pub(crate) fn open(value: Value, what: &'static str) -> RemoteResult<Self> {
-        match value {
-            Value::Object(map) => Ok(Self { map, what }),
-            _ => Err(Self::refuse(what, "", "an object")),
-        }
-    }
-
-    /// The fields of `value`, an object naming no field outside `allowed`.
-    pub(crate) fn exact(value: Value, what: &'static str, allowed: &[&str]) -> RemoteResult<Self> {
-        let fields = Self::open(value, what)?;
-        fields.only(allowed)?;
-        Ok(fields)
-    }
-
-    /// Refuses a field outside `allowed` among those not yet taken.
-    pub(crate) fn only(&self, allowed: &[&str]) -> RemoteResult<()> {
-        match self.map.keys().find(|key| !allowed.contains(key)) {
-            Some(unknown) => Err(RemoteError::Protocol(format!(
-                "{}: unknown field `{unknown}`",
-                self.what
-            ))),
-            None => Ok(()),
-        }
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn refuse(what: &str, name: &str, expected: &str) -> RemoteError {
-        RemoteError::Protocol(format!("{what}: {name}: expected {expected}"))
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn invalid(&self, name: &str, expected: &str) -> RemoteError {
-        Self::refuse(self.what, name, expected)
-    }
-
-    /// The field `name` without taking it.
-    pub(crate) fn peek(&self, name: &str) -> Option<&Value> {
-        self.map.get(name)
-    }
-
-    /// The field `name` as the result holds it, `None` when it is absent; `null` is a value.
-    pub(crate) fn present(&mut self, name: &str) -> Option<Value> {
-        self.map.remove(name)
-    }
-
-    pub(crate) fn required(&mut self, name: &str) -> RemoteResult<Value> {
-        self.map
-            .remove(name)
-            .ok_or_else(|| RemoteError::Protocol(format!("{}: missing field `{name}`", self.what)))
-    }
-
-    pub(crate) fn string(&mut self, name: &str) -> RemoteResult<String> {
-        match self.required(name)? {
-            Value::String(text) => Ok(text),
-            _ => Err(self.invalid(name, "a string")),
-        }
-    }
-
-    /// A string the result may omit but never spell as `null`.
-    pub(crate) fn present_string(&mut self, name: &str) -> RemoteResult<Option<String>> {
-        match self.present(name) {
-            None => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text)),
-            Some(_) => Err(self.invalid(name, "a string")),
-        }
-    }
-
-    pub(crate) fn array(&mut self, name: &str) -> RemoteResult<Vec<Value>> {
-        match self.required(name)? {
-            Value::Array(items) => Ok(items),
-            _ => Err(self.invalid(name, "an array")),
-        }
-    }
-
-    /// An array the result may omit, which then holds nothing; never `null`.
-    pub(crate) fn listed(&mut self, name: &str) -> RemoteResult<Vec<Value>> {
-        match self.present(name) {
-            None => Ok(Vec::new()),
-            Some(Value::Array(items)) => Ok(items),
-            Some(_) => Err(self.invalid(name, "an array")),
-        }
-    }
-
-    /// A list the result may omit, sent as pages of at most Convex's 8,192 items an array
-    /// (docs/spec/sync/push.yaml, Answered): its items in order.
-    pub(crate) fn pages(&mut self, name: &str) -> RemoteResult<Vec<Value>> {
-        let mut items = Vec::new();
-        for page in self.listed(name)? {
-            match page {
-                Value::Array(page) => items.extend(page),
-                _ => return Err(self.invalid(name, "an array of pages")),
-            }
-        }
-        Ok(items)
-    }
-
-    /// An integral number, a double with no fraction or an `Int64`, that is nonnegative.
-    pub(crate) fn index(&mut self, name: &str) -> RemoteResult<usize> {
-        let integer = match self.required(name)? {
-            Value::Float64(number) => Number::decode(number),
-            Value::Int64(integer) => Some(integer),
-            _ => None,
-        };
-        integer
-            .and_then(|integer| usize::try_from(integer).ok())
-            .ok_or_else(|| self.invalid(name, "a nonnegative integer"))
-    }
-
-    /// An integral number, a double with no fraction or an `Int64`, of either sign.
-    pub(crate) fn integer(&mut self, name: &str) -> RemoteResult<i64> {
-        match self.required(name)? {
-            Value::Float64(number) => Number::decode(number),
-            Value::Int64(integer) => Some(integer),
-            _ => None,
-        }
-        .ok_or_else(|| self.invalid(name, "an integer"))
-    }
-
-    /// A counter, clock, seq or time in milliseconds: a nonnegative integer, decoded as 64 bits
-    /// since `usize` is 32 on wasm32.
-    pub(crate) fn count(&mut self, name: &str) -> RemoteResult<u64> {
-        u64::try_from(self.integer(name)?).map_err(|_| self.invalid(name, "a count"))
-    }
-
-    /// A count the result may omit.
-    pub(crate) fn optional_count(&mut self, name: &str) -> RemoteResult<Option<u64>> {
-        if self.peek(name).is_none() {
-            return Ok(None);
-        }
-        self.count(name).map(Some)
-    }
-
-    pub(crate) fn bytes(&mut self, name: &str) -> RemoteResult<Vec<u8>> {
-        match self.required(name)? {
-            Value::Bytes(bytes) => Ok(bytes),
-            _ => Err(self.invalid(name, "bytes")),
-        }
-    }
-}
-
 /// An answer's fields read off its encoding ([`crate::sync::Returned`]): each a name and its
 /// value's own bytes, so a page's rows are read from the bytes the frame was read into and only
 /// what the device keeps is built (docs/spec/sync/pages.yaml, Lean).
@@ -201,7 +48,7 @@ impl<'a> Spans<'a> {
     pub(crate) fn open(bytes: &'a [u8], what: &'static str) -> RemoteResult<Self> {
         ::value::Entries::new(bytes)
             .map(|entries| Self { entries, what })
-            .map_err(|_| Fields::refuse(what, "", "an object"))
+            .map_err(|_| Self::refuse(what, "", "an object"))
     }
 
     /// The fields of `bytes`, an object naming no field outside `allowed`.
@@ -233,8 +80,15 @@ impl<'a> Spans<'a> {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
+    fn refuse(what: &str, name: &str, expected: &str) -> RemoteError {
+        RemoteError::Protocol(format!("{what}: {name}: expected {expected}"))
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
     pub(crate) fn invalid(&self, name: &str, expected: &str) -> RemoteError {
-        Fields::refuse(self.what, name, expected)
+        Self::refuse(self.what, name, expected)
     }
 
     /// Each field, a name and its value's bytes, in ascending order of names.
@@ -315,6 +169,22 @@ impl<'a> Spans<'a> {
             );
         }
         Ok(items)
+    }
+
+    /// A list the result may omit, which then holds nothing, sent as pages when present; never
+    /// `null`.
+    pub(crate) fn paged(&self, name: &str) -> RemoteResult<Vec<&'a [u8]>> {
+        match self.present(name) {
+            None => Ok(Vec::new()),
+            Some(_) => self.pages(name),
+        }
+    }
+
+    /// An array the result may omit, which then holds nothing; never `null`.
+    pub(crate) fn listed(&self, name: &str) -> RemoteResult<Option<Items<'a>>> {
+        self.present(name)
+            .map(|bytes| Items::decode(bytes).ok_or_else(|| self.invalid(name, "an array")))
+            .transpose()
     }
 
     /// An array the result may omit, or spell as `null`.

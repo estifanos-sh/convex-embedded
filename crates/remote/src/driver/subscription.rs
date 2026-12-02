@@ -17,7 +17,7 @@ use super::{
 use crate::{
     ChangedRow, RemoteError, RemoteResult, RemoteTick,
     codec::Object,
-    fields::Fields,
+    fields::Spans,
     protocol, pull,
     sync::{FunctionResult, Timestamp, Value},
 };
@@ -536,7 +536,7 @@ impl PullLane {
             self.resolve.refused = Some(through);
             return Ok(());
         };
-        let hosted = Fields::exact(value.value()?, "resolve answer", &["named"])?.array("named")?;
+        let hosted = Spans::exact(value.bytes(), "resolve answer", &["named"])?.array("named")?;
         if hosted.len() != asked.len() {
             return Err(RemoteError::protocol(
                 "a resolve answer names another count of ids",
@@ -545,12 +545,12 @@ impl PullLane {
         let mut named = BTreeMap::new();
         let mut pairs = Vec::new();
         for ((table, minted), hosted) in asked.into_iter().zip(hosted) {
-            match hosted {
-                Value::String(hosted) => {
+            match Value::decode(hosted) {
+                Ok(Value::String(hosted)) => {
                     pairs.push((table, minted.clone(), hosted.clone()));
                     named.insert(hosted, minted);
                 }
-                Value::Null => {}
+                Ok(Value::Null) => {}
                 _ => return Err(RemoteError::protocol("a resolve answer names a non-id")),
             }
         }

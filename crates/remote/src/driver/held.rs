@@ -226,14 +226,14 @@ impl Watch {
     pub(crate) fn landed(
         &self,
         held: &Held,
-        landed: Vec<(String, Value)>,
+        landed: Vec<(String, value::Shared)>,
     ) -> RemoteResult<Vec<(String, Chunks)>> {
         let mut out = Vec::with_capacity(landed.len());
         for (field, value) in landed {
             let Some((name, _)) = self.wired.iter().find(|(_, wired)| **wired == field) else {
                 continue;
             };
-            out.push((name.clone(), chunks(&value.encode(), held.writer, None)?));
+            out.push((name.clone(), chunks(value.bytes(), held.writer, None)?));
         }
         Ok(out)
     }

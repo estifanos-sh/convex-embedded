@@ -7,7 +7,7 @@ use std::ascii;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroize as _;
 
-use crate::{Value, Writer};
+use crate::{Tag, Value, Writer};
 
 /// A SHA-256 digest.
 pub type Digest = [u8; 32];
@@ -119,6 +119,23 @@ impl Hasher {
     ) -> &mut Self {
         let mut out = Writer::hashing(std::mem::take(&mut self.inner));
         Value::object(&mut out, count, fields);
+        self.inner = out.hashed();
+        self
+    }
+
+    /// [`Self::object`] of fields each given as its value's own encoding.
+    pub fn entries<'a>(
+        &mut self,
+        count: usize,
+        fields: &mut dyn Iterator<Item = (&'a str, &'a [u8])>,
+    ) -> &mut Self {
+        let mut out = Writer::hashing(std::mem::take(&mut self.inner));
+        out.byte(Tag::OBJECT);
+        out.count(count);
+        for (name, value) in fields {
+            out.str(name);
+            out.raw(value);
+        }
         self.inner = out.hashed();
         self
     }
