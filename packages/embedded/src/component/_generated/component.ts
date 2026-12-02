@@ -207,6 +207,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 seed?: string;
                 writer: string;
               }>;
+              read?: any;
               rest: number;
               rowId: string;
               stood?: number;
