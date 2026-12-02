@@ -508,6 +508,28 @@ impl Sealer {
         }
     }
 
+    /// docs/spec/fields/sealed.yaml, Delivered: `value`, the answer of a device action's
+    /// `runQuery` or `runMutation`, with every sealed field of each document it carries opened, as
+    /// the application's answer is; a key still loading refuses it `EMBEDDED_PENDING`, as a sealed
+    /// argument of that call does, since the action awaits a value.
+    pub(crate) fn open(&mut self, value: &mut Value) -> Result<(), Failure> {
+        if !self.sealing() {
+            return Ok(());
+        }
+        let Some(store) = self.store.clone() else {
+            return Ok(());
+        };
+        let mut loading = false;
+        self.numbers = None;
+        self.walk(&store, value, 0, &mut loading)?;
+        if loading {
+            return Err(pending(
+                "a sealed value this action read waits on a key the deployment has not answered",
+            ));
+        }
+        Ok(())
+    }
+
     /// What delivering `waiting` hands on now: `None` while it waits on a key, held here. A
     /// watch's publication supersedes every earlier one of it held or refused, so none lands
     /// after it (principles.Deterministic).

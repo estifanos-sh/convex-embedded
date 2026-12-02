@@ -1977,14 +1977,18 @@ impl Handlers {
         if let Some(commit) = ran.commit.take() {
             out.commits.push(commit);
         }
-        match ran.done {
+        let mut value = match ran.done {
             Done::Returned(bytes) => match ran.value {
-                Some(value) => Ok(value),
+                Some(value) => value,
                 None => Value::decode(&bytes)
-                    .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
+                    .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value"))?,
             },
-            Done::Threw(failure) | Done::Failed(failure) => Err(failure.into()),
-        }
+            Done::Threw(failure) | Done::Failed(failure) => return Err(failure.into()),
+        };
+        cx.sealer
+            .open(&mut value)
+            .map_err(|failure| Rejected::from(Box::new(failure)))?;
+        Ok(value)
     }
 
     fn schedule_effect(

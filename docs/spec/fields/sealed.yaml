@@ -192,9 +192,12 @@ Delivered:
     fields, has each sealed field opened before the application sees it, under the keyring its
     audience field's row roots, whether the answer is the deployment's copy online or the device's
     run offline; a sealed value an answer carries apart from its document is handed on as its
-    envelope's bytes. A value whose envelope is not one, or names no generation of its keyring,
-    refuses the answer `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator
-    refuses `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold, whose sender
+    envelope's bytes. A device action is the application's code, so each answer of its `runQuery`
+    and `runMutation` is opened so before its handler sees it, and one holding a value whose key
+    is still loading refuses that call `EMBEDDED_PENDING`, since the action awaits a value. A
+    value whose envelope is not one, or names no generation of its keyring, refuses the answer
+    `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator refuses
+    `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold, whose sender
     record's signer the held logs do not yet cover, or which no held record of its handle opens,
     is Pending's, since a record that opens it could still arrive (sync/keys.yaml, Sender).
   from: [Envelope, sync/keys.Sender, principles.Deterministic, principles.Typed]
