@@ -29,7 +29,7 @@ import {
   type Folded,
   type Views,
 } from "../../sequence/chunk/fold";
-import { ItemId } from "../../sequence/chunk/items";
+import { type Item, ItemId } from "../../sequence/chunk/items";
 import { Keyeds } from "../../sequence/chunk/keyed";
 import { Tree } from "../../sequence/chunk/tree";
 import { type Applied as Wrote, Valued } from "../../sequence/chunk/valued";
@@ -60,7 +60,13 @@ import { FIRST, UNFOLDED, digest } from "./version";
 import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
-import type { Adopted, Applied, Parted, Raw } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Applied,
+  Bounded,
+  Parted,
+  Raw,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
 /** The index a reader gives a writer the field has not indexed yet: past every index a head holds,
@@ -129,9 +135,18 @@ const declared = (kind: Kind, address: Address): Kind => {
 export interface Judged {
   /** An insert, a put or a node at a key the state holds. */
   readonly held: boolean;
-  /** The value's bytes once applied: a text's exactly; any other kind's at most, what its record
-   * adds counted and what it takes away left to the render that ends the fold. */
+  /** The value's bytes once applied ({@link Bounded}): a text's exactly; any other kind's at most,
+   * what its record adds counted and what its drops and sets take away of the items the state
+   * holds taken off, a tree's descendants, a keyed edit's old value and a mark's left to the
+   * render that ends the fold. */
   readonly bytes: number;
+}
+
+/** An item a record's drops or sets name, as the state holds it before the record. */
+interface Taken {
+  readonly item: Item;
+  dropped: boolean;
+  readonly keys: Set<string>;
 }
 
 /** A control as a reader holds it, stored or an unstarted field's first state in memory, but its
@@ -891,7 +906,9 @@ export class Field {
     let held = false;
     let bytes = this.bytes;
     for (const edited of edits) {
-      const fold = this.#part(edited.address).fold;
+      const part = this.#part(edited.address);
+      const fold = part.fold;
+      const taken = new Map<string, Taken>();
       for (const op of edited.ops) {
         const places = op.kind === "insert" || op.kind === "put" || op.kind === "nest";
         if (places || (op.kind === "delete" && this.text))
@@ -901,10 +918,44 @@ export class Field {
               if (places) held ||= this.#holds(text, fold.router, piece);
               else bytes -= this.#covered(text, piece);
             }
+        if (op.kind === "drop" || op.kind === "set") Field.#taking(part, op, own, taken);
         bytes += Field.#added(op);
+      }
+      for (const { item, dropped, keys } of taken.values()) {
+        if (dropped) bytes -= sized(item.value);
+        else
+          for (const key of keys) {
+            const was = Values.object(item.value)?.[key];
+            if (was !== undefined) bytes -= sized(was);
+          }
       }
     }
     return { held, bytes };
+  }
+
+  /** {@link Bounded}: the item a drop or a set names as the state holds it before the record,
+   * noted once in `taken` with whether a drop takes it whole or the keys sets assign anew. */
+  static #taking(
+    this: void,
+    part: Part,
+    op: Extract<Op, { kind: "drop" | "set" }>,
+    own: number,
+    taken: Map<string, Taken>,
+  ): void {
+    const id = op.id.resolved([own]);
+    let noted = taken.get(id.name);
+    if (noted === undefined) {
+      const placed = part.fold.placed(id);
+      const item =
+        placed === undefined
+          ? undefined
+          : part.container.reader.read(incOf(placed.key.run)).item(part.fold.router, placed.key);
+      if (item === undefined) return;
+      noted = { item, dropped: false, keys: new Set() };
+      taken.set(id.name, noted);
+    }
+    if (op.kind === "drop") noted.dropped = true;
+    else noted.keys.add(op.key);
   }
 
   /** The bytes an op adds to the value. */

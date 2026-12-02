@@ -1138,13 +1138,18 @@ Bounded:
     Dead scalars count toward nothing, so lifetime history reaches no limit while the floor moves.
     An insert or a one-scalar op touches its own pages at any state. A slice stops at 2 MiB or 2,048
     commands. The row's own document size is checked at the push; concurrent growth past it fails
-    the fold, which Settled refuses. A row the deployment compiles, a Head, an adoption or a hosted
-    write, is no record: only its value's bound holds it, as plain Convex's write, and a row past a
-    slice is a slice of its own. A record's row is bounded with the bytes its `chunkRows` document
+    the fold, which Settled refuses. A fold judges a record's value before it applies as the bytes
+    the value holds, plus what the record adds, less what its deletes, drops and sets take away of
+    what the state holds (a tree's descendants, a keyed edit's old value and a mark's counted until
+    the render that ends the fold), so a record that replaces a value the push measured whole within
+    1 MiB, a list rewritten whole among them, is never refused for the bytes it replaces. A row the
+    deployment compiles, a Head, an adoption or a hosted write, is no record: only its value's bound
+    holds it, as plain Convex's write, and a row past a slice is a slice of its own. A record's row is bounded with the bytes its `chunkRows` document
     holds beside its records' (its field key, writer, wake, pair, seed and principal at their
     longest, and each record's framing), so a row the device admits is one the deployment's log
     inserts.
   from: [principles.OnePath, principles.Convex, runtime/limits/fields.Fits, Parted]
+  checked: [seeds, behind-limit]
 
 Answered:
   rule: >-

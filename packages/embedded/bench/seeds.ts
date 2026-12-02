@@ -72,12 +72,17 @@ export class SeedsCheck {
     });
   }
 
+  /** The run's row shows rewrite `rewrite`; the stage names what it showed last while it waits. */
   async #shows(run: string, rewrite: number): Promise<void> {
+    const waiting = `${this.#stage}: the deployment's row shows rewrite ${String(rewrite)}`;
+    this.#stage = `${waiting}; no answer yet`;
     await new Promise<void>((shown) => {
       const stop = this.#client.onUpdate(partsGet, { run }, (held) => {
         const items = record(record(held)?.doc)?.items;
         const first = Array.isArray(items) ? record(items[0])?.n : undefined;
-        if (!Array.isArray(first) || first[0] !== rewrite) return;
+        const at = Array.isArray(first) ? first[0] : undefined;
+        this.#stage = `${waiting}; it shows ${Array.isArray(items) ? items.length : "no"} items, the first from ${String(at)}`;
+        if (at !== rewrite) return;
         stop();
         shown();
       });
@@ -186,11 +191,12 @@ export class SeedsCheck {
     await this.#shows(tag, 1);
     await silent.online(false);
     const since = Date.now() / 1000;
-    this.#stage = `${tag}: ${writes} rewrites`;
     for (let at = 0; at < writes; at += 1) {
+      this.#stage = `${tag}: the writer's rewrite ${String(at)} of ${String(writes)} settles`;
       await writer.mutation(rewrite, { run: tag, ...ITEMS, fill: at });
       await writer.idle();
     }
+    this.#stage = tag;
     await this.#shows(tag, writes - 1);
     const failure = await this.#failure(field);
     if (failure !== undefined) this.#failures.push(`${tag}: wedged ${failure}`);
@@ -242,12 +248,12 @@ export class SeedsCheck {
     await writer.open(true);
     await writer.hold(partsGet, { run: tag }, Boolean);
     const since = Date.now() / 1000;
-    this.#stage = `${tag}: ${writes} rewrites`;
     for (let at = 0; at < writes; at += 1) {
+      this.#stage = `${tag}: the writer's rewrite ${String(at)} of ${String(writes)} settles`;
       await writer.mutation(rewrite, { run: tag, ...ITEMS, fill: at });
       await writer.idle();
     }
-    this.#stage = `${tag}: the row shows the last rewrite`;
+    this.#stage = tag;
     // A refused rewrite never renders: its settlement ends the wait the row's answer would.
     if (writer.settled.every((settled) => String(settled.outcome) === "applied"))
       await this.#shows(tag, writes - 1);

@@ -54,13 +54,21 @@ export class BehindCheck {
    * {@link Tail}: the run's last rewrite renders in the deployment's row. A fold that finds nothing
    * leaves its job named in the control ({@link Idle}), so the rendered row is the event.
    */
-  static async #rendered(client: ConvexClient, run: string, fill: number): Promise<void> {
+  static async #rendered(
+    client: ConvexClient,
+    run: string,
+    fill: number,
+    seen: (shows: string) => void,
+  ): Promise<void> {
     await new Promise<void>((shown) => {
       const stop = client.onUpdate(partsGet, { run }, (row) => {
         const items = record(record(row)?.doc)?.items;
-        if (!Array.isArray(items) || items.length !== ITEMS.count) return;
-        const numbers = record(items[0])?.n;
-        if (!Array.isArray(numbers) || numbers[0] !== fill) return;
+        const numbers = Array.isArray(items) ? record(items[0])?.n : undefined;
+        const first = Array.isArray(numbers) ? numbers[0] : undefined;
+        seen(
+          `${Array.isArray(items) ? items.length : "no"} items, the first from ${String(first)}`,
+        );
+        if (!Array.isArray(items) || items.length !== ITEMS.count || first !== fill) return;
         stop();
         shown();
       });
@@ -112,17 +120,24 @@ export class BehindCheck {
     await behind.online(false);
     await behind.mutation(rewrite, { run, count: 1, width: 1, fill: 1 });
     await behind.mutation(rewrite, { run, count: 1, width: 1, fill: 2 });
-    stage = "the log";
+    stage = "the log: the writer's small rewrite settles";
     await writer.mutation(rewrite, { run, count: 1, width: 1, fill: 3 });
     await writer.idle();
     for (let at = 0; at < REWRITES; at += 1) {
+      stage = `the log: the writer's rewrite ${String(at)} of ${String(REWRITES)} settles`;
       await writer.mutation(rewrite, { run, ...ITEMS, fill: at });
       await writer.idle();
     }
     const wedged = writer.settled.filter((settled) => settled.outcome !== "applied").length;
     // A refused rewrite never renders: its settlement ends the wait the row's answer would.
     if (wedged > 0) failures.push(`the writer's rewrites settled ${String(wedged)} not applied`);
-    else await BehindCheck.#rendered(client, run, REWRITES - 1);
+    else {
+      const waiting = `the log: the deployment's row shows the last rewrite, the first item from ${String(REWRITES - 1)}`;
+      stage = `${waiting}; no answer yet`;
+      await BehindCheck.#rendered(client, run, REWRITES - 1, (shows) => {
+        stage = `${waiting}; it shows ${shows}`;
+      });
+    }
     stage = "return";
     const started = performance.now();
     await behind.online(true);

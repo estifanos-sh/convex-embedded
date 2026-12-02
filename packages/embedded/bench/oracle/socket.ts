@@ -1,7 +1,7 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `notes`, `history` and `papers` modules,
+ * application's own (`bench/linear/convex`: the `reads`, `notes`, `history`, `papers` and `parts` modules,
  * their transports and run, the settle module, `embedded:push` and `embedded:pull`), each run by
  * its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -26,10 +26,12 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import * as history from "../linear/convex/history";
 import * as notes from "../linear/convex/notes";
 import * as papers from "../linear/convex/papers";
+import * as parts from "../linear/convex/parts";
 import * as reads from "../linear/convex/reads";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
 import * as notesTransport from "../linear/convex/_embedded/transport/notes";
 import * as papersTransport from "../linear/convex/_embedded/transport/papers";
+import * as partsTransport from "../linear/convex/_embedded/transport/parts";
 import * as readsTransport from "../linear/convex/_embedded/transport/reads";
 import * as settled from "../linear/convex/_embedded/transport/_settle";
 import { embeddedManifest } from "../linear/convex/_embedded/contract";
@@ -84,6 +86,7 @@ class Socket {
       ["notes", notes, notesTransport],
       ["history", history, historyTransport],
       ["papers", papers, papersTransport],
+      ["parts", parts, partsTransport],
     ] as const) {
       for (const [name, registration] of Object.entries(app))
         this.#registry.add(`${module}:${name}`, registration);

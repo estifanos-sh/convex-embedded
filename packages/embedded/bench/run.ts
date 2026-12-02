@@ -1302,6 +1302,10 @@ const scaleRace = async (prefix: string): Promise<void> => {
     cwd: workspace.package,
   });
   const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
+  await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
+    cwd: workspace.package,
+  });
+  const socket = join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs");
   const stores = mkdtempSync(join(workspace.scratch, "scale-"));
   const temporary = join(stores, "temporary");
   mkdirSync(temporary);
@@ -1351,6 +1355,13 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core own stand-ins", core, ["scale", "owned", pack, join(stores, "owned")]],
     ["core wrong answers", core, ["scale", "found", pack, join(stores, "found")]],
     ["core unrelated writes", core, ["scale", "watched", pack, join(stores, "watched")]],
+    [
+      "core nested inserts",
+      core,
+      ["scale", "papers", pack, socket, "1-7", "200", join(stores, "papers")],
+    ],
+    ["core mixed pushes", core, ["scale", "mixed", pack, socket, "50", join(stores, "mixed")]],
+    ["core rewritten parts", core, ["scale", "parts", pack, socket, join(stores, "parts")]],
     ["walker scale", "node", ["--no-warnings", walker, "scale"]],
     ["walker publish", "node", ["--no-warnings", walker, "publish"]],
     ["walker shells", "node", ["--no-warnings", walker, "shells"]],
