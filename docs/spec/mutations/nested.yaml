@@ -12,7 +12,8 @@ Seated:
   rule: >-
     On the deployment a nested call reads and writes the run's own rows, which Convex shares between
     a mutation and its subtransactions and drops with one that throws: before each nested call of an
-    application function, mutation or query alike, the run seats in its rows every collaborative
+    application function that reads the transaction, mutation or query alike (a query on the stale
+    snapshot reads none of its writes, so none is seated for it), the run seats in its rows every collaborative
     value it wrote since its last call, one patch a row of the fields that differ from what the row
     holds, and a nested mutation seats its own as it returns, its inserts among them, so a call
     reads what its caller wrote and no value crosses a call. A seat is the handler's own patches
@@ -26,10 +27,19 @@ Seated:
     to the row, which the record's verdict counts as what the row then holds, and the run reads the
     row from then on, the push's hold folding the field on the value its check read, never on what
     a seat wrote (fields/log.yaml, Holding); a head or stand of a field a nested call answers it wrote is forgotten alike. At its
-    first such call the run seats alike each held field it does not name whose stand answers it
+    first such call a record seats alike each held field it does not name whose stand answers it
     other than its row holds it, the call's records before it having written it (fields/log.yaml,
-    Prepared), so a nested call reads what its caller would, and reads the row from then on: no
-    verdict stores such a seat, so the run stores it back. A run keeps, for each
+    Prepared), so a nested call reads what its caller would, and reads the row from then on. No
+    verdict stores such a seat, and it is the shared run's, not the record's: a later record of
+    the run finding its row holding it seats nothing, and the run stores it back once, after its
+    last record or before a record the field no longer stands at that value for, where its row
+    still holds it, one patch a row, so a run's seats cost what its records read, never its
+    records times its rows. A record that writes the field, stores it, seats its head or is
+    answered a nested call's seat of it takes the run's seat as its own, what the field held
+    before it the value it keeps; until then a record's base, its answer and the row its kept
+    seat names read the field as the run stores it back. A field a record of the run left seated for
+    the call's hold reads, for each later record of the run no stand answers it for, what its row
+    held before that seat, as the call's check read it, never the seat its row holds. A run keeps, for each
     field before its first seat, the value the field held, the first kept standing, which a nested
     call answers up once; the record's verdicts, the head it compiles and the value it renders
     start from those, never from what a seat wrote. A run that seated anything renders

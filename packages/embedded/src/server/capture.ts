@@ -98,7 +98,7 @@ export class Capture implements HostedWriter {
   #need: { readonly tables: ReadonlySet<string>; readonly rows: ReadonlySet<string> } | undefined;
   readonly #missed = new Map<string, Miss>();
   /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
-  readonly #before = new Map<string, Map<string, unknown>>();
+  readonly #before = new Map<string, Map<string, ConvexValue | undefined>>();
   /** The fields `store` wrote, by row and field. */
   readonly #stored = new Set<string>();
   /** {@link Seated}: the seats `leave` left for the call's hold, by row and field. */
@@ -392,6 +392,7 @@ export class Capture implements HostedWriter {
       if (id === null) continue;
       const at = `${memberKey(table, id)}\u0000${field}`;
       this.#stored.add(at);
+      this.#stands?.stands.take(table, id, field);
       fieldsOf(rows, table, id).set(field, value);
       if (known === undefined) compared.delete(at);
       else compared.set(at, known);
@@ -408,6 +409,7 @@ export class Capture implements HostedWriter {
     rows: Rows,
     holding: boolean,
     compared: ReadonlyMap<string, Compared> = new Map(),
+    stood: ReadonlySet<string> = new Set(),
   ): Promise<number> {
     const located = [...rows.values()].map(({ table, id, fields }) => ({
       table,
@@ -422,13 +424,18 @@ export class Capture implements HostedWriter {
       const current = read[at] ?? null;
       if (id === null || current === null) continue;
       const key = memberKey(table, id);
-      const held = this.#before.get(key) ?? new Map<string, unknown>();
-      if (holding) this.#before.set(key, held);
+      const held = this.#before.get(key) ?? new Map<string, ConvexValue | undefined>();
+      const own = [...fields.keys()].some((field) => !stood.has(`${key}\u0000${field}`));
+      if (holding && own) this.#before.set(key, held);
       const stored: GenericDocument = { ...current };
       const tops = new Set<string>();
       for (const [field, value] of fields) {
         const before = fieldValue(current, field);
-        if (holding && !held.has(field)) held.set(field, before);
+        const seat = stood.has(`${key}\u0000${field}`);
+        if (holding && !seat && !held.has(field)) {
+          const run = this.#stands?.stands.take(table, id, field);
+          held.set(field, run === undefined ? before : run.before);
+        }
         const known = compared.get(`${key}\u0000${field}`);
         if (
           known !== undefined && known.held === before
@@ -436,6 +443,7 @@ export class Capture implements HostedWriter {
             : Value.equal(before ?? null, value ?? null)
         )
           continue;
+        if (holding && seat) this.#stands?.stands.seat(table, id, field, before, value);
         assignField(stored, field, value === undefined ? DELETE_FIELD : value);
         tops.add(root(field));
       }
@@ -473,30 +481,37 @@ export class Capture implements HostedWriter {
       for (const { field, value } of fields)
         fieldsOf(rows, table, id).set(field, value ?? undefined);
     for (const { table, id } of rows.values()) this.ledger.seated(table, id);
-    if (!inserted) this.#stood(rows);
-    const put = await this.#put(rows, true);
+    const stood = inserted ? new Set<string>() : this.#stood(rows);
+    const put = await this.#put(rows, true, new Map(), stood);
     return inserted ? put : put + (await this.#lift());
   }
 
   /**
    * {@link Seated}: each held field the record does not name that its reads answer from a stand,
-   * other than its row holds it, which a nested call reads from the row: seated, kept to store
-   * back, and read from its row from then on.
+   * other than its row holds it, which a nested call reads from the row: seated once for the run,
+   * which stores it back once its records ran, and read from its row from then on. Answers the
+   * fields `rows` gained, by row and field.
    */
-  #stood(rows: Rows): void {
+  #stood(rows: Rows): Set<string> {
+    const out = new Set<string>();
     const stands = this.#stands;
-    if (stands === undefined) return;
+    if (stands === undefined) return out;
     for (const { table, rowId, fields } of stands.stands.read(stands.rows)) {
       const key = memberKey(table, rowId);
       const heads = this.#heads.get(key);
+      const seats = stands.stands.seats(table, rowId);
       for (const [field, read] of fields) {
         const at = `${key}\u0000${field}`;
         if (this.#forgotten.has(at) || heads?.has(field) === true) continue;
         if (this.ledger.has(table, rowId, field)) continue;
+        const seat = seats?.get(field);
+        if (seat !== undefined && Value.equal(seat.value ?? null, read)) continue;
         fieldsOf(rows, table, rowId).set(field, read);
+        out.add(at);
         this.#forgotten.add(at);
       }
     }
+    return out;
   }
 
   /**
@@ -512,6 +527,7 @@ export class Capture implements HostedWriter {
         if (this.ledger.has(table, rowId, field)) continue;
         fieldsOf(rows, table, rowId).set(field, read);
         this.#lifted.add(`${key}\u0000${field}`);
+        this.#stands?.stands.take(table, rowId, field);
         fields.delete(field);
       }
       if (fields.size === 0) this.#heads.delete(key);
@@ -523,7 +539,7 @@ export class Capture implements HostedWriter {
    * {@link Seated}: what each field a nested call seated first held, as it answers it; and the
    * caller's taking it up, its own first seat of a field standing.
    */
-  get held(): Array<{ table: string; rowId: string; field: string; value?: unknown }> {
+  get held(): Array<{ table: string; rowId: string; field: string; value?: ConvexValue }> {
     return [...this.#before].flatMap(([key, fields]) => {
       const [table = "", rowId = ""] = key.split("\u0000");
       return [...fields].map(([field, value]) =>
@@ -532,12 +548,16 @@ export class Capture implements HostedWriter {
     });
   }
 
-  hold(held: readonly { table: string; rowId: string; field: string; value?: unknown }[]): void {
+  hold(
+    held: readonly { table: string; rowId: string; field: string; value?: ConvexValue }[],
+  ): void {
     for (const { table, rowId, field, value } of held) {
       const key = memberKey(table, rowId);
-      const fields = this.#before.get(key) ?? new Map<string, unknown>();
+      const fields = this.#before.get(key) ?? new Map<string, ConvexValue | undefined>();
       this.#before.set(key, fields);
-      if (!fields.has(field)) fields.set(field, value);
+      if (fields.has(field)) continue;
+      const run = this.#stands?.stands.take(table, rowId, field);
+      fields.set(field, run === undefined ? value : run.before);
     }
   }
 
@@ -614,6 +634,7 @@ export class Capture implements HostedWriter {
       const before = held.get(name);
       if (before === undefined || current[name] === undefined || digest(before) !== row) continue;
       this.#left.add(at);
+      this.#stands?.stands.leave(table, rowId, name, before);
     }
   }
 
@@ -623,7 +644,9 @@ export class Capture implements HostedWriter {
     const out = new Map<string, Seat>();
     for (const at of this.#left) {
       const [table = "", rowId = "", name = ""] = at.split("\u0000");
-      const current = this.#rows.get(memberKey(table, rowId));
+      const held = this.#rows.get(memberKey(table, rowId));
+      const current =
+        held === undefined || held === null ? held : this.#unstood(table, rowId, held);
       const value: unknown = current?.[name];
       if (current === undefined || current === null || value === undefined) continue;
       out.set(at, {
@@ -785,10 +808,22 @@ export class Capture implements HostedWriter {
   async base(table: string, id: string): Promise<GenericDocument | null> {
     const row = await this.known(table, id);
     const held = this.#before.get(memberKey(table, id));
-    if (row === null || held === undefined) return row;
-    const based: GenericDocument = { ...row };
+    if (row === null) return row;
+    const unstood = this.#unstood(table, id, row);
+    if (held === undefined) return unstood;
+    const based: GenericDocument = { ...unstood };
     for (const [field, value] of held) assignField(based, field, value ?? DELETE_FIELD);
     return based;
+  }
+
+  /** {@link Seated}: `row` with each field the run seated, and no record of it took since, holding
+   * what it held before the seat, as the run stores it back. */
+  #unstood(table: string, id: string, row: GenericDocument): GenericDocument {
+    const seats = this.#stands?.stands.seats(table, id);
+    if (seats === undefined) return row;
+    const out: GenericDocument = { ...row };
+    for (const [field, { before }] of seats) assignField(out, field, before ?? DELETE_FIELD);
+    return out;
   }
 
   /** `known`, projected as the function sees it. */
@@ -1014,7 +1049,8 @@ export class Capture implements HostedWriter {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
       const key = memberKey(table, id);
-      const current = this.#inserted.get(key) ?? (await this.known(table, id));
+      const known = this.#inserted.get(key) ?? (await this.known(table, id));
+      const current = known === null ? null : this.#unstood(table, id, known);
       if (
         current === null ? inserted : !inserted && (this.#read.has(key) || !this.#replaced.has(key))
       )

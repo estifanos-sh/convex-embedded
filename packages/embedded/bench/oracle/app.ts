@@ -6,7 +6,8 @@
  * its row again, an edit of one field (reading the `count` query before or after its write when
  * asked, and writing more than its argument when asked), an edit through a nested replicated
  * call that reads and writes the caller's row, an edit through a nested replicated call that reads
- * the row's text its call's earlier records wrote and stamps it in a plain column, and a delete. Each is registered in a
+ * the row's text its call's earlier records wrote and stamps it in a plain column, an edit of a plain
+ * column after a nested query on the stale snapshot, and a delete. Each is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
  */
@@ -62,6 +63,7 @@ const NAMES = [
   "nested",
   "stamp",
   "peek",
+  "glance",
   "remove",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
@@ -233,6 +235,19 @@ const notes = {
       const after = await ctx.db.get("notes", before._id);
       if (after === null) throw new ConvexError("oracle: the nested call deleted the note");
       await ctx.db.patch("notes", before._id, { n: after.n + 1 });
+      return null;
+    },
+  }),
+  glance: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.runQuery(count, {}, { useStaleSnapshot: true });
+      await ctx.db.patch("notes", row._id, { n: row.n + 7 });
       return null;
     },
   }),

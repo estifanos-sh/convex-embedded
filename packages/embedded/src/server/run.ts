@@ -305,9 +305,11 @@ export class Run {
       runQuery: queryCall((reference, args, options) => {
         const application = applicationName(reference) !== undefined;
         if (application) this.#stream?.word();
+        // A query on the stale snapshot reads none of the transaction's writes, a seat among them.
+        const reads = application && options?.useStaleSnapshot !== true;
         return this.capture.turn.queue(async () => {
-          if (application) await this.#seat();
-          if (application && options?.useStaleSnapshot !== true) this.#joined = true;
+          if (reads) await this.#seat();
+          if (reads) this.#joined = true;
           await this.#guard(reference);
           return await queries(reference, args, options);
         });

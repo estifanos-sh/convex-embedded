@@ -17,8 +17,9 @@
  * an earlier record of the same call inserted (born), each maybe reading the `count` query before
  * or after its write or writing more than its argument (replaced), edits through a nested
  * replicated call reading and writing the caller's row, a nested call stamping the text the
- * call's earlier records left in a plain column (docs/spec/mutations/nested.yaml, Seated), and
- * deletes, born rows among them; calls
+ * call's earlier records left in a plain column (docs/spec/mutations/nested.yaml, Seated), an edit
+ * of a plain column after a nested query on the stale snapshot, each such nested call's row the
+ * next record's of the call as often as not, and deletes, born rows among them; calls
  * follow each other settled or not.
  *
  * The judge (principles.NoLoss): every record not drawn to throw is answered `merge` or `head`,
@@ -74,7 +75,7 @@ interface Born {
 
 /** One record as the device built it. */
 interface Sent {
-  readonly name: "insert" | "born" | "edit" | "nested" | "peek" | "remove";
+  readonly name: "insert" | "born" | "edit" | "nested" | "peek" | "glance" | "remove";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -203,6 +204,8 @@ export class Replay {
   #records = 0;
   /** Whether every job a call scheduled ran since the last call. */
   #settled = true;
+  /** The row the call's last nested call read, which its next record edits as often as not. */
+  #follow: string | undefined;
   #step = 0;
   readonly #log: string[] = [];
 
@@ -361,6 +364,7 @@ export class Replay {
     const views = new Map<string, Viewed>();
     /** What the call's records wrote of each field the device holds no chunk of, by row and field. */
     const written = new Map<string, Value>();
+    this.#follow = undefined;
     for (let at = 0; at < count; at += 1) {
       const record = await this.#draw(born, removed, replaced, views, written);
       if (record !== undefined) sent.push(record);
@@ -556,7 +560,14 @@ export class Replay {
       );
     }
     const inCall = standing.filter((key) => born.has(key));
-    const key = inCall.length > 0 && random.next() < 0.5 ? random.of(inCall) : random.of(standing);
+    const follow = this.#follow;
+    this.#follow = undefined;
+    const key =
+      follow !== undefined && standing.includes(follow) && random.next() < 0.5
+        ? follow
+        : inCall.length > 0 && random.next() < 0.5
+          ? random.of(inCall)
+          : random.of(standing);
     if (roll < 0.3) {
       removed.add(key);
       this.#counter = counter;
@@ -564,9 +575,18 @@ export class Replay {
         rows.delete(key);
       });
     }
+    if (roll >= 0.96) {
+      this.#follow = key;
+      this.#counter = counter;
+      return this.#sent("glance", { key }, counter, key, false, [], undefined, (rows) => {
+        const row = rows.get(key);
+        if (row !== undefined) rows.set(key, { ...row, n: Number(row.n) + 7 });
+      });
+    }
     if (roll >= 0.92) {
       const edited = standing.filter((each) => written.has(`${each}\u0000body`));
       const peeked = edited.length > 0 ? random.of(edited) : key;
+      this.#follow = peeked;
       this.#counter = counter;
       return this.#sent("peek", { key: peeked }, counter, peeked, false, [], undefined, (rows) => {
         const row = rows.get(peeked);

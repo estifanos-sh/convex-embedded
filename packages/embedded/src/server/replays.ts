@@ -23,7 +23,7 @@ import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
-import { Values } from "../sequence/values";
+import { Value as Values } from "../client/value";
 import {
   Envelopes,
   type Forwarded,
@@ -173,7 +173,8 @@ export class Replays {
       );
     if ("forward" in transport) return await this.forwarded(guarded, authored);
     const { replay } = transport;
-    return await this.replay(
+    const stood = new Stands(replay.stood);
+    const replayed = await this.replay(
       guarded,
       name,
       authored,
@@ -181,10 +182,12 @@ export class Replays {
         ...replay,
         written: new Set(replay.written.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
         woken: new Map(replay.woken.map(({ field, job }) => [field, job])),
-        stood: new Stands(replay.stood),
+        stood,
       },
       opened,
     );
+    await stood.restore(guarded.db, true);
+    return replayed;
   }
 
   /** {@link ForwardLaw}, {@link Added} */

@@ -197,6 +197,7 @@ export class Runs {
       const holds = (record.pushed.held ?? []).map((held) => read.get(Runs.#key(held)));
       const from = chain.bases(record, own);
       stood.add(record.stood ?? []);
+      await stood.restore(this.ctx.db, false);
       try {
         const validating = marks.now();
         const ids = new Lineages(this.ctx, target.installation);
@@ -305,6 +306,7 @@ export class Runs {
         break;
       }
     }
+    await stood.restore(this.ctx.db, true);
     // The last push is the run's, not a record's: a record that spent the room still logs, or the run fails whole.
     delete opened.room;
     await log();

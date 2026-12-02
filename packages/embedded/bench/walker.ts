@@ -106,6 +106,7 @@ import { BornCheck } from "./walker/born";
 import { UnmintedCheck } from "./walker/unminted";
 import { InsertCost } from "./walker/inserted";
 import { LiftedCheck } from "./walker/lifted";
+import { StoodCost } from "./walker/stood";
 import { LargeCost } from "./walker/large";
 import { PresenceCheck } from "./walker/presence";
 import { WalkCost } from "./walker/walkcost";
@@ -247,6 +248,10 @@ if (command === "scale") {
   if (!(await PresenceCheck.run())) process.exitCode = 1;
 } else if (command === "lifted") {
   const { lines, flat } = await LiftedCheck.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "stood") {
+  const { lines, flat } = await StoodCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "large") {
