@@ -222,12 +222,12 @@ impl<'t> Keys<'t> {
     fn write_owned(&mut self, key: Owned, value: Vec<u8>) {
         match key {
             Owned::Built(key) => {
-                self.kept.lock().write(key.as_bytes(), Some(&value));
+                self.kept_write(key.as_bytes(), Some(&value));
                 self.txn.write(key.as_bytes(), value);
                 self.done(Spelled::Built(key));
             }
             Owned::Bytes(key) => {
-                self.kept.lock().write(&key, Some(&value));
+                self.kept_write(&key, Some(&value));
                 self.txn.write(key, value);
             }
         }
@@ -240,12 +240,12 @@ impl<'t> Keys<'t> {
     fn delete_owned(&mut self, key: Owned) {
         match key {
             Owned::Built(key) => {
-                self.kept.lock().write(key.as_bytes(), None);
+                self.kept_write(key.as_bytes(), None);
                 self.txn.delete(key.as_bytes());
                 self.done(Spelled::Built(key));
             }
             Owned::Bytes(key) => {
-                self.kept.lock().write(&key, None);
+                self.kept_write(&key, None);
                 self.txn.delete(key);
             }
         }
@@ -260,7 +260,7 @@ impl<'t> Keys<'t> {
     }
 
     pub(crate) fn delete_range(&mut self, lower: Vec<u8>, upper: Vec<u8>) {
-        self.kept.lock().range(&lower, &upper);
+        self.kept_range(&lower, &upper);
         self.txn.delete_range(lower, upper);
     }
 

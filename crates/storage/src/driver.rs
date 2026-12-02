@@ -12,6 +12,10 @@ use crate::outbox::{Frame, Outbox, RESERVE, Restored, Restoring};
 mod cuts;
 #[cfg(feature = "counters")]
 pub use cuts::{Cuts, cuts};
+#[cfg(feature = "counters")]
+mod misheld;
+#[cfg(feature = "counters")]
+pub use misheld::{Misheld, misheld};
 
 #[cold]
 #[optimize(size)]
@@ -1125,7 +1129,7 @@ impl Driver {
                     self.owe();
                 }
             }
-            Err(_) => self.names.lock().rollback(),
+            Err(_) => self.rolled_back(),
         }
         committed.map_err(|error| self.found(error))
     }

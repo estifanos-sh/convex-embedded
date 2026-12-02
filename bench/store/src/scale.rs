@@ -12,6 +12,8 @@ pub mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod memtable;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod misheld;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod order;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod outbox;

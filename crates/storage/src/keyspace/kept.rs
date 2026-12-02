@@ -11,10 +11,11 @@
 //! savepoint (docs/spec/storage/durability.md, Savepoint), one a key for each open savepoint,
 //! so memory never answers a value no commit left. Every write and deletion goes through
 //! [`Keys`], which stages each one of a key held here; a range deleted stages each held key it
-//! covers as absent. A key never read through [`Keys::kept`] is not held. A snapshot read
-//! answers from what the commits left, which may be a commit later than the version it pinned,
-//! and holds what it read only when no locked transaction began since before its pin: one that
-//! did may have written the key without memory knowing it.
+//! covers as absent; a snapshot's keyspaces stage nothing, since no commit takes what they wrote.
+//! A key never read through [`Keys::kept`] is not held. A snapshot read answers from memory, and
+//! holds what it read, only while no locked transaction began since before its pin: one that did
+//! may have committed a value later than the version the snapshot pinned, or written the key
+//! without memory knowing it.
 
 use rustc_hash::FxHashMap;
 
@@ -111,8 +112,12 @@ impl Kept {
         }
     }
 
-    /// The value `key` holds at the last commit, when memory knows it.
-    fn pinned(&self, key: &[u8]) -> Option<&Value> {
+    /// The value `key` holds in the version a snapshot pinned under `stamp`, when memory knows it:
+    /// only while no locked transaction began since.
+    fn pinned(&self, key: &[u8], stamp: Option<u64>) -> Option<&Value> {
+        if stamp.is_none() || self.stamp() != stamp {
+            return None;
+        }
         let slot = self.slots.get(*self.at.get(key)?)?;
         slot.known.then_some(&slot.committed)
     }
@@ -152,14 +157,14 @@ impl Kept {
     }
 
     /// Stages what the transaction in flight wrote to `key`, once memory holds it.
-    pub(crate) fn write(&mut self, key: &[u8], value: Option<&[u8]>) {
+    fn write(&mut self, key: &[u8], value: Option<&[u8]>) {
         if let Some(&at) = self.at.get(key) {
             self.stage_at(at, value);
         }
     }
 
     /// Stages each held key in `[lower, upper)` as absent: the transaction in flight deleted it.
-    pub(crate) fn range(&mut self, lower: &[u8], upper: &[u8]) {
+    fn range(&mut self, lower: &[u8], upper: &[u8]) {
         let covered: Vec<usize> = self
             .at
             .iter()
@@ -273,6 +278,20 @@ impl Kept {
 }
 
 impl Keys<'_> {
+    /// Stages what this transaction wrote to `key`, once memory holds it and a commit may take it.
+    pub(super) fn kept_write(&self, key: &[u8], value: Option<&[u8]>) {
+        if matches!(self.reads, Reads::Locked) {
+            self.kept.lock().write(key, value);
+        }
+    }
+
+    /// Stages each held key in `[lower, upper)` as absent, as [`Self::kept_write`] does.
+    pub(super) fn kept_range(&self, lower: &[u8], upper: &[u8]) {
+        if matches!(self.reads, Reads::Locked) {
+            self.kept.lock().range(lower, upper);
+        }
+    }
+
     /// The value `key` holds, read from the store once and from memory after.
     pub(crate) fn kept<'k>(
         &self,
@@ -289,7 +308,7 @@ impl Keys<'_> {
             let kept = self.kept.lock();
             let held = match self.reads {
                 Reads::Locked => kept.locked(key),
-                Reads::Pinned(_) => kept.pinned(key),
+                Reads::Pinned(stamp) => kept.pinned(key, stamp),
             };
             if let Some(value) = held {
                 return Ok(value.get());
