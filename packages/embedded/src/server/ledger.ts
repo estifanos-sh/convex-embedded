@@ -137,6 +137,23 @@ export class Ledger {
       if (known) yield [field, value];
   }
 
+  /** Whether the run or a nested call of it wrote the row's field. */
+  has(table: string, id: string, field: string): boolean {
+    return this.#values.get(key(table, id))?.fields.has(field) === true;
+  }
+
+  /** The row's field as the run left it, a nested call's write read from its row; none where
+   * neither the run nor its calls wrote it. */
+  async left(table: string, id: string, field: string): Promise<{ value: unknown } | undefined> {
+    const entry = this.#values.get(key(table, id))?.fields.get(field);
+    if (entry === undefined) return undefined;
+    if (!entry.known) {
+      entry.value = await this.reader(table, id, field);
+      entry.known = true;
+    }
+    return { value: entry.value };
+  }
+
   /** Each row the run wrote, in the order it first wrote them. */
   rows(): IterableIterator<Readonly<Touched>> {
     this.#sort();

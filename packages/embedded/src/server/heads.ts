@@ -848,6 +848,8 @@ export class Heads {
       if (left?.written !== undefined) holding.row = digest(left.written);
       else if (left !== undefined && left.unwritten !== true)
         holding.row = prepared.prepared.digest;
+      else if (left?.seated === true && prepared.prepared.read !== undefined)
+        holding.row = digest(prepared.prepared.read);
       if (held.stamp !== undefined && !(Number.isSafeInteger(held.stamp) && held.stamp > 0))
         throw inadmissible("limitExceeded", "a frame stamped past 2^53 - 1");
       const stamped =

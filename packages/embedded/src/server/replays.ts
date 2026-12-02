@@ -35,6 +35,7 @@ import {
   type PushedField,
   type Replayed,
   type Replaying,
+  type Wrote,
   transportedValidator,
 } from "./batch";
 import { Crossed } from "./crossed";
@@ -481,24 +482,22 @@ export class Replays {
         tail: tail.wire,
       })),
     };
-    const heads = (replay.heads ?? []).map(({ table, rowId, name, digest: expected, moved }) => {
-      const written = [...capture.ledger.written(table, rowId)].find(([field]) => field === name);
-      const left = written?.[1];
-      if (left === undefined || left === null)
-        return {
-          table,
-          rowId,
-          name,
-          unwritten: true as const,
-          ...(moved === true ? { kept: true as const } : {}),
-        };
-      return {
-        table,
-        rowId,
-        name,
-        ...(digest(left) === expected ? {} : { written: left }),
-      };
-    });
+    const heads: Wrote[] = [];
+    for (const { table, rowId, name, digest: expected, moved } of replay.heads ?? []) {
+      const left = (await capture.ledger.left(table, rowId, name))?.value;
+      heads.push(
+        left === undefined || left === null
+          ? {
+              table,
+              rowId,
+              name,
+              unwritten: true as const,
+              ...(capture.lifted(table, rowId, name) ? { seated: true as const } : {}),
+              ...(moved === true ? { kept: true as const } : {}),
+            }
+          : { table, rowId, name, ...(digest(left) === expected ? {} : { written: left }) },
+      );
+    }
     const left = async () => ({
       ...(replay.heads === undefined ? {} : { heads }),
       rows: await capture.changes(

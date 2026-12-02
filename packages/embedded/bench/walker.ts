@@ -51,6 +51,8 @@
  *   record, as `walker/written.ts` does (S3);
  * - `attached` runs `r` and `10r` records naming a hosted `_storage` id in one shared run, each
  *   applying, and counts the system `normalizeId` calls a record, as `walker/attached.ts` does (F1);
+ * - `lifted` runs a record over a held head its row does not hold, whose handler reads each of
+ *   `n` and `10n` rows around a nested call reading or writing it, as `walker/lifted.ts` does (S14);
  * - `unheld` counts the rows a record naming no field keeps its run's held write of, `n` and
  *   `10n` rows, as `walker/unheld.ts` does (S13);
  * - `presence` removes, empties and writes again a held text and a held map in hosted runs,
@@ -89,6 +91,7 @@ import { BacklogCost } from "./walker/backlog";
 import { WrittenCost } from "./walker/written";
 import { AttachedCost } from "./walker/attached";
 import { UnheldCheck } from "./walker/unheld";
+import { LiftedCheck } from "./walker/lifted";
 import { PresenceCheck } from "./walker/presence";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
@@ -223,6 +226,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "presence") {
   if (!(await PresenceCheck.run())) process.exitCode = 1;
+} else if (command === "lifted") {
+  const { lines, flat } = await LiftedCheck.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
 } else if (command === "unheld") {
   const { lines, flat } = await UnheldCheck.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);

@@ -129,8 +129,10 @@ export const wroteValidator = () =>
     name: v.string(),
     written: v.optional(v.any()),
     kept: v.optional(v.literal(true)),
-    /** The handler wrote nothing of the field, so its row holds what it held before. */
+    /** The handler wrote nothing of the field, so its row holds what it held before, or where
+     * `seated`, what the record read of it ({@link SeatedLaw}). */
     unwritten: v.optional(v.literal(true)),
+    seated: v.optional(v.literal(true)),
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
 

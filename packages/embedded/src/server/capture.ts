@@ -78,6 +78,11 @@ export class Capture implements HostedWriter {
   });
   /** What a read of each field held as chunks answers in a device's record: `render(S)`, by row. */
   readonly #heads = new Map<string, Map<string, ConvexValue>>();
+  /** {@link Seated}: the held fields a nested call answered it wrote, by row and field, which the
+   * run reads from their row from then on, no head nor stand answering them. */
+  readonly #forgotten = new Set<string>();
+  /** {@link Seated}: the held fields the record names whose head a seat wrote to their row. */
+  readonly #lifted = new Set<string>();
   /** What a read of each field held as chunks the record does not name answers, its run's. */
   #stands: { readonly stands: Stands; readonly rows: ReadonlySet<string> } | undefined;
   /** {@link Needed}: for a record replayed alone by need, the tables a field named before it
@@ -463,7 +468,28 @@ export class Capture implements HostedWriter {
       for (const { field, value } of fields)
         fieldsOf(rows, table, id).set(field, value ?? undefined);
     for (const { table, id } of rows.values()) this.ledger.seated(table, id);
-    return await this.#put(rows, true);
+    const put = await this.#put(rows, true);
+    return inserted ? put : put + (await this.#lift());
+  }
+
+  /**
+   * {@link Seated}: seats each held field the record names whose head its row does not hold and
+   * the run did not write, then reads it from its row. Its push stores the field's head once the
+   * record is judged, so nothing keeps what the row held to store back.
+   */
+  async #lift(): Promise<number> {
+    const rows: Rows = new Map();
+    for (const [key, fields] of this.#heads) {
+      const [table = "", rowId = ""] = key.split("\u0000");
+      for (const [field, read] of fields) {
+        if (this.ledger.has(table, rowId, field)) continue;
+        fieldsOf(rows, table, rowId).set(field, read);
+        this.#lifted.add(`${key}\u0000${field}`);
+        fields.delete(field);
+      }
+      if (fields.size === 0) this.#heads.delete(key);
+    }
+    return rows.size === 0 ? 0 : await this.#put(rows, false);
   }
 
   /**
@@ -585,6 +611,22 @@ export class Capture implements HostedWriter {
     const held = this.#heads.get(key) ?? new Map<string, ConvexValue>();
     held.set(field, read);
     this.#heads.set(key, held);
+  }
+
+  /** {@link Seated}: whether a seat wrote the record's head of the field to its row. */
+  lifted(table: string, rowId: string, field: string): boolean {
+    return this.#lifted.has(`${memberKey(table, rowId)}\u0000${field}`);
+  }
+
+  /** {@link Seated}: the fields a nested call answered it wrote read from their row from now on. */
+  forget(fields: readonly { table: string; rowId: string; field: string }[]): void {
+    for (const { table, rowId, field } of fields) {
+      const key = memberKey(table, rowId);
+      this.#forgotten.add(`${key}\u0000${field}`);
+      const held = this.#heads.get(key);
+      held?.delete(field);
+      if (held?.size === 0) this.#heads.delete(key);
+    }
   }
 
   /** {@link Fence} */
@@ -727,7 +769,8 @@ export class Capture implements HostedWriter {
         ))
           assignField(row, field, held ?? DELETE_FIELD);
         for (const [field, read] of viewed?.get(rowId) ?? []) assignField(row, field, read);
-        for (const [field, read] of this.stood(table, rowId) ?? []) assignField(row, field, read);
+        for (const [field, read] of this.stood(table, rowId) ?? [])
+          if (!this.#forgotten.has(`${key}\u0000${field}`)) assignField(row, field, read);
         for (const [field, read] of this.#heads.get(key) ?? []) assignField(row, field, read);
         for (const [field, written] of this.ledger.written(table, rowId))
           assignField(row, field, written === null ? DELETE_FIELD : written);

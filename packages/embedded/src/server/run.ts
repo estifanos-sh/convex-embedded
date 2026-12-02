@@ -429,6 +429,7 @@ export class Run {
     this.capture.lineages.hand(named, []);
     this.capture.clearMaterialized([...rows, ...fields]);
     this.capture.ledger.absorb(rows, fields, embeddedJoined);
+    this.capture.forget(fields);
     this.capture.hold(held);
     this.schedules.absorb(effects.filter(({ kind }) => kind === "schedule"));
     this.uploads.absorb(effects.filter(({ kind }) => kind === "upload"));

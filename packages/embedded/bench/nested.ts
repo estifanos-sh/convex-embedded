@@ -437,9 +437,16 @@ export class NestedCheck {
         );
         const args = made.reduce((sum, { args }) => sum + args, 0);
         const result = made.reduce((sum, { result }) => sum + result, 0);
-        const views = components
-          .filter(({ target }) => target.endsWith("fields/view"))
-          .reduce((sum, { viewed }) => sum + viewed, 0);
+        const views =
+          components
+            .filter(({ target }) => target.endsWith("fields/view"))
+            .reduce((sum, { viewed }) => sum + viewed, 0) +
+          Math.max(
+            0,
+            ...nested
+              .filter(({ target }) => target.endsWith("_settle:checking"))
+              .map(({ viewed }) => viewed),
+          );
         const cut = lines >= LINES;
         sequences[name]?.push({
           args: made.map(({ args }) => args),

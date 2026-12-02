@@ -288,11 +288,17 @@ export class Calls {
     return [used("databaseQueries"), used("documentsRead")];
   }
 
-  /** A `fields/view` call as `view=<asks>:<answers>`, each field its flags' first letters. */
+  /** A `fields/view` call as `view=<asks>:<answers>`, each field its flags' first letters; a
+   * push's check of its held fields (`_settle:checking`) as `view=<h a field>:`. */
   static #viewing(this: void, target: string, called: unknown, result: unknown): string[] {
-    if (!target.endsWith("fields/view")) return [];
     const at = (held: unknown, name: string): unknown =>
       typeof held === "object" && held !== null ? Reflect.get(held, name) : undefined;
+    if (target.endsWith("_settle:checking")) {
+      const pages = at(at(called, "args"), "fields");
+      const held = Array.isArray(pages) ? pages.flat() : [];
+      return [`view=${held.map(() => "h").join(",")}:`];
+    }
+    if (!target.endsWith("fields/view")) return [];
     const given = at(called, "args");
     const answered: unknown = typeof result === "string" ? JSON.parse(result) : result;
     const asked = at(given, "fields") ?? [given];
