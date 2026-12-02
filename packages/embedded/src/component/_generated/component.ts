@@ -199,6 +199,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               field: string;
               job?: string;
               kind: any;
+              left?: string;
               level?: number;
               name: string;
               own?: Array<{
@@ -262,7 +263,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   more: boolean;
                   records: number;
                   shown: boolean;
-                  value: any;
+                  value?: any;
                   version: { counter: number; nonce: string };
                 }
               | { flipped: number; kind: "collected"; more: boolean };
