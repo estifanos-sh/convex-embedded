@@ -14,6 +14,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use crate::error::Error;
 
 use super::key::{El, Inc, Key, Part, Run};
+use super::router::Router;
 use super::text::{Chars, Seg, Span, count};
 
 /// One span of the old incarnation's chars, and where its first char went.
@@ -232,6 +233,24 @@ impl Maps {
     #[must_use]
     pub fn holds(&self, inc: Inc) -> bool {
         self.maps.contains_key(&inc)
+    }
+
+    /// The maps as they stood while `router` was its container's: a map retiring an incarnation
+    /// the router holds came after it, for a retired incarnation never stands again.
+    #[must_use]
+    pub fn before(&self, router: &Router) -> Self {
+        if !self.maps.keys().any(|inc| router.holds(*inc)) {
+            return self.clone();
+        }
+        let maps: FxHashMap<Inc, Rc<Map>> = self
+            .maps
+            .iter()
+            .filter(|(inc, _)| !router.holds(**inc))
+            .map(|(inc, map)| (*inc, Rc::clone(map)))
+            .collect();
+        Self {
+            maps: Rc::new(maps),
+        }
     }
 
     /// The incarnations that stand where `inc` stood, in key order: `inc` itself when no map

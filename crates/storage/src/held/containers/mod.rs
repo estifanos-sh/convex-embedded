@@ -634,9 +634,12 @@ pub struct Folds {
 
 /// B(version, client) as [`Containers::base`] answers it: each container of its window, folded
 /// again over the head, in `over`; every other is the view's. `folded` counts the records the
-/// call folded.
+/// call folded. `before` holds, for each container a landing's replaced docs took back, the maps
+/// its folds read: those of the head while the router it was taken back to stood
+/// (docs/spec/fields/log.yaml, Repointed).
 pub(super) struct Base {
     over: Vec<Docs>,
+    before: Vec<Option<Docs>>,
     window: Vec<bool>,
     folded: u64,
 }

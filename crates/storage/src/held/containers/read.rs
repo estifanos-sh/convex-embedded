@@ -251,7 +251,7 @@ impl Containers {
         if !records.is_empty()
             && self
                 .fold_into(
-                    &[],
+                    &kept.base.before,
                     &[],
                     &mut kept.base.over,
                     &records,
@@ -297,6 +297,7 @@ impl Containers {
     ) -> Result<(Base, Option<Rank>), StorageError> {
         let mut base = Base {
             over: vec![Docs::default(); self.head.len()],
+            before: Vec::new(),
             window: vec![false; self.head.len()],
             folded: 0,
         };
@@ -354,6 +355,17 @@ impl Containers {
                 ops,
             })
             .collect();
+        base.before = base
+            .over
+            .iter()
+            .zip(&self.head)
+            .map(|(over, head)| {
+                (!over.router.entries().is_empty()).then(|| Docs {
+                    maps: head.maps.before(&over.router),
+                    ..Docs::default()
+                })
+            })
+            .collect();
         let undone = Draft::new(0, Mutation::default(), 0, 0, edits);
         let mut records: Vec<&Draft> = landed()
             .chain(pending())
@@ -363,7 +375,13 @@ impl Containers {
         base.folded = records.len() as u64;
         let last = records.last().map(|record| self.rank(record));
         records.insert(0, &undone);
-        self.fold_into(&[], &[], &mut base.over, &records, &mut Traces::default())?;
+        self.fold_into(
+            &base.before,
+            &[],
+            &mut base.over,
+            &records,
+            &mut Traces::default(),
+        )?;
         Ok((base, last))
     }
 
