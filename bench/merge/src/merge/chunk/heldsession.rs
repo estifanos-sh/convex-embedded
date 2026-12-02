@@ -35,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use remote::held::{Admission, Chunks, Fields, Held, Named, Next, Page, Status, Transition};
 use sequence::chunk::fold::Edited;
+use sequence::chunk::key::Tie;
 use sequence::chunk::rank::Rank;
 use sequence::{Kind, Writer};
 use serde_json::{Value as Json, json};
@@ -115,6 +116,8 @@ pub(super) struct Sent {
 
 pub(super) struct Member {
     pub(super) field: Field,
+    /// The writer this member writes as, whose tie its frames and its held index name.
+    pub(super) writer: Writer,
     pub(super) stamp: u64,
     pub(super) placed: Vec<usize>,
     pub(super) inbox: Vec<(usize, usize)>,
@@ -614,19 +617,17 @@ pub(super) fn land(
         decoded: (hosted.answered - answered) * peers.len() as u64,
         ..Released::default()
     };
+    let ties: Vec<Tie> = peers.iter().map(|member| member.writer.tie()).collect();
     for (me, member) in peers.iter_mut().enumerate() {
         let me = u32::try_from(me).map_err(|_| "member")?;
         let containers = member.containers()?;
         containers.freshen().map_err(held)?;
         let before = containers.folds.records;
         for place in indexed.iter().filter(|place| **place != me) {
-            containers
-                .index(
-                    *place,
-                    writer(usize::try_from(*place).map_err(|_| "member")?).tie(),
-                    *place,
-                )
-                .map_err(held)?;
+            let tie = ties
+                .get(usize::try_from(*place).map_err(|_| "member")?)
+                .ok_or("a member")?;
+            containers.index(*place, *tie, *place).map_err(held)?;
         }
         containers
             .jump(
@@ -696,6 +697,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             .map_err(held)?;
         peers.push(Member {
             field,
+            writer: writer(me),
             stamp: 0,
             placed: vec![0; members],
             inbox: Vec::new(),
@@ -2216,6 +2218,7 @@ fn late_row(name: &str) -> Out<Json> {
             .map_err(held)?;
         peers.push(Member {
             field,
+            writer: writer(me),
             stamp: 0,
             placed: vec![0; members],
             inbox: Vec::new(),
@@ -2467,6 +2470,7 @@ fn offline_row(name: &str) -> Out<Json> {
             .map_err(held)?;
         peers.push(Member {
             field,
+            writer: writer(me),
             stamp: 0,
             placed: vec![0; members],
             inbox: Vec::new(),
@@ -2611,6 +2615,7 @@ fn collided(name: &str) -> Out<Json> {
             .map_err(held)?;
         peers.push(Member {
             field,
+            writer: writer(me),
             stamp: 0,
             placed: vec![0; members],
             inbox: Vec::new(),
@@ -2770,6 +2775,7 @@ fn hot(records: usize) -> Out<Json> {
         .map_err(held)?;
     let mut peers = vec![Member {
         field,
+        writer: writer(0),
         stamp: 0,
         placed: vec![0],
         inbox: Vec::new(),

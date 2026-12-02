@@ -647,24 +647,40 @@ pub fn name(path: &[String]) -> Vec<u8> {
 /// allocation of their length: an op's plan makes one for each head and entry it reaches, and a
 /// placement for each name it resets.
 fn named(path: &[String], value: Option<&Value>) -> Arc<[u8]> {
+    let (set, member) = measured(path, value);
+    let mut out: Arc<[u8]> = std::iter::repeat_n(0, set + member).collect();
+    if let Some(room) = Arc::get_mut(&mut out) {
+        fill(path, value, room, set);
+    }
+    out
+}
+
+/// [`named`]'s bytes spelled into `out`, which keeps its capacity from one name to the next.
+fn spell(path: &[String], value: Option<&Value>, out: &mut Vec<u8>) {
+    let (set, member) = measured(path, value);
+    out.clear();
+    out.resize(set + member, 0);
+    fill(path, value, out, set);
+}
+
+/// The lengths of a path's name and of its member's key.
+fn measured(path: &[String], value: Option<&Value>) -> (usize, usize) {
     let mut measured = Bytes::measure();
     for key in path {
         measured.str(key);
     }
-    let set = measured.size();
-    let member = value.map_or_default(Key::len);
-    let mut out: Arc<[u8]> = std::iter::repeat_n(0, set + member).collect();
-    if let Some(room) = Arc::get_mut(&mut out) {
-        let (head, tail) = room.split_at_mut(set);
-        let mut filling = Bytes::filling(head);
-        for key in path {
-            filling.str(key);
-        }
-        if let Some(value) = value {
-            Key::fill(value, tail);
-        }
+    (measured.size(), value.map_or_default(Key::len))
+}
+
+fn fill(path: &[String], value: Option<&Value>, room: &mut [u8], set: usize) {
+    let (head, tail) = room.split_at_mut(set);
+    let mut filling = Bytes::filling(head);
+    for key in path {
+        filling.str(key);
     }
-    out
+    if let Some(value) = value {
+        Key::fill(value, tail);
+    }
 }
 
 /// What a fold does at a keyed op's names: put each head where none stands, then its act.
@@ -673,14 +689,25 @@ pub(super) struct Plan<'a> {
     pub act: Act<'a>,
 }
 
-pub(super) enum Act<'a> {
-    Put(Arc<[u8]>, &'a Value),
+/// What an op does at the name it acts on: that name, or before it is spelled the member key a
+/// set's entry adds to its path's name, none for the path's alone ([`Spots`]).
+pub(super) enum Act<'a, N = Arc<[u8]>> {
+    Put(N, &'a Value),
     /// A count's sum moved by its difference.
-    Sum(Arc<[u8]>, i64),
-    Take(Arc<[u8]>),
+    Sum(N, i64),
+    Take(N),
     /// A name and every name under it.
-    Strip(Arc<[u8]>),
+    Strip(N),
     None,
+}
+
+/// A plan before any name is spelled: its heads are the names of the path's first steps, from one
+/// up to all but the last, and the whole path's where `whole`, and its act's name is the path's
+/// with the member its act names. Every name is the path's or one of its prefixes, so a reader
+/// that wants only to compare them spells each into one buffer ([`touches`]).
+struct Spots<'a> {
+    whole: bool,
+    act: Act<'a, Option<&'a Value>>,
 }
 
 /// A declared map's or set's head: it stands while the key does.
@@ -689,48 +716,50 @@ static HEAD: Value = Value::Null;
 /// The plan of `edit` at `path` in a container of `kind`: the heads of the declared maps above it
 /// and of the map or set it reaches, and what it does there.
 pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<Plan<'a>, Error> {
-    let mut heads = Vec::new();
+    let spots = spots(kind, path, edit)?;
+    let above = path.len().saturating_sub(1);
+    let mut heads = Vec::with_capacity(above + usize::from(spots.whole));
+    for depth in 1..=above {
+        heads.push((named(path.get(..depth).unwrap_or_default(), None), &HEAD));
+    }
+    let act = match spots.act {
+        Act::Put(member, value) => Act::Put(named(path, member), value),
+        Act::Sum(member, difference) => Act::Sum(named(path, member), difference),
+        Act::Take(member) => Act::Take(named(path, member)),
+        Act::Strip(member) => Act::Strip(named(path, member)),
+        Act::None => Act::None,
+    };
+    if spots.whole {
+        heads.push((named(path, None), &HEAD));
+    }
+    Ok(Plan { heads, act })
+}
+
+fn spots<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<Spots<'a>, Error> {
     let mut at = Some(kind);
-    for (depth, key) in path.iter().enumerate() {
+    for key in path {
         let Some(map @ Kind::Map(_)) = at else {
             return Err(unkeyed("path through a key that is not a declared map"));
         };
-        if depth > 0 {
-            heads.push((named(path.get(..depth).unwrap_or_default(), None), &HEAD));
-        }
         at = map.field(key);
     }
-    let act = match (at, edit) {
+    let (whole, act) = match (at, edit) {
         (Some(Kind::Value), _) => return Err(unkeyed("plain value declared under a map")),
         (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_)), edit) => match edit {
-            Edit::Unset if !path.is_empty() => Act::Strip(named(path, None)),
-            Edit::Reach if !path.is_empty() => {
-                heads.push((named(path, None), &HEAD));
-                Act::None
-            }
+            Edit::Unset if !path.is_empty() => (false, Act::Strip(None)),
+            Edit::Reach if !path.is_empty() => (true, Act::None),
             _ => return Err(unkeyed("edit a nested container's key does not take")),
         },
-        (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(named(path, None), value),
-        (_, Edit::Unset) if !path.is_empty() => Act::Strip(named(path, None)),
-        (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(named(path, None), *difference),
-        (Some(Kind::Count), Edit::Reach) if !path.is_empty() => Act::Sum(named(path, None), 0),
-        (Some(Kind::Set), Edit::Add(value) | Edit::Remove(value)) => {
-            let member = named(path, Some(value));
-            if !path.is_empty() {
-                heads.push((named(path, None), &HEAD));
-            }
-            match edit {
-                Edit::Add(_) => Act::Put(member, &HEAD),
-                _ => Act::Take(member),
-            }
-        }
-        (Some(Kind::Map(_) | Kind::Set), Edit::Reach) if !path.is_empty() => {
-            heads.push((named(path, None), &HEAD));
-            Act::None
-        }
+        (None | Some(Kind::Cell), Edit::Assign(value)) => (false, Act::Put(None, value)),
+        (_, Edit::Unset) if !path.is_empty() => (false, Act::Strip(None)),
+        (Some(Kind::Count), Edit::Count(difference)) => (false, Act::Sum(None, *difference)),
+        (Some(Kind::Count), Edit::Reach) if !path.is_empty() => (false, Act::Sum(None, 0)),
+        (Some(Kind::Set), Edit::Add(value)) => (!path.is_empty(), Act::Put(Some(value), &HEAD)),
+        (Some(Kind::Set), Edit::Remove(value)) => (!path.is_empty(), Act::Take(Some(value))),
+        (Some(Kind::Map(_) | Kind::Set), Edit::Reach) if !path.is_empty() => (true, Act::None),
         _ => return Err(unkeyed("edit its key does not take")),
     };
-    Ok(Plan { heads, act })
+    Ok(Spots { whole, act })
 }
 
 /// A name an op puts or sums, and the difference it sums.
@@ -769,6 +798,44 @@ pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Arc
         Act::None => {}
     }
     Ok(Some(out))
+}
+
+/// Whether `edit` at `path` strips a name and every name under it, for which [`names`] answers
+/// none.
+pub fn strips(kind: &Kind, path: &[String], edit: &Edit) -> Result<bool, Error> {
+    Ok(matches!(spots(kind, path, edit)?.act, Act::Strip(_)))
+}
+
+/// Whether `each` finds one of the names [`names`] answers for `edit` at `path`, each spelled in
+/// turn into `spelling` rather than allocated: a placement asks this of every op it folds.
+pub fn touches(
+    kind: &Kind,
+    path: &[String],
+    edit: &Edit,
+    spelling: &mut Vec<u8>,
+    each: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<bool, Error> {
+    let spots = spots(kind, path, edit)?;
+    if matches!(spots.act, Act::Strip(_)) {
+        return Ok(false);
+    }
+    for depth in 1..path.len() {
+        spell(path.get(..depth).unwrap_or_default(), None, spelling);
+        if each(spelling) {
+            return Ok(true);
+        }
+    }
+    if spots.whole {
+        spell(path, None, spelling);
+        if each(spelling) {
+            return Ok(true);
+        }
+    }
+    let (Act::Put(member, _) | Act::Sum(member, _) | Act::Take(member)) = spots.act else {
+        return Ok(false);
+    };
+    spell(path, member, spelling);
+    Ok(each(spelling))
 }
 
 /// A container of `kind`'s value, from its chunks in directory order: a key, a member or a map no

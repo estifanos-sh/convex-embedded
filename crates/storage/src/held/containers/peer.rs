@@ -2,15 +2,16 @@
 
 use crate::error::StorageError;
 use crate::held::record::{Dot, Mutation, Place};
-use crate::held::session::{self, Member};
+use crate::held::session;
 use crate::held::view::lost;
-use sequence::Writer;
-use sequence::chunk::fold::{Content, Doc as Read, Edited};
+use sequence::chunk::fold::{Content, Doc as Read};
 use sequence::chunk::key::Tie;
+use sequence::chunk::keyed;
+use sequence::chunk::op::Op;
 use sequence::chunk::rank::{CHAIN, PRINCIPAL};
+use sequence::{Kind, Writer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use value::Refusal;
 
 use super::{Containers, Draft, Landed, Rank, Reset};
 
@@ -223,18 +224,8 @@ impl Containers {
         session::written(&record.edits, &spelling, Some(self.author_of(counter).1)).map(Some)
     }
 
-    /// The edits a frame's `rows` carry, as [`Self::framed`] wrote them under its record writer's
-    /// tie `own`, still spelled, each with its row's table of writers.
-    pub fn unframed(
-        &mut self,
-        rows: &[u8],
-        own: Tie,
-    ) -> Result<Vec<(Edited, Vec<Member>)>, Refusal> {
-        session::framed(rows, own, &mut self.rows)
-    }
-
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, pushed under
-    /// `writer` as `push`, sent with `stamp` in its frame `frame` chained `chain`, its `edits` as
+    /// `writer` as `push`, sent with `stamp` in its frame `frame` chained `chain`, its `rows` as
     /// that frame spells them, renamed where they stand and folded over the view as it arrives
     /// ([`Containers::enter`]). A placed record is its author's writer and counter, its dot the
     /// slot the field holds that writer under: each writer of an author is held under its own
@@ -253,9 +244,17 @@ impl Containers {
         (author, writer): (u32, Writer),
         counter: i64,
         (stamp, frame, push, chain): (u64, u64, u64, [u8; CHAIN]),
-        edits: Vec<(Edited, Vec<Member>)>,
+        rows: &[u8],
         principal: [u8; PRINCIPAL],
     ) -> Result<Option<Dot>, StorageError> {
+        #[cfg(feature = "counters")]
+        let framed = crate::Phase::enter("place: frame rows");
+        let mut edits = self
+            .rows
+            .framed(rows, writer.tie())
+            .map_err(|refusal| crate::held::flush::unread("a frame's held rows", &refusal))?;
+        #[cfg(feature = "counters")]
+        drop(framed);
         self.frames.principal = Some(principal);
         let slot = self.slot_of((author, writer.tie()))?;
         let dot = Dot::member(slot, counter);
@@ -278,13 +277,11 @@ impl Containers {
         #[cfg(feature = "counters")]
         let unspelt = crate::Phase::enter("place: unspell");
         let named = self.member_index((author, writer.tie()))?;
-        let mut read = Vec::with_capacity(edits.len());
-        for (mut edited, table) in edits {
-            session::unframe(&mut edited.ops, named, &table, &mut |member| {
-                self.member_index(member)
-            })?;
-            read.push(edited);
-        }
+        let mut unframing = std::mem::take(&mut self.rows);
+        let unframed =
+            unframing.unframe(&mut edits, named, &mut |member| self.member_index(member));
+        self.rows = unframing;
+        unframed?;
         #[cfg(feature = "counters")]
         drop(unspelt);
         #[cfg(feature = "counters")]
@@ -293,7 +290,7 @@ impl Containers {
         #[cfg(feature = "counters")]
         drop(freshened);
         self.sequence += 1;
-        let mut record = Draft::new(counter, Mutation::default(), u32::MAX, self.sequence, read);
+        let mut record = Draft::new(counter, Mutation::default(), u32::MAX, self.sequence, edits);
         record.author = Some(author);
         record.slot = slot;
         record.stamp = stamp;
@@ -582,21 +579,75 @@ impl Containers {
     /// record `dot` touched a name `dot` touches unframed (an own record no session stamped yet):
     /// its write applied in commit order and left no floor the placed one meets as it arrives, so
     /// the two fold again from the head in rank order, as a reopen folds them.
-    fn unfloored(&self, dot: Dot) -> Result<bool, StorageError> {
+    fn unfloored(&mut self, dot: Dot) -> Result<bool, StorageError> {
+        let mut traced = self.traces.take().unwrap_or_default();
+        let unfloored = self.floorless(dot, &mut traced.spelling);
+        self.traces = Some(traced);
+        unfloored
+    }
+
+    /// [`Self::unfloored`] over the names [`Self::touched`] answers, each spelled into `spelling`:
+    /// a record with an edit that is not a keyed container's op on its names touches none.
+    fn floorless(&self, dot: Dot, spelling: &mut Vec<u8>) -> Result<bool, StorageError> {
         let Some(record) = self.pending(dot) else {
             return Ok(false);
         };
+        for edited in &record.edits {
+            let Some((_, kind)) = self.keyed_at(&edited.address)? else {
+                return Ok(false);
+            };
+            for op in &edited.ops {
+                let Op::Keyed {
+                    item: None,
+                    path,
+                    edit,
+                } = op
+                else {
+                    return Ok(false);
+                };
+                if keyed::strips(kind, path, edit).map_err(crate::fields::engine)? {
+                    return Ok(false);
+                }
+            }
+        }
         let rank = self.rank(record);
-        let Some(names) = self.touched(record)? else {
-            return Ok(false);
+        for edited in &record.edits {
+            let Some((at, kind)) = self.keyed_at(&edited.address)? else {
+                return Ok(false);
+            };
+            for op in &edited.ops {
+                let Op::Keyed { path, edit, .. } = op else {
+                    return Ok(false);
+                };
+                let crossing = &mut |name: &[u8]| {
+                    self.fine
+                        .touchers(at, name)
+                        .filter(|other| *other != dot)
+                        .filter_map(|other| self.pending(other))
+                        .any(|other| self.rank(other) > rank && self.framing(other).is_none())
+                };
+                if keyed::touches(kind, path, edit, spelling, crossing)
+                    .map_err(crate::fields::engine)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The keyed container at `address` and its kind, none where it is not one.
+    fn keyed_at(&self, address: &[String]) -> Result<Option<(usize, &Kind)>, StorageError> {
+        let Some(at) = self.addresses.iter().position(|held| *held == address) else {
+            return Ok(None);
         };
-        Ok(names.iter().any(|(at, name)| {
-            self.fine
-                .touchers(*at, name)
-                .filter(|other| *other != dot)
-                .filter_map(|other| self.pending(other))
-                .any(|other| self.rank(other) > rank && self.framing(other).is_none())
-        }))
+        if self.contents.get(at) != Some(&Content::Keyed) {
+            return Ok(None);
+        }
+        Ok(Some((
+            at,
+            self.kinds.get(at).ok_or_else(|| lost("container"))?,
+        )))
     }
 
     /// docs/spec/fields/conflicts.yaml, Retracted: whether a pending record ranked above placed

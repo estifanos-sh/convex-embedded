@@ -750,18 +750,11 @@ impl Field {
         let Self::Kinds(containers) = self else {
             return Ok(None);
         };
-        #[cfg(feature = "counters")]
-        let framed = crate::Phase::enter("place: frame rows");
-        let edits = containers
-            .unframed(rows, author.1.tie())
-            .map_err(|refusal| super::flush::unread("a frame's held rows", &refusal))?;
-        #[cfg(feature = "counters")]
-        drop(framed);
         containers.place(
             author,
             counter,
             (stamp, frame, push, chain),
-            edits,
+            rows,
             principal,
         )
     }

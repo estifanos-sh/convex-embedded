@@ -668,6 +668,9 @@ struct Traces {
     /// builds: kept so a fold allocates none for them.
     moved: FxHashSet<Read>,
     scratch: Scratch,
+    /// The name a placement's check spells each of its record's names into
+    /// ([`Containers::unfloored`]).
+    spelling: Vec<u8>,
 }
 
 impl Traces {
@@ -881,9 +884,9 @@ pub struct Containers {
     traces: Option<Box<Traces>>,
     /// What the last refresh's closure took, emptied: the next one reuses its buffers.
     closure: Option<Box<folds::Closure>>,
-    /// The name table a frame's rows are read against, reset for each: a placement allocates
-    /// none for its ties and runs.
-    rows: codec::Names,
+    /// What a frame's rows are read through, reset for each: a placement allocates none for
+    /// its ties, runs and tables.
+    rows: session::Rows,
     /// What each pending record's fold read of a keyed container by name, ordered by rank.
     fine: Box<Fine>,
     /// The pending records by rank.
@@ -1076,7 +1079,7 @@ impl Containers {
             readers: Readers::default(),
             traces: None,
             closure: None,
-            rows: codec::Names::named(0, None),
+            rows: session::Rows::default(),
             fine: Box::default(),
             ranks: BTreeMap::new(),
             dirty: FxHashSet::default(),

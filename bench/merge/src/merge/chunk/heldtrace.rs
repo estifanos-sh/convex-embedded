@@ -299,6 +299,7 @@ impl Session {
                 .map_err(held)?;
             peers.push(Member {
                 field,
+                writer: *writers.get(me).ok_or("a writer")?,
                 stamp: 0,
                 placed: vec![0; members],
                 inbox: Vec::new(),

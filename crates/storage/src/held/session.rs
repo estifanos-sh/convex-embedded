@@ -10,11 +10,12 @@
 //! name as the writer it is whatever slot it holds that writer under.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use sequence::chunk::codec::Names;
 use sequence::chunk::fold::Edited;
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, Run, Tie, Who};
+use sequence::chunk::key::{Author, Tie, Who};
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -201,20 +202,9 @@ pub(super) fn unspell(ops: &mut [Op]) {
     }
 }
 
-/// The ops of a frame, held: name 0 as `author`, the writer its record pushes under, and each
-/// name past it as the writer its row's `table` states, through `held`, the index this member
-/// holds it under.
-pub(super) fn unframe(
-    ops: &mut [Op],
-    author: u32,
-    table: &[Member],
-    held: &mut dyn FnMut(Member) -> Result<u32, StorageError>,
-) -> Result<(), StorageError> {
+/// The ops of a frame, held: name 0 as `author` and each name past it as `indexes` holds it.
+fn unframe(ops: &mut [Op], author: u32, indexes: &[u32]) -> Result<(), StorageError> {
     let mut bad = false;
-    let indexes = table
-        .iter()
-        .map(|member| held(*member))
-        .collect::<Result<Vec<u32>, StorageError>>()?;
     for op in ops {
         rename(op, &mut |who| match who {
             Who::Named(0) => Who::Index(author),
@@ -282,30 +272,75 @@ pub(super) fn read(bytes: &[u8], names: &mut Names) -> Result<Vec<Edited>, Refus
     Ok(edits)
 }
 
-/// The edits [`written`] wrote for a frame under its record writer's tie `own`, still spelled,
-/// each with its row's table.
-pub(super) fn framed(
-    bytes: &[u8],
-    own: Tie,
-    names: &mut Names,
-) -> Result<Vec<(Edited, Vec<Member>)>, Refusal> {
-    let mut reader = Reader::new(bytes);
-    let n = reader.count()?;
-    let mut edits = Vec::with_capacity(n.min(reader.rest().len()));
-    for _ in 0..n {
-        let address = read_address(&mut reader)?;
-        let places = reader.u32()?;
-        let stated = usize::try_from(places.saturating_sub(1)).unwrap_or(usize::MAX);
-        let mut table = Vec::with_capacity(stated.min(reader.rest().len()));
-        for _ in 0..stated {
-            table.push((reader.u32()?, reader.u64()?));
+/// What a frame's rows are read through, kept from one placement to the next so it allocates
+/// none of it again: the name table, each row's table of writers, and the indexes this member
+/// holds a row's writers under.
+pub(super) struct Rows {
+    names: Names,
+    tables: Vec<Vec<Member>>,
+    held: Vec<u32>,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self {
+            names: Names::named(0, None),
+            tables: Vec::new(),
+            held: Vec::new(),
         }
-        names.reset(places, Some(own));
-        let ops = Row::read(reader.slice()?, names)?.ops;
-        edits.push((Edited { address, ops }, table));
     }
-    reader.finish()?;
-    Ok(edits)
+}
+
+impl Rows {
+    /// The edits [`written`] wrote for a frame under its record writer's tie `own`, still
+    /// spelled, each row's table kept for [`Rows::unframe`].
+    pub(super) fn framed(&mut self, bytes: &[u8], own: Tie) -> Result<Vec<Edited>, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let n = reader.count()?;
+        let mut edits = Vec::with_capacity(n.min(reader.rest().len()));
+        self.tables.truncate(n);
+        for at in 0..n {
+            let address = read_address(&mut reader)?;
+            let places = reader.u32()?;
+            let stated = usize::try_from(places.saturating_sub(1)).unwrap_or(usize::MAX);
+            if self.tables.len() == at {
+                self.tables.push(Vec::new());
+            }
+            let table = self
+                .tables
+                .get_mut(at)
+                .ok_or_else(|| reader.refusal_at(0, "a row"))?;
+            table.clear();
+            table.reserve(stated.min(reader.rest().len()));
+            for _ in 0..stated {
+                table.push((reader.u32()?, reader.u64()?));
+            }
+            self.names.reset(places, Some(own));
+            let ops = Row::read(reader.slice()?, &mut self.names)?.ops;
+            edits.push(Edited { address, ops });
+        }
+        reader.finish()?;
+        Ok(edits)
+    }
+
+    /// `edits`, the ones [`Rows::framed`] last read, held: name 0 as `author`, the writer its
+    /// record pushes under, and each name past it as the writer its row's table states, through
+    /// `held`, the index this member holds it under.
+    pub(super) fn unframe(
+        &mut self,
+        edits: &mut [Edited],
+        author: u32,
+        held: &mut dyn FnMut(Member) -> Result<u32, StorageError>,
+    ) -> Result<(), StorageError> {
+        for (edited, table) in edits.iter_mut().zip(&self.tables) {
+            self.held.clear();
+            for member in table {
+                self.held.push(held(*member)?);
+            }
+            unframe(&mut edited.ops, author, &self.held)?;
+        }
+        Ok(())
+    }
 }
 
 fn read_address(reader: &mut Reader<'_>) -> Result<Vec<String>, Refusal> {
@@ -452,13 +487,9 @@ fn run(span: &mut Span, who: &mut dyn FnMut(&mut ItemId)) {
     if !changed {
         return;
     }
-    let run: Run = span
-        .run
-        .iter()
-        .map(|element| match element.author() {
-            Some(author) => element.named(renamed(&author).who()),
-            None => element.clone(),
-        })
-        .collect();
-    span.run = run;
+    for element in Rc::make_mut(&mut span.run) {
+        if let Some(author) = element.author() {
+            *element = element.named(renamed(&author).who());
+        }
+    }
 }
