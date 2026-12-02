@@ -102,8 +102,8 @@ export class Registry {
     return { name, run };
   }
 
-  /** A function's context over `ctx`, `name` its metadata's. */
-  ctx(ctx: Ctx, name: string, writable: boolean): object {
+  /** A function's context over `ctx`, `name` its metadata's, `job` the scheduled job it runs. */
+  ctx(ctx: Ctx, name: string, writable: boolean, job: string | null = null): object {
     const meta: unknown = ctx.meta;
     const schedule = async (at: number, reference: unknown, args: unknown): Promise<string> => {
       if (!writable) throw new EmbeddedInvariantError("oracle: a query scheduled a function");
@@ -120,9 +120,19 @@ export class Registry {
       meta: {
         getSnapshotTs: Reflect.get(Object(meta), "getSnapshotTs"),
         getTransactionMetrics: Reflect.get(Object(meta), "getTransactionMetrics"),
-        getFunctionMetadata: async () => ({ name, visibility: "public" }),
+        getFunctionMetadata: async () => ({
+          name,
+          componentPath: "",
+          type: writable ? "mutation" : "query",
+          visibility: "public",
+        }),
         getDeploymentMetadata: async () => ({ name: "oracle", region: null, class: "s16" }),
-        getRequestMetadata: async () => ({ requestId: "oracle", ip: null, userAgent: null }),
+        getRequestMetadata: async () => ({
+          requestId: "oracle",
+          ip: null,
+          userAgent: null,
+          scheduledFunctionId: job,
+        }),
       },
       auth: { getUserIdentity: async () => null },
       storage: {
@@ -243,7 +253,7 @@ export class Registry {
     try {
       await this.store.write(async (ctx) => {
         await ctx.db.patch(JOBS, next._id, { state: { kind: "inProgress" } });
-        await run(this.ctx(ctx, name, true), crossed(next.args));
+        await run(this.ctx(ctx, name, true, next._id), crossed(next.args));
         await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
       });
       return undefined;

@@ -4,7 +4,7 @@
  * stale state, each run by its registered handler over a {@link Versions} transaction, as Convex
  * runs them. A call's `ctx` answers `runQuery` with the handler its reference names, on the stale
  * snapshot the step chose under `useStaleSnapshot` and in the caller's transaction otherwise;
- * `runMutation` in the caller's transaction; and a scheduled settle as a job id, which the
+ * `runMutation` in the caller's transaction behind a savepoint its throw drops; and a scheduled settle as a job id, which the
  * history's settle step stands for.
  */
 import { getFunctionName, makeFunctionReference } from "convex/server";
@@ -16,6 +16,7 @@ import {
   hostedState,
   log,
   lows,
+  started,
   status,
   view,
 } from "../../src/component/chunks";
@@ -106,6 +107,7 @@ export class Deployment {
       this.#handlers.set(named(reference), registered(registration));
     this.#handlers.set("chunks:hostedState", registered(hostedState));
     this.#handlers.set("chunks:lows", registered(lows));
+    this.#handlers.set("chunks:started", registered(started));
     const pull: unknown = Reflect.construct(Pull, [this.installation]);
     this.#handlers.set("embedded:pull", registered(Reflect.get(Object(pull), "query")));
   }
@@ -175,7 +177,13 @@ export class Deployment {
       },
       runMutation: async (reference: unknown, args: unknown) => {
         this.calls += 1;
-        return await this.#handler(reference)(this.ctx(ctx, stale), args);
+        const restore = ctx.mark();
+        try {
+          return await this.#handler(reference)(this.ctx(ctx, stale), args);
+        } catch (error) {
+          restore();
+          throw error;
+        }
       },
     };
   }

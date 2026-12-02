@@ -640,8 +640,8 @@ Born:
     judge tells it what the handler left (`lean/Embedded/Bare.lean`, `bare_same`, `start_ids`). A
     replaced record's items its handler wrote without `_id`s take them at the start, as a plain
     write's do.
-    The field stays unstarted, and its first later write, a push, a hosted run or the next push
-    after a plain write, starts it from the row's value (Started), each item `_id` the value names
+    The field stays unstarted, and its first later write, a push, a hosted run (Hosted) or the
+    next push after a plain write, starts it from the row's value (Started), each item `_id` the value names
     kept at the index it names (fields/merge.yaml, Born), so no write is lost or doubled and no id
     re-minted. A row the call inserts costs its insert alone, as in plain Convex, whose read of a
     row its transaction inserted counts no index range. A field of a row the call inserts and deletes is dropped: no transaction
@@ -1091,7 +1091,22 @@ Hosted:
     logs its row past it: a device that paged the row before the patch opens on that first row and
     its writes land (Unlanded), where a row stored alone would leave no log rendering what the
     device holds and every write of it let go, which plain Convex, each mutation running on the row
-    the last one left, never does. A first value that is the kind's empty value compiles no row,
+    the last one left, never does. A held field (fields/merge.yaml, Holds) is started and folded in
+    the run's transaction as a push's hold folds its own records (Holding): its row is compiled on
+    the field's first state, the seed of what the row held before the handler wrote
+    (fields/merge.yaml, Born), carrying that value's digest as its seed as a device's record on it
+    does (Unlanded), and the fold that starts the field from that value folds the log's rows, a
+    device's records keyed on that seed among them, then the run's row, and the run stores the
+    folded value and its version entry in the row; the run's read of the field before it wrote
+    is that first state, its items' `_id`s those the start stamps, so its write keeps every item it
+    kept. A fold that would flip a record, or stops short of the log's end, rolls back in its
+    nested transaction, and the row is logged on that seed, the row keeping its value until the
+    settle the run wakes starts the field from it (fields/sequencer.yaml, Lag); a later hosted run
+    reads the hosted writer's rows on that seed over it, and a plain write that moves the row first
+    leaves them on a seed the fold does not start from, which flips them (Settled), as plain
+    Convex's later write replaces them. A run compiled on a stale snapshot that holds the field not
+    started compiles in its transaction where a push's hold started it since. So a device's records
+    keyed on that seed apply, and nothing is adopted twice. A first value that is the kind's empty value compiles no row,
     and a device holding it lands on the empty log with no open (Unlanded). A removal of a field
     that held no value starts nothing (Removed). A plain write of a field not started, which no
     replicated function runs (a plain mutation, a dashboard edit, a migration), still moves the row

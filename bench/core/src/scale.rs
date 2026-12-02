@@ -52,6 +52,8 @@
 //!   calls and watches wait on the deployment, each answered that failure (`ended.rs`).
 //! - `collected <pack> <socket> [dir]`: a held field's writes ended by its row's delete, before,
 //!   between and after the device's push, over the same deployment (`collected.rs`).
+//! - `unread <pack> <socket> [dir]`: an offline write on a held field no write had started, which
+//!   another client then starts, over the same deployment (`unread.rs`).
 //! - `first <pack> <socket> [dir]`: a hosted watch added on a core's first connection, opened and
 //!   handed the same deployment's rows (`first.rs`).
 //! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
@@ -120,6 +122,7 @@ mod stand;
 mod taken;
 mod tick;
 mod typing;
+mod unread;
 mod watched;
 
 use std::process::ExitCode;
@@ -193,6 +196,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("parity") => parity::run(&args[1..]),
         Some("first") => first::run(&args[1..]),
         Some("collected") => collected::run(&args[1..]),
+        Some("unread") => unread::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),
@@ -206,7 +210,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | first | collected | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | first | collected | unread | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

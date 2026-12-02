@@ -31,7 +31,13 @@ import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
 import { Stamp } from "./stamp";
 import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
-import type { Adopted, Behind, Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Behind,
+  Holding,
+  Hosted as HostedLaw,
+  Isolated,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
@@ -543,8 +549,10 @@ export const narrow = mutation({
 });
 
 /** A hosted (c) run's write of one field: `S` read stale inside, its row logged (build3.md §6);
- * `unchanged` when it writes what `S` renders; none when the field is unstarted, its value then
- * written into the row plainly. */
+ * `unchanged` when it writes what `S` renders. On a field not started its row is folded in this
+ * transaction by the fold that starts the field, as a push's hold folds its own ({@link Holding}),
+ * which answers the folded value for the run to render; where that fold does not take it the row
+ * is logged for the settle ({@link HostedLaw}). */
 export const hosted = mutation({
   get args() {
     return {
@@ -554,24 +562,77 @@ export const hosted = mutation({
       name: v.string(),
       kind: kindValidator(),
       value: v.any(),
+      rest: v.number(),
       entry: v.optional(versionValidator()),
       written: v.any(),
       seen: v.optional(v.number()),
     };
   },
   get returns() {
-    return v.union(v.null(), v.literal("unchanged"), v.id("chunkRows"));
+    return v.union(
+      v.literal("unchanged"),
+      v.id("chunkRows"),
+      v.object({ folded: heldValidator() }),
+    );
   },
-  handler: async (ctx, args): Promise<Id<"chunkRows"> | "unchanged" | null> => {
+  handler: async (
+    ctx,
+    { rest, ...args },
+  ): Promise<Id<"chunkRows"> | "unchanged" | { folded: Held }> => {
     const snap: Snap = await ctx.runQuery(
       internal.chunks.hostedState,
       { field: args.field, kind: args.kind, value: args.value },
       { useStaleSnapshot: true },
     );
-    return await new Hosting(new ConvexStore(ctx)).write(
-      { ...args, kind: ensureKind(args.kind) },
-      snap,
-    );
+    const hosted = { ...args, kind: ensureKind(args.kind) };
+    const hosting = new Hosting(new ConvexStore(ctx));
+    const written = await hosting.write(hosted, snap);
+    if (typeof written === "string") return written;
+    const { field, table, rowId, name, kind, value, entry } = args;
+    const held = await ctx
+      .runMutation(internal.chunks.started, {
+        field,
+        table,
+        rowId,
+        name,
+        kind,
+        value,
+        rest,
+        ...(entry === undefined ? {} : { entry }),
+        own: [written.row],
+      })
+      .catch((error: unknown) => {
+        if (
+          error instanceof ConvexError &&
+          Reflect.get(Object(error.data), "embeddedUnread") === true
+        )
+          throw error;
+        return null;
+      });
+    return held ?? (await hosting.log(hosted, written));
+  },
+});
+
+/** {@link HostedLaw}: a hosted run's row on a field not started, folded by the fold that starts
+ * the field, in a nested transaction that throws, rolled back, where that fold does not take it,
+ * the row then the log's. */
+export const started = internalMutation({
+  get args() {
+    return askedValidator();
+  },
+  get returns() {
+    return v.object({ folded: heldValidator() });
+  },
+  handler: async (ctx, args): Promise<{ folded: Held }> => {
+    const folding = new Folding(new ConvexStore(ctx, new Map([[args.field, args.rowId]])));
+    const folded = await folding.run({ ...args, kind: ensureKind(args.kind) });
+    if (!folding.held) throw new ConvexError({ embeddedUnheld: true });
+    return {
+      folded:
+        folded.kind === "folded" && folded.shown && folding.control?.digest === folding.handed
+          ? Folding.kept(folded)
+          : folded,
+    };
   },
 });
 

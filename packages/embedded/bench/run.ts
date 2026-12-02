@@ -1367,6 +1367,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core first watch", core, ["scale", "first", pack, socket, join(stores, "first")]],
     ["core collected log", core, ["scale", "collected", pack, socket, join(stores, "collected")]],
     ["core parity collect", core, ["scale", "parity", pack, socket, join(stores, "parity")]],
+    ["core unread start", core, ["scale", "unread", pack, socket, join(stores, "unread")]],
     [
       "core reversed revisions",
       core,

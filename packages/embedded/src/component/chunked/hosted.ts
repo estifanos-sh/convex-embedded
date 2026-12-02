@@ -10,7 +10,11 @@
  */
 import type { Value } from "convex/values";
 
-import type { Adopted, Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Behind,
+  Hosted as HostedLaw,
+} from "../../../../../docs/spec/fields/log.yaml";
 import { Author } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
@@ -19,6 +23,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import { Adoptions } from "./adoptions";
 import { Authors } from "./authors";
 import { Field, PENDING } from "./field";
+import type { Owned } from "./fold";
 import { Records } from "./records";
 import { Recorded } from "./recorded";
 import { type Snap, Snapshot } from "./snapshot";
@@ -39,6 +44,12 @@ export interface Hosted {
   /** The hosted counter on the snapshot the handler read the field on, when it read it: `S` holds
    * only the own rows logged below it, the ones the handler read. */
   readonly seen?: number;
+}
+
+/** A hosted run's row on a field not started, compiled on its first state and not yet logged. */
+export interface Unstarted {
+  readonly seq: number;
+  readonly row: Owned & { readonly seed: string };
 }
 
 /** What a hosted run's handler reads of a field: the hosted counter on its snapshot, and the
@@ -69,7 +80,9 @@ export class Hosting {
   }
 
   /** {@link Viewed}, read on a stale snapshot: the hosted run's reads of the field answer its own
-   * earlier runs' unfolded rows, as a device's view answers its own records. */
+   * earlier runs' unfolded rows, as a device's view answers its own records; a field not started
+   * that holds items answers its first state, so the run's write names each item's `_id` as a
+   * device's does ({@link HostedLaw}). */
   static async view(
     this: void,
     reads: Reads,
@@ -78,13 +91,21 @@ export class Hosting {
     value: Value,
   ): Promise<Viewed> {
     const counter = (await reads.hosted(field))?.counter ?? 0;
-    if ((await reads.own(field, new Authors(field).hosted.hex)).length === 0) return { counter };
+    if (
+      (await reads.own(field, new Authors(field).hosted.hex)).length === 0 &&
+      (kind.kind === "text" || (await reads.head(field)) !== null)
+    )
+      return { counter };
     const stood = await Hosting.#stand(reads, field, kind, value);
-    return stood === undefined ? { counter } : { counter, value: await stood.field.render() };
+    return stood.rows === 0 && stood.started
+      ? { counter }
+      : { counter, value: await stood.field.render() };
   }
 
   /** `S` adopted per `value` with the hosted writer's own rows below `seen` applied, every
-   * document read: none when the field is unstarted. */
+   * document read; a field not started stands at the first state of `value`, as a push's check
+   * opens it, its own rows those logged on that seed, which the fold that starts it folds
+   * ({@link HostedLaw}). */
   static async #stand(
     this: void,
     reads: Reads,
@@ -92,15 +113,24 @@ export class Hosting {
     kind: Kind,
     value: Value,
     seen = Number.POSITIVE_INFINITY,
-  ): Promise<{ readonly field: Field; readonly own: number; readonly rows: number } | undefined> {
-    const opened = await Field.open(reads, field, kind);
-    if (opened === undefined) return undefined;
+  ): Promise<{
+    readonly field: Field;
+    readonly started: boolean;
+    readonly own: number;
+    readonly rows: number;
+  }> {
+    const stored = await Field.open(reads, field, kind);
+    const place = { field, table: "", rowId: "", name: "" };
+    const seed = digest(value);
+    const opened =
+      stored ?? Field.seeded(reads, Field.first(place, kind, value, seed), kind, value);
     const writer = new Authors(field).hosted.hex;
     const own = (await reads.name(field, writer))?.index ?? PENDING;
-    await opened.adopted(value);
+    if ((await opened.adopted(value)).length > 0 && stored === undefined)
+      await opened.finish(opened.control.version.counter + 1);
     let rows = 0;
     for (const row of await reads.own(field, writer)) {
-      if (row.seq >= seen) continue;
+      if (row.seq >= seen || (stored === undefined && row.seed !== seed)) continue;
       rows += 1;
       for (const record of Records.decode(row.records, row.writer).records) {
         const ops = Records.folded(record);
@@ -109,17 +139,19 @@ export class Hosting {
       }
     }
     await opened.all();
-    return { field: opened, own, rows };
+    return { field: opened, started: stored !== undefined, own, rows };
   }
 
-  /** The run's row; `unchanged` where it writes what `S` renders; or none, the row then written
-   * plainly, its field unstarted. `snap` stands for `S` by {@link Behind}, and where the adoption
-   * it derived meets another the window logged since, or none, the run reads `S` in its
-   * transaction ({@link Adopted}). */
-  async write(hosted: Hosted, snap?: Snap): Promise<Id<"chunkRows"> | "unchanged" | null> {
+  /** The run's row; `unchanged` where it writes what `S` renders. On a field not started it is
+   * compiled on the first state of what the row held before the handler wrote, that value's digest
+   * its seed, as a device's record on it is, and answered unlogged, for the fold that starts the
+   * field to fold it in the run's transaction ({@link HostedLaw}). `snap` stands for `S` by
+   * {@link Behind}, and where the adoption it derived meets another the window logged since, or
+   * none, the run reads `S` in its transaction ({@link Adopted}). */
+  async write(hosted: Hosted, snap?: Snap): Promise<Id<"chunkRows"> | "unchanged" | Unstarted> {
     const counter = await this.store.hosted(hosted.field);
     const stale = snap === undefined ? undefined : new Snapshot(snap);
-    const trusted = stale !== undefined && (await Hosting.#trusts(stale, hosted, counter));
+    const trusted = stale !== undefined && (await this.#trusts(stale, hosted, counter));
     for (const reads of trusted ? [stale, this.store] : [this.store]) {
       const stood = await Hosting.#stand(
         reads,
@@ -128,9 +160,8 @@ export class Hosting {
         hosted.value,
         hosted.seen,
       );
-      if (stood === undefined) return null;
       if (stood.rows === 0 && Values.equal(hosted.value, hosted.written)) return "unchanged";
-      const { field, own } = stood;
+      const { field, own, started } = stood;
       const hoster = new Authors(hosted.field).hosted;
       const writer = hoster.hex;
       const next = { next: counter?.counter ?? 0 };
@@ -139,19 +170,21 @@ export class Hosting {
         own,
       );
       if (ops.length === 0) return "unchanged";
-      if (!(await this.#log(field, hosted.rowId))) continue;
+      if (started && !(await this.#log(field, hosted.rowId))) continue;
       const at = counter?.counter ?? 0;
       const moved = Math.max(next.next, at + 1);
       if (counter === null)
         await this.store.insert("chunkHosted", { field: hosted.field, counter: moved });
       else await this.store.patch("chunkHosted", counter._id, { counter: moved });
+      const records = stored(new Records([{ counter: at, ops }]).encode(writer));
+      if (!started) return { seq: at, row: { writer, records, seed: field.control.seed } };
       return await this.store.insert("chunkRows", {
         field: hosted.field,
         rowId: hosted.rowId,
         ts: this.store.commit,
         seq: at,
         writer,
-        records: stored(new Records([{ counter: at, ops }]).encode(writer)),
+        records,
         hosted: hosted.table,
         ...(field.adopting
           ? {
@@ -164,6 +197,19 @@ export class Hosting {
     throw new EmbeddedInvariantError(
       "chunked: a hosted run's adoption unlogged in its transaction",
     );
+  }
+
+  /** `unstarted`'s row logged, where no fold in the run's transaction folded it: the settle the run
+   * wakes starts the field from the row's value and folds it ({@link HostedLaw}). */
+  async log(hosted: Hosted, unstarted: Unstarted): Promise<Id<"chunkRows">> {
+    return await this.store.insert("chunkRows", {
+      field: hosted.field,
+      rowId: hosted.rowId,
+      ts: this.store.commit,
+      seq: unstarted.seq,
+      ...unstarted.row,
+      hosted: hosted.table,
+    });
   }
 
   /** {@link Adopted}: the adoption `field` derived past the window's log, logged; whether `field`'s
@@ -179,7 +225,9 @@ export class Hosting {
     );
   }
 
-  static async #trusts(
+  /** Whether `stale` stands for `S`: a field it holds not started is one the transaction holds not
+   * started, which a push's hold may have started since ({@link HostedLaw}). */
+  async #trusts(
     stale: Snapshot,
     hosted: Hosted,
     counter: Doc<"chunkHosted"> | null,
@@ -187,7 +235,8 @@ export class Hosting {
     if (((await stale.hosted(hosted.field))?.counter ?? 0) !== (counter?.counter ?? 0))
       return false;
     const control = await stale.head(hosted.field);
-    if (control === null) return hosted.entry === undefined;
+    if (control === null)
+      return hosted.entry === undefined && (await this.store.head(hosted.field)) === null;
     return digest(hosted.value) === control.digest || sameVersion(hosted.entry, control.row);
   }
 }

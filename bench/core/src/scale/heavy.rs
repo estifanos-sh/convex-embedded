@@ -32,6 +32,9 @@ pub(super) struct Socket {
     /// The frames the core sent and the deployment answered, in order, kept only for a gate that
     /// reads them.
     pub(super) heard: Option<Vec<String>>,
+    /// The documents the last [`Self::write`]'s transaction read and wrote, as the deployment
+    /// counted them.
+    pub(super) spent: Option<(u64, u64)>,
 }
 
 impl Socket {
@@ -51,6 +54,7 @@ impl Socket {
             current: 0,
             sent: BTreeMap::new(),
             heard: None,
+            spent: None,
         })
     }
 
@@ -72,6 +76,13 @@ impl Socket {
             .flatten()
             .filter_map(|(name, runs)| runs.as_u64().map(|runs| (name.clone(), runs)))
             .collect())
+    }
+
+    /// The scheduled jobs the deployment ran so far, and the documents they read and wrote.
+    pub(super) fn jobs(&mut self) -> Result<(u64, u64, u64), String> {
+        let answer = self.line(r#"{"ran":true}"#)?;
+        let count = |key: &str| answer["jobs"][key].as_u64().unwrap_or(0);
+        Ok((count("runs"), count("read"), count("written")))
     }
 
     fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
@@ -104,6 +115,9 @@ impl Socket {
             .first()
             .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
+        self.spent = response["spent"]["read"]
+            .as_u64()
+            .zip(response["spent"]["written"].as_u64());
         if response["success"] == true {
             Ok(response["result"].clone())
         } else {

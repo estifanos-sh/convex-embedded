@@ -43,6 +43,7 @@ import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
 import { Stands } from "../../src/server/stands";
+import { entryOf } from "../../src/server/settles";
 import { Hosting } from "../../src/component/chunked/hosted";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
@@ -51,6 +52,7 @@ import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Writer } from "../../src/sequence/id";
 import { Deployment } from "./deployment";
+import { Registry } from "./registry";
 import type { Handler, History, Step } from "./history";
 import { Histories, decodeHandler } from "./history";
 import { type Intent, type Kind, Model, type Observed } from "./model";
@@ -1009,10 +1011,10 @@ export class System {
     this.#change((model) => model.adopt());
     const before = this.#row;
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
-      if ((await Field.open(queried(ctx), FIELD, this.#shape)) === undefined)
-        return { value: before.value, seen: undefined };
       const shown = await Hosting.view(queried(ctx), FIELD, this.#shape, before.value);
       if (shown.value !== undefined) return { value: shown.value, seen: shown.counter };
+      if ((await Field.open(queried(ctx), FIELD, this.#shape)) === undefined)
+        return { value: before.value, seen: shown.counter };
       const opened = await this.#open(ctx, before.value);
       await opened.all();
       return { value: await opened.render(), seen: shown.counter };
@@ -1027,6 +1029,7 @@ export class System {
           ...PLACE,
           kind: this.#shape,
           value: before.value,
+          rest: 0,
           ...(before.entry === undefined ? {} : { entry: before.entry }),
           written: next,
           ...(viewed.seen === undefined ? {} : { seen: viewed.seen }),
@@ -1034,14 +1037,31 @@ export class System {
     );
     const resolved = this.#model.ids(intent);
     const owner: Hosted = {};
-    const row = typeof logged === "string" ? logged : undefined;
+    const row = typeof logged === "string" && logged !== "unchanged" ? logged : undefined;
     if (row !== undefined) this.#hostings.set(row, owner);
     if (row !== undefined) this.#stood(this.#store.now);
     this.#change((model) => model.apply(resolved), owner);
+    const folded: unknown = Reflect.get(Object(logged), "folded");
+    const shown =
+      Reflect.get(Object(folded), "kind") === "folded" &&
+      Reflect.get(Object(folded), "shown") === true;
+    const value: unknown = Reflect.get(Object(folded), "value");
+    const entry = entryOf(
+      { embedded: { [PLACE.name]: Reflect.get(Object(folded), "version") } },
+      PLACE.name,
+    );
     this.#commit(
-      row === undefined ? { ...before, value: next } : before,
+      row !== undefined
+        ? before
+        : shown && entry !== undefined
+          ? { value: value === undefined ? before.value : Registry.value(value), entry }
+          : { ...before, value: next },
       row === undefined && this.#settled[this.#settled.length - 1] === true,
     );
+    if (shown && entry !== undefined) {
+      const rendered = Tokens.observe(this.history.kind, this.#row.value);
+      this.#change((model) => model.base(rendered));
+    }
     this.#say(`hosted ${JSON.stringify(intent)} (read at v${version})`);
   }
 

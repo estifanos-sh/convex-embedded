@@ -1,9 +1,10 @@
 /**
  * {@link Unnamed}: a shared run (`Runs.run`) of one record of a replicated mutation whose device held
  * none of the rows it writes, so the record names no field, over a counted model of the run's
- * transaction: the handler sets a held text field of `n` and `10n` rows. Counts the rows that end
- * holding what the handler wrote, and the hosted chunk writes the run made for them; both are every
- * row, as Convex's run of the same handler leaves them.
+ * transaction: the handler sets a held text field of `n` and `10n` rows. Counts the rows that keep
+ * what the handler wrote, each logged as a hosted chunk write whose row's settle the run woke, which
+ * renders it ({@link Lag}), or rendered in the run, and the hosted chunk writes the run made for
+ * them; both are every row, as Convex's run of the same handler leaves them.
  */
 import { componentsGeneric } from "convex/server";
 
@@ -22,6 +23,7 @@ import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
 import type { RunRequest } from "../../src/server/batch";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Lag } from "../../../../docs/spec/fields/sequencer.yaml";
 
 const NUMBER = 10_001;
 const NAME = "notes:edit";
@@ -53,6 +55,8 @@ export class UnheldCheck {
       new Declared({}, undefined),
     );
     let hosted = 0;
+    const logged = new Set<string>();
+    const woken = new Set<string>();
     const row = (id: string): Record<string, unknown> => {
       const held = stored.get(id);
       if (held === undefined) throw new EmbeddedInvariantError("unheld: a row no note's");
@@ -85,11 +89,12 @@ export class UnheldCheck {
       runQuery: async () => {
         throw new EmbeddedInvariantError("unheld: a run's record queries nothing");
       },
-      runMutation: async (reference: object, args: { records?: unknown[] }) => {
+      runMutation: async (reference: object, args: { records?: unknown[]; rowId?: string }) => {
         const name = String(Reflect.get(reference, Symbol.for("toReferencePath")));
         if (name.endsWith("/chunks/hosted")) {
           hosted += 1;
-          return null;
+          if (args.rowId !== undefined) logged.add(args.rowId);
+          return `row${hosted}`;
         }
         if (name.endsWith("/fields/rendered")) return null;
         return {
@@ -103,7 +108,17 @@ export class UnheldCheck {
           })),
         };
       },
-      scheduler: { runAfter: async () => "job" },
+      scheduler: {
+        runAfter: async (
+          _delay: number,
+          _reference: unknown,
+          job: { rowId?: string; rest?: { rowId: string }[] },
+        ) => {
+          for (const { rowId } of [job, ...(job.rest ?? [])])
+            if (rowId !== undefined) woken.add(rowId);
+          return "job";
+        },
+      },
     };
     const request: RunRequest = {
       replicaId: "1".repeat(32),
@@ -156,7 +171,9 @@ export class UnheldCheck {
       throw new EmbeddedInvariantError(
         `unheld: ${ran.answers.length} of 1 answered, ${JSON.stringify(ran.refused ?? ran.ended)}`,
       );
-    const kept = [...stored.values()].filter(({ body }) => body === "a!").length;
+    const kept = [...stored.entries()].filter(
+      ([id, { body }]) => body === "a!" || (logged.has(id) && woken.has(id)),
+    ).length;
     return { kept, hosted };
   }
 

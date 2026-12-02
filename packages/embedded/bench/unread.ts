@@ -11,7 +11,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Absent, Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
-import type { Settled } from "../../../docs/spec/fields/log.yaml";
+import type { Hosted, Settled, Unlanded } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -62,11 +62,12 @@ const REWRITES = 3;
  *    reads. Back online, its record merges and the device follows the field under the
  *    capability the push answered until the record resolves: it goes idle, and a note it inserts
  *    next reaches the deployment, which holds the typed text.
- * 5. `base0`: the device holds another note whole, whose plain text it holds at seq 0 and so pins
- *    nowhere, goes offline and types into the text on base 0 while hosted
- *    rewrites start it and move its floor on. A record at base 0 reads the same past any floor,
- *    so it merges when the device returns: the deployment's text holds the
- *    keystroke and the device archives no rejected revision of it.
+ * 5. `base0`: the device holds another note whole, whose plain text no write has started, goes
+ *    offline and types into it on the row's value while hosted rewrites start it and move its
+ *    floor on. The first rewrite is logged on the seed of the value the row held before it
+ *    ({@link Hosted}), the one the device keyed its record on, so the record merges when the
+ *    device returns ({@link Unlanded}): the deployment's text holds the keystroke and the device
+ *    archives no rejected revision of it.
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
  * It writes `PREFIX.backend.SCALE.unread.json` and exits 1 when red.

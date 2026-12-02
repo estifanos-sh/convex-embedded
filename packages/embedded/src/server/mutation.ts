@@ -22,13 +22,14 @@ import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Declared } from "./declared";
 import { Schema } from "../sequence/schema";
-import type { Wake } from "./folds";
+import { Folds, type Wake } from "./folds";
+import { EMBEDDED } from "../schema/table";
 import { entryOf, Settles, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
-import type { Removed, Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Hosted, Removed, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
@@ -170,13 +171,15 @@ export class Mutation {
 
   /**
    * {@link Write}: each held field of `writes` the run did not insert, written whole at head under
-   * the hosted writer in the run's transaction: the value to render now where the field's chunks
-   * answer it, none for a removal, whose run took the row's key ({@link Removed}), its row's
-   * settle woken where they log it.
+   * the hosted writer in the run's transaction, its row's settle woken where the log takes it; a
+   * field not started is folded there by the fold that starts it ({@link Hosted}), whose value and
+   * version entry it answers to render now, none for a removal, whose run took the row's key
+   * ({@link Removed}).
    */
   async hold(ctx: Ctx, capture: Capture, writes: readonly Entry[]): Promise<Render[]> {
     const { component } = this.installation;
     const renders: Render[] = [];
+    const entries = new Map<string, { table: string; rowId: string; value: object }>();
     const wakes = new Map<string, Wake>();
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
@@ -192,20 +195,33 @@ export class Mutation {
         name: field,
         kind,
         value: valueOf(row, field, kind),
+        rest: Folds.rest(row, field),
         ...(entry === undefined ? {} : { entry }),
         written,
         ...(seen === undefined ? {} : { seen }),
       });
-      if (hosted === null) {
-        if (value !== undefined && value !== null)
-          renders.push({ table, rowId, field, value: written });
+      const key = `${table}\u0000${rowId}`;
+      if (typeof hosted === "object") {
+        const { folded } = hosted;
+        if (folded.kind !== "folded" || !folded.shown) continue;
+        if (folded.value !== undefined && value !== undefined)
+          renders.push({ table, rowId, field, value: folded.value });
+        const stored: unknown = row?.[EMBEDDED];
+        const held = entries.get(key) ?? {
+          table,
+          rowId,
+          value: typeof stored === "object" && stored !== null ? stored : {},
+        };
+        held.value = { ...held.value, [field]: folded.version };
+        entries.set(key, held);
       } else if (hosted !== "unchanged") {
-        const key = `${table}\u0000${rowId}`;
         const wake = wakes.get(key) ?? { table, rowId, fields: [] };
         wake.fields.push({ field: ref, name: field });
         wakes.set(key, wake);
       }
     }
+    for (const { table, rowId, value } of entries.values())
+      renders.push({ table, rowId, field: EMBEDDED, value });
     await new Settles(ctx.scheduler).rows([...wakes.values()]);
     return renders;
   }

@@ -19,8 +19,9 @@
  * fails a mutation with a deterministic error such as a transaction limit, or a new connection
  * (`{"connect": true}`, which clears the query set as a new session's); one JSON line
  * out the frames it answers (`{"frames": [text]}`): to another client's mutation its response
- * alone; `{"ran": true}` is answered the scheduled jobs run so far by name (`{"frames": [], "ran":
- * {name: runs}}`). As Convex's sync worker
+ * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
+ * the scheduled jobs run so far by name and the documents they read and wrote (`{"frames": [],
+ * "ran": {name: runs}, "jobs": {runs, read, written}}`). As Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
  * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
@@ -85,6 +86,8 @@ class Socket {
   #held = false;
   /** The path every mutation of which fails untyped, run or not. */
   #failing: string | undefined;
+  /** The scheduled jobs run so far, and the documents they read and wrote. */
+  readonly #ran = { runs: 0, read: 0, written: 0 };
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<string, { runs: number; ranges: number; gets: number }>();
 
@@ -226,7 +229,14 @@ class Socket {
         name,
         jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
       );
-      response = { success: true, result: convexToJson(Registry.value(value)) };
+      const spent = this.#store.spent;
+      response = {
+        success: true,
+        result: convexToJson(Registry.value(value)),
+        ...(spent === undefined
+          ? {}
+          : { spent: { read: spent.documentsRead, written: spent.documentsWritten } }),
+      };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
       response = {
@@ -257,6 +267,9 @@ class Socket {
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
       const failed = await this.#registry.step();
       if (failed !== undefined) process.stderr.write(`socket: a job failed: ${failed}\n`);
+      this.#ran.runs += 1;
+      this.#ran.read += this.#store.spent?.documentsRead ?? 0;
+      this.#ran.written += this.#store.spent?.documentsWritten ?? 0;
       if (own) frames.push(await this.#transition());
     }
     return frames;
@@ -320,6 +333,11 @@ class Socket {
   get ran(): Record<string, number> {
     return Object.fromEntries(this.#registry.ran);
   }
+
+  /** The scheduled jobs run so far, and the documents they read and wrote. */
+  get jobs(): { runs: number; read: number; written: number } {
+    return { ...this.#ran };
+  }
 }
 
 const socket = new Socket();
@@ -336,7 +354,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const other: unknown = Reflect.get(Object(asked), "other");
   const failing: unknown = Reflect.get(Object(asked), "fail");
   if (Reflect.get(Object(asked), "ran") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran })}\n`);
+    process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
     continue;
   }
   const frames =

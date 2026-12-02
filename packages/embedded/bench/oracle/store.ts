@@ -398,6 +398,8 @@ export class Versions {
    * documents a `get` reads. */
   readonly counted = { ranges: 0, gets: 0 };
   /** The newest committed mutation's read and write sets. */
+  /** What the last committed write spent. */
+  spent: Readonly<Used> | undefined;
   footprint: { readonly reads: readonly Read[]; readonly writes: readonly Write[] } = {
     reads: [],
     writes: [],
@@ -555,6 +557,7 @@ export class Versions {
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;
     this.#versions.push(txn.tables);
     this.footprint = { reads: txn.reads, writes: txn.writes };
+    this.spent = txn.used;
     return out;
   }
 
