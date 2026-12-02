@@ -167,10 +167,15 @@ export const pack = async (
   const out = join(paths.target, "runtime/gate");
   const js = output(paths);
   mkdirSync(out, { recursive: true });
+  // A gate module exports no `experimental_reuseContext`, so Convex keeps no context of it to
+  // add to a call: its loads dedupe in the transaction (docs/spec/runtime/limits/transactions.yaml, Guarded).
+  const contexts = Object.fromEntries(Object.keys(sources).map((module) => [module, 0]));
   await new Device(
     join(paths.root, "packages/embedded/src/runtime/root.ts"),
     paths.app ?? join(paths.root, GATE),
     sources,
+    [],
+    { functions: {}, tables: [], contexts },
   ).write(js);
   return compile(paths, js, join(out, "gate.pack"), schema);
 };
