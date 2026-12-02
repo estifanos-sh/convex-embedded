@@ -920,7 +920,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 }>;
                 written?: any;
               };
-              digest?: string;
               field: string;
               held?: { value?: any } | { digest: string; unmoved: boolean };
               kind: any;
@@ -1478,6 +1477,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 value?: any;
               };
               digest: string;
+              seed?: string;
             };
             kind: any;
             row?: ArrayBuffer;
@@ -1744,6 +1744,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   present: boolean;
                 }
             >;
+            unseeded?: true;
             unstated: boolean;
           }>;
         },
