@@ -8,12 +8,15 @@
 //! one minted earlier in the same push), and `reads:claim`, whose insert the deployment drops or
 //! refuses where the other client took its number. A number both hold makes the deployment's
 //! `.unique()` refuse the device's rewrite or delete of it, and a row the other client deleted its
-//! edit. Online, its pushes carry the whole history, each batch ending at a refused record.
+//! edit. Where the watch holds the run, a row the other client inserted before the device went
+//! offline is edited by id and then removed by a number the other client takes again, so the
+//! deployment applies the edit and refuses the removal in one push. Online, its pushes carry the
+//! whole history, each batch ending at a refused record.
 //! Judged: the device's rows offline and its hosted watch's last answer equal the deployment's
 //! rows by id, number and body; every refused record keeps its `rejected` revision
 //! (docs/spec/sync/pages.yaml, Rejected; principles.NoLoss); and no answer the watch is handed
-//! online shows a body of a row the device inserted and deleted that the deployment no longer
-//! holds (principles.Deterministic).
+//! online shows a body the deployment no longer holds of a row the device inserted and deleted, or
+//! the body the other client's row held before the device's applied edit (principles.Deterministic).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -118,9 +121,10 @@ fn deployed(socket: &mut Socket, run: &str) -> Result<BTreeSet<Row>, String> {
 /// its hosted watch, the records the deployment refused and the revisions the store kept.
 struct Mixed {
     history: Vec<String>,
-    /// Each row its hosted watch was handed online that the device deleted and the deployment
-    /// deleted too: a deleted row shown again.
-    resurrected: BTreeSet<Row>,
+    /// Each row its hosted watch was handed online with a body the deployment no longer holds: a
+    /// row the device inserted and deleted shown again, or one shown as it stood before an
+    /// applied write of the device.
+    stale: BTreeSet<Row>,
     deployed: BTreeSet<Row>,
     local: BTreeSet<Row>,
     watched: BTreeSet<Row>,
@@ -133,7 +137,7 @@ impl Mixed {
         self.local == self.deployed
             && self.watched == self.deployed
             && self.kept == self.refused as u64
-            && self.resurrected.is_empty()
+            && self.stale.is_empty()
     }
 }
 
@@ -197,16 +201,35 @@ fn mixed(pack: &str, program: &str, dir: &Path, seed: u64) -> Result<Mixed, Stri
         };
         // A watch over the run keeps its settled rows held; without one they leave the device.
         let watching = draw.below(2) == 0;
+        // A row the other client inserted, which the watch holds on the device: offline the device
+        // edits it by id and removes it by a number the other client takes again, so one push
+        // has the deployment apply the edit and refuse the removal, and the row goes back to the
+        // edit (docs/spec/sync/pages.yaml, Rejected).
         if watching {
+            socket.write(
+                "reads:insert",
+                &serde_json::json!({ "run": run, "n": NUMBERS, "body": "theirs" }),
+            )?;
             driven.drive(vec![watch.clone()])?;
+            socket.answer(&mut driven)?;
+            // The first connection pulls no page for a watch added on it; the next one does.
+            driven.drive(vec![CoreInput::Network { online: false }])?;
+            socket.answer(&mut driven)?;
+            driven.drive(vec![CoreInput::Network { online: true }])?;
             socket.answer(&mut driven)?;
         }
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
+        let listed = rows(driven.call(CallKind::Query, "reads:listed", &all)?.as_ref())?;
+        let theirs = listed
+            .iter()
+            .find(|(_, n, _)| n.parse::<u32>() == Ok(NUMBERS))
+            .map(|(id, ..)| id.clone());
         let mut held = Held(
-            rows(driven.call(CallKind::Query, "reads:listed", &all)?.as_ref())?
+            listed
                 .into_iter()
                 .filter_map(|(id, n, _)| Some((n.parse().ok()?, id, Vec::new())))
+                .filter(|(n, ..)| *n < NUMBERS)
                 .collect(),
         );
         history.push(format!(
@@ -332,6 +355,25 @@ fn mixed(pack: &str, program: &str, dir: &Path, seed: u64) -> Result<Mixed, Stri
                 }
             }
         }
+        if let Some(id) = &theirs {
+            socket.write(
+                "reads:insert",
+                &serde_json::json!({ "run": run, "n": NUMBERS, "body": "x" }),
+            )?;
+            driven.call(
+                CallKind::Mutation,
+                "reads:edit",
+                &object(&[("id", text(id)), ("body", text("edited"))]),
+            )?;
+            driven.call(
+                CallKind::Mutation,
+                "reads:remove",
+                &object(&[("run", text(&run)), ("n", number(NUMBERS))]),
+            )?;
+            history.push(format!(
+                "other insert {NUMBERS}, edit theirs, remove {NUMBERS}"
+            ));
+        }
         socket.heard = Some(Vec::new());
         driven.published = Some(Vec::new());
         driven.drive(vec![CoreInput::Network { online: true }])?;
@@ -363,16 +405,16 @@ fn mixed(pack: &str, program: &str, dir: &Path, seed: u64) -> Result<Mixed, Stri
         socket.answer(&mut driven)?;
         let local = rows(driven.call(CallKind::Query, "reads:listed", &all)?.as_ref())?;
         let deployed = deployed(&mut socket, &run)?;
-        let resurrected = handed
+        let stale = handed
             .into_iter()
             .filter(|(_, _, body)| {
-                gone.contains(body) && !deployed.iter().any(|(_, _, held)| held == body)
+                (gone.contains(body) || (theirs.is_some() && body == "theirs"))
+                    && !deployed.iter().any(|(_, _, held)| held == body)
             })
             .collect();
         Ok(Mixed {
             history,
-            resurrected,
-
+            stale,
             deployed,
             local,
             watched,
@@ -440,7 +482,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                             "deployed": listed(&mixed.deployed),
                             "local": listed(&mixed.local),
                             "watched": listed(&mixed.watched),
-                            "resurrected": listed(&mixed.resurrected),
+                            "stale": listed(&mixed.stale),
                             "refused": mixed.refused,
                             "kept": mixed.kept,
                         })
