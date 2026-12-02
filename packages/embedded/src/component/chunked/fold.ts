@@ -28,7 +28,7 @@ import { Field, type Judged, type Stored, type Written } from "./field";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
 import { type Fields, type Patch, type Store, stored } from "./store";
-import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
+import { type Cursor, UNFOLDED, type Version, sameVersion } from "./version";
 import type {
   Adopted,
   Collected,
@@ -275,7 +275,7 @@ export class Folding {
     for (const adoption of chain)
       if ((await this.#index(field, adoption.writer.hex, given)) !== adoption.index)
         throw new EmbeddedInvariantError("chunked: an adoption's index given apart");
-    let changed = field.raw && digest(from) !== control.digest;
+    let changed = field.raw && field.digest(from) !== control.digest;
     const again = born
       ? []
       : chain.map((adoption) => ({
@@ -390,14 +390,16 @@ export class Folding {
       drained ? await this.#fronts([...rows, ...own]) : [],
     );
     const version: Version = { counter, nonce: this.store.nonce() };
-    const shown = outside || digest(value) !== digest(asked.value);
+    const handed = field.digest(asked.value);
+    const digested = field.digest(value);
+    const shown = outside || digested !== handed;
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies);
     const state = bodies.state(placed.encode(), control.parts);
     const patch = {
       version,
       ...(shown ? { row: version } : {}),
-      digest: digest(value),
+      digest: digested,
       state: state.state,
       parts: state.parts,
       raw: field.raw ? (true as const) : undefined,

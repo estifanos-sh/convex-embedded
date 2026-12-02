@@ -24,7 +24,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
 import { Records } from "./records";
 import type { Reads } from "./store";
-import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
+import { type Cursor, UNFOLDED, type Version, sameVersion } from "./version";
 
 export type Chunks =
   | { readonly kind: "unstarted" }
@@ -195,7 +195,7 @@ export class Answers {
       ...(own === undefined ? {} : { own }),
       ...(named.length === 0 ? {} : { members: named }),
       ...(status === undefined ? {} : { status }),
-      row: { ...(entry === undefined ? {} : { version: entry }), digest: digest(value) },
+      row: { ...(entry === undefined ? {} : { version: entry }), digest: held.digest(value) },
       router: Field.router(held.router),
       ...(directory === undefined ? {} : { directory }),
       nested,

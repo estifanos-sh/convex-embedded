@@ -210,7 +210,7 @@ export class Field {
   #chain: Adoption[] = [];
   #reached: string | undefined;
   /** The last value digested and its digest: a reader seeding a field from its row's value and
-   * adopting that value digests it once. */
+   * adopting that value, or a fold rendering the value it was handed, digests it once. */
   #digested: { readonly value: Value; readonly digest: string } | undefined;
   /** {@link Raw}: the row holds a value its kind does not take, adopted whole. */
   #raw: boolean;
@@ -710,6 +710,12 @@ export class Field {
     return true;
   }
 
+  /** `value`'s {@link digest}, hashed only where it is not the value this field last digested. */
+  digest(value: Value): string {
+    if (this.#digested?.value !== value) this.#digested = { value, digest: digest(value) };
+    return this.#digested.digest;
+  }
+
   /** `adopt(control version, row value)` ({@link Adopted}): the window's logged adoptions in
    * order, each the ops that take the chunks as the one before left them to the value it logged
    * under the writer and index it logged, then, where the row's value is not the last of them,
@@ -719,8 +725,7 @@ export class Field {
    * fold refuses, is adopted whole, the chunks left as they stand ({@link Raw}); one of its kind
    * ends that. */
   async adopted(value: Value): Promise<Edited[]> {
-    const held = this.#digested?.value === value ? this.#digested.digest : digest(value);
-    this.#digested = { value, digest: held };
+    const held = this.digest(value);
     if (this.#reached === held) return [];
     if (!this.adopts(held)) return [];
     await this.all();

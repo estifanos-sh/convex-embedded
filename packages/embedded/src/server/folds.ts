@@ -663,7 +663,7 @@ export class Folds {
                 ...place,
                 kind,
                 value,
-                ...(digest(judged) === digest(value) ? {} : { read: judged }),
+                ...(judged === value || digest(judged) === digest(value) ? {} : { read: judged }),
                 rest,
                 ...(entry === undefined ? {} : { entry }),
                 own: [own],
