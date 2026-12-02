@@ -46,6 +46,7 @@ mod auth;
 mod bounded;
 mod carried;
 mod carry;
+mod ceiling;
 mod cleared;
 mod deleted;
 mod device;
@@ -128,6 +129,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("auth") => auth::auth(&args[1..]),
         Some("failover") => failover::run(&args[1..]),
         Some("carry") => carry::run(&args[1..]),
+        Some("ceiling") => ceiling::run(&args[1..]),
         Some("schedule") => scheduled::run(&args[1..]),
         Some("sign") => sign::run(&args[1..]),
         Some("fresh") => fresh::run(&args[1..]),

@@ -191,15 +191,28 @@ export class CeilingCheck {
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;
+    const started = performance.now();
     let stage = "start";
+    let entered = started;
+    const seconds = (from: number) => Math.round((performance.now() - from) / 1000);
+    // The guard bounds the whole check, so the stage it fires in names where the time ran out,
+    // not what stalled: each stage's start and the guard's line carry the seconds that tell them
+    // apart.
+    const enter = (next: string) => {
+      stage = next;
+      entered = performance.now();
+      console.log(`ceiling: ${next} at ${seconds(started)} s`);
+    };
     const verdict = new Verdict(out, scale, "ceiling");
     const guard = setTimeout(
-      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      () =>
+        verdict.fail(
+          `the check stalled past its guard at ${stage}, ${seconds(entered)} s into it, ${seconds(started)} s into the check`,
+        ),
       guardMs,
     );
     const failures: string[] = [];
     const untyped: string[] = [];
-    const started = performance.now();
     const device = new Replica(join(stores, `ceiling-${crypto.randomUUID().slice(0, 8)}.db`), url);
     await device.open(true);
     const hosted = new ConvexHttpClient(url);
@@ -223,7 +236,7 @@ export class CeilingCheck {
 
     const verdicts: Record<string, Verdicts> = {};
     for (const shape of SHAPES) {
-      stage = `${shape.name} device`;
+      enter(`${shape.name} device`);
       let [low, high] = [shape.low, shape.high];
       if ((await tried(shape.at(low), true)) !== "fits") {
         failures.push(`${shape.name}: the device refused the smallest write`);
@@ -243,7 +256,7 @@ export class CeilingCheck {
           break;
         }
       }
-      stage = `${shape.name} push`;
+      enter(`${shape.name} push`);
       const under = await pushed(shape.at(low - shape.page));
       const over = await tried(shape.at(low + shape.page), false);
       if (over !== "limit")
@@ -258,7 +271,7 @@ export class CeilingCheck {
       failures.push(
         `${shape.name}: the device ran ${low - shape.page}, which the deployment ${under}`,
       );
-      stage = `${shape.name} deployment`;
+      enter(`${shape.name} deployment`);
       let [fits, past] = [shape.low, low];
       while (past - fits > 1) {
         const middle = Math.floor((fits + past) / 2);
@@ -267,7 +280,7 @@ export class CeilingCheck {
       }
       held.deployment = fits;
     }
-    stage = "nested device";
+    enter("nested device");
     const held = `held-${crypto.randomUUID().slice(0, 8)}`;
     for (let from = 0; from < NESTED; from += SEEDED)
       await device.mutation(seed, { run: held, from, count: SEEDED, body: "a" });
@@ -287,6 +300,7 @@ export class CeilingCheck {
     });
     await device.idle();
     const ran = async (calls: number): Promise<string> => {
+      console.log(`ceiling: nested dry ${calls} at ${seconds(started)} s`);
       try {
         await device.mutation(saves, { run: held, calls, checkpoints: true, dry: true });
         return "fits";
@@ -330,7 +344,7 @@ export class CeilingCheck {
       }
     }
     const over = await ran(admitted + PAGE);
-    stage = "nested replay";
+    enter("nested replay");
     const below = await saved(admitted - 1);
     const at = await saved(admitted);
     const nested: Verdicts = { device: admitted, under: at.outcome, over };
@@ -359,12 +373,12 @@ export class CeilingCheck {
           `nested: the replay of ${admitted} calls left ${room} index ranges at ${call} a call and a push starts a record of ${started} fields, so it applies ${nested.deployment}, which the device refused`,
         );
     }
-    stage = "nested spend";
+    enter("nested spend");
     const spends: Record<string, unknown>[] = [below, at];
     for (const checkpoints of [false, true])
       for (const calls of [1, 2, 4, admitted]) spends.push(await saved(calls, checkpoints));
 
-    stage = "plain";
+    enter("plain");
     const plain =
       this.setting.plain === undefined ? hosted : new ConvexHttpClient(this.setting.plain);
     const control = `plain-${crypto.randomUUID().slice(0, 8)}`;
@@ -418,7 +432,7 @@ export class CeilingCheck {
       spends.push(await controlled(fits, checkpoints, true));
     }
 
-    stage = "ends device";
+    enter("ends device");
     const sent = async (reference: typeof ends, args: Record<string, unknown>) => {
       let predicted: unknown;
       try {
@@ -462,7 +476,7 @@ export class CeilingCheck {
         break;
       }
     }
-    stage = "ends replay";
+    enter("ends replay");
     const beyond = await reached(fewest + 1);
     const ending = await sent(ends, { reads: fewest, dry: false });
     const closing: Verdicts = { device: fewest, under: ending.outcome, over: beyond };
@@ -472,7 +486,7 @@ export class CeilingCheck {
       failures.push(`ends: past the device's ceiling the device answered ${beyond}`);
     if (ending.outcome !== "applied")
       failures.push(`ends: the device ran ${fewest} reads, which the deployment ${ending.outcome}`);
-    stage = "ends deployment";
+    enter("ends deployment");
     let [fits, past]: [number, number] =
       ending.outcome === "applied" ? [fewest, LIMITS.indexRanges] : [0, fewest];
     while (past - fits > 1) {
@@ -482,11 +496,11 @@ export class CeilingCheck {
     }
     closing.deployment = fits;
 
-    stage = "texts";
+    enter("texts");
     await sent(trio, { calls: 4, fields: 3 });
     for (const fields of [1, 3]) spends.push(await sent(trio, { calls: 4, fields }));
 
-    stage = "kinds";
+    enter("kinds");
     const sorted = `kinds-${crypto.randomUUID().slice(0, 8)}`;
     await sent(sorts, { run: sorted, rows: MIXED });
     let unlist = () => {};
@@ -500,7 +514,7 @@ export class CeilingCheck {
       spends.push(await sent(mixes, { kinds: sorted, calls: MIXED, fields }));
     unlist();
 
-    stage = "deep";
+    enter("deep");
     for (const [field, width] of DEEP) {
       const deep = `deep-${crypto.randomUUID().slice(0, 8)}`;
       await sent(sorts, { run: deep, rows: MIXED });
@@ -515,7 +529,7 @@ export class CeilingCheck {
       undeep();
     }
 
-    stage = "keeps";
+    enter("keeps");
     const kept = async (mode: "create" | "restore" | "retain" | "owned", calls: number) => {
       if (mode !== "restore") return await sent(keeps, { calls, mode, revIds: [] });
       const created = await sent(keeps, { calls, mode: "create", revIds: [] });
@@ -547,7 +561,7 @@ export class CeilingCheck {
     }
     let created = 2 * admitted;
     for (const mode of ["create", "restore", "retain", "owned"] as const) {
-      stage = `keeps ${mode} ceiling`;
+      enter(`keeps ${mode} ceiling`);
       let [fits, past] = [MIXED, mode === "restore" ? created : 2 * admitted];
       let spend: Record<string, unknown> | undefined;
       let over = "untried";
