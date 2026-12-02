@@ -869,7 +869,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               args: any;
               functionName: string;
               idPaths: any;
-              inserts: any;
+              inserts: string;
               localSchedules: any;
               logicalFingerprint: string;
               mutationId: number;
@@ -1194,7 +1194,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             args: any;
             functionName: string;
             idPaths: any;
-            inserts: any;
+            inserts: string;
             localSchedules: any;
             logicalFingerprint: string;
             mutationId: number;
@@ -1314,7 +1314,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               args: any;
               functionName: string;
               idPaths: any;
-              inserts: any;
+              inserts: string;
               localSchedules: any;
               logicalFingerprint: string;
               mutationId: number;
