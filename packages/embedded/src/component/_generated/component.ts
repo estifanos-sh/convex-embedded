@@ -280,13 +280,29 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           field: string;
           kind: any;
           name: string;
+          rest: number;
           rowId: string;
           seen?: number;
           table: string;
           value: any;
           written: any;
         },
-        null | "unchanged" | string,
+        | "unchanged"
+        | string
+        | {
+            folded:
+              | { kind: "idle" }
+              | {
+                  flipped: number;
+                  kind: "folded";
+                  more: boolean;
+                  records: number;
+                  shown: boolean;
+                  value?: any;
+                  version: { counter: number; nonce: string };
+                }
+              | { flipped: number; kind: "collected"; more: boolean };
+          },
         Name
       >;
       hostedView: FunctionReference<
