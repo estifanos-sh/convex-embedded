@@ -444,7 +444,9 @@ Slot:
     `fill` and the input that carries a `slotted`, a recovery code's among them, on each side of
     each edge they cross (the
     module's linear memory, the C ABI, JNI, Swift, Kotlin, C++ and JavaScript buffers), each
-    written last so no later write moves it and leaves a copy behind. What no code here owns is not
+    written last so no later write moves it and leaves a copy behind, and a turn's inputs wiped
+    once the core read them, before that turn's effects run: an effect gives the next turn's
+    inputs into the same buffer, which no wipe may zero. What no code here owns is not
     wiped: the copies inside ring's TLS signer and Ed25519 key, the Security framework's and the
     Android Keystore's own buffers, and a moving garbage collector's (Hermes, ART, a JavaScript
     engine's) earlier copies of an array it moved. The slot protects the seed as its host does:

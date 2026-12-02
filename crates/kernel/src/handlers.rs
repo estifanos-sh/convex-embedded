@@ -962,12 +962,12 @@ impl Handlers {
                 });
             }
         }
-        // A replay, a scheduled job and the runtime's own call carry the envelopes the original
-        // call sealed; an action's `runMutation` records a push of its own, its arguments the
-        // action's plaintext (docs/spec/fields/sealed.yaml, Call).
-        let original = call.options.replay.is_none()
-            && call.options.job.is_none()
-            && (!call.options.internal || call.options.push.is_some());
+        // A scheduled job and the runtime's own call carry the envelopes the original call
+        // sealed; an action's `runMutation` records a push of its own, its arguments the action's
+        // plaintext; a call a worker makes under its receipt carries its page's plaintext, carried
+        // to a new term or not (docs/spec/fields/sealed.yaml, Call).
+        let original =
+            call.options.job.is_none() && (!call.options.internal || call.options.push.is_some());
         let refused = |failure: Failure| Refused::from(Box::new(failure));
         if seals && original && !declared.sealed.is_empty() {
             cx.sealer

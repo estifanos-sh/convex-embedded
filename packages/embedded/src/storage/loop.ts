@@ -124,8 +124,22 @@ export class Loop implements Transport {
       return;
     }
     if (input.kind === "slotted" && input.secret !== undefined) this.sealed.push(input);
-    else writeInput(this.inputs, input);
+    else this.write(input);
     this.schedule();
+  }
+
+  /**
+   * Writes `input` after the turn's inputs, whole or not at all: a field that refuses to encode
+   * throws to the giver, and the bytes written before it would be read as the next input.
+   */
+  private write(input: CoreInput): void {
+    const { length } = this.inputs;
+    try {
+      writeInput(this.inputs, input);
+    } catch (error) {
+      this.inputs.clear(length);
+      throw error;
+    }
   }
 
   /** Runs the turn an input queued now, in the caller's task, ahead of every task queued before. */
@@ -147,16 +161,21 @@ export class Loop implements Transport {
     this.sealed = [];
     try {
       this.client.exchanging();
-      for (const input of sealed) writeInput(this.inputs, input);
-      const reply = this.addon.exchange(getTimerTime(), getWallTime(), this.inputs.finish());
-      this.inputs.clear();
+      let reply: Uint8Array;
+      // The seeds are wiped once the core read them and before the reply's effects run: an
+      // effect gives the next turn's inputs into the same buffer, which a later wipe would zero.
+      try {
+        for (const input of sealed) this.write(input);
+        reply = this.addon.exchange(getTimerTime(), getWallTime(), this.inputs.finish());
+      } finally {
+        if (sealed.length > 0) this.wipe(sealed);
+        this.inputs.clear();
+      }
       const step = this.client.receive(reply);
       if (step.busy) this.schedule();
       else this.arm(step.wake);
     } catch (error) {
       this.client.fail(error);
-    } finally {
-      if (sealed.length > 0) this.wipe(sealed);
     }
   }
 

@@ -258,9 +258,23 @@ impl Core {
         while !reader.rest().is_empty() {
             match CoreInput::decode(&mut reader) {
                 Ok(input) => decoded.push(input),
-                Err(refusal) => return Reply::refused(refusal),
+                Err(refusal) => {
+                    return Reply::failed(&refused(&refusal, decoded.len(), inputs.len()));
+                }
             }
         }
         self.run(now, decoded)
     }
+}
+
+/// A turn's inputs that refused to decode, whole: what the codec expected where, which input it
+/// read, and the turn's length, so a truncated turn reads as one.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn refused(refusal: &value::Refusal, taken: usize, length: usize) -> Failure {
+    Failure::plain(format!(
+        "{refusal} of a turn's {length} bytes of inputs, in its input {}",
+        taken + 1
+    ))
 }

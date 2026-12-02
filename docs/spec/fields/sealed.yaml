@@ -147,11 +147,13 @@ Call:
     against the inner validator (a value it refuses is `EMBEDDED_INVALID_ARGUMENT`, never quoting
     it), encoded in the binary codec and sealed to the keyring the named audience argument's row
     roots, under this device's sender key of its newest generation; the record, the outbox and
-    every replay carry only the envelope, and a record replayed is never sealed again. A device-run
+    every replay carry only the envelope, and a record replayed is never sealed again. A call a
+    worker makes under its page's receipt (runtime/tabs.yaml, Receipt), the first time or carried
+    to a later term, holds the page's plaintext and is sealed as the application's call is. A device-run
     action's `ctx.runMutation` of a replicated mutation records a push of its own and seals as the
     application's call does, since the action's arguments are the user's plaintext; a mutation's
     nested call never seals: a plaintext there is a literal of code the deployment holds.
-  from: [Envelope, Blind, principles.NoLoss]
+  from: [Envelope, Blind, runtime/tabs.Receipt, principles.NoLoss]
 
 Pending:
   rule: >-

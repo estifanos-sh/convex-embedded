@@ -87,10 +87,15 @@ export class Writer {
     this.buffer.fill(0);
   }
 
-  /** Empties the writer, keeping its buffer for what is written next. */
-  clear(): void {
-    this.at = 0;
-    this.#hosted = 0;
+  /** Empties the writer back to its first `length` bytes, keeping its buffer for what is written next. */
+  clear(length = 0): void {
+    this.at = length;
+    if (length === 0) this.#hosted = 0;
+  }
+
+  /** The bytes written since the writer was last emptied. */
+  get length(): number {
+    return this.at;
   }
 
   get hosted(): number {
