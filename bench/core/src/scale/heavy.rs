@@ -70,9 +70,9 @@ impl Socket {
             .collect())
     }
 
-    /// Runs mutation `name` with `args` as another client of the deployment would, its answer
-    /// handed to no core: what the device's next connection finds already committed. Answers what
-    /// the mutation returned, as Convex's JSON carries it.
+    /// Runs mutation `name` with `args` as another client of the deployment would, over a session
+    /// of its own: the core's session finds the commit in the next transition it is handed.
+    /// Answers what the mutation returned, as Convex's JSON carries it.
     pub(super) fn write(
         &mut self,
         name: &str,
@@ -84,7 +84,7 @@ impl Socket {
             "udfPath": name,
             "args": [args],
         });
-        let line = serde_json::json!({ "frame": frame.to_string() }).to_string();
+        let line = serde_json::json!({ "other": frame.to_string() }).to_string();
         let answered = self.exchange(&line)?;
         let response: serde_json::Value = answered
             .first()

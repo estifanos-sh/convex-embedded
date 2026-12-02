@@ -8,9 +8,12 @@ import * as $app from "../../settled.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "settled").register([
+  "adopt",
   "approve",
   "create",
   "feed",
+  "kin",
+  "mark",
   "note",
   "notes",
   "one",
@@ -21,7 +24,21 @@ const $transports = new Transports($app, "settled").register([
   "unpublish",
 ]);
 
-export const { approve, create, feed, note, notes, one, parents, publish, seed, shown, unpublish } =
-  $transports;
+export const {
+  adopt,
+  approve,
+  create,
+  feed,
+  kin,
+  mark,
+  note,
+  notes,
+  one,
+  parents,
+  publish,
+  seed,
+  shown,
+  unpublish,
+} = $transports;
 
 export const embeddedRun = Runs.of($app, "settled");

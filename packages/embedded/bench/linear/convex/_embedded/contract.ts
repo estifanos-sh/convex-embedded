@@ -399,9 +399,12 @@ const entries = {
     standing: { kind: "query", placement: "remote", visibility: "public" },
   },
   settled: {
+    adopt: { kind: "mutation", placement: "replicated", visibility: "public" },
     approve: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     feed: { kind: "query", placement: "replicated", visibility: "public" },
+    kin: { kind: "query", placement: "replicated", visibility: "public" },
+    mark: { kind: "mutation", placement: "replicated", visibility: "public" },
     note: { kind: "mutation", placement: "replicated", visibility: "public" },
     notes: { kind: "query", placement: "replicated", visibility: "public" },
     one: { kind: "query", placement: "replicated", visibility: "public" },
@@ -537,9 +540,12 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "8666917a0a1a0925c84895a6e97cddbfc8f377df71b9925f0cd53df9fac0739a";
+export const moduleGraphHash = "3106010ed4e32de9d8e73e5e48f10a83cd63897e7fb5fd2fafcb70a9f3741f06";
 
 export const schemaHash = "751030b6dd7e796286104b05eb453de0638625b347b712831af5dcac08d0539c";
+
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = "3625e39135eeec4c838d0f4f28ab0511254a2861c11173d3312ce83cd87ea9a5";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

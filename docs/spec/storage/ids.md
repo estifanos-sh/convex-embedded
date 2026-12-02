@@ -31,7 +31,9 @@ file not yet held lands as an alias, its hosted id's mapping, which the file ado
 ## Queued
 
 A queued push keeps its mutation's ids and bases, read through their lineage, so a settlement
-rewrites no push and a keystroke records nothing.
+rewrites no push and a keystroke records nothing. A row's kept accepted base keeps the ids the
+applied write it advanced to named (docs/spec/sync/pages.yaml, Rejected) and is read alike, so a rollback, a
+page or a watch reading it names each row it names where the store files that row now.
 
 ## Reached
 

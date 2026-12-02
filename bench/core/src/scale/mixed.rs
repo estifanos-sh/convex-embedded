@@ -12,6 +12,8 @@
 //! offline is edited by id and then removed by a number the other client takes again, so the
 //! deployment applies the edit and refuses the removal in one push. Online, its pushes carry the
 //! whole history, each batch ending at a refused record.
+//! Once after the seeds, a child the device files offline under a parent inserted in the same
+//! mutation is rolled back to that write by a refusal (`lineage`).
 //! Judged: the device's rows offline and its hosted watch's last answer equal the deployment's
 //! rows by id, number and body; every refused record keeps its `rejected` revision
 //! (docs/spec/sync/pages.yaml, Rejected; principles.NoLoss); and no answer the watch is handed
@@ -211,11 +213,6 @@ fn mixed(pack: &str, program: &str, dir: &Path, seed: u64) -> Result<Mixed, Stri
                 &serde_json::json!({ "run": run, "n": NUMBERS, "body": "theirs" }),
             )?;
             driven.drive(vec![watch.clone()])?;
-            socket.answer(&mut driven)?;
-            // The first connection pulls no page for a watch added on it; the next one does.
-            driven.drive(vec![CoreInput::Network { online: false }])?;
-            socket.answer(&mut driven)?;
-            driven.drive(vec![CoreInput::Network { online: true }])?;
             socket.answer(&mut driven)?;
         }
         driven.drive(vec![CoreInput::Network { online: false }])?;
@@ -429,6 +426,144 @@ fn mixed(pack: &str, program: &str, dir: &Path, seed: u64) -> Result<Mixed, Stri
     Ok(mixed)
 }
 
+/// A child as an answer of `settled:kin` names it: its id, its parent's and its body.
+type Kin = BTreeSet<(String, String, String)>;
+
+fn kin(answer: Option<&Value>) -> Result<Kin, String> {
+    let Some(Value::Array(items)) = answer else {
+        return Err(format!("settled:kin answered {answer:?}"));
+    };
+    items
+        .iter()
+        .map(
+            |item| match (item.get("_id"), item.get("parent"), item.get("body")) {
+                (
+                    Some(Value::String(id)),
+                    Some(Value::String(parent)),
+                    Some(Value::String(body)),
+                ) => Ok((id.clone(), parent.clone(), body.clone())),
+                _ => Err(format!("a child without its fields: {item:?}")),
+            },
+        )
+        .collect()
+}
+
+/// The children the deployment holds of `run`, read over a connection of its own.
+fn deployed_kin(socket: &mut Socket, run: &str) -> Result<Kin, String> {
+    let frame = serde_json::json!({
+        "type": "ModifyQuerySet",
+        "baseVersion": 0,
+        "newVersion": 1,
+        "modifications": [{ "type": "Add", "queryId": 0, "udfPath": "settled:kin", "args": [{ "run": run }] }],
+    });
+    let answered = socket.read(&frame.to_string())?;
+    let transition: serde_json::Value = answered
+        .first()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .ok_or("the deployment answered no transition")?;
+    transition["modifications"][0]["value"]
+        .as_array()
+        .ok_or_else(|| format!("settled:kin answered {transition}"))?
+        .iter()
+        .map(|row| {
+            match (
+                row["_id"].as_str(),
+                row["parent"].as_str(),
+                row["body"].as_str(),
+            ) {
+                (Some(id), Some(parent), Some(body)) => {
+                    Ok((id.to_owned(), parent.to_owned(), body.to_owned()))
+                }
+                _ => Err(format!("a deployed child without its fields: {row}")),
+            }
+        })
+        .collect::<Result<Kin, String>>()
+}
+
+/// A child the deployment holds, held by a hosted watch; offline the device files it under a
+/// parent it inserts in the same mutation, which the deployment applies and whose answer leaves
+/// the child out, so the child's kept accepted base is the device's write, naming the parent by
+/// the id the device minted; then the device rewrites the child's body, which the deployment
+/// refuses, rolling the child back to that base (docs/spec/sync/pages.yaml, Rejected). Judged: the
+/// device's child offline and its watch's last answer equal the deployment's, the parent named by
+/// its hosted id (docs/spec/storage/ids.md, Queued).
+fn lineage(pack: &str, program: &str, dir: &Path) -> Result<(Kin, Kin, Kin), String> {
+    let path = dir.join("lineage");
+    let run = "r:mixed:lineage";
+    let all = object(&[("run", text(run))]);
+    let mut driven = Driven::opened(pack, &path, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<(Kin, Kin, Kin), String> {
+        socket.answer(&mut driven)?;
+        let watch = |watch, name| CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, name, &all),
+            hosted: true,
+        };
+        driven.drive(vec![watch(1, "settled:kin"), watch(2, "settled:parents")])?;
+        socket.answer(&mut driven)?;
+        let parent = inserted(
+            driven.call(
+                CallKind::Mutation,
+                "settled:create",
+                &object(&[("run", text(run)), ("n", number(0))]),
+            )?,
+            "settled:create",
+        )?;
+        socket.answer(&mut driven)?;
+        driven.call(
+            CallKind::Mutation,
+            "settled:note",
+            &object(&[("parent", text(&parent)), ("body", text("c"))]),
+        )?;
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        socket.answer(&mut driven)?;
+        let held = kin(driven.call(CallKind::Query, "settled:kin", &all)?.as_ref())?;
+        let (child, ..) = held.first().ok_or("the device holds no child")?.clone();
+        socket.write(
+            "reads:insert",
+            &serde_json::json!({ "run": run, "n": 0, "body": "theirs" }),
+        )?;
+        driven.call(
+            CallKind::Mutation,
+            "settled:adopt",
+            &object(&[("child", text(&child)), ("n", number(1))]),
+        )?;
+        driven.call(
+            CallKind::Mutation,
+            "settled:mark",
+            &object(&[
+                ("child", text(&child)),
+                ("body", text("mine")),
+                ("run", text(run)),
+                ("n", number(0)),
+            ]),
+        )?;
+        driven.published = Some(Vec::new());
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        let mut watched = Kin::new();
+        for publication in driven.published.take().into_iter().flatten() {
+            if let (true, Some(CoreAnswer::Returned { value })) =
+                (publication.subscribers.contains(&1), publication.answer)
+            {
+                let value =
+                    Value::decode(&value).map_err(|_| "an undecodable answer".to_owned())?;
+                watched = kin(Some(&value))?;
+            }
+        }
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        socket.answer(&mut driven)?;
+        let local = kin(driven.call(CallKind::Query, "settled:kin", &all)?.as_ref())?;
+        let deployed = deployed_kin(&mut socket, run)?;
+        Ok((deployed, local, watched))
+    })();
+    socket.close();
+    ran
+}
+
 /// The revisions the store at `path` holds.
 fn kept(pack: &str, path: &Path) -> Result<u64, String> {
     let failed = |error: storage::StorageError| error.to_string();
@@ -494,6 +629,30 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 eprintln!("mixed {seed}: {error}");
                 red.push(seed);
             }
+        }
+    }
+    match lineage(pack, program, &dir) {
+        Ok((deployed, local, watched)) if local == deployed && watched == deployed => {}
+        Ok((deployed, local, watched)) => {
+            let listed = |rows: &Kin| -> serde_json::Value {
+                rows.iter()
+                    .map(|(id, parent, body)| serde_json::json!([id, parent, body]))
+                    .collect()
+            };
+            eprintln!(
+                "red {}",
+                serde_json::json!({
+                    "lineage": true,
+                    "deployed": listed(&deployed),
+                    "local": listed(&local),
+                    "watched": listed(&watched),
+                })
+            );
+            red.push(0);
+        }
+        Err(error) => {
+            eprintln!("mixed lineage: {error}");
+            red.push(0);
         }
     }
     std::fs::remove_dir_all(&dir).ok();

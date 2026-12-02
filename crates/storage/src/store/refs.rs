@@ -55,6 +55,27 @@ impl Txn<'_> {
         found
     }
 
+    /// Names each id `value` holds of a row or file whose settlement filed it under its hosted id
+    /// by that hosted id, as a value kept with the ids a write named is read.
+    pub(super) fn refs_named(&self, value: &mut Value) -> Result<(), StorageError> {
+        let mut found = Vec::new();
+        value.held_minted(&mut |id| {
+            if let Some(minted) = Minted::decode(id) {
+                found.push((minted.table.to_owned(), id.to_owned()));
+            }
+        });
+        let mut renamed = FxHashMap::default();
+        for (table, id) in self.settling(found) {
+            if let Some(hosted) = self.lineage_read(&table, &id)? {
+                renamed.insert(id, hosted);
+            }
+        }
+        if !renamed.is_empty() {
+            value.rename(&|text| renamed.get(text).cloned());
+        }
+        Ok(())
+    }
+
     /// Before a batch writes its rows, names each id they hold of a row or file whose settlement
     /// filed it under its hosted id by that hosted id, and records each they hold of one filed
     /// under its minted id still: a row with a mapping or none yet, a file whose upload has not

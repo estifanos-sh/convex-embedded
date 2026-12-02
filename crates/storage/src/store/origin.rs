@@ -277,7 +277,8 @@ impl Txn<'_> {
     }
 
     /// The row the server last accepted for `table`'s row `local_id`: the one its origin record
-    /// keeps while a pending write stands on the row, else the one the documents hold.
+    /// keeps while a pending write stands on the row, read through the lineage of the ids it
+    /// names (docs/spec/storage/ids.md, Queued), else the one the documents hold.
     pub(super) fn origin_accepted_row(
         &self,
         table: &str,
@@ -295,7 +296,12 @@ impl Txn<'_> {
         drop(identity);
         if let Some(record) = record {
             return match Origin::decode(record.kind, &record.payload)? {
-                Origin::RemoteProjection { row, .. } => Ok(row),
+                Origin::RemoteProjection {
+                    row: Some(mut row), ..
+                } => {
+                    self.refs_named(&mut row)?;
+                    Ok(Some(row))
+                }
                 _ => Ok(None),
             };
         }

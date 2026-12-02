@@ -46,6 +46,39 @@ export const note = replicated.mutation({
   },
 });
 
+/** Files child `child` under a new parent, row `n` of its run, inserted in the same mutation. */
+export const adopt = replicated.mutation({
+  args: { child: v.id("children"), n: v.number() },
+  handler: async (ctx, { child, n }) => {
+    const held = await ctx.db.get(child);
+    if (held === null) throw new ConvexError({ code: "NOT_FOUND", child });
+    const parent = await ctx.db.insert("parents", { run: held.run, n, status: "pending" });
+    await ctx.db.patch(child, { parent });
+    return parent;
+  },
+});
+
+/** Rewrites child `child`'s body, refused once row `n` of `run` holds a `reads` row. */
+export const mark = replicated.mutation({
+  args: { child: v.id("children"), body: v.string(), run: v.string(), n: v.number() },
+  handler: async (ctx, { child, body, run, n }) => {
+    await ctx.db.patch(child, { body });
+    const taken = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .first();
+    if (taken !== null) throw new ConvexError("taken");
+    return null;
+  },
+});
+
+/** The children of `run`, whichever parent each is filed under. */
+export const kin = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (await ctx.db.query("children").collect()).filter((row) => row.run === run),
+});
+
 /** The parents of `run` in `n` order. */
 export const parents = replicated.query({
   args: { run: v.string() },

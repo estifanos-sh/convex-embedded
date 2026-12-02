@@ -1,9 +1,9 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `notes`, `history`, `papers` and `parts` modules,
- * their transports and run, the settle module, `embedded:push` and `embedded:pull`), each run by
- * its registered handler over a
+ * application's own (`bench/linear/convex`: the `reads`, `notes`, `history`, `papers`, `parts` and
+ * `settled` modules, their transports and run, the settle module, `embedded:push` and
+ * `embedded:pull`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
  * query set's change with a transition holding each added query's value, a mutation with its
@@ -11,10 +11,14 @@
  * run in a mutation of its own and a transition to its commit, each holding every subscribed query
  * whose value it moved.
  *
- * One JSON line in on stdin a frame the core sent (`{"frame": text}`) or a new connection
- * (`{"connect": true}`, which clears the query set as a new session's); one JSON line out the
- * frames it answers (`{"frames": [text]}`). Each `embedded:pull` run is counted by its request's
- * kind, with the index ranges and point reads it spent, on stderr at the end.
+ * One JSON line in on stdin a frame the core sent (`{"frame": text}`), a mutation another client
+ * sends over a session of its own (`{"other": text}`), or a new connection (`{"connect": true}`,
+ * which clears the query set as a new session's); one JSON line out the frames it answers
+ * (`{"frames": [text]}`): to another client's mutation its response alone. As Convex's sync worker
+ * does, every transition the core's session is handed starts at the version the one before it
+ * ended at: another client's commit reaches that session in its next transition, never by moving
+ * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
+ * the index ranges and point reads it spent, on stderr at the end.
  */
 import { createInterface } from "node:readline";
 
@@ -33,6 +37,8 @@ import * as notesTransport from "../linear/convex/_embedded/transport/notes";
 import * as papersTransport from "../linear/convex/_embedded/transport/papers";
 import * as partsTransport from "../linear/convex/_embedded/transport/parts";
 import * as readsTransport from "../linear/convex/_embedded/transport/reads";
+import * as settledTransport from "../linear/convex/_embedded/transport/settled";
+import * as parented from "../linear/convex/settled";
 import * as settled from "../linear/convex/_embedded/transport/_settle";
 import { embeddedManifest } from "../linear/convex/_embedded/contract";
 import { components } from "../linear/convex/mount";
@@ -87,6 +93,7 @@ class Socket {
       ["history", history, historyTransport],
       ["papers", papers, papersTransport],
       ["parts", parts, partsTransport],
+      ["settled", parented, settledTransport],
     ] as const) {
       for (const [name, registration] of Object.entries(app))
         this.#registry.add(`${module}:${name}`, registration);
@@ -164,9 +171,16 @@ class Socket {
       this.#queries.set(queryId, query);
       modifications.push({ queryId, ...(await this.#run(query)) });
     }
+    const added = new Set(modifications.map((change) => Reflect.get(Object(change), "queryId")));
+    for (const [queryId, query] of this.#queries) {
+      if (added.has(queryId)) continue;
+      const was = query.value;
+      const ran = await this.#run(query);
+      if (query.value !== was) modifications.push({ queryId, ...ran });
+    }
     this.#set = next;
     const start = this.#ts;
-    this.#ts = this.#store.now;
+    this.#ts = Math.max(this.#store.now, this.#ts);
     const text = JSON.stringify({
       type: "Transition",
       startVersion: this.#version(base, start),
@@ -176,7 +190,10 @@ class Socket {
     return [text];
   }
 
-  async #mutation(frame: Record<string, unknown>): Promise<string[]> {
+  /** `frame`'s mutation, and each job it scheduled, answered to the session that sent it: the
+   * core's session is handed each commit's transition, another client's session its response
+   * alone. */
+  async #mutation(frame: Record<string, unknown>, own: boolean): Promise<string[]> {
     const requestId = counted(frame, "requestId");
     const args: unknown = frame.args;
     const name = String(frame.udfPath);
@@ -203,14 +220,14 @@ class Socket {
         ts: Socket.#stamp(this.#store.now),
         logLines: [],
       }),
-      await this.#transition(),
     ];
+    if (own) frames.push(await this.#transition());
     for (let runs = 0; this.#registry.pending; runs += 1) {
       if (runs >= JOBS)
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
       const failed = await this.#registry.step();
       if (failed !== undefined) process.stderr.write(`socket: a job failed: ${failed}\n`);
-      frames.push(await this.#transition());
+      if (own) frames.push(await this.#transition());
     }
     return frames;
   }
@@ -240,10 +257,16 @@ class Socket {
       case "ModifyQuerySet":
         return await this.#modified(record);
       case "Mutation":
-        return await this.#mutation(record);
+        return await this.#mutation(record, true);
       default:
         return [];
     }
+  }
+
+  /** Another client's mutation, over a session of its own. */
+  async other(text: string): Promise<string[]> {
+    const frame: unknown = JSON.parse(text);
+    return await this.#mutation(Object(frame), false);
   }
 }
 
@@ -258,7 +281,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (line === "") continue;
   const asked: unknown = JSON.parse(line);
   const frame: unknown = Reflect.get(Object(asked), "frame");
-  const frames = typeof frame === "string" ? await socket.frame(frame) : socket.connect();
+  const other: unknown = Reflect.get(Object(asked), "other");
+  const frames =
+    typeof frame === "string"
+      ? await socket.frame(frame)
+      : typeof other === "string"
+        ? await socket.other(other)
+        : socket.connect();
   process.stdout.write(`${JSON.stringify({ frames })}\n`);
 }
 Object.assign(console, quiet);
