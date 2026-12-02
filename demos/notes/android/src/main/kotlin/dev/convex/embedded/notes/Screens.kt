@@ -180,7 +180,7 @@ fun TrashScreen(workspace: Workspace, wide: Boolean) {
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             when {
                 trash.loading -> Waiting()
-                trash.rows.isEmpty() -> Empty(Icon.trash, "Trash is empty", "Pages you move to Trash stay here until you delete them for good.")
+                trash.rows.isEmpty() -> Empty(Icon.trash, "Trash is empty", "Pages you move to Trash stay here for 30 days, then are deleted for good.")
                 else -> LazyColumn(Modifier.widthIn(max = Theme.layoutColumn).fillMaxSize().padding(horizontal = if (wide) Theme.spaceXxl else 8.dp)) {
                     items(trash.rows, key = { it.second.id }) { (entry, page) ->
                         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {

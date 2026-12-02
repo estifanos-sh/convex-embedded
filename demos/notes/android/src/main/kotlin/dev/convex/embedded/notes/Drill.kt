@@ -81,6 +81,7 @@ object Drill {
             }
             "comments" -> page(workspace)?.openComments()
             "search" -> {
+                until { workspace.spaces.status != Pages.Status.LoadingFirstPage }
                 workspace.go(Route.Search)
                 workspace.search?.type(rest)
             }

@@ -45,10 +45,7 @@ struct PageScreen: View {
       }
       ToolbarItemGroup(placement: .topBarTrailing) { PageActions(workspace: workspace, page: page, wide: wide) }
     }
-    .inspector(isPresented: $page.history) {
-      HistoryInspector(page: page)
-        .inspectorColumnWidth(Theme.layoutInspector)
-    }
+    .modifier(HistoryPanel(page: page, wide: wide))
     .sheet(isPresented: $page.discussing, onDismiss: page.closeComments) {
       CommentsSheet(workspace: workspace, page: page)
     }
@@ -70,6 +67,27 @@ struct PageScreen: View {
     }
     .frame(maxWidth: Theme.layoutColumn + (wide ? 2 * Theme.spaceXxxl : 0))
     .frame(maxWidth: .infinity)
+  }
+}
+
+/// History beside the page on a wide screen, as a sheet on a phone (§8.2, History). A page
+/// carrying `.inspector` on a phone's stack is never pushed, and the stack's next change traps.
+private struct HistoryPanel: ViewModifier {
+  @Bindable var page: PageModel
+  let wide: Bool
+
+  func body(content: Content) -> some View {
+    if wide {
+      content.inspector(isPresented: $page.history) {
+        HistoryInspector(page: page)
+          .inspectorColumnWidth(Theme.layoutInspector)
+      }
+    } else {
+      content.sheet(isPresented: $page.history) {
+        HistoryInspector(page: page)
+          .presentationDetents([.medium, .large])
+      }
+    }
   }
 }
 

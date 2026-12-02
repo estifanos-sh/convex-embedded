@@ -970,15 +970,6 @@
     color: var(--status-rejected);
   }
 
-  .pill[data-quiet] {
-    background: transparent;
-    padding: 0 4px;
-  }
-
-  .pill[data-quiet] .pillLabel {
-    display: none;
-  }
-
   .pillWrap {
     display: grid;
     justify-items: start;
@@ -1690,6 +1681,7 @@
 
   .list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     border: 1px solid var(--line-whisper);
     border-radius: var(--radius-medium);
     background: var(--background-primary);
@@ -1728,12 +1720,14 @@
 
   .trashGroups {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-xxl);
     margin-top: var(--space-xxl);
   }
 
   .trashGroup {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-sm);
   }
 
@@ -1873,6 +1867,10 @@
     text-align: center;
   }
 
+  .signInCard .footnote {
+    color: var(--content-tertiary);
+  }
+
   .signInTitle {
     font-size: var(--type-display);
     font-weight: var(--weight-bold);
@@ -1972,4 +1970,11 @@
       animation: turn 1.6s linear infinite !important;
     }
   }
+}
+
+/* The development panel's launcher (TanStack Devtools, development builds only) sits at a corner,
+   where a sheet's, a dialog's or the inspector's actions are: it steps aside while one is open.
+   Unlayered, since the launcher's own styles are unlayered and would win over any layer. */
+body:has(.backdrop, .scrim, .inspector) [data-tsd-control] {
+  visibility: hidden;
 }

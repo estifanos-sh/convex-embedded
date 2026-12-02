@@ -13,8 +13,10 @@ struct Sidebar: View {
     List {
       Section {
         AccountRow(app: app, workspace: workspace)
+          .modifier(SidebarRow(wide: wide))
         StatusPill(connection: app.connection, session: app.session)
           .listRowSeparator(.hidden)
+          .modifier(SidebarRow(wide: wide))
         if workspace.lock == .locked {
           LockedRow { workspace.show(.devices) }
         }
@@ -49,16 +51,19 @@ struct Sidebar: View {
         } label: {
           RowLabel(icon: .new, title: "New space", wide: wide)
         }
+        .modifier(SidebarRow(wide: wide))
         Button {
           workspace.show(.trash)
         } label: {
           RowLabel(icon: .trash, title: "Trash", wide: wide, selected: wide && workspace.detail == .trash)
         }
+        .modifier(SidebarRow(wide: wide))
         Button {
           workspace.show(.settings)
         } label: {
           RowLabel(icon: .settings, title: "Settings", wide: wide, selected: wide && workspace.detail == .settings)
         }
+        .modifier(SidebarRow(wide: wide))
       }
     }
     .modifier(ListLook(wide: wide))
@@ -110,6 +115,22 @@ private struct ListLook: ViewModifier {
 
   func body(content: Content) -> some View {
     if wide { content.listStyle(.sidebar) } else { content.listStyle(.insetGrouped) }
+  }
+}
+
+/// A phone's sidebar row: the touch height alone, with no rule between rows, as the web's and
+/// Android's sidebars set them.
+private struct SidebarRow: ViewModifier {
+  let wide: Bool
+
+  func body(content: Content) -> some View {
+    if wide {
+      content
+    } else {
+      content
+        .listRowInsets(EdgeInsets(top: 0, leading: Theme.spaceXl, bottom: 0, trailing: Theme.spaceXl))
+        .listRowSeparator(.hidden)
+    }
   }
 }
 
@@ -239,6 +260,7 @@ private struct PageLink: View {
     }
     .buttonStyle(.plain)
     .listRowBackground(wide && workspace.detail == .page(page) ? Theme.backgroundSelected : Color.clear)
+    .modifier(SidebarRow(wide: wide))
   }
 }
 
@@ -264,6 +286,7 @@ private struct SpaceSection: View {
         }
         .buttonStyle(.plain)
         .listRowBackground(wide && workspace.detail == .page(home) ? Theme.backgroundSelected : Color.clear)
+        .modifier(SidebarRow(wide: wide))
       }
       if let failed = space.pages.failed, space.pages.status == .loadingFirstPage {
         if let kind = SealedState.of(failed, lock: workspace.lock) {
@@ -358,6 +381,7 @@ private struct TreeRowView: View {
         ? Theme.backgroundSelected
         : wide && workspace.detail == .page(row.page) ? Theme.backgroundSelected : Color.clear
     )
+    .modifier(SidebarRow(wide: wide))
     .draggable(row.page)
     .dropDestination(for: String.self) { dropped, _ in
       guard let page = dropped.first, page != row.page else { return false }

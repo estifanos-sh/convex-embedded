@@ -65,13 +65,17 @@ enum Typeset {
     var font = font(type, props)
     var traits = font.fontDescriptor.symbolicTraits
     if marks["bold"] == .bool(true) { traits.insert(.traitBold) }
-    if marks["italic"] == .bool(true) { traits.insert(.traitItalic) }
     if marks["code"] == .bool(true) {
       font = .monospacedSystemFont(ofSize: font.pointSize * 0.9, weight: traits.contains(.traitBold) ? .semibold : .regular)
     } else if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
       font = UIFont(descriptor: descriptor, size: font.pointSize)
-    } else if let descriptor = font.fontDescriptor.withSymbolicTraits(traits.subtracting(.traitItalic)) {
-      font = UIFont(descriptor: descriptor, size: font.pointSize)
+    }
+    // Figtree ships upright only, so an italic run leans the upright face, as the web and Android
+    // demos synthesize it. The italic trait answers a descriptor that claims it while the face
+    // drawn stays upright, and TextKit 2 draws no `.obliqueness`, so the lean is the font's matrix.
+    if marks["italic"] == .bool(true) {
+      let lean = CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)
+      font = UIFont(descriptor: font.fontDescriptor.withMatrix(lean), size: font.pointSize)
     }
     let checked = type == "checkListItem" && props["checked"] == .bool(true)
     var text = color(marks["textColor"].flatMap(\.string)) ?? color(props["textColor"]?.string) ?? Theme.UI.contentPrimary
@@ -92,11 +96,6 @@ enum Typeset {
     }
     if marks["strike"] == .bool(true) || checked {
       attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-    }
-    // Figtree ships upright only, so an italic run leans the upright face as the web and Android
-    // demos synthesize it.
-    if marks["italic"] == .bool(true), !font.fontDescriptor.symbolicTraits.contains(.traitItalic) {
-      attributes[.obliqueness] = 0.2
     }
     if marks["link"] != nil { attributes[.underlineColor] = Theme.UI.accentBase }
     if marks["code"] == .bool(true) { attributes[.backgroundColor] = Theme.UI.backgroundInset }

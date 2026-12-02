@@ -21,7 +21,7 @@ struct RootScreen: View {
   }
 }
 
-/// The demo's sign-in: a name, signed on this device. A second device signing in as the same
+/// Sign-in by name, signed on this device. A second device signing in as the same
 /// name is locked until one of that name's devices adds it.
 private struct SignInScreen: View {
   let app: AppModel
@@ -32,14 +32,14 @@ private struct SignInScreen: View {
     VStack(spacing: Theme.spaceXxl) {
       Spacer()
       VStack(spacing: Theme.spaceSm) {
-        Image(.space)
-          .font(.system(size: 40, weight: .medium))
+        Image(.page)
+          .font(.system(size: 48, weight: .medium))
           .foregroundStyle(Theme.accentBase)
           .padding(.bottom, Theme.spaceSm)
         Text("Notes")
           .font(.figtree(Theme.sizeDisplay, .bold)).foregroundStyle(Theme.contentPrimary)
           .tracking(Theme.sizeDisplay * Theme.trackingDisplay)
-        Text("A workspace that works offline and syncs across your devices.")
+        Text("Your pages, on every device, online or not.")
           .font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentSecondary)
           .multilineTextAlignment(.center)
           .fixedSize(horizontal: false, vertical: true)
@@ -67,7 +67,7 @@ private struct SignInScreen: View {
         if let failure = app.signInFailure {
           ErrorBanner(message: failure) { app.signInFailure = nil }
         }
-        Text("This demo signs in by name on the device. Your private spaces stay encrypted to your devices.")
+        Text("Use the same name on another device to add it to your account.")
           .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentTertiary)
           .multilineTextAlignment(.center)
           .fixedSize(horizontal: false, vertical: true)

@@ -218,7 +218,7 @@ struct TrashScreen: View {
         if loading {
           LoadingState()
         } else {
-          EmptyState(icon: .trash, title: "Trash is empty", message: "Pages you move to Trash stay here for 30 days.")
+          EmptyState(icon: .trash, title: "Trash is empty", message: "Pages you move to Trash stay here for 30 days, then are deleted for good.")
         }
       } else {
         List(rows, id: \.page.id) { item in

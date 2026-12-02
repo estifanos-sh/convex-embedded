@@ -144,13 +144,9 @@ private fun Account(workspace: Workspace, compact: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Avatar(workspace.name, 24.dp)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(Theme.spaceSm))
                 Text(workspace.name, style = Type.label, color = palette.contentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 Glyph(Icon.expand, size = Theme.iconSm, tint = palette.contentTertiary, modifier = Modifier.padding(start = 4.dp))
-                Spacer(Modifier.weight(1f))
-                if (compact) {
-                    IconButton(onClick = { workspace.go(Route.Search) }) { Glyph(Icon.search, description = "Search", tint = palette.contentSecondary) }
-                }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(Theme.radiusSmall)) {
                 DropdownMenuItem(text = { Text("Settings") }, leadingIcon = { Glyph(Icon.settings) }, onClick = {
@@ -178,17 +174,20 @@ private fun SpaceHeader(workspace: Workspace, entry: SpaceEntry, compact: Boolea
             .height(40.dp).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Glyph(
+            if (entry.space.private) Icon.locked else Icon.space,
+            size = 14.dp,
+            tint = if (entry.space.private) palette.statusSealed else palette.contentTertiary,
+            modifier = Modifier.padding(end = Theme.spaceXs),
+        )
         Text(
             workspace.name(entry).ifEmpty { if (entry.space.private) "Private space" else "Untitled space" },
             style = Type.caption,
             color = palette.contentTertiary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier.weight(1f),
         )
-        if (entry.space.private) Glyph(Icon.locked, size = 12.dp, tint = palette.contentTertiary, modifier = Modifier.padding(start = 4.dp))
-        if (!entry.space.private) Glyph(Icon.shared, size = 12.dp, tint = palette.contentTertiary, modifier = Modifier.padding(start = 4.dp))
-        Spacer(Modifier.weight(1f))
         if (entry.member.role != "viewer") {
             IconButton(onClick = { scope.launch { workspace.createPage(entry.space.id, null, replace = !compact) } }, modifier = Modifier.size(36.dp)) {
                 Glyph(Icon.new, size = Theme.iconMd, tint = palette.contentTertiary, description = "New page")

@@ -87,7 +87,7 @@ final class SignIn: AuthProvider, @unchecked Sendable {
     let head = encode(try JSONSerialization.data(withJSONObject: header))
     let body = encode(try JSONSerialization.data(withJSONObject: claims))
     let signed = "\(head).\(body)"
-    guard let seed = decode(secret) else { throw Failure(message: "The demo's signing key is malformed.") }
+    guard let seed = decode(secret) else { throw Failure(message: "The signing key is malformed.") }
     let key = try P256.Signing.PrivateKey(rawRepresentation: seed)
     let signature = try key.signature(for: Data(signed.utf8))
     return Account(name: name, token: "\(signed).\(encode(signature.rawRepresentation))")

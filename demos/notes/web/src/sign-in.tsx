@@ -33,6 +33,7 @@ export function SignIn(props: { session: Session }): ReactElement {
         <button className="button primary block" type="submit" disabled={draft.trim() === ""}>
           Continue
         </button>
+        <p className="footnote">Use the same name on another device to add it to your account.</p>
       </form>
     </main>
   );

@@ -78,7 +78,7 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
         )}
       </div>
       <div className="sidebarPill">
-        <Pill quiet={!shell.compact} />
+        <Pill />
       </div>
       <button className="sidebarSearch" type="button" onClick={shell.search}>
         <Icon name="search" size={18} />

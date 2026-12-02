@@ -39,7 +39,7 @@ export function TrashScreen({ screen }: { screen: string }) {
       {spaces.status === "LoadingFirstPage" ? <Loading /> : null}
       {empty ? (
         <Empty
-          body="Pages you move to the trash stay here for 30 days, then are deleted for good."
+          body="Pages you move to Trash stay here for 30 days, then are deleted for good."
           glyph="trash"
           title="Trash is empty"
         />

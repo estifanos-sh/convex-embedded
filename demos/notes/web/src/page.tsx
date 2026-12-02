@@ -354,7 +354,7 @@ function TopBar(props: {
         ))}
       </nav>
       <div className="topActions">
-        {shell.compact ? <Pill quiet /> : null}
+        {shell.compact ? <Pill /> : null}
         {props.children}
       </div>
     </header>

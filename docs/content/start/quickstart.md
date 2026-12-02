@@ -272,7 +272,7 @@ committed counts in `inflightMutations` until the deployment settles it:
 <!-- sample: demos/notes/web/src/pill.tsx -->
 
 ```tsx
-export function Pill(props: { quiet: boolean }): ReactElement {
+export function Pill(): ReactElement {
   const connection = useConvexConnectionState();
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";

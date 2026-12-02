@@ -23,16 +23,11 @@ export function SignInScreen() {
         ]}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.mark}>
-          <Icon color={colors.content.onAccent} name="page" size={28} />
-        </View>
+        <Icon color={colors.accent.base} name="page" size={48} />
         <Text accessibilityRole="header" style={styles.title}>
           Notes
         </Text>
-        <Prose center>
-          A workspace that lives on this device and syncs with everyone you share it with, online or
-          not.
-        </Prose>
+        <Prose center>Your pages, on every device, online or not.</Prose>
         <View style={styles.form}>
           <Field
             accessibilityLabel="Your name"
@@ -49,7 +44,7 @@ export function SignInScreen() {
           <Button disabled={name.trim() === ""} label="Continue" onPress={submit} />
         </View>
         <Text style={styles.footnote}>
-          This demo signs your name on the device: it is who you say you are, not an account.
+          Use the same name on another device to add it to your account.
         </Text>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -65,15 +60,6 @@ function sheet(colors: Palette) {
       alignItems: "center",
       gap: space.lg,
       paddingHorizontal: space.xxl,
-    },
-    mark: {
-      width: 56,
-      height: 56,
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: 16,
-      borderCurve: "continuous",
-      backgroundColor: colors.accent.base,
     },
     title: {
       fontFamily: type.family,

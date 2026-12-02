@@ -14,8 +14,7 @@ type Link = "synced" | "syncing" | "offline" | "connecting" | "outdated";
  * and the devices this one is linked to directly (`Session.state()`). It crossfades between
  * states; a peer's edit looks like any edit.
  */
-/** `quiet`: synced and linked to no device, the pill is its icon alone (§8.7, Syncing / synced). */
-export function Pill(props: { quiet: boolean }): ReactElement {
+export function Pill(): ReactElement {
   const connection = useConvexConnectionState();
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";
@@ -30,7 +29,7 @@ export function Pill(props: { quiet: boolean }): ReactElement {
         ? "offline"
         : "connecting";
   const links = session.kind === "open" ? session.links : 0;
-  return <Shown link={link} unsent={unsent} links={links} quiet={props.quiet} />;
+  return <Shown link={link} unsent={unsent} links={links} />;
 }
 
 const LABEL: Record<Link, string> = {
@@ -53,7 +52,6 @@ const Shown = memo(function Shown(props: {
   link: Link;
   unsent: number;
   links: number;
-  quiet: boolean;
 }): ReactElement {
   const { link, unsent, links } = props;
   const linked = links === 1 ? "Linked to 1 device" : `Linked to ${links} devices`;
@@ -69,12 +67,7 @@ const Shown = memo(function Shown(props: {
   return (
     <div className="pillWrap">
       <Popover.Root>
-        <Popover.Trigger
-          className="pill"
-          data-link={link}
-          data-quiet={props.quiet && link === "synced" && links === 0 ? "" : undefined}
-          aria-label={label}
-        >
+        <Popover.Trigger className="pill" data-link={link} aria-label={label}>
           <Icon
             name={GLYPH[link]}
             size={16}

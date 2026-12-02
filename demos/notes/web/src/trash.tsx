@@ -20,7 +20,7 @@ export function Trash(props: { now: number }): ReactElement {
   return (
     <div className="column wide">
       <h1 className="screenTitle">Trash</h1>
-      <p className="footnote">Pages here can be restored until they're deleted for good.</p>
+      <p className="footnote">Pages stay in Trash for 30 days, then are deleted for good.</p>
       {spaces.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
@@ -76,7 +76,11 @@ function Groups(props: {
         </Region>
       ))}
       <div className="trashEmpty">
-        <Empty icon="trash" title="Trash is empty" />
+        <Empty
+          icon="trash"
+          title="Trash is empty"
+          body="Pages you move to Trash stay here for 30 days, then are deleted for good."
+        />
       </div>
     </div>
   );

@@ -156,7 +156,7 @@ private fun Home(workspace: Workspace) {
 }
 
 /**
- * The demo's sign-in by name (`demos/notes/lib/signin.ts`): a name, not an account. A second
+ * Sign-in by name (`demos/notes/lib/signin.ts`): a name, not an account. A second
  * device signing in under a name already used is locked until one of that name's devices adds it.
  */
 @Composable
@@ -171,7 +171,7 @@ fun SignInScreen(app: AppModel) {
             Text("Notes", style = Type.display, color = palette.contentPrimary)
             Spacer(Modifier.height(Theme.spaceSm))
             Text(
-                "Pages that work offline, sync when they can, and stay private when you want them to.",
+                "Your pages, on every device, online or not.",
                 style = Type.body,
                 color = palette.contentSecondary,
                 textAlign = TextAlign.Center,
