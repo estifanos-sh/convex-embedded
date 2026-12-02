@@ -481,7 +481,10 @@ Rejected:
 Newer:
   rule: >-
     A stored row is replaced only by a version read at a later snapshot, so a page staged after a
-    settlement never overwrites the settled row.
+    settlement never overwrites the settled row; a settled row no page has answered since its
+    device gave it its creation time (sync/push.yaml, Answered) is replaced by the first page
+    answering it at or after its commit, the deployment's creation time with it, and a settlement
+    standing over a page that answered its insert first takes that page's row.
   from: [principles.Deterministic]
 
 Echo:

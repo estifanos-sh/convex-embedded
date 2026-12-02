@@ -4179,6 +4179,7 @@ fn everything(dir: &Path) -> Result<bool, String> {
         let kept = super::remoteloss::run(&dir)?;
         let blind = super::blind::run(&dir)?;
         let adopted = super::adopted::run(&dir)?;
+        let created = super::created::run(&dir)?;
         let batched = super::batching::run(&dir)? & super::alone::run(&dir)?;
         let turned = super::turns::run(&dir)?;
         let printed = super::printed::gate(&dir)?;
@@ -4198,6 +4199,7 @@ fn everything(dir: &Path) -> Result<bool, String> {
             && kept
             && blind
             && adopted
+            && created
             && batched
             && turned
             && printed

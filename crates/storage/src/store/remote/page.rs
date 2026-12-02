@@ -7,6 +7,7 @@ use super::super::{
 use crate::types::{HeldRow, Membership, RecordOrder};
 use std::borrow::Cow;
 
+use super::adopt::Delivered;
 use super::{Deletion, Membered, PartsDisclosure, ResultDisclosure};
 
 impl Txn<'_> {
@@ -148,7 +149,7 @@ impl Txn<'_> {
         if let (false, Some(ts)) = (fresh.is_empty(), pull.observed) {
             self.commit_ts_observe(ts)?;
         }
-        let mut projection = self.remote_doc_page_write(fresh, true)?;
+        let mut projection = self.remote_doc_page_write(fresh, Delivered::Page)?;
         if let Some(at) = pull.read_at {
             self.hosted_members_note(&pull.withheld, at)?;
         }
@@ -332,7 +333,7 @@ impl Txn<'_> {
             })
             .map(Cow::Owned)
             .collect::<Vec<_>>();
-        let adopted = self.remote_doc_page_write(adopting, false)?;
+        let adopted = self.remote_doc_page_write(adopting, Delivered::Adopted)?;
         projection.committed.extend(adopted.committed);
         projection.reroots.extend(adopted.reroots);
         match self
@@ -407,7 +408,10 @@ impl Txn<'_> {
         let mut applicable = Vec::with_capacity(projections.len());
         // The rows this mutation's optimistic write still stands on that the settlement's own
         // row does not replace: one a newer pull already answered, or one the deployment's run
-        // left as the device last pulled it. Each is written as the deployment holds it.
+        // left as the device last pulled it. Each is written as the deployment holds it, read
+        // before the settlement's own row moves its head: a row it knows forgets the base, which
+        // alone holds the creation time the deployment gave an insert
+        // (docs/spec/sync/push.yaml, Answered).
         let mut settled = Vec::new();
         let mut cleared = Vec::new();
         for projection in projections {
@@ -434,16 +438,24 @@ impl Txn<'_> {
                 if existing.is_some()
                     && !matches!(projection.order(existing.as_ref()), RecordOrder::Adopt)
                 {
-                    settled.push((projection.table.clone(), local_id, projection.received_time));
+                    let accepted = self.origin_accepted_row(&projection.table, &local_id)?;
+                    settled.push((
+                        projection.table.clone(),
+                        local_id,
+                        projection.received_time,
+                        accepted,
+                    ));
                 }
             }
             applicable.push(projection);
         }
-        let mut result =
-            self.remote_doc_page_write(applicable.into_iter().map(Cow::Borrowed).collect(), false)?;
-        for (table, local_id, now_ms) in settled {
+        let mut result = self.remote_doc_page_write(
+            applicable.into_iter().map(Cow::Borrowed).collect(),
+            Delivered::Settled,
+        )?;
+        for (table, local_id, now_ms, accepted) in settled {
             let accepted = if self.remote_doc_read(&table, &local_id)?.is_some() {
-                self.origin_accepted_row(&table, &local_id)?
+                accepted
             } else {
                 None
             };

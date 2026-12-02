@@ -11,6 +11,17 @@ use value::Value;
 
 use super::adopt_batch;
 
+/// Where the rows a write of the remote documents lands came from.
+#[derive(Clone, Copy)]
+pub(in super::super) enum Delivered {
+    /// A page, each row failing `remote_projection_held`.
+    Page,
+    /// Rows a page holds under a mapping the store lost (docs/spec/sync/pages.yaml, Adopt).
+    Adopted,
+    /// A record's settlement, its rows as its device holds them.
+    Settled,
+}
+
 impl Txn<'_> {
     /// Writes the row as the deployment last answered it over whatever the device wrote: its
     /// accepted value, or its deletion when the deployment holds none.
@@ -177,8 +188,8 @@ impl Txn<'_> {
     }
 
     /// Writes each of `records`: a record the caller hands over is moved into the store's write,
-    /// and one it lends is copied once, where the store must own the row. With `unheld`, each
-    /// record failed `remote_projection_held`, so a known one is adopted without asking again.
+    /// and one it lends is copied once, where the store must own the row. A page's records each
+    /// failed `remote_projection_held`, so a known one is adopted without asking again.
     #[expect(
         clippy::too_many_lines,
         reason = "one transaction's steps, in the order the answer's rows take them"
@@ -186,7 +197,7 @@ impl Txn<'_> {
     pub(in super::super) fn remote_doc_page_write(
         &self,
         records: Vec<Cow<'_, AuthoritativeRow>>,
-        unheld: bool,
+        from: Delivered,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
@@ -232,7 +243,7 @@ impl Txn<'_> {
             }
             let order = if matches!(order, RecordOrder::Known)
                 && record.row.is_some()
-                && (unheld || !self.doc_has(&record.table, &local_id)?)
+                && (matches!(from, Delivered::Page) || !self.doc_has(&record.table, &local_id)?)
             {
                 RecordOrder::Adopt
             } else {
@@ -266,8 +277,15 @@ impl Txn<'_> {
                     // row, so the documents hold what the deployment accepted.
                     let deleted = record.row.is_none();
                     let previous = if deleted { None } else { existing.as_ref() };
-                    let head =
+                    let mut head =
                         Self::projection_head(&record, &local_id, previous, "main".to_owned());
+                    // docs/spec/sync/push.yaml, Answered: a settled row the deployment never
+                    // answered a page with holds the creation time its device gave it, so the
+                    // first page naming it is adopted.
+                    head.held &= !matches!(from, Delivered::Settled)
+                        || existing
+                            .as_ref()
+                            .is_some_and(|head| head.held && head.server_base.is_some());
                     let mut row = record.to_mut().row.take();
                     let overlaid = self.session_landed(&record.table, &local_id, &mut row)?;
                     if let Some(row) = row.as_mut().filter(|_| !overlaid) {

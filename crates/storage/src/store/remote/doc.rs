@@ -72,7 +72,7 @@ impl Txn<'_> {
     }
 
     /// Whether the store holds one delivered row as delivered: one projection read and, for a
-    /// live row whose adopted hash still matches, one document probe.
+    /// live row whose held head's adopted hash still matches, one document probe.
     pub(in super::super) fn remote_projection_held(
         &self,
         held: &HeldRow<'_>,
@@ -80,6 +80,7 @@ impl Txn<'_> {
         Ident::decode(held.table)?;
         let Some((document_id, base)) = self
             .remote_projection_read(held.table, held.server_document_id)?
+            .filter(|head| head.held)
             .map(|head| (head.local_document_id, head.server_base))
         else {
             return Ok(false);
