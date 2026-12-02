@@ -24,7 +24,8 @@ Seated:
     that the record names reads the head its push prepared (fields/log.yaml, Prepared): where its
     row does not hold that head and the run did not write the field, the first seat writes the head
     to the row, which the record's verdict counts as what the row then holds, and the run reads the
-    row from then on; a head or stand of a field a nested call answers it wrote is forgotten alike. A run keeps, for each
+    row from then on, the push's hold folding the field on the value its check read, never on what
+    a seat wrote (fields/log.yaml, Holding); a head or stand of a field a nested call answers it wrote is forgotten alike. A run keeps, for each
     field before its first seat, the value the field held, the first kept standing, which a nested
     call answers up once; the record's verdicts, the head it compiles and the value it renders
     start from those, never from what a seat wrote. A run that seated anything renders

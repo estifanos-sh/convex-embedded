@@ -580,7 +580,9 @@ export class Folds {
    * own row `own` after the slice, which it then never logs. A fold that throws rolls all of them
    * back, leaving every row to the log and the settle the call wakes. Answers the chunks of each
    * field it showed that `answer` asks, and the fields whose own rows it folded. A field of a row a
-   * record of the call inserted never reaches it: it is bare ({@link Born}). */
+   * record of the call inserted never reaches it: it is bare ({@link Born}). Each folds on `read`,
+   * the value the call's check judged its records on, never on what the call's own runs left in
+   * the row since ({@link Holding}). */
   static async hold(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
@@ -592,6 +594,7 @@ export class Folds {
       level?: number;
       adoption?: Adoption;
       unstarted?: true;
+      read: Value;
       answer?: Asked;
       seat?: Seated;
     }[],
@@ -646,6 +649,7 @@ export class Folds {
               level,
               adoption,
               unstarted,
+              read: judged,
               answer,
               value,
               rest,
@@ -659,6 +663,7 @@ export class Folds {
                 ...place,
                 kind,
                 value,
+                ...(digest(judged) === digest(value) ? {} : { read: judged }),
                 rest,
                 ...(entry === undefined ? {} : { entry }),
                 own: [own],

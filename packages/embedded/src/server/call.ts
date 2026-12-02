@@ -127,7 +127,8 @@ export class Call {
   readonly #tails = new Map<string, Handed>();
   readonly #woken = new Map<string, string>();
   readonly #born = new Map<string, unknown>();
-  /** {@link Born}: each row a record the call runs inserts, by table and hosted id. */
+  /** {@link Born}: each row a record the call runs inserts, by table and the id its replica
+   * minted, and once its insert ran by its hosted id too. */
   readonly #inserted = new Set<string>();
   /** {@link Answered}: each row this call's records inserted, by hosted id, to the id its device minted. */
   readonly #minted = new Map<string, string>();
@@ -761,7 +762,7 @@ export class Call {
     const landed = [
       ...this.#bare.values(),
       ...((await this.#heads?.log(
-        ({ table, rowId }) => this.#written.has(`${table}\u0000${rowId}`),
+        (place) => this.#written.has(Call.#at(this.#hosted(place))),
         this.#identity,
       )) ?? []),
     ];
@@ -925,11 +926,12 @@ export class Call {
     return this.#heads.reject(record);
   }
 
-  async #before({ table, rowId, name }: Place): Promise<Value | undefined> {
-    if (!this.#written.has(`${table}\u0000${rowId}`)) return undefined;
+  async #before(place: Place): Promise<Value | undefined> {
+    const { table, rowId } = this.#hosted(place);
+    if (!this.#written.has(Call.#at({ table, rowId }))) return undefined;
     const id = this.ctx.db.normalizeId(table, rowId);
     const value: Value | undefined = (id === null ? null : await this.ctx.db.get(table, id))?.[
-      name
+      place.name
     ];
     return value;
   }
@@ -976,9 +978,21 @@ export class Call {
         (entry) => [`${entry.table}\u0000${entry.rowId}\u0000${entry.name}`, entry] as const,
       ),
     );
-    return await this.#heads.judge(record, ({ table, rowId, name }) =>
-      heads.get(`${table}\u0000${rowId}\u0000${name}`),
-    );
+    return await this.#heads.judge(record, (place) => {
+      const { table, rowId } = this.#hosted(place);
+      return heads.get(`${table}\u0000${rowId}\u0000${place.name}`);
+    });
+  }
+
+  /** {@link Born}: `row` by the id the deployment holds it under: a row a record of the call
+   * inserted, which its held entries name by the id its replica minted, by the one its insert
+   * answered. */
+  #hosted(row: { table: string; rowId: string }): { table: string; rowId: string } {
+    return this.#lineages.found([row])[0] ?? row;
+  }
+
+  static #at(this: void, { table, rowId }: { table: string; rowId: string }): string {
+    return `${table}\u0000${rowId}`;
   }
 
   async #settled(pushed: Entry, replayed: Replayed, held?: readonly HeldAnswer[]): Promise<void> {
@@ -998,6 +1012,9 @@ export class Call {
     this.#admission = admission;
     const named = Call.#refs(await this.#lineages.bindFields(pushed.fields));
     for (const row of wrote) this.#written.set(`${row.table}\u0000${row.rowId}`, row);
+    for (const { table, localId } of Inserts.decode(pushed.inserts))
+      if (this.#inserted.has(Call.#at({ table, rowId: localId })))
+        this.#inserted.add(Call.#at(this.#hosted({ table, rowId: localId })));
     for (const { field, tail } of read)
       this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(tail));
     for (const { field, job } of moved) this.#woken.set(field, job);

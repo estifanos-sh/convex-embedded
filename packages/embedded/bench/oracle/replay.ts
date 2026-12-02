@@ -8,7 +8,9 @@
  * is the engine's TypeScript port authoring each held write over its view: the field as the
  * deployment holds it once settled, or seeded from its row where no chunk holds it (a row a
  * record of the call inserted, or one no record named yet), with its call's earlier records
- * applied pending.
+ * applied pending; a push that answers only some of a call's records and names a field unstarted
+ * makes the row's value that field's seed, onto which the device keys the records it left again
+ * under the row's hosted id, as `crates/remote` does (docs/spec/fields/log.yaml, Unlanded).
  *
  * A seed draws calls of one to four records: inserts (one refused after it wrote), an insert that
  * writes a held field of its row again, edits of a plain or held field of a row an earlier call or
@@ -368,13 +370,47 @@ export class Replay {
     let left = sent;
     for (let pushes = 0; left.length > 0; pushes += 1) {
       if (pushes >= 8) this.#fail("threw", `a call's ${left.length} records never answered`);
-      const answered = await this.#push(left);
-      left = left.slice(answered);
+      const { answered, unstarted } = await this.#push(left);
+      left = await this.#rekey(left.slice(answered), unstarted);
     }
   }
 
-  /** One push of `records`, answering how many its answer covers. */
-  async #push(records: readonly Sent[]): Promise<number> {
+  /** docs/spec/fields/log.yaml, Unlanded: a push answering a field unstarted with the digest of
+   * what its row holds makes that value's seed the field's head, and the device keys each record
+   * it wrote since again onto it, so the records the push left go keyed on the row's value, under
+   * the row's hosted id, never on the seed of the value an insert stored. */
+  async #rekey(records: readonly Sent[], unstarted: ReadonlyMap<string, string>): Promise<Sent[]> {
+    if (unstarted.size === 0) return [...records];
+    const views = new Map<string, Viewed>();
+    const out: Sent[] = [];
+    for (const record of records) {
+      const held: HeldSent[] = [];
+      for (const each of record.held) {
+        const field = HELDS.find((name) => name === each.name);
+        const value = record.args.value;
+        if (!unstarted.has(each.field) || field === undefined || value === undefined) {
+          held.push(each);
+          continue;
+        }
+        const first = !views.has(`${record.key}\u0000${field}`);
+        const viewed = await this.#view(record.key, field, new Map(), views);
+        if (first && digest(viewed.seed) !== unstarted.get(each.field))
+          this.#fail(
+            "threw",
+            `record #${record.counter}'s ${field} answered unstarted on a value its row does not hold`,
+          );
+        held.push(await this.#held(viewed, field, value, record.counter));
+      }
+      out.push({ ...record, held });
+    }
+    return out;
+  }
+
+  /** One push of `records`: how many its answer covers, and each field it answered unstarted, with
+   * the digest of what its row holds. */
+  async #push(
+    records: readonly Sent[],
+  ): Promise<{ answered: number; unstarted: Map<string, string> }> {
     const held = records.some((record) => record.held.length > 0);
     const request = {
       kind: "batch",
@@ -412,7 +448,20 @@ export class Replay {
       if (record === undefined) this.#fail("threw", "a push answered more records than it sent");
       this.#judge(record, each);
     }
-    return answers.length;
+    const unstarted = new Map<string, string>();
+    for (const landed of Paged.decode(
+      Values.items(Values.get(Registry.value(answer), "chunks") ?? []).map((page) =>
+        Values.items(page),
+      ),
+    )) {
+      const chunks = Values.get(landed, "chunks");
+      if (Values.get(chunks, "kind") === "unstarted")
+        unstarted.set(
+          Values.text(Values.get(landed, "field")),
+          Values.text(Values.get(Values.get(chunks, "row") ?? null, "digest")),
+        );
+    }
+    return { answered: answers.length, unstarted };
   }
 
   /** A record's answer: the outcome its draw expects, the model moved where it applied. */

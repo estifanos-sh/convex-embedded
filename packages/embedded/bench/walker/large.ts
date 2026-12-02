@@ -360,6 +360,7 @@ export class LargeCost {
           place,
           kind,
           own: { writer: "1".repeat(32), records: new ArrayBuffer(0) },
+          read: body(at),
           ...(seat === undefined
             ? {}
             : {

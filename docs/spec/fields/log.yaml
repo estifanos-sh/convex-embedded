@@ -624,7 +624,12 @@ Born:
     and the row the insert wrote, and judges its records on the value the insert stored
     (Unlanded); the head it so takes is the snapshot's, and every record reads as Reads states
     (`lean/Embedded/Reads.lean`, `born_unread`, `born_served`, `born_split`). Nor does it keep one
-    after: the field is bare. Each record's handler left in the row what its judge made the
+    after: the field is bare. The device names that row by the id it minted, for no answer has
+    bound it yet (storage/ids.md, Replayed), and the call's records run on the hosted id its insert
+    took: the call holds the row as inserted, and as a row its records wrote, under both, or a
+    field born in its call would be folded and logged, and the settle, starting it from the row
+    its records left, would flip each of them by its seed (Settled) and lose its write
+    (principles.NoLoss). Each record's handler left in the row what its judge made the
     field's value, the record's render or, replaced, what the handler wrote, so the row is the
     field's value and the hold folds nothing of it and writes no control, dictionary entry,
     container, log row, version entry or wake, and neither reads nor writes the row: a record's
@@ -682,7 +687,13 @@ Holding:
     row its call wrote in that write, as a settle would, so a write updates the row once. It runs the
     settle's fold of the field's rows at or below its snapshot (Control), and when that fold reaches
     the log's end there and stops at no row not yet shown (Slice), it applies the call's own records
-    after them, which no other transaction can read before the call commits (Born). Where one holds
+    after them, which no other transaction can read before the call commits (Born). It folds them on
+    the value the call's check judged them on, never on what the call's own runs left in the row
+    since (a seat, a stored render: mutations/nested.yaml, Seated), which is no outside write, so
+    adopts none of it, and which the fold's value replaces: an unstarted field starts from that
+    value, the one each of its rows' seed digests, for a start from the row a seat moved would key
+    another first state than the device's (fields/merge.yaml, Born) and flip every record keyed on
+    it (Settled). Where one holds
     an op whose outcome hangs on the order rows fold in (a move, a hang, an item's set, a mark, any
     keyed op but a count field's difference), that fold reads the field's log past its snapshot to
     its end, which holds only the call's own rows: a row another push commits there before this one

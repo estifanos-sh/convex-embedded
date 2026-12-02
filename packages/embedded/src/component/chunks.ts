@@ -407,6 +407,7 @@ export const hold = mutation({
           level: v.optional(v.number()),
           adoption: v.optional(adoptionValidator()),
           unstarted: v.optional(v.literal(true)),
+          read: v.optional(v.any()),
           answer: v.optional(
             v.object({
               version: v.optional(versionValidator()),

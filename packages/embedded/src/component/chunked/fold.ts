@@ -94,6 +94,11 @@ export interface Asked {
   /** The rows of the push this fold runs in, folded after the slice and never logged where they
    * fold ({@link Holding}). */
   readonly own?: readonly Owned[];
+  /** The value a push's check judged its own records on, which its fold takes as the row's in
+   * place of `value`, what the push's runs left in the row since: an unstarted field starts from
+   * it, the seed its rows digest, and nothing those runs wrote is adopted as an outside write
+   * ({@link Holding}). */
+  readonly read?: Value;
 }
 
 /** A row of the push a fold runs in, as its log would write it ({@link Holding}). */
@@ -257,7 +262,7 @@ export class Folding {
       if (asked.value === undefined) return await this.#orphans(asked, null);
       if (own.length === 0 && (await this.store.oldest(asked.field, UNFOLDED)) === null)
         return { kind: "idle" };
-      opened = await this.#start(asked, asked.value, bodies);
+      opened = await this.#start(asked, asked.read ?? asked.value, bodies);
       this.#born = true;
     } else
       opened = {
@@ -269,12 +274,13 @@ export class Folding {
     if (asked.value === undefined) return await this.#orphans(asked, stored);
     const given = { n: control.writers };
     const counter = control.version.counter + 1;
-    await field.adopted(asked.value);
+    const from = asked.read ?? asked.value;
+    await field.adopted(from);
     const chain = field.chain;
     for (const adoption of chain)
       if ((await this.#index(field, adoption.writer.hex, given)) !== adoption.index)
         throw new EmbeddedInvariantError("chunked: an adoption's index given apart");
-    let changed = field.raw && digest(asked.value) !== control.digest;
+    let changed = field.raw && digest(from) !== control.digest;
     const again = born
       ? []
       : chain.map((adoption) => ({
@@ -382,7 +388,7 @@ export class Folding {
     }
     const doubled =
       narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
-    const value = await field.value(asked.value);
+    const value = await field.value(from);
     const drained = !more && !ordered;
     const folded = await field.finish(
       counter,

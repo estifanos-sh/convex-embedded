@@ -1138,6 +1138,7 @@ export class Heads {
             ...(level === undefined ? {} : { level }),
             ...(adoption === undefined ? {} : { adoption }),
             ...(holding.started ? {} : { unstarted: true as const }),
+            read: holding.checked.value,
             answer,
           },
         ];
