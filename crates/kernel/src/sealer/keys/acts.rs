@@ -1,10 +1,11 @@
 //! The device's own keys as the generated module `_embedded/keys` reads and moves them
-//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Leave): whether this device holds its account's
-//! keys, the account's link, recovery code and fingerprint, and its devices; and the one act a
-//! call of `unlock` or `remove` starts, which that call waits on until the deployment answers it.
+//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave): whether this device holds its
+//! account's keys, the account's link, recovery code and fingerprint, the request a locked device
+//! shows, and its devices; and the one act a call of `unlock` or `remove` starts, which that call
+//! waits on until the deployment answers it.
 
 use seal::layout::{Entry, Kind, Member, Op, Wrap};
-use seal::{Code, Device, Entropy, Fingerprint, Holder, Key, Log, Recipient};
+use seal::{Code, Device, Entropy, Fingerprint, Holder, Key, Log, Recipient, Request};
 use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
 
@@ -17,6 +18,7 @@ pub(crate) struct Status {
     pub(crate) recovery: Option<String>,
     pub(crate) fingerprint: String,
     pub(crate) unverified: Vec<String>,
+    pub(crate) request: Option<String>,
 }
 
 /// What a read of the keys answers: held, loading while the deployment or the host may still
@@ -77,6 +79,12 @@ pub(super) enum Act {
     /// docs/spec/sync/keys.yaml, Trusted: the account `root` another user holds, pinned by this
     /// account's log.
     Pin { root: Digest },
+    /// docs/spec/sync/keys.yaml, Approved: the device a request read off its screen names, added
+    /// to this account by one `Approved` and a wrap of the newest generation.
+    Approve {
+        request: Request,
+        appended: Option<u64>,
+    },
     /// Another device of this account removed (docs/spec/sync/keys.yaml, Linked).
     Revoke { device: [u8; 32] },
     /// This device removed from its account, then both its slots emptied (docs/spec/sync/keys.yaml,
@@ -123,7 +131,7 @@ fn refused(code: &'static str, message: &str) -> Moved {
 fn unknown() -> Moved {
     refused(
         "EMBEDDED_INVALID_ARGUMENT",
-        "keys.unlock: the value is no link or recovery code of this account, no recovery code this device shows, and no fingerprint of an account it holds",
+        "keys.unlock: the value is no link or recovery code of this account, no recovery code this device shows, no fingerprint of an account it holds, and no request an unlocked device approves",
     )
 }
 
@@ -186,6 +194,7 @@ impl Keys {
                     .map(|(_, code)| code.text()),
                 fingerprint: Fingerprint::new(&root).text(),
                 unverified: self.unverified(),
+                request: None,
             });
         }
         let waiting = self.account.as_ref().is_some_and(|account| {
@@ -206,6 +215,9 @@ impl Keys {
             recovery: None,
             fingerprint: Fingerprint::new(&root).text(),
             unverified: Vec::new(),
+            request: Request::new(&self.device, &root)
+                .ok()
+                .map(|request| request.text()),
         })
     }
 
@@ -394,6 +406,9 @@ impl Keys {
                 _ => Err(unknown()),
             };
         }
+        if let Some(request) = Request::decode(text) {
+            return self.approving(request);
+        }
         let Some(code) = Code::decode(text) else {
             return Err(unknown());
         };
@@ -452,6 +467,35 @@ impl Keys {
             unknown()
         } else {
             Moved::Waits
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Approved: a request on an unlocked device, of its own account's
+    /// root and of a key it may add; a locked device's is refused.
+    fn approving(&self, request: Request) -> Result<Act, Moved> {
+        let Some(own) = self
+            .account
+            .as_ref()
+            .map(|account| account.root)
+            .filter(|_| self.unlocked())
+        else {
+            return Err(unknown());
+        };
+        if !request.names(&own) {
+            return Err(refused(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "keys.unlock: the request is a device's signed in to another account",
+            ));
+        }
+        if *request.key() == self.device.key() || !request.strong() {
+            return Err(refused(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "keys.unlock: the request names this device, or no key a device may hold",
+            ));
+        }
+        Ok(Act::Approve {
+            request,
+            appended: None,
         })
     }
 
@@ -596,6 +640,33 @@ impl Keys {
                 }
                 match self.propose(&own, vec![Op::Pin { root }], Vec::new()) {
                     Ok(_) => Moved::Waits,
+                    Err(_) => unknown(),
+                }
+            }
+            Act::Approve { request, appended } => {
+                let Some(own) = self.account.as_ref().map(|account| account.root) else {
+                    return unknown();
+                };
+                let member = *request.key();
+                if self
+                    .holdings
+                    .accounts
+                    .get(&own)
+                    .is_some_and(|log| log.device(&member))
+                {
+                    return Moved::Done;
+                }
+                if appended.is_some_and(|id| self.proposals.contains_key(&id))
+                    || !self.settled(&own)
+                    || self.stale()
+                {
+                    return Moved::Waits;
+                }
+                match self.approve(entropy, &own, request) {
+                    Ok(id) => {
+                        *appended = Some(id);
+                        Moved::Waits
+                    }
                     Err(_) => unknown(),
                 }
             }
@@ -799,6 +870,60 @@ impl Keys {
         let appended = self.proposed(root, prev, held, &entries, bytes, wraps, None)?;
         self.adopting(root, (key, holder, wrap));
         Ok(appended)
+    }
+
+    /// docs/spec/sync/keys.yaml, Approved: this device's `Approved` of the device `request` names,
+    /// its proof under the request's secret, and the account's newest generation wrapped to it.
+    fn approve(
+        &mut self,
+        entropy: &mut Entropy,
+        root: &Digest,
+        request: &Request,
+    ) -> Result<u64, seal::SealError> {
+        let key = self
+            .account
+            .as_ref()
+            .and_then(|account| account.opened.as_ref())
+            .map(|(key, _)| key.clone())
+            .ok_or(seal::SealError::Malformed("an account key"))?;
+        let member = *request.key();
+        let proof = request.proof(root)?;
+        let recipient = seal::agreement(&member)?;
+        let wrap = seal::wrap(entropy, root, &recipient, &key)?;
+        self.counted.wrapped += 1;
+        let row = Self::wrap_row(key.id(), Kind::Device, &member, &recipient, &wrap);
+        self.propose(root, vec![Op::Approved { member, proof }], vec![row])
+    }
+
+    /// docs/spec/sync/keys.yaml, Labeled and Approved: a device an `Approved` added labels itself
+    /// in its first append after it, once it holds the account's newest generation.
+    pub(super) fn relabel(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
+        if self.stale() {
+            return Ok(false);
+        }
+        let Some((root, key)) = self.account.as_ref().and_then(|account| {
+            account
+                .opened
+                .as_ref()
+                .map(|(key, _)| (account.root, key.clone()))
+        }) else {
+            return Ok(false);
+        };
+        let device = self.device.key();
+        let (Some(ring), Some(log)) = (self.rings.get(&root), self.holdings.accounts.get(&root))
+        else {
+            return Ok(false);
+        };
+        if log.approval(&device).is_none()
+            || log.label(&device).is_some()
+            || log.unkeyed()
+            || !ring.settled(log.length())
+        {
+            return Ok(false);
+        }
+        let (nonce, sealed) = seal::label(entropy, &root, &key, &device, &self.label)?;
+        self.propose(&root, vec![Op::Labeled { nonce, sealed }], Vec::new())?;
+        Ok(true)
     }
 
     /// The generation the proposal on the account log `root` opens, and this device's wrap of it,

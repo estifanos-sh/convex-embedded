@@ -2,7 +2,9 @@
 //! drive them: a locked device joining by its account's link code, the shown recovery code
 //! confirmed, and the current device removing itself, each at an account of `n` and `10n` devices,
 //! counted by what the device appended and asked of its slots; and that no append carries the
-//! code it was typed (docs/spec/sync/keys.yaml, Unlock, Leave).
+//! code it was typed; and a fresh device approved by the request its screen shows, a request of
+//! another account refused and an `Approved` whose proof the fresh device's secret did not make
+//! left untaken (docs/spec/sync/keys.yaml, Unlock, Approved, Leave).
 
 use seal::layout::{Entry, Kind, Op, Wrap};
 use seal::{Code, Device, Entropy};
@@ -471,6 +473,155 @@ fn confirm(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     Ok(acted)
 }
 
+/// The device-wrap row of `append` to `member`, as the deployment's wrap read answers it.
+fn wrap_row(append: &remote::KeyringAppend, member: &[u8; 32]) -> Result<Value, String> {
+    let Some(Value::Array(wraps)) = append.args.get("wraps") else {
+        return Err("an append with no wraps".to_owned());
+    };
+    let named = Hex::encode(member);
+    wraps
+        .iter()
+        .find(|wrap| wrap.get("member").and_then(Value::as_str) == Some(named.as_str()))
+        .cloned()
+        .ok_or_else(|| "no wrap to the member".to_owned())
+}
+
+/// The unlocked device of `account` and the deployment's log of it, the device served it.
+fn approver(entropy: &mut Entropy, account: &Account) -> Result<(Deployment, Sealing), String> {
+    let deployment = deployed(entropy, account)?;
+    let mut own = KeyringsHeld::default();
+    account.held(entropy, true, &mut own).map_err(fail)?;
+    let mut keys = Sealing::load(&account.seed, "owner", own)?;
+    deployment.served(&mut keys);
+    if !keys.state().is_some_and(|(unlocked, ..)| unlocked) {
+        return Err("an account's device not unlocked".to_owned());
+    }
+    Ok((deployment, keys))
+}
+
+/// A fresh device of `account`'s user, signed in and locked, served `deployment`'s log.
+fn locked(
+    entropy: &mut Entropy,
+    account: &Account,
+    deployment: &Deployment,
+    seed: &value::Digest,
+) -> Result<Sealing, String> {
+    let mut held = KeyringsHeld::default();
+    account.held(entropy, false, &mut held).map_err(fail)?;
+    let mut keys = Sealing::load(seed, "owner", held)?;
+    keys.found(&[deployment.root]);
+    deployment.served(&mut keys);
+    if keys.state().is_none_or(|(unlocked, ..)| unlocked) {
+        return Err("a fresh device not locked".to_owned());
+    }
+    Ok(keys)
+}
+
+/// A fresh device of an account of `others + 1` devices approved by the request it shows: the
+/// account's device appends its `Approved` and a wrap, and the fresh device, unlocked, its
+/// `Labeled`.
+fn approve(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
+    let account = Account::with(entropy, "owner", others).map_err(fail)?;
+    let (mut deployment, mut keys) = approver(entropy, &account)?;
+    let seed = entropy.draw();
+    let mut fresh = locked(entropy, &account, &deployment, &seed)?;
+    let member = Device::new(&seed).map_err(fail)?.key();
+    let text = fresh
+        .request()
+        .ok_or("a locked device that shows no request")?;
+    let mut acted = Acted::default();
+    let started = keys.restatements();
+    let Ok(false) = keys.unlock(&text) else {
+        return Ok(acted);
+    };
+    acted.idle += idle(&mut keys, &mut |keys| keys.unlock(&text))?;
+    let appends = keys.appends();
+    count(&appends, Some(text.as_bytes()), &mut acted);
+    let row = appends
+        .first()
+        .map(|append| wrap_row(append, &member))
+        .ok_or("an approval that appended nothing")??;
+    ordered(&mut deployment, &mut keys, appends);
+    let approved = keys.unlock(&text)?;
+    acted.restated = keys.restatements() - started;
+    deployment.served(&mut fresh);
+    fresh.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("wrap:{}", Hex::encode(&deployment.root)),
+        result: Ok(row),
+    }]);
+    fresh.relabel()?;
+    let labels = fresh.appends();
+    count(&labels, None, &mut acted);
+    ordered(&mut deployment, &mut fresh, labels);
+    acted.ended = u64::from(
+        approved
+            && fresh.state().is_some_and(|(unlocked, ..)| unlocked)
+            && fresh.request().is_none()
+            && !fresh.relabel()?,
+    );
+    acted.adopted = fresh.adopted();
+    acted.kept = u64::try_from(fresh.kept().wraps.len()).unwrap_or(u64::MAX);
+    Ok(acted)
+}
+
+/// A request naming another account, read by the device of an account of `others + 1` devices:
+/// refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing; and an `Approved` of a fresh device whose
+/// proof that device's secret for the account's root did not make, which it does not take.
+fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
+    let account = Account::with(entropy, "owner", others).map_err(fail)?;
+    let (mut deployment, mut keys) = approver(entropy, &account)?;
+    let root = deployment.root;
+    let elsewhere = Account::new(entropy, "other")
+        .and_then(|other| other.root())
+        .map_err(fail)?;
+    let seed = entropy.draw();
+    let device = Device::new(&seed).map_err(fail)?;
+    let request = seal::Request::new(&device, &elsewhere).map_err(fail)?;
+    let mut acted = Acted::default();
+    let refused = keys
+        .unlock(&request.text())
+        .is_err_and(|error| error.starts_with("EMBEDDED_INVALID_ARGUMENT"));
+    count(&keys.appends(), None, &mut acted);
+    let proof = request.proof(&root).map_err(fail)?;
+    let approved = Entry::signed(
+        &account.device,
+        deployment.head()?,
+        None,
+        Op::Approved {
+            member: device.key(),
+            proof,
+        },
+    )
+    .map_err(fail)?;
+    deployment.entries.push(storage::KeyringEntry {
+        bytes: encoded(&approved, Entry::encode),
+        recipients: Vec::new(),
+    });
+    let recipient = seal::agreement(&device.key()).map_err(fail)?;
+    let wrap = seal::wrap(entropy, &root, &recipient, &account.key).map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    account.held(entropy, false, &mut held).map_err(fail)?;
+    let mut fresh = Sealing::load(&seed, "owner", held)?;
+    fresh.found(&[root]);
+    deployment.served(&mut fresh);
+    let mut answer = value::Object::with_capacity(3);
+    answer.insert("key", Value::String(Hex::encode(account.key.id())));
+    answer.insert("recipient", Value::Bytes(recipient.to_vec()));
+    answer.insert("bytes", Value::Bytes(encoded(&wrap, Wrap::encode)));
+    fresh.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("wrap:{}", Hex::encode(&root)),
+        result: Ok(Value::Object(answer)),
+    }]);
+    deployment.served(&mut fresh);
+    acted.ended = u64::from(
+        refused
+            && fresh.state().is_some_and(|(unlocked, ..)| !unlocked)
+            && fresh.request().is_some(),
+    );
+    acted.adopted = fresh.adopted();
+    Ok(acted)
+}
+
 /// The current device of an account of `others + 1` devices removing itself.
 fn leave(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let account = Account::with(entropy, "owner", others).map_err(fail)?;
@@ -533,6 +684,16 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "remove the current device",
             leave,
             "flat: its own Remove, 2 empties",
+        ),
+        (
+            "approve a device by its request",
+            approve,
+            "flat: the Approved and 1 wrap, then the approved device's Labeled; one generation adopted",
+        ),
+        (
+            "a request of another account, and a forged approval",
+            forged,
+            "flat: refused EMBEDDED_INVALID_ARGUMENT with 0 appends; the forged approval's device stays locked, 0 generations adopted",
         ),
     ] {
         let at = act(&mut entropy, 1)?;

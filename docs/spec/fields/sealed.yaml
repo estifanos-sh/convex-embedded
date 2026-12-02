@@ -119,8 +119,9 @@ Frozen:
     Principle 9's two exceptions. The keyring entry's layout changed once before any store held
     one, its body taking the anchor between its signer and its op (sync/keys.yaml, Anchored), and
     again before release, its member `Kind` gaining `sealer` after `account` (sync/keys.yaml,
-    Sealer), an addition that leaves every earlier entry's bytes as they were; it is frozen again
-    from there.
+    Sealer), an addition that leaves every earlier entry's bytes as they were, and once more
+    before release, its `Op` gaining `approved` after `succeeds` (sync/keys.yaml, Approved), an
+    addition that leaves every earlier entry's bytes as they were; it is frozen again from there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Audience:

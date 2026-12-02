@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import type { Leave, Unlock, Unlocked } from "../../../../docs/spec/sync/keys.yaml";
+import type { Approved, Leave, Unlock, Unlocked } from "../../../../docs/spec/sync/keys.yaml";
 import { Op, type Port } from "./context/port";
 
 /** The module id the device's keys are read and moved under, beside `_embedded/keyrings`. */
@@ -12,6 +12,7 @@ const state = v.object({
   recovery: v.union(v.string(), v.null()),
   fingerprint: v.string(),
   unverified: v.array(v.string()),
+  request: v.union(v.string(), v.null()),
 });
 
 const devices = v.array(v.object({ device: v.string(), name: v.string(), current: v.boolean() }));
@@ -19,7 +20,7 @@ const devices = v.array(v.object({ device: v.string(), name: v.string(), current
 /**
  * `_embedded/keys`: the device's own keys as device-only functions the core answers through the
  * port's `keys` operation, which no other module reaches. {@link Unlocked}, {@link Unlock},
- * {@link Leave}.
+ * {@link Approved}, {@link Leave}.
  */
 export class Keys {
   constructor(private readonly port: Port) {}

@@ -15,6 +15,7 @@ doctest = false
 aes-gcm-siv = { workspace = true }
 ed25519-dalek = { workspace = true, features = ["zeroize"] }
 hkdf = { workspace = true }
+hmac = { workspace = true }
 hpke = { workspace = true }
 rand_core = { workspace = true }
 sha2 = { workspace = true, features = ["zeroize"] }

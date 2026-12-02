@@ -1,6 +1,6 @@
 //! The port's `keys` operation, which the generated module `_embedded/keys` alone calls: its
 //! queries read the device's keys, and its mutations start or continue the one act they wait on
-//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Leave). The codes it reads and returns never leave
+//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave). The codes it reads and returns never leave
 //! the device: no step reaches the deployment but the keyring appends the act signs.
 
 use value::{Hex, Object, Value};
@@ -91,6 +91,7 @@ fn stated(status: Status) -> Value {
         "unverified",
         Value::Array(status.unverified.into_iter().map(Value::String).collect()),
     );
+    out.insert("request", status.request.map_or(Value::Null, Value::String));
     Value::Object(out)
 }
 

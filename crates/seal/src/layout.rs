@@ -182,6 +182,10 @@ pub enum Op {
         length: u32,
         tip: [u8; 32],
     },
+    Approved {
+        member: [u8; 32],
+        proof: [u8; 32],
+    },
 }
 
 impl Op {
@@ -197,6 +201,7 @@ impl Op {
             Self::Linked { .. } => self.encode_linked(out),
             Self::Labeled { .. } => self.encode_labeled(out),
             Self::Succeeds { .. } => self.encode_succeeds(out),
+            Self::Approved { .. } => self.encode_approved(out),
         }
     }
 
@@ -310,8 +315,18 @@ impl Op {
         out.raw(tip);
     }
 
+    #[inline(never)]
+    fn encode_approved(&self, out: &mut Writer) {
+        let Self::Approved { member, proof } = self else {
+            return;
+        };
+        out.u64(10);
+        out.raw(member);
+        out.raw(proof);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(10)? {
+        Ok(match input.tag(11)? {
             0 => Self::decode_root(input)?,
             1 => Self::decode_add(input)?,
             2 => Self::decode_remove(input)?,
@@ -321,7 +336,8 @@ impl Op {
             6 => Self::decode_named(input)?,
             7 => Self::decode_linked(input)?,
             8 => Self::decode_labeled(input)?,
-            _ => Self::decode_succeeds(input)?,
+            9 => Self::decode_succeeds(input)?,
+            _ => Self::decode_approved(input)?,
         })
     }
 
@@ -400,6 +416,14 @@ impl Op {
             root: input.array::<32>()?,
             length: input.u32()?,
             tip: input.array::<32>()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_approved(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Approved {
+            member: input.array::<32>()?,
+            proof: input.array::<32>()?,
         })
     }
 }

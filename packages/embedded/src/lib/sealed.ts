@@ -24,7 +24,8 @@ export type Op =
   | { op: "named"; row: string }
   | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array }
   | { op: "labeled"; nonce: Uint8Array; sealed: Uint8Array }
-  | { op: "succeeds"; root: Uint8Array; length: number; tip: Uint8Array };
+  | { op: "succeeds"; root: Uint8Array; length: number; tip: Uint8Array }
+  | { op: "approved"; member: Uint8Array; proof: Uint8Array };
 export interface Anchor {
   length: number;
   tip: Uint8Array;
@@ -203,10 +204,15 @@ export function writeOp(out: Writer, value: Op): void {
       out.u32(value.length);
       out.raw(value.tip);
       return;
+    case "approved":
+      out.u32(10);
+      out.raw(value.member);
+      out.raw(value.proof);
+      return;
   }
 }
 export function readOp(input: Reader): Op {
-  switch (input.tag(10)) {
+  switch (input.tag(11)) {
     case 0: {
       const $name = readName(input);
       const $member = readMember(input);
@@ -276,7 +282,7 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    default: {
+    case 9: {
       const $root = input.take(32);
       const $length = input.u32();
       const $tip = input.take(32);
@@ -285,6 +291,16 @@ export function readOp(input: Reader): Op {
         root: $root,
         length: $length,
         tip: $tip,
+      };
+      return result;
+    }
+    default: {
+      const $member = input.take(32);
+      const $proof = input.take(32);
+      const result: Extract<Op, { op: "approved" }> = {
+        op: "approved",
+        member: $member,
+        proof: $proof,
       };
       return result;
     }

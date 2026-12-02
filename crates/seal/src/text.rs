@@ -1,14 +1,16 @@
-//! The one text of a code and of a fingerprint (docs/spec/sync/keys.yaml, Texts): a code's text
-//! is its 128 bits after the spare bits `10`, so its first symbol is a letter from G to Q, as 26
-//! Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`. A fingerprint is an
-//! account root: its text is the first 128 bits as 40 decimal digits in 8 groups of 5 joined by
-//! spaces. A code's text holds a letter and a fingerprint's none, so a value decodes as one of
-//! them alone; a QR carries the same text.
+//! The one text of a code, of a fingerprint and of a request (docs/spec/sync/keys.yaml, Texts): a
+//! code's text is its 128 bits after the spare bits `10`, so its first symbol is a letter from G
+//! to Q, as 26 Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`. A fingerprint is
+//! an account root: its text is the first 128 bits as 40 decimal digits in 8 groups of 5 joined
+//! by spaces. A request's is its 512 bits after the spare bits `000`, 103 symbols in one run. A
+//! code's text holds a letter, a fingerprint's none, and a request's is 103 symbols, so a value
+//! decodes as one of them alone; a QR carries the same text.
 
 use value::Digest;
 use zeroize::Zeroize as _;
 
 use crate::code::{CODE, Code};
+use crate::request::{REQUEST, Request};
 
 const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// A code's symbols, its groups, and the two spare bits before its 128.
@@ -16,6 +18,9 @@ const CODE_SYMBOLS: usize = 26;
 const CODE_GROUPS: [usize; 4] = [7, 7, 6, 6];
 const SPARE: u32 = 0b10;
 const DIGITS: usize = 40;
+/// A request's symbols: three spare bits, then its 512, which fill 103 whole.
+const REQUEST_SYMBOLS: usize = 103;
+const REQUEST_SPARE: u32 = 0b000;
 
 /// `bytes` after `lead`'s `bits` bits, as Crockford symbols, the last padded with zero bits.
 fn encode(lead: u32, bits: u32, bytes: &[u8]) -> Vec<u8> {
@@ -124,6 +129,32 @@ impl Code {
         let code = decoded.map(Self::new);
         decoded.zeroize();
         code
+    }
+}
+
+impl Request {
+    /// This request's text: 103 symbols in one run, which a QR carries as it is.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut bytes = self.bytes();
+        let mut symbols = encode(REQUEST_SPARE, 3, &bytes);
+        bytes.zeroize();
+        let text = symbols.iter().copied().map(char::from).collect();
+        symbols.zeroize();
+        text
+    }
+
+    /// The request `text` spells, none for anything else.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut symbols = compact(text);
+        let mut decoded = (symbols.len() == REQUEST_SYMBOLS)
+            .then(|| decode::<REQUEST>(&symbols, REQUEST_SPARE, 3))
+            .flatten();
+        symbols.zeroize();
+        let request = decoded.as_ref().map(Self::from_bytes);
+        decoded.zeroize();
+        request
     }
 }
 

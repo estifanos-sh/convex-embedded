@@ -7,8 +7,9 @@ Keyring:
     member's device, an audience's entries carrying their signer's anchor and an account's none
     (Anchored),
     over the ops `Root{name, member}`, `Add{member, recipient}`, `Remove`, `Key{id, recipient, members, prev}`,
-    `Pin{root}`, `Reset{keep}`, `Named{row}`, `Linked{key, nonce, sealed}`, `Labeled{nonce, sealed}`
-    and `Succeeds{root, length, tip}`, each member tagged `device`, `link`, `recovery`,
+    `Pin{root}`, `Reset{keep}`, `Named{row}`, `Linked{key, nonce, sealed}`, `Labeled{nonce, sealed}`,
+    `Succeeds{root, length, tip}` and `Approved{member, proof}`, the add of a device a device of
+    the account approved by its request (Approved), each member tagged `device`, `link`, `recovery`,
     `account` or `sealer` (Sealer); a `Key` names a new X25519 generation by an id committing to its secret,
     its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
     first, the previous generation's secret sealed under it, so one wrap of the newest opens the
@@ -305,16 +306,22 @@ Codes:
 
 Texts:
   rule: >-
-    A code and a fingerprint each have one text, which a QR carries as it is. A code's text is its
+    A code, a fingerprint and a request each have one text, which a QR carries as it is. A code's text is its
     128 bits after the spare bits `10`, so its first symbol is a letter from G to Q, as 26
     Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`, decoded in either case with
     Crockford's aliases (`O` for 0, `I` and `L` for 1) and every `-` and whitespace, newlines
     among them, dropped as a separator, as a fingerprint's are. A fingerprint is
     its account's root: its text is the root's first 128 bits as 40 decimal digits in 8 groups of
-    5 joined by spaces, so matching it needs a second preimage of 128 bits. A code's text holds a
-    letter and a fingerprint's none, so a value decodes as one of them alone, and one with another
-    length, a lead other than `10`, nonzero padding, digits past 128 bits or any prefix decodes as
-    neither.
+    5 joined by spaces, so matching it needs a second preimage of 128 bits. A request is a locked
+    device's: its key (32 bytes), the first 16 bytes of the root of the account its user's
+    verified log roots and a secret (16 bytes), the first 16 bytes HKDF-SHA256 expands from the
+    device's seed, salted by that root, under `convex-embedded/seal/request\0` (Separated), so it is
+    stable across restarts with nothing stored, fresh with a fresh seed, and another for every
+    root; its text is the spare bits `000` then those 512 bits as 103 Crockford base32 symbols in
+    one run, decoded as a code's is. A code's text holds a letter and a fingerprint's none, and a
+    request's is 103 symbols, so a value decodes as one of them alone, and one with another
+    length, a lead other than `10` or `000`, nonzero padding, digits past 128 bits or any prefix
+    decodes as none.
   from: [Codes]
 Linked:
   rule: >-
@@ -333,9 +340,34 @@ Linked:
     a generation sealed after its removal.
   from: [Codes, Ordered, Split, principles.OnePath, principles.NoLoss]
 
+Approved:
+  rule: >-
+    An unlocked device's `keys.unlock` of a request (Texts) adds the device the request names, the
+    key its camera or NFC field read and nothing the deployment, a directory or a link carries: it
+    decodes the text once; a request whose root prefix is not its own account's first 16 bytes,
+    or that names its own key, is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting it, as is one
+    whose key is not a point of large order (Strict); one naming a key its verified log already
+    names a device ends the call appending nothing (Ordered). Otherwise it appends, once, its
+    `Approved{member, proof}`, `proof` HMAC-SHA256 under the request's secret of
+    `convex-embedded/seal/approved\0`, the root and `member`, with one wrap of the account's newest
+    generation to `member`'s X25519 key, and the call waits until the log orders and this device
+    verifies it, refused `EMBEDDED_PENDING` offline. A locked device's request is refused
+    `EMBEDDED_INVALID_ARGUMENT`. Every verifier admits an `Approved` only signed by a current
+    device of the account, of a member it does not name and of large order, after the account's
+    first `Key` and never after a `Reset` before the `Key` that follows it; the proof is opaque to
+    it. The device it names takes the generation it wraps, as its own, only when the proof is the
+    one its own secret for that log's root makes: one whose proof fails leaves it locked, so a
+    deployment that roots a forged account for its user and approves it there, holding no secret
+    shown only on its screen, unlocks nothing. It then labels itself in its first append after
+    (Labeled). No generation is rotated and no link is spent: an add never re-keys, and Linked's
+    link counts its link member's `Add` alone (`lean/Embedded/Approve.lean`, `adds_read`,
+    `prefix_refused`, `forged_locked`, `approved_unlocks`).
+  from: [Keyring, Texts, Separated, Strict, Ordered, principles.Authorization]
+
 Labeled:
   rule: >-
-    A device names itself once, in the append that adds it or roots its account: a
+    A device names itself once, in the append that adds it or roots its account, or, added by an
+    `Approved`, in its first append after it: a
     `Labeled{nonce, sealed}` it signs, its host's label as a codec string, Padmé-padded and sealed
     AES-256-GCM-SIV under the generation newest at its place, the additional data its label
     `convex-embedded/seal/labeled\0`, the root, that generation's id and the signer; a second is
@@ -450,10 +482,10 @@ Unlocked:
     surface of a device's own keys, called by name from every host and answered by the core: no
     host port and no type of its own. `keys.state` is `unlocked` once this device holds its
     account's newest generation and the verified log names it, with the link code it shows (Linked),
-    the recovery code its slot holds (Recovery), its account's fingerprint (Texts) and the users
-    a verified membership is owed to whose root its log pins none of (Trusted); `locked`, with the
-    fingerprint of the account its user's log roots, once that log is verified and does not admit
-    it; and loading while either is unanswered and the deployment or the slot may still answer it,
+    the recovery code its slot holds (Recovery), its account's fingerprint (Texts), the users
+    a verified membership is owed to whose root its log pins none of (Trusted) and no request;
+    `locked`, with the fingerprint of the account its user's log roots and the request it shows
+    for that root (Texts, Approved), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
     refused `EMBEDDED_PENDING` once neither can, a device that holds no keys of its account being
     offline. `keys.devices` is the verified log's devices, each its key in hex, its label
     (Labeled) and whether it is this one, answered as the state is. A read is held as any device
@@ -461,15 +493,16 @@ Unlocked:
     act's end or the deployment's reachability moves what it reads, and a call that waits on
     moves none of them. The state holds the codes: an application never logs it, and the client's
     trace records none of the module's arguments or answers (fields/sealed.yaml, Recorded).
-  from: [Keyring, Linked, Labeled, Recovery, Texts, Trusted, principles.Deterministic]
+  from: [Keyring, Linked, Labeled, Recovery, Texts, Trusted, Approved, principles.Deterministic]
 
 Unlock:
   rule: >-
     `keys.unlock({ value })` decodes its text once (Texts), and its kind and the device's state
     decide the one act it starts: a locked device's link code joins (Linked) and its recovery code
     resets (Reset by its recovery member, Recovery); an unlocked device's shown recovery code
-    confirms it (Recovery); and an unlocked device's text of a fingerprint of another user's
-    account it holds `Pin`s that root (Trusted). A reset is one append: the recovery member's
+    confirms it (Recovery); an unlocked device's text of a fingerprint of another user's
+    account it holds `Pin`s that root (Trusted); and an unlocked device's request approves the
+    device it names (Approved), a locked device's refused. A reset is one append: the recovery member's
     `Reset` and its own `Remove`, then this device's `Add` of the recovery member the fresh code
     derives, a `Key` linked to the generation that member's wrap opens, the next link and this
     device's `Labeled`, the generation wrapped to this device, the new recovery member and the
@@ -481,7 +514,7 @@ Unlock:
     deployment's answer is owed to, offline, is refused `EMBEDDED_PENDING`; a schema sealing no
     field is refused `EMBEDDED_DEFINITION`. No code leaves the device: the deployment receives
     only the entries and wraps the act signs.
-  from: [Unlocked, Codes, Ordered, principles.Typed, principles.Events]
+  from: [Unlocked, Codes, Approved, Ordered, principles.Typed, principles.Events]
 
 Leave:
   rule: >-

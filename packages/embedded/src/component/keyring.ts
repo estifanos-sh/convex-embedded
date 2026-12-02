@@ -20,6 +20,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Anchored,
   Appended,
+  Approved,
   Attributed,
   Keyring as Log,
   Paged,
@@ -136,7 +137,9 @@ const SMALL = [
  * The keyrings the deployment stores and orders ({@link Log}): an entry is admitted only at its
  * keyring's head, its signature verified ({@link Strict}) and its signer a member the caller signs
  * as ({@link Attributed}), and members' devices verify every rule the log holds
- * ({@link Appended}). A keyring holds its newest generation's wraps alone ({@link Retained}).
+ * ({@link Appended}). A keyring holds its newest generation's wraps alone ({@link Retained}). An
+ * `Approved` seats the device it names in its account's log, as a device's `Add` does
+ * ({@link Approved}).
  */
 export class Keyrings {
   constructor(private readonly ctx: QueryCtx) {}
@@ -193,6 +196,13 @@ export class Keyrings {
         : await this.#added(head, first.entry.body.op.member.key))
     )
       return { root: head.root, head: head.head, length: head.length };
+    // {@link Approved}: a device the log names already is answered as added, as an `Add` is.
+    if (
+      first?.entry.body.op.op === "approved" &&
+      !audience &&
+      (await this.#added(head, first.entry.body.op.member))
+    )
+      return { root: head.root, head: head.head, length: head.length };
     const superseded = new Set<string>();
     const unwrapped: Array<{ key: string; member: string }> = [];
     const joined = new Joined(ctx);
@@ -221,8 +231,13 @@ export class Keyrings {
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
       if (op.op === "named") throw refused("a `Named` entry, which no device writes");
-      if ((op.op === "linked" || op.op === "labeled" || op.op === "reset") && audience)
+      if (
+        (op.op === "linked" || op.op === "labeled" || op.op === "reset" || op.op === "approved") &&
+        audience
+      )
         throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);
+      if (op.op === "approved" && key === undefined)
+        throw refused(`an \`Approved\` before the first \`Key\` of keyring ${head.root}`);
       if (op.op === "succeeds" && length !== 1)
         throw refused("a `Succeeds` entry that is not its keyring's second");
       if ((op.op === "add" || op.op === "remove") && op.member.kind === "sealer" && !audience)
@@ -234,7 +249,9 @@ export class Keyrings {
             ? op.key
             : op.op === "reset"
               ? op.keep
-              : undefined;
+              : op.op === "approved"
+                ? op.member
+                : undefined;
       if (audience !== (entry.body.anchor !== undefined))
         throw refused(
           audience ? "an audience entry with no anchor" : "an account entry with an anchor",

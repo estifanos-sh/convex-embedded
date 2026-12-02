@@ -243,6 +243,9 @@ pub struct Log {
     /// An account's current link, and each device's label of itself.
     coded: Option<Coded>,
     labels: BTreeMap<[u8; 32], Labeled>,
+    /// An account's: each current device an `Approved` added, by the proof it carries, which only
+    /// that device checks (docs/spec/sync/keys.yaml, Approved).
+    approvals: BTreeMap<[u8; 32], [u8; 32]>,
 }
 
 /// An account's `Linked` entry, at the generation newest at its place.
@@ -339,6 +342,7 @@ impl Log {
             succeeds: None,
             coded: None,
             labels: BTreeMap::new(),
+            approvals: BTreeMap::new(),
         })
     }
 
@@ -390,8 +394,10 @@ impl Log {
 
     /// An account's entry: signed by a current device, its link member's one `Add` of a device,
     /// or its recovery member's `Reset` and own removal; a link member is added only by a device's
-    /// `Linked` and a recovery member by its `Add`, each only while the log holds none, and each
-    /// device labels itself once (docs/spec/sync/keys.yaml, Keyring, Linked, Labeled).
+    /// `Linked` and a recovery member by its `Add`, each only while the log holds none, a device
+    /// approved by a device's `Approved` only past the first `Key` and no `Reset` its `Key` has not
+    /// followed, and each device labels itself once (docs/spec/sync/keys.yaml, Keyring, Linked,
+    /// Labeled, Approved).
     fn own(&mut self, entry: &Entry) -> Result<(), SealError> {
         let signer = entry.body.signer;
         let refused = || SealError::unadmitted("an account entry");
@@ -421,6 +427,15 @@ impl Log {
                     nonce: *nonce,
                     sealed: *sealed,
                 });
+            }
+            (Op::Approved { member, proof }, Kind::Device)
+                if !self.generations.is_empty() && !self.unkeyed =>
+            {
+                self.add(&Member {
+                    kind: Kind::Device,
+                    key: *member,
+                })?;
+                self.approvals.insert(*member, *proof);
             }
             (Op::Labeled { nonce, sealed }, Kind::Device)
                 if !self.labels.contains_key(&signer)
@@ -493,6 +508,7 @@ impl Log {
                 .push((place, u64::MAX));
         }
         self.members = BTreeMap::from([(*signer, Kind::Recovery), (*keep, Kind::Device)]);
+        self.approvals.retain(|device, _| device == keep);
         self.coded = None;
         self.unkeyed = true;
         Ok(())
@@ -1047,6 +1063,7 @@ impl Log {
         self.members.remove(&member.key);
         if member.kind == Kind::Device {
             close(&mut self.tenure, &member.key, self.length);
+            self.approvals.remove(&member.key);
         }
         if self
             .coded
@@ -1080,6 +1097,13 @@ impl Log {
     #[must_use]
     pub fn spent(&self, key: &[u8; 32]) -> bool {
         self.spent.contains(key)
+    }
+
+    /// The proof of the `Approved` that added the current device `device`, none for a device added
+    /// otherwise (docs/spec/sync/keys.yaml, Approved).
+    #[must_use]
+    pub fn approval(&self, device: &[u8; 32]) -> Option<&[u8; 32]> {
+        self.approvals.get(device)
     }
 
     /// The label `device` signed of itself (docs/spec/sync/keys.yaml, Labeled).

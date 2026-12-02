@@ -1318,11 +1318,22 @@ impl Keys {
         let Some(root) = own.map(|(root, _)| *root) else {
             return;
         };
+        // docs/spec/sync/keys.yaml, Approved: a device an `Approved` added takes its wrap only when
+        // the proof is the one its own secret for this root makes.
+        let proved = self
+            .holdings
+            .accounts
+            .get(&root)
+            .and_then(|log| log.approval(&device))
+            .is_none_or(|proof| {
+                seal::Request::new(&self.device, &root)
+                    .is_ok_and(|request| request.proves(&root, proof))
+            });
         let opened = wraps
             .get(&root)
             .into_iter()
             .flatten()
-            .filter(|wrap| wrap.member == device)
+            .filter(|wrap| proved && wrap.member == device)
             .find_map(|wrap| {
                 let log = self.holdings.accounts.get(&root)?;
                 let (id, _) = log.key()?;
@@ -5636,6 +5647,7 @@ impl Keys {
         moved |= self.rekey_behind(entropy);
         moved |= self.unadd(entropy);
         moved |= self.relink(entropy).unwrap_or(false);
+        moved |= self.relabel(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
         self.keep(store)?;
         if moved {
@@ -6308,6 +6320,26 @@ impl Bench {
         self.keys
             .relink(&mut self.entropy)
             .map_err(|error| error.to_string())
+    }
+
+    /// Appends the `Labeled` a device an `Approved` added owes, as a turn does
+    /// (docs/spec/sync/keys.yaml, Labeled, Approved).
+    ///
+    /// # Errors
+    /// A label the keys could not seal.
+    pub fn relabel(&mut self) -> Result<bool, String> {
+        self.keys
+            .relabel(&mut self.entropy)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The request `keys.state` shows, none while the device is unlocked.
+    #[must_use]
+    pub fn request(&self) -> Option<String> {
+        match self.keys.status(true) {
+            Read::Held(status) => status.request,
+            Read::Loading | Read::Pending => None,
+        }
     }
 
     /// The link code this device shows, none while its account's log holds none it opens.

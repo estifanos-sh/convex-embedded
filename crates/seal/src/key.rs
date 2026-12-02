@@ -157,6 +157,12 @@ impl Device {
         &self.holder
     }
 
+    /// The seed the device's keys are drawn from, which its request's secret is expanded from
+    /// (docs/spec/sync/keys.yaml, Texts); the caller wipes it.
+    pub(crate) fn seed(&self) -> [u8; 32] {
+        self.signing.to_bytes()
+    }
+
     /// Signs a message, which only [`crate::Message::new`] builds, under its domain (L7): no caller
     /// signs unprefixed bytes.
     pub(crate) fn sign(&self, message: &crate::Message) -> [u8; 64] {
