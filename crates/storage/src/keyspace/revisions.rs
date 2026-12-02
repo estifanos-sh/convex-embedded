@@ -66,6 +66,26 @@ impl Dirty {
             committed_at: values.opt_int()?,
         })
     }
+
+    /// The commit sequence that last changed the row whose head `bytes` hold.
+    fn updated(bytes: &[u8]) -> Result<i64, StorageError> {
+        let mut values = Values::new(bytes);
+        values.flag()?;
+        values.int()?;
+        values.int()
+    }
+
+    /// The deployment time the head `bytes` hold is filed under, read past its other columns.
+    fn committed(bytes: &[u8]) -> Result<Option<i64>, StorageError> {
+        let mut values = Values::new(bytes);
+        values.flag()?;
+        for _ in 0..4 {
+            values.int()?;
+        }
+        values.opt_bytes()?;
+        values.opt_bytes()?;
+        values.opt_int()
+    }
 }
 
 impl Keys<'_> {
@@ -120,8 +140,13 @@ impl Keys<'_> {
         self.delete_held(key)
     }
 
-    fn dirty_key(&self, identity: &str, row: &RowKey) -> Result<Key, StorageError> {
-        self.rowed(Table::DirtyHeads, identity, &row.table, &row.document_id)
+    fn dirty_key(
+        &self,
+        identity: &str,
+        table: &str,
+        document_id: &str,
+    ) -> Result<Key, StorageError> {
+        self.rowed(Table::DirtyHeads, identity, table, document_id)
     }
 
     fn committed(&self, identity: &str) -> Result<super::fronts::Queue, StorageError> {
@@ -131,28 +156,38 @@ impl Keys<'_> {
     fn dirty_commit_key(
         &self,
         identity: &str,
-        dirty: &Dirty,
+        committed_at: Option<i64>,
+        table: &str,
+        document_id: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        let Some(at) = dirty.committed_at else {
+        let Some(at) = committed_at else {
             return Ok(None);
         };
         let key = self.scoped(Table::DirtyHeadsByCommit, identity)?.int(at);
-        Ok(Some(
-            self.row_named(key, &dirty.row.table, &dirty.row.document_id)?
-                .into_bytes(),
-        ))
+        Ok(Some(self.row_named(key, table, document_id)?.into_bytes()))
     }
 
     fn dirty_index(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
-        if let Some(key) = self.dirty_commit_key(identity, dirty)? {
+        if let Some(key) = self.dirty_commit_key(
+            identity,
+            dirty.committed_at,
+            &dirty.row.table,
+            &dirty.row.document_id,
+        )? {
             let queue = self.committed(identity)?;
             self.queue_write(&queue, key, Vec::new())?;
         }
         Ok(())
     }
 
-    fn dirty_unindex(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
-        if let Some(key) = self.dirty_commit_key(identity, dirty)? {
+    fn dirty_unindex(
+        &mut self,
+        identity: &str,
+        committed_at: Option<i64>,
+        table: &str,
+        document_id: &str,
+    ) -> Result<(), StorageError> {
+        if let Some(key) = self.dirty_commit_key(identity, committed_at, table, document_id)? {
             let queue = self.committed(identity)?;
             self.queue_delete(&queue, key)?;
         }
@@ -162,11 +197,29 @@ impl Keys<'_> {
     pub(crate) fn dirty_read(
         &mut self,
         identity: &str,
-        row: &RowKey,
+        table: &str,
+        document_id: &str,
     ) -> Result<Option<Dirty>, StorageError> {
-        self.decoded(self.dirty_key(identity, row)?, |bytes| {
-            Dirty::decode(row.clone(), bytes)
+        self.decoded(self.dirty_key(identity, table, document_id)?, |bytes| {
+            let row = RowKey {
+                table: table.to_owned(),
+                document_id: document_id.to_owned(),
+            };
+            Dirty::decode(row, bytes)
         })
+    }
+
+    /// The commit sequence that last changed `table`'s row `document_id`, when it is pending.
+    pub(crate) fn dirty_updated(
+        &mut self,
+        identity: &str,
+        table: &str,
+        document_id: &str,
+    ) -> Result<Option<i64>, StorageError> {
+        self.decoded(
+            self.dirty_key(identity, table, document_id)?,
+            Dirty::updated,
+        )
     }
 
     pub(crate) fn dirty_has(
@@ -202,12 +255,12 @@ impl Keys<'_> {
         committed_at: Option<i64>,
         base: Option<Base>,
     ) -> Result<(), StorageError> {
-        let held = self.dirty_read(identity, row)?;
+        let held = self.dirty_read(identity, &row.table, &row.document_id)?;
         let moved = held
             .as_ref()
             .is_none_or(|held| held.committed_at != committed_at);
         if let Some(held) = held.as_ref().filter(|_| moved) {
-            self.dirty_unindex(identity, held)?;
+            self.dirty_unindex(identity, held.committed_at, &row.table, &row.document_id)?;
         }
         let mut dirty = held.unwrap_or_else(|| Dirty {
             row: row.clone(),
@@ -231,7 +284,9 @@ impl Keys<'_> {
         if moved {
             self.dirty_index(identity, &dirty)?;
         }
-        let key = self.dirty_key(identity, row)?.into_bytes();
+        let key = self
+            .dirty_key(identity, &row.table, &row.document_id)?
+            .into_bytes();
         self.write(key, dirty.encode());
         Ok(())
     }
@@ -258,7 +313,9 @@ impl Keys<'_> {
             committed_at: None,
         };
         self.dirty_index(identity, &dirty)?;
-        let key = self.dirty_key(identity, row)?.into_bytes();
+        let key = self
+            .dirty_key(identity, &row.table, &row.document_id)?
+            .into_bytes();
         self.write(key, dirty.encode());
         Ok(())
     }
@@ -266,11 +323,13 @@ impl Keys<'_> {
     pub(crate) fn dirty_delete(
         &mut self,
         identity: &str,
-        row: &RowKey,
+        table: &str,
+        document_id: &str,
     ) -> Result<(), StorageError> {
-        if let Some(held) = self.dirty_read(identity, row)? {
-            self.dirty_unindex(identity, &held)?;
-            let key = self.dirty_key(identity, row)?.into_bytes();
+        let key = self.dirty_key(identity, table, document_id)?;
+        if let Some(committed_at) = self.decoded(key, Dirty::committed)? {
+            self.dirty_unindex(identity, committed_at, table, document_id)?;
+            let key = self.dirty_key(identity, table, document_id)?.into_bytes();
             self.delete(key);
         }
         Ok(())
@@ -287,17 +346,15 @@ impl Keys<'_> {
         let revs = self.rowed(Table::Revs, identity, table, from)?;
         let moved = self.rowed(Table::Revs, identity, table, to)?;
         self.moved(&revs, &moved, &mut |_, value| Ok(value))?;
-        let row = RowKey {
-            table: table.to_owned(),
-            document_id: from.to_owned(),
-        };
-        let Some(mut dirty) = self.dirty_read(identity, &row)? else {
+        let Some(mut dirty) = self.dirty_read(identity, table, from)? else {
             return Ok(());
         };
-        self.dirty_delete(identity, &row)?;
+        self.dirty_delete(identity, table, from)?;
         to.clone_into(&mut dirty.row.document_id);
         self.dirty_index(identity, &dirty)?;
-        let key = self.dirty_key(identity, &dirty.row)?.into_bytes();
+        let key = self
+            .dirty_key(identity, &dirty.row.table, &dirty.row.document_id)?
+            .into_bytes();
         self.write(key, dirty.encode());
         Ok(())
     }

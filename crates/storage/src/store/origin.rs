@@ -1,6 +1,4 @@
-use super::{
-    FxHashSet, ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key, push_encode,
-};
+use super::{FxHashSet, ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key};
 use crate::push::{Image, Push, Runtime, Unset};
 use crate::types::{Origin, OriginRecord};
 use value::{Object, Value};
@@ -339,6 +337,19 @@ impl Txn<'_> {
         push: &mut Push,
     ) -> Result<(), StorageError> {
         self.queued_named(generation, identity, push)?;
+        self.queued_whole(generation, identity, push)
+    }
+
+    /// Rebuilds each image of `push`, as `identity`'s partition of `generation` holds it, of a row
+    /// it does not insert whole, its row's queued base with what its write changed, and each id it
+    /// names of a row or file settled since by its hosted id. Its runtime and fingerprint stay
+    /// unnamed: a settlement reads neither.
+    pub(super) fn queued_whole(
+        &self,
+        generation: i64,
+        identity: &str,
+        push: &mut Push,
+    ) -> Result<(), StorageError> {
         let minted: FxHashSet<(&str, &str)> = push
             .inserts
             .iter()
@@ -409,8 +420,9 @@ impl Txn<'_> {
         // runtime, so neither the images nor `runtime_at` reach the hash.
         push.runtime_at = 0;
         push.logical_fingerprint.clear();
-        push.logical_fingerprint =
-            value::Hex::encode(&value::Domain::FINGERPRINT.hash(&push_encode(push)));
+        let mut hasher = value::Hasher::new(value::Domain::FINGERPRINT);
+        hasher.written(&mut |out| push.encode(out));
+        push.logical_fingerprint = value::Hex::encode(&hasher.finish());
         push.runtime_at = at;
         push.after_images = images;
         push.unset = unset;

@@ -154,7 +154,7 @@ impl Txn<'_> {
     /// Forgets what holds `table`'s minted id `id` once the row's insert left the device unsettled.
     pub(super) fn refs_drop(&self, table: &str, id: &str) -> Result<(), StorageError> {
         if Minted::decode(id).is_none_or(|minted| minted.table != table)
-            || self.id_read(table, id)?.is_some()
+            || self.id_content(table, id)?.is_some()
         {
             return Ok(());
         }

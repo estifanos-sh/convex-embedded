@@ -1002,7 +1002,9 @@ impl<'a> Ident<'a> {
             && bytes
                 .iter()
                 .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            && !KEYWORDS.contains(&name.to_ascii_lowercase().as_str());
+            && !KEYWORDS
+                .iter()
+                .any(|keyword| keyword.eq_ignore_ascii_case(name));
         valid
             .then_some(Self(name))
             .ok_or_else(|| StorageError::InvalidIdent(name.to_owned()))

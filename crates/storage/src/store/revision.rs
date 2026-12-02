@@ -510,7 +510,7 @@ impl Txn<'_> {
     fn rev_await(&self, row: &RowKey, committed_at: i64, now_ms: i64) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            let Some(held) = keys.dirty_read(&identity, row)? else {
+            let Some(held) = keys.dirty_read(&identity, &row.table, &row.document_id)? else {
                 return Ok(());
             };
             keys.dirty_write(

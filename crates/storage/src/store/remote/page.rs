@@ -425,8 +425,8 @@ impl Txn<'_> {
             )?;
             let local_id = mapping.local_id;
             if self
-                .read_dirty_head(&projection.table, &local_id)?
-                .is_some_and(|head| head.updated_commit_seq != expected_commit_seq)
+                .dirty_updated(&projection.table, &local_id)?
+                .is_some_and(|updated| updated != expected_commit_seq)
             {
                 self.remote_doc_base_write(projection, &local_id)?;
                 continue;

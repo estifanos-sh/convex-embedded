@@ -123,6 +123,14 @@ impl Hasher {
         self
     }
 
+    /// The next bytes of a stream: whatever `write` encodes, written straight into the hash.
+    pub fn written(&mut self, write: &mut dyn FnMut(&mut Writer<'_>)) -> &mut Self {
+        let mut out = Writer::hashing(std::mem::take(&mut self.inner));
+        write(&mut out);
+        self.inner = out.hashed();
+        self
+    }
+
     /// [`Self::object`] of fields each given as its value's own encoding.
     pub fn entries<'a>(
         &mut self,

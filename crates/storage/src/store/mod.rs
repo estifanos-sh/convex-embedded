@@ -89,7 +89,7 @@ struct ProjectionRemoteIdMapping {
 
 struct DirtyHead {
     row: RowKey,
-    change: RowChange,
+    op: RowChangeOp,
     updated_commit_seq: i64,
     updated_time: i64,
     committed_at: Option<i64>,
@@ -98,12 +98,7 @@ struct DirtyHead {
 impl DirtyHead {
     fn new(dirty: crate::keyspace::revisions::Dirty) -> Self {
         Self {
-            change: RowChange {
-                op: dirty.op,
-                table: dirty.row.table.clone(),
-                id: dirty.row.document_id.clone(),
-                row: None,
-            },
+            op: dirty.op,
             row: dirty.row,
             updated_commit_seq: dirty.updated_commit_seq,
             updated_time: dirty.updated_time,
@@ -198,7 +193,7 @@ mod migration;
 
 use codec::{
     json_decode, origin_disposition_decode, origin_key, origin_record_check, push_decode,
-    push_encode, push_value, record_mutation, resolve_pending_commit_ts,
+    push_value, record_mutation, resolve_pending_commit_ts,
 };
 
 use crate::types::Ident;

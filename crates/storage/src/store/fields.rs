@@ -3241,7 +3241,7 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?
         {
-            if let Some(push) = self.queued_push(&id)? {
+            if let Some(push) = self.queued_push_held(&id)? {
                 let writer = Writer::replica(&Hex::encode(&replica.writer_of(seq)));
                 records.insert(
                     (writer, push.counter + 1),

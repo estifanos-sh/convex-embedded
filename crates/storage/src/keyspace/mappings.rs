@@ -39,14 +39,47 @@ const HELD: i64 = 6;
 
 /// What a record under an id holds.
 enum Found<'a> {
-    /// The mapping of the id, and its head's bytes when it holds one.
-    Mapping(IdMapping, Option<&'a [u8]>),
+    /// The mapping of the id.
+    Mapping(Stored<'a>),
     /// The local id whose live mapping holds the id, a hosted one.
     Held(String),
 }
 
-/// The record under `table`'s id `id`.
-fn decode<'b>(table: &str, id: &str, bytes: &'b [u8]) -> Result<Found<'b>, StorageError> {
+/// A mapping as its record holds it, read in place: all but the table and id it is kept under.
+struct Stored<'a> {
+    mapping: IdMappingContent,
+    created_time: i64,
+    updated_time: i64,
+    /// The head's bytes, when the mapping holds one.
+    head: Option<&'a [u8]>,
+}
+
+impl Stored<'_> {
+    /// The mapping, kept under `table`'s id `local_id`.
+    fn named(self, table: &str, local_id: &str) -> IdMapping {
+        IdMapping {
+            table: table.to_owned(),
+            local_id: local_id.to_owned(),
+            mapping: self.mapping,
+            created_time: self.created_time,
+            updated_time: self.updated_time,
+        }
+    }
+
+    /// The record of the mapping, kept under the local id `local_id`, holding `head`.
+    fn encode(&self, local_id: &str, head: Option<&[u8]>) -> Vec<u8> {
+        record(
+            &self.mapping,
+            local_id,
+            self.created_time,
+            self.updated_time,
+            head,
+        )
+    }
+}
+
+/// The record under the id `id`.
+fn decode<'b>(id: &str, bytes: &'b [u8]) -> Result<Found<'b>, StorageError> {
     let mut values = Values::new(bytes);
     let mapping = match values.int()? {
         HELD => return Ok(Found::Held(values.text()?)),
@@ -67,14 +100,12 @@ fn decode<'b>(table: &str, id: &str, bytes: &'b [u8]) -> Result<Found<'b>, Stora
         _ => return Err(unstated()),
     };
     let created_time = values.int()?;
-    let mapping = IdMapping {
-        table: table.to_owned(),
-        local_id: id.to_owned(),
+    Ok(Found::Mapping(Stored {
         mapping,
         created_time,
         updated_time: created_time.wrapping_add(values.int()?),
-    };
-    Ok(Found::Mapping(mapping, values.opt_bytes()?))
+        head: values.opt_bytes()?,
+    }))
 }
 
 /// The local id a hosted id's mapping is kept under, and the record kept there.
@@ -89,7 +120,25 @@ fn own(mapping: &IdMapping) -> bool {
 }
 
 fn encode(mapping: &IdMapping, head: Option<&[u8]>) -> Vec<u8> {
-    let record = match (&mapping.mapping, own(mapping)) {
+    record(
+        &mapping.mapping,
+        &mapping.local_id,
+        mapping.created_time,
+        mapping.updated_time,
+        head,
+    )
+}
+
+/// The record of the mapping `content`, kept under the local id `local_id`, holding `head`.
+fn record(
+    content: &IdMappingContent,
+    local_id: &str,
+    created_time: i64,
+    updated_time: i64,
+    head: Option<&[u8]>,
+) -> Vec<u8> {
+    let own = content.convex_id() == Some(local_id);
+    let record = match (content, own) {
         (IdMappingContent::Local, _) => Record::default().int(LOCAL),
         (IdMappingContent::Mapped { .. }, true) => Record::default().int(OWN),
         (IdMappingContent::Deleted { .. }, true) => Record::default().int(OWN_DELETED),
@@ -105,8 +154,8 @@ fn encode(mapping: &IdMapping, head: Option<&[u8]>) -> Vec<u8> {
         ) => Record::default().int(DELETED_HOSTED).packed(convex_id),
     };
     record
-        .int(mapping.created_time)
-        .int(mapping.updated_time.wrapping_sub(mapping.created_time))
+        .int(created_time)
+        .int(updated_time.wrapping_sub(created_time))
         .opt_bytes(head)
         .into_bytes()
 }
@@ -122,10 +171,7 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
 }
 
 fn head_decode(mapping: IdMapping, bytes: &[u8]) -> Result<RowHead, StorageError> {
-    let server_document_id = mapping
-        .convex_id()
-        .map(str::to_owned)
-        .ok_or_else(unmapped)?;
+    let server_document_id = mapping.mapping.into_convex_id().ok_or_else(unmapped)?;
     let mut values = Values::new(bytes);
     Ok(RowHead {
         table: mapping.table,
@@ -210,7 +256,7 @@ impl Keys<'_> {
         }
         let key = self.mapping_key(identity, &mapping.table, convex_id)?;
         if let Some(bytes) = self.read(&key)?
-            && matches!(decode(&mapping.table, convex_id, &bytes)?, Found::Held(held) if held == mapping.local_id)
+            && matches!(decode(convex_id, &bytes)?, Found::Held(held) if held == mapping.local_id)
         {
             self.delete(key);
         }
@@ -242,8 +288,26 @@ impl Keys<'_> {
         let key = self.mapping_key(identity, table, local_id)?;
         Ok(self
             .decoded(key, |bytes| {
-                Ok(match decode(table, local_id, bytes)? {
-                    Found::Mapping(mapping, _) => Some(mapping),
+                Ok(match decode(local_id, bytes)? {
+                    Found::Mapping(stored) => Some(stored.named(table, local_id)),
+                    Found::Held(_) => None,
+                })
+            })?
+            .flatten())
+    }
+
+    /// What the mapping of `table`'s row `local_id` maps to, read in place.
+    pub(crate) fn id_mapping_content(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<IdMappingContent>, StorageError> {
+        let key = self.mapping_key(identity, table, local_id)?;
+        Ok(self
+            .decoded(key, |bytes| {
+                Ok(match decode(local_id, bytes)? {
+                    Found::Mapping(stored) => Some(stored.mapping),
                     Found::Held(_) => None,
                 })
             })?
@@ -289,8 +353,11 @@ impl Keys<'_> {
         local_id: &str,
         bytes: &'b [u8],
     ) -> Result<Option<Mapped<'b>>, StorageError> {
-        Ok(match decode(table, local_id, bytes)? {
-            Found::Mapping(mapping, head) => Some((mapping, head)),
+        Ok(match decode(local_id, bytes)? {
+            Found::Mapping(stored) => {
+                let head = stored.head;
+                Some((stored.named(table, local_id), head))
+            }
             Found::Held(_) => None,
         })
     }
@@ -315,7 +382,7 @@ impl Keys<'_> {
             // holds it.
             let holder = if own(mapping) {
                 match record.as_deref() {
-                    Some(bytes) => match decode(&mapping.table, convex_id, bytes)? {
+                    Some(bytes) => match decode(convex_id, bytes)? {
                         Found::Held(local_id) => Some(local_id),
                         Found::Mapping(..) => None,
                     },
@@ -434,11 +501,21 @@ impl Keys<'_> {
         identity: &str,
         head: &RowHead,
     ) -> Result<(), StorageError> {
-        let mapping = self
-            .id_mapping_read(identity, &head.table, &head.local_document_id)?
+        let local_id = head.local_document_id.as_str();
+        let key = self.mapping_key(identity, &head.table, local_id)?;
+        let record = self
+            .decoded(key, |bytes| {
+                Ok(match decode(local_id, bytes)? {
+                    Found::Mapping(stored) => {
+                        Some(stored.encode(local_id, Some(&head_encode(head))))
+                    }
+                    Found::Held(_) => None,
+                })
+            })?
+            .flatten()
             .ok_or_else(unmapped)?;
-        let key = self.mapping_key(identity, &head.table, &head.local_document_id)?;
-        self.write(key, encode(&mapping, Some(&head_encode(head))));
+        let key = self.mapping_key(identity, &head.table, local_id)?;
+        self.write(key, record);
         Ok(())
     }
 
@@ -449,14 +526,22 @@ impl Keys<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<bool, StorageError> {
-        let Some(bytes) = self.mapping_record(identity, table, local_document_id)? else {
-            return Ok(false);
-        };
-        let Some((mapping, Some(_))) = Self::mapped(table, local_document_id, &bytes)? else {
+        let key = self.mapping_key(identity, table, local_document_id)?;
+        let record = self
+            .decoded(key, |bytes| {
+                Ok(match decode(local_document_id, bytes)? {
+                    Found::Mapping(stored) if stored.head.is_some() => {
+                        Some(stored.encode(local_document_id, None))
+                    }
+                    _ => None,
+                })
+            })?
+            .flatten();
+        let Some(record) = record else {
             return Ok(false);
         };
         let key = self.mapping_key(identity, table, local_document_id)?;
-        self.write(key, encode(&mapping, None));
+        self.write(key, record);
         Ok(true)
     }
 
@@ -506,8 +591,8 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, bytes| {
                 let local_id = read_id(&mut fields, table)?;
-                if let Found::Mapping(mapping, _) = decode(table, &local_id, bytes)? {
-                    out.push(mapping);
+                if let Found::Mapping(stored) = decode(&local_id, bytes)? {
+                    out.push(stored.named(table, &local_id));
                 }
                 Ok(out.len() < limit)
             },

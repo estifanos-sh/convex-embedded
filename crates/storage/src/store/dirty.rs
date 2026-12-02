@@ -22,14 +22,21 @@ impl Txn<'_> {
         document_id: &str,
     ) -> Result<Option<DirtyHead>, StorageError> {
         let identity = self.identity_key.read();
-        let row = RowKey {
-            table: table.to_owned(),
-            document_id: document_id.to_owned(),
-        };
         Ok(self
             .driver
-            .keys(&mut |keys| keys.dirty_read(&identity, &row))?
+            .keys(&mut |keys| keys.dirty_read(&identity, table, document_id))?
             .map(DirtyHead::new))
+    }
+
+    /// The commit sequence that last changed `table`'s row `document_id`, when it is pending.
+    pub(super) fn dirty_updated(
+        &self,
+        table: &str,
+        document_id: &str,
+    ) -> Result<Option<i64>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.dirty_updated(&identity, table, document_id))
     }
 
     pub(super) fn clear_pending_row(
@@ -38,12 +45,8 @@ impl Txn<'_> {
         document_id: &str,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        let row = RowKey {
-            table: table.to_owned(),
-            document_id: document_id.to_owned(),
-        };
         self.driver
-            .keys(&mut |keys| keys.dirty_delete(&identity, &row))
+            .keys(&mut |keys| keys.dirty_delete(&identity, table, document_id))
     }
 
     #[inline(never)]
@@ -115,7 +118,7 @@ impl Txn<'_> {
             rev_id: "main".to_owned(),
             row: head.row.clone(),
         };
-        let projection = match head.change.op {
+        let projection = match head.op {
             RowChangeOp::Write => {
                 let Some(row) = self.materialized_doc_row(&head.row)? else {
                     return Ok(());

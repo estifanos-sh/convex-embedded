@@ -296,6 +296,17 @@ impl Txn<'_> {
         Ok(hosted)
     }
 
+    /// What the mapping of `table`'s row `local_id` maps to, read in place.
+    pub(super) fn id_content(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<IdMappingContent>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.id_mapping_content(&identity, table, local_id))
+    }
+
     pub(super) fn id_read(
         &self,
         table: &str,

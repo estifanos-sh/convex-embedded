@@ -110,15 +110,8 @@ pub(super) fn json_decode(got: &str) -> StorageError {
     }
 }
 
-/// A queued push record's bytes.
-pub(super) fn push_encode(push: &crate::push::Push) -> Vec<u8> {
-    let mut out = value::Writer::with_capacity(push.args.size() + 1024);
-    push.encode(&mut out);
-    out.finish()
-}
-
 /// A queued push's origin record as the store keeps it, written once into a buffer of its size:
-/// its flags, then its `PushEnvelope` payload, which holds the push's bytes ([`push_encode`]) as
+/// its flags, then its `PushEnvelope` payload, which holds the push's bytes as
 /// `Origin::encode` frames them.
 pub(super) fn push_value(push: &crate::push::Push) -> Vec<u8> {
     let mut measured = value::Writer::measure();

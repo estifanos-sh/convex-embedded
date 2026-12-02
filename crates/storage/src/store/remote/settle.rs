@@ -1,9 +1,9 @@
 //! A push's settlement: commit, apply, archive and reject.
 
 use super::super::{
-    AuthoritativeApplyResult, AuthoritativeRow, CommitResult, FxHashSet, IdMapping,
-    IdMappingContent, Ident, OriginKind, RemoteMember, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Txn,
+    AuthoritativeApplyResult, AuthoritativeRow, CommitResult, FxHashSet, IdMappingContent, Ident,
+    OriginKind, RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, RowHead, StorageError, Txn,
 };
 use crate::push::Image;
 use crate::types::RowKey;
@@ -21,7 +21,7 @@ impl Txn<'_> {
         if let Some(ts) = settlement.observed {
             self.commit_ts_observe(ts)?;
         }
-        let queued = self.queued_push(&settlement.mutation_id)?;
+        let queued = self.queued_push_whole(&settlement.mutation_id)?;
         let left = match (&settlement.rows, &queued) {
             (Some(rows), Some(push)) if rows.archives() => self.fields_images(push)?,
             _ => Vec::new(),
@@ -291,8 +291,8 @@ impl Txn<'_> {
         at: i64,
     ) -> Result<bool, StorageError> {
         if self
-            .read_dirty_head(table, local_id)?
-            .is_none_or(|dirty| dirty.updated_commit_seq != expected_commit_seq)
+            .dirty_updated(table, local_id)?
+            .is_none_or(|updated| updated != expected_commit_seq)
         {
             return Ok(false);
         }
@@ -461,8 +461,8 @@ impl Txn<'_> {
     ) -> Result<(Option<crate::types::RetainedRevision>, Option<CommitResult>), StorageError> {
         Ident::decode(table)?;
         if self
-            .read_dirty_head(table, local_id)?
-            .is_some_and(|head| head.updated_commit_seq != expected_commit_seq)
+            .dirty_updated(table, local_id)?
+            .is_some_and(|updated| updated != expected_commit_seq)
         {
             // A later local write stands on the row and keeps it pending; the rejected write
             // survives only in its own after-image, which is archived beside that write.
@@ -487,11 +487,8 @@ impl Txn<'_> {
         let projection = self.remote_doc_read(table, local_id)?;
         if projection.is_none()
             && matches!(
-                self.id_read(table, local_id)?,
-                Some(IdMapping {
-                    mapping: IdMappingContent::Deleted { convex_id: Some(_) },
-                    ..
-                })
+                self.id_content(table, local_id)?,
+                Some(IdMappingContent::Deleted { convex_id: Some(_) })
             )
         {
             return Err(StorageError::Desync {

@@ -294,6 +294,20 @@ impl Txn<'_> {
         Ok(Some(push))
     }
 
+    /// The push `mutation_id` queued, each image rebuilt whole, its runtime and fingerprint left
+    /// unnamed: what its settlement reads.
+    pub(in super::super) fn queued_push_whole(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Option<Push>, StorageError> {
+        let Some(mut push) = self.queued_push_held(mutation_id)? else {
+            return Ok(None);
+        };
+        let identity = self.identity_key.read();
+        self.queued_whole(self.driver.generation(), &identity, &mut push)?;
+        Ok(Some(push))
+    }
+
     /// The push `mutation_id` queued, as it goes on the wire: its runtime and fingerprint named,
     /// each image left what its write changed against its row's queued base, since the call
     /// names a written row by its id alone.
