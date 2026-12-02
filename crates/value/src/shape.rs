@@ -157,7 +157,7 @@ impl Shape {
         if count == 0 {
             return Ok(Object::sorted(present));
         }
-        let mut fields: Vec<(Arc<str>, Value)> = Vec::with_capacity(present.len() + count);
+        let mut fields: Vec<(Arc<str>, Value)> = input.reserve(present.len() + count);
         let mut present = present.into_iter().peekable();
         let mut last: Option<&str> = None;
         for _ in 0..count {

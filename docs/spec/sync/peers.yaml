@@ -598,6 +598,33 @@ Gated:
       what: the ALPN as the one protocol gate of a connection between endpoints
       url: https://github.com/n0-computer/iroh
 
+Bounded:
+  rule: >-
+    What a link brings is decoded within what it holds and trusted no further. A message is at
+    most what a Convex mutation may write and take as arguments (runtime/limits), and a longer one,
+    or a frame stamped past 2^53 - 1 (Stamp), refuses its link `limit`; bytes that do not decode
+    close it; neither places or writes anything, nor ends another link. A count is what the sender
+    claims: the lists a message decodes reserve room for at most one item a byte it holds, a
+    declared type's list for no more bytes than are left, so a decode reserves within a few times
+    its message whatever its counts say, and a list longer than its room grows as its items
+    arrive. An author index or key no directory row lists (Members) names no member: an entry
+    naming one is dropped as it arrives, and a verdict, a record to push or a note about one is
+    dropped whole, as is a note whose key is not the one the directory lists for its author. A
+    frame is its author's by the key the directory lists for the author's index, never by a note,
+    so a removed device's frames are exiled whatever a note says, and what a link can make an end
+    hold or walk is bounded by the directory and the bytes the link sent.
+  from:
+    [
+      Link,
+      Members,
+      Signed,
+      Stamp,
+      Gated,
+      errors/codes.PeerRefused,
+      principles.Cost,
+      principles.Typed,
+    ]
+
 Return:
   rule: >-
     The deployment is one more end of the link rule: its vector is its admission rows (`readyThrough` a

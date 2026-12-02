@@ -57,7 +57,8 @@ pub enum Hello {
 pub enum Fault {
     /// docs/spec/sync/peers.yaml, Signed
     Forged,
-    /// A message past the bound.
+    /// A message past the bound, or a frame stamped past 2^53 - 1 (docs/spec/sync/peers.yaml,
+    /// Bounded).
     Oversize,
     /// Bytes that do not decode.
     Garbled,

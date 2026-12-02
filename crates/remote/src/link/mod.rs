@@ -98,6 +98,9 @@ pub struct Counts {
     /// Notes taken as newer than the one held of their link.
     pub heard: u64,
     pub refused: u64,
+    /// docs/spec/sync/peers.yaml, Members: messages naming as their subject an author or key no
+    /// directory row lists, dropped as they arrived.
+    pub strangers: u64,
     pub pushed: u64,
     /// Frames of a device the account log removed, dropped as they arrived.
     pub exiled: u64,
@@ -140,7 +143,8 @@ struct Stood {
 }
 
 /// A message bound: a frame or a carried record writes and takes no more than a Convex mutation
-/// may (docs/spec/runtime/limits/), so a longer one is refused `limit`.
+/// may (docs/spec/runtime/limits/), so a longer one is refused `limit`
+/// (docs/spec/sync/peers.yaml, Bounded).
 const BOUND: usize = value::Limits::BYTES_WRITTEN + value::Limits::FUNCTION_ARGUMENT_BYTES;
 
 /// What precedes a frame that the far end is not known to hold, each other author's counter
@@ -319,6 +323,11 @@ impl Link {
                 fault = Some(Fault::Garbled);
                 break;
             };
+            // docs/spec/sync/peers.yaml, Bounded
+            if message.stamp().is_some_and(|stamp| stamp > sequence::SAFE) {
+                fault = Some(Fault::Oversize);
+                break;
+            }
             messages.push(message);
             at = start + length;
         }
@@ -725,8 +734,9 @@ impl Links {
         }
         self.counts.tree_visits = self.forest.visits;
         let gone: BTreeSet<u32> = self
-            .authors
+            .signers
             .iter()
+            .chain(&self.authors)
             .filter(|(_, of)| **of == key)
             .map(|(author, _)| *author)
             .collect();
@@ -772,9 +782,10 @@ impl Links {
 
     /// Whether the account log removed the device `author` names.
     fn exiled(&self, author: u32) -> bool {
-        self.authors
-            .get(&author)
-            .is_some_and(|key| self.removed.contains(key))
+        [self.signers.get(&author), self.authors.get(&author)]
+            .into_iter()
+            .flatten()
+            .any(|key| self.removed.contains(key))
     }
 
     /// A link ended, by either end or the transport.
@@ -1054,6 +1065,11 @@ impl Links {
         let (messages, mut fault) = open.read(bytes, &mut self.counts.copied);
         let mut arrived = false;
         for message in messages {
+            // docs/spec/sync/peers.yaml, Bounded
+            let Some(message) = message.listed(&self.signers) else {
+                self.counts.strangers += 1;
+                continue;
+            };
             match message {
                 Message::Frame { frame, .. } if self.exiled(frame.author) => {
                     self.counts.exiled += 1;

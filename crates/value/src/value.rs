@@ -415,7 +415,7 @@ impl Value {
         names: &mut Names,
     ) -> Result<Vec<Self>, Refusal> {
         let count = input.count()?;
-        let mut items = Vec::with_capacity(count);
+        let mut items = input.reserve(count);
         while items.len() < count {
             if input.clone().byte()? == Tag::RECORDS {
                 input.byte()?;
@@ -492,7 +492,7 @@ impl Value {
             }
             Tag::ARRAY => {
                 let count = rows.count()?;
-                let mut items = Vec::with_capacity(count);
+                let mut items = rows.reserve(count);
                 for _ in 0..count {
                     items.push(Self::record(rows, text, depth + 1, names)?);
                 }
@@ -500,7 +500,7 @@ impl Value {
             }
             Tag::OBJECT => {
                 let count = rows.count()?;
-                let mut fields: Vec<(Arc<str>, Value)> = Vec::with_capacity(count);
+                let mut fields: Vec<(Arc<str>, Value)> = rows.reserve(count);
                 for _ in 0..count {
                     let at = rows.at();
                     let name = rows.text()?;
@@ -532,7 +532,7 @@ impl Value {
     /// An object's fields: a count, then each name, strictly ascending, and its value.
     fn fields(input: &mut Reader<'_>, depth: usize, names: &mut Names) -> Result<Object, Refusal> {
         let count = input.count()?;
-        let mut fields: Vec<(Arc<str>, Value)> = Vec::with_capacity(count);
+        let mut fields: Vec<(Arc<str>, Value)> = input.reserve(count);
         for _ in 0..count {
             let at = input.at();
             let name = input.text()?;

@@ -1,6 +1,8 @@
 //! What crosses a link (docs/spec/sync/peers.yaml, Link, Frozen): one message a frame of the
 //! stream, its length first. `hello` is frozen; every other message is the wire contract's.
 
+use std::collections::BTreeMap;
+
 use storage::push::{FieldRow, Frame, HeldWrite, Image, Insert, Need, Push, Unset};
 use storage::{
     Chain, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap, Prior, Signature, Turn,
@@ -292,6 +294,52 @@ impl Message {
         }
     }
 
+    /// The stamp of the frame the message carries, live or to push.
+    #[must_use]
+    pub const fn stamp(&self) -> Option<u64> {
+        match self {
+            Self::Frame { frame, .. } | Self::Carried { frame, .. } => Some(frame.stamp),
+            _ => None,
+        }
+    }
+
+    /// The message as far as it names only the authors the directory `signers` lists, by index
+    /// and key: an entry naming another is dropped, and a verdict, a record to push or a note
+    /// whose subject is another is none (docs/spec/sync/peers.yaml, Members). A frame stays whole,
+    /// its signature deciding it (Signed).
+    #[must_use]
+    pub fn listed(self, signers: &BTreeMap<u32, [u8; 32]>) -> Option<Self> {
+        let listed = |author: &u32| signers.contains_key(author);
+        let pairs = |mut pairs: Vec<(u32, Turn)>| {
+            pairs.retain(|(author, _)| listed(author));
+            pairs
+        };
+        Some(match self {
+            Self::Hello { mut vector, tips } => {
+                vector.retain(|entry| listed(&entry.author));
+                Self::Hello { vector, tips }
+            }
+            Self::Verdict(verdict) if !listed(&verdict.author) => return None,
+            Self::Carried { ref frame, .. } if !listed(&frame.author) => return None,
+            Self::Note(ref note)
+                if signers.get(&note.author) != Some(&note.from)
+                    || !signers.values().any(|key| *key == note.to) =>
+            {
+                return None;
+            }
+            Self::Admitted(admitted) => Self::Admitted(pairs(admitted)),
+            Self::Take(take) => Self::Take(pairs(take)),
+            Self::Leave(mut authors) => {
+                authors.retain(listed);
+                Self::Leave(authors)
+            }
+            Self::Left(left) => Self::Left(pairs(left)),
+            Self::Holds(holds) => Self::Holds(pairs(holds)),
+            Self::Undecided(records) => Self::Undecided(pairs(records)),
+            other => other,
+        })
+    }
+
     /// Decodes one message's body.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
@@ -338,11 +386,7 @@ impl Message {
                 let author = input.u32()?;
                 let draw = input.u64()?;
                 let counter = input.u64()?;
-                let at = input.at();
                 let stamp = input.u64()?;
-                if stamp > sequence::SAFE {
-                    return Err(input.refusal_at(at, "a stamp within 2^53 - 1"));
-                }
                 let needs = input.list(&mut |input| Need::decode(input))?;
                 let held = input.list(&mut |input| HeldWrite::decode(input))?;
                 let writer = input.option(&mut |input| input.bytes())?;

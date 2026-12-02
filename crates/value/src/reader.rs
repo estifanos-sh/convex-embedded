@@ -8,12 +8,29 @@ use crate::{Fault, Lax, Refusal, Writer};
 pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// The items the decode's lists may still reserve room for: one a byte it reads, since every
+    /// item takes at least one, so a well-formed message's lists take their counts whole and
+    /// counts that claim the same bytes twice, one list nested in another's first item, share it.
+    room: usize,
 }
 
 impl<'a> Reader<'a> {
     #[must_use]
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0 }
+        Self {
+            bytes,
+            at: 0,
+            room: bytes.len(),
+        }
+    }
+
+    /// An empty list with room for `count` items as they decode, within the items the decode may
+    /// still reserve (docs/spec/principles.yaml, Cost): a count is what the sender claims, so a
+    /// longer list grows as its items arrive and never reserves for items its bytes lack.
+    pub fn reserve<T>(&mut self, count: usize) -> Vec<T> {
+        let room = count.min(self.room);
+        self.room -= room;
+        Vec::with_capacity(room)
     }
 
     /// The refusal of what starts at byte `at`.
@@ -222,7 +239,10 @@ impl<'a> Reader<'a> {
         read: &mut dyn FnMut(&mut Self) -> Result<T, Refusal>,
     ) -> Result<Vec<T>, Refusal> {
         let count = self.count()?;
-        let mut values = Vec::with_capacity(count);
+        // An item of a declared type is at least as large as its encoding only where it holds
+        // its bytes, so its list reserves no more than the bytes left hold.
+        let held = (self.bytes.len() - self.at) / size_of::<T>().max(1);
+        let mut values = self.reserve(count.min(held));
         for _ in 0..count {
             values.push(read(self)?);
         }

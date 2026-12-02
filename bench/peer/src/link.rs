@@ -30,9 +30,21 @@
 //! - `stream [dir]`: a message of 1 MB and of 10 MB arriving in 64 KB reads, and the endpoint's
 //!   relay owing them written 64 KB at a time: the bytes each buffer moved a message byte, held
 //!   within 2 at both sizes.
+//! - `hostile [dir]`: what a hostile member sends over its link: a signed frame stamped past
+//!   2^53 - 1, a frame signed by another key, one frame replayed, messages whose list counts claim
+//!   every byte left (flat, and 63 arrays deep), a removed device's frames with a note binding its
+//!   author to another key, and authors and notes no directory row names
+//!   (docs/spec/sync/peers.yaml, Bounded). Held when each is refused or dropped writing nothing, a
+//!   decode reserves within 4 times the message (a value's lists one value a byte), the walks
+//!   100 messages cost stay within 2x as the strangers grow tenfold, and a fresh link places the
+//!   next honest frame.
 #![expect(
     clippy::cast_precision_loss,
     reason = "a harness: its shares and ratios are reported, never exact"
+)]
+#![expect(
+    clippy::use_debug,
+    reason = "a harness: its report names the faults and clocks it saw"
 )]
 
 use std::path::Path;
@@ -271,6 +283,17 @@ fn framed(
     stamp: u64,
     past: Vec<(u32, Turn)>,
 ) -> Result<Vec<u8>, StorageError> {
+    signed_by(author, author, counter, stamp, past)
+}
+
+/// `author`'s empty frame `counter` at `stamp`, signed by `signer`'s key.
+fn signed_by(
+    signer: u32,
+    author: u32,
+    counter: u64,
+    stamp: u64,
+    past: Vec<(u32, Turn)>,
+) -> Result<Vec<u8>, StorageError> {
     let frame = storage::push::Frame {
         author,
         draw: 0,
@@ -288,7 +311,7 @@ fn framed(
     };
     let mut bytes = value::Writer::new();
     frame.encode(&mut bytes);
-    let signature = seed(author)?.framed(&bytes.finish());
+    let signature = seed(signer)?.framed(&bytes.finish());
     Ok(remote::link::wire::Message::Frame {
         prior: (counter == 1).then_some(storage::Prior::First),
         signature,
@@ -577,6 +600,275 @@ fn waiting(dir: &Path) -> Result<bool, StorageError> {
     Ok(held)
 }
 
+/// Member 2 of a fresh session of `m`, linked to member 1 over link 1, its effects drained.
+fn hostile_session(dir: &Path, label: &str, m: usize) -> Result<Session, StorageError> {
+    let mut session = Session::open(dir, &format!("hostile-{label}"), m)?;
+    session.link(1, 0, 1)?;
+    session.pump()?;
+    for member in &mut session.members {
+        member.links.effects().for_each(drop);
+    }
+    Ok(session)
+}
+
+fn second(session: &mut Session) -> Result<&mut Member, StorageError> {
+    session.members.get_mut(1).ok_or_else(|| failed("a member"))
+}
+
+/// The faults member 2 refused or closed a link for since its effects were last drained.
+fn faults(at: &mut Member) -> Vec<endpoint::peer::Fault> {
+    at.links
+        .effects()
+        .filter_map(|effect| match effect {
+            Effect::Link {
+                event: endpoint::peer::Event::Fault(fault),
+                ..
+            } => Some(fault),
+            _ => None,
+        })
+        .collect()
+}
+
+fn holds(at: &Member, author: u32) -> Result<bool, StorageError> {
+    Ok(at
+        .store
+        .session()
+        .vector()?
+        .into_iter()
+        .any(|(held, _)| held == author))
+}
+
+/// Whether member 2 still places member 1's next frame over a fresh link once the hostile one is
+/// gone: a refused link ends that link, never the device's replication.
+fn alive(session: &mut Session, id: u32, counter: u64) -> Result<bool, StorageError> {
+    session.link(id, 0, 1)?;
+    session.pump()?;
+    let at = second(session)?;
+    at.links
+        .received(&at.store, id, &framed(1, counter, counter, Vec::new())?)?;
+    Ok(at
+        .store
+        .session()
+        .vector()?
+        .contains(&(1, Turn::new(0, counter))))
+}
+
+/// docs/spec/sync/peers.yaml, Stamp and Bounded: a frame its author signed stamped past
+/// 2^53 - 1 is refused `limit`, neither placed nor absorbed by the clock.
+fn stamped(dir: &Path) -> Result<bool, StorageError> {
+    let mut session = hostile_session(dir, "stamped", 2)?;
+    let at = second(&mut session)?;
+    let before = at.store.session().stamp()?;
+    at.links
+        .received(&at.store, 1, &framed(1, 1, sequence::SAFE + 1, Vec::new())?)?;
+    let faulted = faults(at);
+    let placed = holds(at, 1)?;
+    let after = at.store.session().stamp()?;
+    let alive = alive(&mut session, 2, 1)?;
+    println!(
+        "link hostile stamped: a signed frame stamped 2^53: refused {faulted:?}, placed {placed}, clock {before:?} -> {after:?} (its close note's stamp), replication after {alive} ([Oversize], false, below 2^53 - 1, true is the law)"
+    );
+    Ok(faulted == [endpoint::peer::Fault::Oversize]
+        && !placed
+        && after.is_some_and(|stamp| stamp < sequence::SAFE)
+        && alive)
+}
+
+/// docs/spec/sync/peers.yaml, Signed and Link: a frame signed by another member's key is refused
+/// `identity` and placed nowhere; a frame replayed over its link is placed once and refuses
+/// nothing.
+fn forged(dir: &Path) -> Result<bool, StorageError> {
+    let mut session = hostile_session(dir, "forged", 3)?;
+    let at = second(&mut session)?;
+    at.links
+        .received(&at.store, 1, &signed_by(3, 1, 1, 1, Vec::new())?)?;
+    let refused = faults(at);
+    let placed = holds(at, 1)?;
+    let alive = alive(&mut session, 2, 1)?;
+    let at = second(&mut session)?;
+    let bytes = framed(1, 2, 2, Vec::new())?;
+    for _ in 0..3 {
+        at.links.received(&at.store, 2, &bytes)?;
+    }
+    let replayed = faults(at);
+    let frames = at.store.session().frames(1, Turn::default())?.len();
+    println!(
+        "link hostile forged: another key's signature refused {refused:?}, placed {placed}, replication after {alive}; one frame thrice: refused {replayed:?}, {frames} of author 1's held ([Forged], false, true; [], 2 is the law)"
+    );
+    Ok(refused == [endpoint::peer::Fault::Forged]
+        && !placed
+        && alive
+        && replayed.is_empty()
+        && frames == 2)
+}
+
+/// A message whose counts each claim every byte left: the bytes member 2's decode reserved, peak
+/// over the message's length (docs/spec/principles.yaml, Cost).
+fn reserved(at: &mut Member, link: u32, message: &[u8]) -> Result<(u64, bool), StorageError> {
+    let (usage, outcome) =
+        bench_trace::HEAP.measure(|| at.links.received(&at.store, link, message));
+    outcome?;
+    let garbled = faults(at) == [endpoint::peer::Fault::Garbled];
+    Ok((usage.peak, garbled))
+}
+
+/// `body` framed as a stream carries it: its length, then its bytes.
+fn streamed(body: &[u8]) -> Vec<u8> {
+    let mut out = value::Writer::new();
+    out.count(body.len());
+    out.raw(body);
+    out.finish()
+}
+
+/// A garbled message whose lists claim every byte left,
+/// flat (a `keys` of `length` records) and nested (a frame whose field row's expected value is
+/// arrays 63 deep, each claiming every byte left), closes its link, and what its decode reserved
+/// stays within a few times the message, a value's lists within one value a byte, never each
+/// claimed count times its items' size (docs/spec/sync/peers.yaml, Bounded).
+fn amplified(dir: &Path) -> Result<bool, StorageError> {
+    let length = MB;
+    let mut session = hostile_session(dir, "amplified", 2)?;
+    let at = second(&mut session)?;
+    let mut keys = value::Writer::new();
+    keys.u64(13);
+    keys.count(length);
+    let mut keys = keys.finish();
+    keys.resize(keys.len() + length, 0xff);
+    let keys = streamed(&keys);
+    let (flat, flat_closed) = reserved(at, 1, &keys)?;
+    let alive_flat = alive(&mut session, 2, 1)?;
+    let at = second(&mut session)?;
+    let mut nested = value::Writer::new();
+    nested.u64(1);
+    nested.byte(0);
+    nested.raw(&[0; 64]);
+    nested.u32(1);
+    for _ in 0..4 {
+        nested.u64(2);
+    }
+    nested.count(0);
+    nested.count(0);
+    nested.count(1);
+    nested.str("notes");
+    nested.id("row");
+    nested.str("body");
+    nested.bytes(&[]);
+    nested.str("");
+    nested.bool(false);
+    nested.bool(true);
+    for _ in 0..63 {
+        nested.byte(value::Tag::ARRAY);
+        nested.count(length);
+    }
+    let mut nested = nested.finish();
+    nested.resize(nested.len() + length + 64 * 10, 0xff);
+    let nested = streamed(&nested);
+    let (deep, deep_closed) = reserved(at, 2, &nested)?;
+    let alive_deep = alive(&mut session, 3, 2)?;
+    let flat_share = flat as f64 / keys.len() as f64;
+    let deep_share = deep as f64 / nested.len() as f64;
+    let value = size_of::<value::Value>() as f64;
+    println!(
+        "link hostile amplified {} MB: keys claiming every byte reserved peak {flat} B ({flat_share:.1} a message byte), closed {flat_closed}; arrays 63 deep peak {deep} B ({deep_share:.1} a byte), closed {deep_closed}; replication after {alive_flat}, {alive_deep} (keys within 4 a byte, arrays within one {value} B value and 4 a byte, closed, true is the law)",
+        length / MB
+    );
+    Ok(flat_share <= 4.0
+        && deep_share <= value + 4.0
+        && flat_closed
+        && deep_closed
+        && alive_flat
+        && alive_deep)
+}
+
+/// docs/spec/sync/peers.yaml, Members: member 3's device the account log removed; a note naming
+/// its author under member 1's key, then its own signed frame: none of its frames is placed, and
+/// the frame counts as exiled.
+fn exiled(dir: &Path) -> Result<bool, StorageError> {
+    let mut session = hostile_session(dir, "exiled", 3)?;
+    let removed = *session.keys.get(2).ok_or_else(|| failed("a key"))?;
+    let (near, far) = (
+        *session.keys.first().ok_or_else(|| failed("a key"))?,
+        *session.keys.get(1).ok_or_else(|| failed("a key"))?,
+    );
+    let at = second(&mut session)?;
+    at.links.removed(&at.store, removed)?;
+    at.links.effects().for_each(drop);
+    let before = at.links.counts.exiled;
+    at.links
+        .received(&at.store, 1, &framed(3, 1, 1, Vec::new())?)?;
+    let bare = holds(at, 3)?;
+    let note = remote::link::wire::Message::Note(remote::link::wire::Note {
+        from: near,
+        author: 3,
+        to: far,
+        generation: 1 << 40,
+        open: true,
+    });
+    at.links.received(&at.store, 1, &note.encode())?;
+    at.links
+        .received(&at.store, 1, &framed(3, 2, 2, Vec::new())?)?;
+    let noted = holds(at, 3)?;
+    let exiled = at.links.counts.exiled - before;
+    println!(
+        "link hostile exiled: a removed device's frame placed {bare}; after a note binding its author to another key placed {noted}; {exiled} exiled (false, false, 2 is the law)"
+    );
+    Ok(!bare && !noted && exiled == 2)
+}
+
+/// docs/spec/sync/peers.yaml, Members and Tree: `n` authors and `n` links no directory row
+/// names, then 100 `holds` of one more each: the tree walks the 100 cost, and the notes taken.
+fn strangers(dir: &Path, n: u32) -> Result<(u64, u64), StorageError> {
+    let mut session = hostile_session(dir, &format!("strangers{n}"), 2)?;
+    let at = second(&mut session)?;
+    let pairs: Vec<(u32, Turn)> = (0..n).map(|at| (1_000 + at, Turn::new(0, 1))).collect();
+    at.links.received(
+        &at.store,
+        1,
+        &remote::link::wire::Message::Holds(pairs).encode(),
+    )?;
+    let heard = at.links.counts.heard;
+    for stranger in 0..n {
+        let mut from = [7_u8; 32];
+        from[..4].copy_from_slice(&stranger.to_le_bytes());
+        let note = remote::link::wire::Message::Note(remote::link::wire::Note {
+            from,
+            author: 1_000 + stranger,
+            to: [9; 32],
+            generation: 1,
+            open: true,
+        });
+        at.links.received(&at.store, 1, &note.encode())?;
+    }
+    let heard = at.links.counts.heard - heard;
+    let before = at.links.counts.tree_visits;
+    for more in 0..100 {
+        let holds = remote::link::wire::Message::Holds(vec![(500 + more, Turn::new(0, 1))]);
+        at.links.received(&at.store, 1, &holds.encode())?;
+    }
+    Ok((at.links.counts.tree_visits - before, heard))
+}
+
+fn crowded(dir: &Path) -> Result<bool, StorageError> {
+    let (small, small_heard) = strangers(dir, 1_000)?;
+    let (large, large_heard) = strangers(dir, 10_000)?;
+    let ratio = large as f64 / small.max(1) as f64;
+    println!(
+        "link hostile strangers: 100 holds after 1,000 unlisted authors walked {small}, after 10,000 {large} ({ratio:.2}x); notes of unlisted keys taken {small_heard}, {large_heard} (within 2x, none taken is the law)"
+    );
+    Ok(ratio <= 2.0 && small_heard == 0 && large_heard == 0)
+}
+
+/// docs/spec/sync/peers.yaml, Signed, Stamp, Members, Link: what a hostile member can send.
+fn hostile(dir: &Path) -> Result<bool, StorageError> {
+    let mut held = true;
+    held &= stamped(dir)?;
+    held &= forged(dir)?;
+    held &= amplified(dir)?;
+    held &= exiled(dir)?;
+    held &= crowded(dir)?;
+    Ok(held)
+}
+
 const MB: usize = 1 << 20;
 
 fn stream(dir: &Path) -> Result<bool, StorageError> {
@@ -646,9 +938,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("fresh") => fresh(&dir(1)),
         Some("slots") => slots(),
         Some("spent") => spent(),
+        Some("hostile") => hostile(&dir(1)),
         _ => {
             eprintln!(
-                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | slots | spent"
+                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | slots | spent | hostile [dir]"
             );
             return ExitCode::FAILURE;
         }
