@@ -29,8 +29,9 @@ Seated:
     call answers up once; the record's verdicts, the head it compiles and the value it renders
     start from those, never from what a seat wrote. A run that seated anything renders
     (fields/log.yaml, Deferred), storing, one patch a row and none where nothing differs, each field
-    it wrote whose rendered value differs from what its row holds; a seated field no verdict stored
-    is stored back to the value it held, in that same body, one more revision of its row in the
+    it wrote whose rendered value differs from what its row holds; a seated field no verdict stored,
+    other than a field of a row a record of the call inserted, whose row is its value
+    (fields/log.yaml, Inserted), is stored back to the value it held, in that same body, one more revision of its row in the
     record's transaction, which invalidates every subscription that reads it and conflicts with any
     concurrent reader, only where a device behind on a field it named did not write it. A nested
     call carries in its arguments how far its caller has counted, and for a device's record its

@@ -5,9 +5,11 @@
  * `unread` product check's `owned` stage types into a note it inserted offline. The fields are
  * bare, so no hold folds them and their rows are the fields' values: counts the rows that end
  * holding what the handler wrote, and the patches the run made; both are every row, as Convex's
- * run of the same handler leaves them.
+ * run of the same handler leaves them. A handler that reads an application query before or after
+ * its writes joins its run, which then renders and stores back what each seat held of a row it did
+ * not insert: a born field is no such row's, the row being its value, so it keeps the write too.
  */
-import { componentsGeneric } from "convex/server";
+import { componentsGeneric, makeFunctionReference } from "convex/server";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
@@ -28,12 +30,19 @@ import type { Born, Inserted } from "../../../../docs/spec/fields/log.yaml";
 
 const NUMBER = 10_003;
 const NAME = "notes:edit";
+const COUNT = makeFunctionReference<"query">("notes:count");
+
+/** Where the handler reads an application query: nowhere, before its writes or after them. */
+type Query = "none" | "before" | "after";
 
 export class BornCheck {
-  static async run(rows: number): Promise<{ kept: number; patches: number }> {
+  static async run(rows: number, query: Query): Promise<{ kept: number; patches: number }> {
     const installation = new Installation({
       component: componentsGeneric().embedded as never,
       schema: new Computed(defineEmbeddedSchema({ notes: replicatedTable({ body: e.text() }) })),
+      manifest: {
+        notes: { count: { kind: "query", placement: "replicated", visibility: "public" } },
+      },
     });
     const ids = Array.from({ length: rows }, (_, at) => {
       const bits = new Uint8Array(16);
@@ -51,6 +60,7 @@ export class BornCheck {
     const mutation = new Mutation(
       installation,
       async (ctx) => {
+        if (query === "before") await ctx.runQuery(COUNT, {});
         for (const id of ids) {
           const held = ctx.db.normalizeId("notes", id);
           const note = held === null ? null : await ctx.db.get("notes", held);
@@ -58,6 +68,7 @@ export class BornCheck {
             throw new EmbeddedInvariantError("born: no note");
           await ctx.db.patch("notes", held, { body: `x${note.body}` });
         }
+        if (query === "after") await ctx.runQuery(COUNT, {});
         return null;
       },
       new Declared({}, undefined),
@@ -88,7 +99,8 @@ export class BornCheck {
         getFunctionMetadata: async () => ({ name: NAME, visibility: "public" }),
         getRequestMetadata: async () => ({ requestId: "born", ip: null, userAgent: null }),
       },
-      runQuery: async () => {
+      runQuery: async (reference: object) => {
+        if (Reflect.get(reference, Symbol.for("functionName")) === "notes:count") return 0;
         throw new EmbeddedInvariantError("born: a run's record queries nothing");
       },
       runMutation: async (reference: object, args: { records?: unknown[] }) => {
@@ -173,14 +185,19 @@ export class BornCheck {
 
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 4;
-    const [at, atM] = [await BornCheck.run(n), await BornCheck.run(10 * n)];
-    const pass = at.kept === n && atM.kept === 10 * n && at.patches === n && atM.patches === 10 * n;
-    return {
-      lines: [
-        `born: of ${n} rows ${at.kept} hold the run's write over ${at.patches} patches; of ${10 * n}, ${atM.kept} over ${atM.patches}`,
-        `gate ${JSON.stringify({ item: "S16", gate: "held writes to rows the call inserted stored (TS)", unit: "rows holding the run's write", n, m: 10 * n, at: at.kept, atM: atM.kept, bound: "every row", pass })}`,
-      ],
-      flat: pass,
-    };
+    const lines: string[] = [];
+    let flat = true;
+    for (const query of ["none", "before", "after"] as const) {
+      const [at, atM] = [await BornCheck.run(n, query), await BornCheck.run(10 * n, query)];
+      const pass =
+        at.kept === n && atM.kept === 10 * n && at.patches === n && atM.patches === 10 * n;
+      flat &&= pass;
+      const read = query === "none" ? "" : `, a query read ${query} the writes`;
+      lines.push(
+        `born${read}: of ${n} rows ${at.kept} hold the run's write over ${at.patches} patches; of ${10 * n}, ${atM.kept} over ${atM.patches}`,
+        `gate ${JSON.stringify({ item: "S16", gate: `held writes to rows the call inserted stored${read} (TS)`, unit: "rows holding the run's write", n, m: 10 * n, at: at.kept, atM: atM.kept, bound: "every row", pass })}`,
+      );
+    }
+    return { lines, flat };
   }
 }

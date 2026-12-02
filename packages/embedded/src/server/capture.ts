@@ -540,7 +540,8 @@ export class Capture implements HostedWriter {
 
   /**
    * {@link Seated}: stores back what each field a seat wrote and no verdict stored held, for a row
-   * the run did not insert, answering how many it stored.
+   * the run did not insert and a field no record of its call inserted the row of ({@link Born}:
+   * that row is the field's value, which no verdict stores), answering how many it stored.
    */
   async unseat(): Promise<number> {
     const inserted = new Set(
@@ -552,9 +553,11 @@ export class Capture implements HostedWriter {
     for (const [key, fields] of this.#before) {
       if (inserted.has(key)) continue;
       const [table = "", rowId = ""] = key.split("\u0000");
-      for (const [field, value] of fields)
-        if (!this.#stored.has(`${key}\u0000${field}`))
+      for (const [field, value] of fields) {
+        const at = `${key}\u0000${field}`;
+        if (!this.#stored.has(at) && !this.#born.has(at))
           fieldsOf(rows, table, rowId).set(field, value);
+      }
     }
     return await this.#put(rows, false);
   }

@@ -1001,7 +1001,10 @@ Inserted:
     inserted is bare, its row no hold folds (Born), so a later record's run stores what its handler
     left of each such field it names as it closes, as it stores a row it inserted: the row then
     holds the record's judged value, or the push answers that field unstarted with the digest of a
-    value its row never held and the device's write is lost unseen (principles.NoLoss).
+    value its row never held and the device's write is lost unseen (principles.NoLoss). No verdict
+    stores such a field, so a run that renders never stores it back to what its row held before a
+    seat, whether the seat came before a nested call or query or as the run closed
+    (mutations/nested.yaml, Seated).
   from: [Once, Hosted, Born, Adopted, mutations/nested.Seated, principles.Convex, principles.NoLoss]
 
 Removed:
