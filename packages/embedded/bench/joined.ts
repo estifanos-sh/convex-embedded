@@ -14,7 +14,7 @@ import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Snapshot } from "../../../docs/spec/fields/log.yaml";
 import type { Seated, Serial } from "../../../docs/spec/mutations/nested.yaml";
-import type { Made, Stored } from "../../../docs/spec/mutations/revisions.yaml";
+import type { Made, Replicas, Stored } from "../../../docs/spec/mutations/revisions.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const list = makeFunctionReference<"query">("nests:list");
@@ -28,6 +28,7 @@ const denied = makeFunctionReference<"mutation">("joined:denied");
 const rejoined = makeFunctionReference<"mutation">("joined:rejoined");
 const reversed = makeFunctionReference<"mutation">("joined:reversed");
 const counted = makeFunctionReference<"query">("joined:counted");
+const returned = makeFunctionReference<"query">("joined:listed");
 const flag = makeFunctionReference<"mutation">("notes:flag");
 /** The bytes of the `depth` stage's binary row, whose JSON would pass a document's bytes. */
 const BYTES = 800_000;
@@ -59,7 +60,8 @@ function nest(levels: number, tag: string): Value {
  *    first makes a nested call, which carries the refused revision, applies and lands the
  *    bytes ({@link Seated}).
  * 5. `reversed`: a record inserting two rows and taking a revision of each, which the deployment's
- *    run takes in the other order, keeps both revisions on the device, read offline ({@link Made}).
+ *    run takes in the other order, applies, and the device, holding a query that returns them
+ *    ({@link Replicas}), keeps both revisions, read offline ({@link Made}).
  *
  * It writes `PREFIX.backend.SCALE.joined.json` and exits 1 when red.
  */
@@ -263,9 +265,14 @@ export class JoinedCheck {
     )
       failures.push(`rejoined: ${JSON.stringify(restored)}`);
 
+    type Listed = { n: number; revisions: unknown[] }[];
+    const both = (rows: Listed) =>
+      rows.length === 2 && rows.every(({ revisions }) => revisions.length === 1);
+    await bounded(device.hold<Listed>(returned, { run, from: 100 }, (rows) => rows.length === 0));
     const reversedAt = device.settled.length;
     await device.mutation(reversed, { run });
     await bounded(device.idle());
+    await bounded(device.hold<Listed>(returned, { run, from: 100 }, both));
     await device.online(false);
     const kept = {
       outcomes: device.settled

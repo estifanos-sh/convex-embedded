@@ -37,6 +37,9 @@
 //!   refused writes, settled to the same deployment's rows, each refusal kept (`mixed.rs`).
 //! - `savepoint <pack> <socket> [dir]`: the `revisions` check's save over the same deployment, each
 //!   wait that never ends named (`savepoint.rs`).
+//! - `reversed <pack> <socket> [dir]`: the `joined` check's two revisions of one record, which the
+//!   same deployment's run takes in the device's order or the other, read offline once it applies
+//!   (`reversed.rs`).
 //! - `papers <pack> <socket> [seeds | from-to] [inserts] [dir]`: blocks inserted online one after
 //!   another into a nested list the same deployment re-keys as they land (`papers.rs`).
 //! - `parts <pack> <socket> [dir]`: a list near a Convex document's bytes rewritten whole, the
@@ -91,6 +94,7 @@ mod papers;
 mod parts;
 mod rejected;
 mod reopen;
+mod reversed;
 mod revised;
 mod rewritten;
 mod rolled;
@@ -152,6 +156,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("deleted") => deleted::run(&args[1..]),
         Some("dormant") => dormant::run(&args[1..]),
         Some("revised") => revised::run(&args[1..]),
+        Some("reversed") => reversed::run(&args[1..]),
         Some("rolled") => rolled::run_alone(&args[1..]),
         Some("auth") => auth::auth(&args[1..]),
         Some("failover") => failover::run(&args[1..]),
@@ -189,7 +194,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | papers | parts | first | collected | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parts | first | collected | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

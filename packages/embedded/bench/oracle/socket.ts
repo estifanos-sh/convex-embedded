@@ -1,8 +1,8 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `notes`, `history`, `papers`, `parts` and
- * `settled` modules, their transports and run, the settle module, `embedded:push` and
+ * application's own (`bench/linear/convex`: the `reads`, `notes`, `history`, `joined`, `nests`,
+ * `papers`, `parts` and `settled` modules, their transports and run, the settle module, `embedded:push` and
  * `embedded:pull`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
@@ -32,11 +32,15 @@ import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import * as history from "../linear/convex/history";
+import * as joined from "../linear/convex/joined";
+import * as nests from "../linear/convex/nests";
 import * as notes from "../linear/convex/notes";
 import * as papers from "../linear/convex/papers";
 import * as parts from "../linear/convex/parts";
 import * as reads from "../linear/convex/reads";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
+import * as joinedTransport from "../linear/convex/_embedded/transport/joined";
+import * as nestsTransport from "../linear/convex/_embedded/transport/nests";
 import * as notesTransport from "../linear/convex/_embedded/transport/notes";
 import * as papersTransport from "../linear/convex/_embedded/transport/papers";
 import * as partsTransport from "../linear/convex/_embedded/transport/parts";
@@ -97,6 +101,8 @@ class Socket {
       ["reads", reads, readsTransport],
       ["notes", notes, notesTransport],
       ["history", history, historyTransport],
+      ["joined", joined, joinedTransport],
+      ["nests", nests, nestsTransport],
       ["papers", papers, papersTransport],
       ["parts", parts, partsTransport],
       ["settled", parented, settledTransport],

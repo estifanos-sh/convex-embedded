@@ -12,6 +12,7 @@ const $transports = new Transports($app, "joined").register([
   "denied",
   "got",
   "held",
+  "listed",
   "rejoined",
   "reversed",
   "revised",
@@ -20,7 +21,18 @@ const $transports = new Transports($app, "joined").register([
   "unread",
 ]);
 
-export const { counted, denied, got, held, rejoined, reversed, revised, saved, swapped, unread } =
-  $transports;
+export const {
+  counted,
+  denied,
+  got,
+  held,
+  listed,
+  rejoined,
+  reversed,
+  revised,
+  saved,
+  swapped,
+  unread,
+} = $transports;
 
 export const embeddedRun = Runs.of($app, "joined");

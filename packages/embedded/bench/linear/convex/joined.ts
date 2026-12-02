@@ -4,7 +4,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 import { replicated, revisions } from "./_embedded/joined";
 import type { Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
-import type { Made } from "../../../../../docs/spec/mutations/revisions.yaml";
+import type { Made, Replicas } from "../../../../../docs/spec/mutations/revisions.yaml";
 
 /** The `joined` check (`bench/joined.ts`), over the `nested` check's rows. */
 
@@ -102,6 +102,27 @@ export const reversed = replicated.mutation({
     for (const id of flagged === null ? [first, second] : [second, first])
       await history.create(ctx, id);
     return null;
+  },
+});
+
+/**
+ * Each of `run`'s rows from `from` on with its revisions, returned whole, so a replica holding this
+ * keeps them offline ({@link Replicas}).
+ */
+export const listed = replicated.query({
+  args: { run: v.string(), from: v.number() },
+  handler: async (ctx, { run, from }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run).gte("n", from))
+      .collect();
+    const listed = [];
+    for (const { _id, n } of rows)
+      listed.push({
+        n,
+        revisions: (await history.list(ctx, _id, { numItems: 10, cursor: null })).page,
+      });
+    return listed;
   },
 });
 
