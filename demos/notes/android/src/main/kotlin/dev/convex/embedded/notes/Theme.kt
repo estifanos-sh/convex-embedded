@@ -4,6 +4,7 @@ package dev.convex.embedded.notes
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
 class Palette(

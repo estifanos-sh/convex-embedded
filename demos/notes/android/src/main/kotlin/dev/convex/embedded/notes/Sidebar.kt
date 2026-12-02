@@ -1,0 +1,329 @@
+package dev.convex.embedded.notes
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/**
+ * The sidebar (§8.2): the account and the status pill, search, this device's favorites and recent
+ * pages, each space with its page tree, then Trash and Settings. [compact] is the phone's root list,
+ * the same content full width.
+ */
+@Composable
+fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val scope = rememberCoroutineScope()
+    var creating by remember { mutableStateOf(false) }
+    val route = workspace.route
+    val open = (route as? Route.Page)?.id
+    Column(modifier.background(palette.backgroundPrimary)) {
+        Account(workspace, compact)
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            item(key = "search") {
+                Surface(
+                    color = palette.backgroundHover,
+                    shape = RoundedCornerShape(Theme.radiusPill),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = Theme.spaceSm).clip(RoundedCornerShape(Theme.radiusPill)).clickable { workspace.go(Route.Search) },
+                ) {
+                    Row(Modifier.height(44.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Glyph(Icon.search, size = Theme.iconMd, tint = palette.contentTertiary)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Search", style = Type.body, color = palette.contentTertiary)
+                    }
+                }
+            }
+            if (workspace.locked) {
+                item(key = "locked") {
+                    Line(Icon.sealed, "This device is locked", selected = route == Route.Locked, tint = palette.statusSealed) { workspace.go(Route.Locked) }
+                }
+            }
+            val pins = workspace.pins.results.filter { it.trashedAt == null }
+            if (pins.isNotEmpty()) {
+                item(key = "favorites") { Section("Favorites") }
+                items(pins, key = { "pin:" + it.id }) { page ->
+                    PageLine(page, depth = 0, selected = page.id == open) { workspace.go(Route.Page(page.id, page.space), replace = !compact) }
+                }
+            }
+            val recent = workspace.recent.results.filter { it.page.trashedAt == null }.take(5)
+            if (recent.isNotEmpty()) {
+                item(key = "recent") { Section("Recent") }
+                items(recent, key = { "recent:" + it.page.id }) { visit ->
+                    PageLine(visit.page, depth = 0, selected = false) { workspace.go(Route.Page(visit.page.id, visit.page.space), replace = !compact) }
+                }
+            }
+            for (entry in workspace.spaces.results) {
+                val space = workspace.space(entry.space.id)
+                item(key = "space:" + entry.space.id) {
+                    SpaceHeader(workspace, entry, compact)
+                }
+                val tree = space.tree(entry)
+                items(tree.rows.filter { it.page != entry.space.home }, key = { "page:" + it.page }) { row ->
+                    TreeLine(workspace, entry, space, row, selected = row.page == open, compact = compact)
+                }
+            }
+            item(key = "spaces") {
+                when {
+                    workspace.spaces.status == Pages.Status.LoadingFirstPage -> Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
+                    workspace.spaces.results.isEmpty() -> Column(Modifier.padding(12.dp)) {
+                        Text("No spaces yet", style = Type.headline, color = palette.contentPrimary)
+                        Spacer(Modifier.height(Theme.spaceXs))
+                        Text("A space holds pages. Make one for yourself, or share it.", style = Type.body, color = palette.contentSecondary)
+                    }
+                    else -> Unit
+                }
+                Line(Icon.new, "New space", tint = palette.contentTertiary) { creating = true }
+            }
+        }
+        HorizontalDivider(color = palette.lineWhisper)
+        Column(Modifier.padding(8.dp)) {
+            Line(Icon.trash, "Trash", selected = route == Route.Trash) { workspace.go(Route.Trash, replace = !compact) }
+            Line(Icon.settings, "Settings", selected = route == Route.Settings) { workspace.go(Route.Settings, replace = !compact) }
+        }
+    }
+    if (creating) {
+        NewSpace(workspace, close = { creating = false }) { private, title ->
+            scope.launch {
+                workspace.createSpace(private, title)
+                creating = false
+            }
+        }
+    }
+}
+
+/** The account row and the status pill. */
+@Composable
+private fun Account(workspace: Workspace, compact: Boolean) {
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+        Box {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(Theme.radiusSmall)).clickable { menu = true }.height(Theme.layoutTouchAndroid).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Avatar(workspace.name, 24.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(workspace.name, style = Type.label, color = palette.contentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Glyph(Icon.expand, size = Theme.iconSm, tint = palette.contentTertiary, modifier = Modifier.padding(start = 4.dp))
+                Spacer(Modifier.weight(1f))
+                if (compact) {
+                    IconButton(onClick = { workspace.go(Route.Search) }) { Glyph(Icon.search, description = "Search", tint = palette.contentSecondary) }
+                }
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(Theme.radiusSmall)) {
+                DropdownMenuItem(text = { Text("Settings") }, leadingIcon = { Glyph(Icon.settings) }, onClick = {
+                    menu = false
+                    workspace.go(Route.Settings, replace = !compact)
+                })
+                DropdownMenuItem(text = { Text("Sign out") }, leadingIcon = { Glyph(Icon.signOut) }, onClick = {
+                    menu = false
+                    scope.launch { workspace.app.signOut() }
+                })
+            }
+        }
+        StatusPill(workspace.app.connection, workspace.app.session, Modifier.padding(start = 8.dp, top = 4.dp))
+    }
+}
+
+/** One space's header: its kind's glyph, its name, a lock when private, and a new page. */
+@Composable
+private fun SpaceHeader(workspace: Workspace, entry: SpaceEntry, compact: Boolean) {
+    val scope = rememberCoroutineScope()
+    val home = entry.space.home
+    Row(
+        Modifier.fillMaxWidth().padding(top = Theme.spaceLg).clip(RoundedCornerShape(Theme.radiusSmall))
+            .clickable(enabled = home != null) { home?.let { workspace.go(Route.Page(it, entry.space.id), replace = !compact) } }
+            .height(40.dp).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            entry.name.ifEmpty { if (entry.space.private) "Private space" else "Untitled space" },
+            style = Type.caption,
+            color = palette.contentTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (entry.space.private) Glyph(Icon.locked, size = 12.dp, tint = palette.contentTertiary, modifier = Modifier.padding(start = 4.dp))
+        if (!entry.space.private) Glyph(Icon.shared, size = 12.dp, tint = palette.contentTertiary, modifier = Modifier.padding(start = 4.dp))
+        Spacer(Modifier.weight(1f))
+        if (entry.member.role != "viewer") {
+            IconButton(onClick = { scope.launch { workspace.createPage(entry.space.id, null, replace = !compact) } }, modifier = Modifier.size(36.dp)) {
+                Glyph(Icon.new, size = Theme.iconMd, tint = palette.contentTertiary, description = "New page")
+            }
+        }
+    }
+}
+
+/**
+ * A page in its space's tree: indented 16 a level, a chevron that turns as it opens, the page's
+ * icon and name. A long press opens its menu: favorite, a subpage, a move, Trash.
+ */
+@Composable
+private fun TreeLine(workspace: Workspace, entry: SpaceEntry, space: SpaceModel, row: TreeRow, selected: Boolean, compact: Boolean) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    var menu by remember { mutableStateOf(false) }
+    val turned by animateFloatAsState(if (row.page in space.collapsed) 0f else 90f, tween(Theme.motionQuick), label = "chevron")
+    val editable = entry.member.role != "viewer"
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Theme.radiusSmall))
+                .background(if (selected) palette.backgroundSelected else palette.backgroundPrimary.copy(alpha = 0f))
+                .combinedClickable(
+                    onClick = { workspace.go(Route.Page(row.page, entry.space.id), replace = !compact) },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menu = true
+                    },
+                )
+                .height(Theme.layoutTouchAndroid)
+                .padding(start = Theme.layoutIndent * row.depth + 4.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(28.dp).clip(RoundedCornerShape(Theme.radiusInline)).clickable(enabled = row.children) { space.toggle(row.page) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (row.children) Glyph(Icon.disclosure, size = Theme.iconSm, tint = palette.contentTertiary, modifier = Modifier.rotate(turned))
+            }
+            PageIcon(row.row?.icon)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                row.row?.name?.ifEmpty { "Untitled" } ?: "",
+                style = Type.label,
+                color = if (row.row?.name.isNullOrEmpty()) palette.contentTertiary else palette.contentPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(Theme.radiusSmall)) {
+            val pinned = row.page in workspace.pinned
+            DropdownMenuItem(text = { Text(if (pinned) "Remove from favorites" else "Add to favorites") }, leadingIcon = { Glyph(if (pinned) Icon.favorited else Icon.favorite) }, onClick = {
+                menu = false
+                scope.launch { workspace.pin(row.page) }
+            })
+            if (editable) {
+                DropdownMenuItem(text = { Text("New subpage") }, leadingIcon = { Glyph(Icon.new) }, onClick = {
+                    menu = false
+                    space.collapsed.remove(row.page)
+                    scope.launch { workspace.createPage(entry.space.id, row.page, replace = !compact) }
+                })
+                val tree = space.tree(entry)
+                for ((step, label) in listOf(PageTree.Step.Up to "Move up", PageTree.Step.Down to "Move down", PageTree.Step.In to "Move into the page above", PageTree.Step.Out to "Move out")) {
+                    if (tree.moved(row.page, step) == null) continue
+                    DropdownMenuItem(text = { Text(label) }, leadingIcon = { Glyph(Icon.drag) }, onClick = {
+                        menu = false
+                        scope.launch { workspace.move(entry.space.id, row.page, step) }
+                    })
+                }
+                DropdownMenuItem(text = { Text("Move to Trash", color = palette.contentError) }, leadingIcon = { Glyph(Icon.trash, tint = palette.contentError) }, onClick = {
+                    menu = false
+                    scope.launch { workspace.trashPage(row.page) }
+                })
+            }
+        }
+    }
+}
+
+/** A page as Favorites and Recent list it. */
+@Composable
+private fun PageLine(page: PageRow, depth: Int, selected: Boolean, open: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Theme.radiusSmall))
+            .background(if (selected) palette.backgroundSelected else palette.backgroundPrimary.copy(alpha = 0f))
+            .clickable(onClick = open).height(Theme.layoutTouchAndroid).padding(start = Theme.layoutIndent * depth + 12.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PageIcon(page.icon)
+        Spacer(Modifier.width(10.dp))
+        Text(page.name.ifEmpty { "Untitled" }, style = Type.label, color = palette.contentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A plain row of the sidebar: Trash, Settings, a new space. */
+@Composable
+private fun Line(icon: Icon, label: String, selected: Boolean = false, tint: androidx.compose.ui.graphics.Color = palette.contentSecondary, indent: Dp = 12.dp, run: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Theme.radiusSmall))
+            .background(if (selected) palette.backgroundSelected else palette.backgroundPrimary.copy(alpha = 0f))
+            .clickable(onClick = run).height(Theme.layoutTouchAndroid).padding(start = indent, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Glyph(icon, size = Theme.iconMd, tint = tint)
+        Spacer(Modifier.width(10.dp))
+        Text(label, style = Type.label, color = palette.contentPrimary)
+    }
+}
+
+/** A new space: its name and whether it is shared or private (end-to-end encrypted). */
+@Composable
+private fun NewSpace(workspace: Workspace, close: () -> Unit, create: (Boolean, String) -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var private by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("New space", style = Type.title) },
+        text = {
+            Column {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(Theme.spaceLg))
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(selected = !private, onClick = { private = false }, shape = SegmentedButtonDefaults.itemShape(0, 2), icon = { Glyph(Icon.shared, size = Theme.iconMd) }) { Text("Shared") }
+                    SegmentedButton(selected = private, onClick = { private = true }, shape = SegmentedButtonDefaults.itemShape(1, 2), icon = { Glyph(Icon.locked, size = Theme.iconMd) }) { Text("Private") }
+                }
+                Spacer(Modifier.height(Theme.spaceMd))
+                Text(
+                    if (private) "End-to-end encrypted: only its members’ devices can read its pages." else "Members see each other’s edits live.",
+                    style = Type.footnote,
+                    color = palette.contentSecondary,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { create(private, title.trim()) }, enabled = title.isNotBlank() && !workspace.creating) { Text("Create") } },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+    )
+}

@@ -36,16 +36,20 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
 /**
- * A document's body as its rows of blocks, each shown by its own text field and written by the
- * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:edit` of its block,
- * and Enter, Backspace at a block's start, indenting, moving and formatting are each one intent the
- * deployment's handler carries out on the rows. The editor renders what the rows hold and keeps
- * the cursor; it never computes text, marks or placement itself.
+ * A page's body as its rows of blocks, each shown by its own text field and written by the block
+ * functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:edit` of its block, and
+ * Enter, Backspace at a block's start, indenting, moving and formatting are each one intent the
+ * deployment's handler carries out on the rows. A private space's block is sealed, so its text math
+ * runs in the device's `local/blocks.ts` actions instead, which read the plaintext and store what
+ * they compute (`docs/spec/fields/sealed.yaml, Blind`). The editor renders what the rows hold and
+ * keeps the cursor; it never computes text, marks or placement itself.
  */
 class Body(
     private val scope: CoroutineScope,
     private val client: ConvexClient,
-    private val documentId: String,
+    private val page: String,
+    private val space: String,
+    val private: Boolean,
 ) {
     /** A block where the list shows it: how deep, under which parent, and its number in a list. */
     data class Entry(val id: String, val parent: String?, val depth: Int, val number: Int)
@@ -107,8 +111,8 @@ class Body(
 
     /** Every intent, run one after another in the order they were made, each block's edits among them. */
     private val serial = Mutex()
-    private val outline = client.live<List<String>>(scope, "documents:outline", mapOf("id" to documentId))
-    private val pages = client.pages<BlockRow>(scope, "documents:blocks", mapOf("id" to documentId), 64.0) { it.id }
+    private val outline = client.live<List<String>>(scope, "pages:outline", mapOf("id" to page))
+    private val pages = client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page), 64.0) { it.id }
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -136,6 +140,10 @@ class Body(
 
     val readFailure: String?
         get() = outline.failure ?: pages.failure
+
+    /** The typed code the read failed with: `EMBEDDED_PENDING` while a sealed block's key is not here. */
+    val readCode: dev.convex.android.EmbeddedErrorCode?
+        get() = outline.code ?: pages.code
 
     fun block(id: String): Block? = blocks[id]
 
@@ -180,7 +188,11 @@ class Body(
             serial.withLock {
                 val seen = reads
                 val written = typed(held, base, next)
-                call<Unit?>("blocks:edit", mapOf("id" to id, "content" to written.wire()))
+                if (private) {
+                    call<Unit?>("local/blocks:type", mapOf("space" to space, "id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
+                } else {
+                    call<Unit?>("blocks:edit", mapOf("id" to id, "content" to written.wire()))
+                }
                 if (reads == seen) held = written
             }
             null
@@ -305,7 +317,7 @@ class Body(
      */
     private fun follow(id: String) {
         if ('|' !in id || id in made) return
-        val live = client.live<String?>(scope, "documents:block", mapOf("id" to id))
+        val live = client.live<String?>(scope, "pages:block", mapOf("id" to id))
         live.changed = { answer() }
         made[id] = live
     }
@@ -479,14 +491,24 @@ class Body(
         val text = block.field.text.toString()
         val cut = text.codePointCount(0, minOf(at, text.length))
         val rest = marks(row.content).filter { it.to > cut }.map { it.copy(from = maxOf(it.from, cut) - cut, to = it.to - cut) }
-        val created = intent<String>("blocks:split", mapOf("id" to block.id, "at" to at.toDouble(), "next" to next(row), "base" to text)) ?: return
+        val args = mapOf("id" to block.id, "at" to at.toDouble(), "next" to next(row), "base" to text)
+        val created = if (private) {
+            intent<String>("local/blocks:split", args + ("space" to space)) ?: return
+        } else {
+            intent<String>("blocks:split", args) ?: return
+        }
         focus = Focus(created, TextRange(0))
-        if (rest.isNotEmpty()) edit(created, text.substring(minOf(at, text.length)), rest)
+        if (rest.isNotEmpty() && !private) edit(created, text.substring(minOf(at, text.length)), rest)
     }
 
     /** A block's whole rich text: the one place this editor sends marks (`blocks:split`'s rest, a paste). */
     private suspend fun edit(id: String, text: String, marks: List<Mark>) {
-        intent<Unit?>("blocks:edit", mapOf("id" to id, "content" to Content(text, marks).wire()))
+        if (private) {
+            intent<Unit?>("local/blocks:type", mapOf("space" to space, "id" to id, "text" to text))
+            for (mark in marks) intent<Unit?>("local/blocks:mark", mapOf("space" to space, "id" to id, "from" to mark.from.toDouble(), "to" to mark.to.toDouble(), "key" to mark.key, "value" to mark.value.plain()))
+        } else {
+            intent<Unit?>("blocks:edit", mapOf("id" to id, "content" to Content(text, marks).wire()))
+        }
     }
 
     /** What Enter makes after [row]: a list continues its list, anything else is followed by a paragraph. */
@@ -504,7 +526,11 @@ class Body(
             if (row.type != "paragraph") return@launch set(block.id, "paragraph", emptyMap())
             val into = previous(block.id) ?: return@launch
             val at = into.field.text.length
-            intent<Unit?>("blocks:merge", mapOf("id" to block.id, "into" to into.id))
+            if (private) {
+                intent<Unit?>("local/blocks:merge", mapOf("space" to space, "id" to block.id, "into" to into.id))
+            } else {
+                intent<Unit?>("blocks:merge", mapOf("id" to block.id, "into" to into.id))
+            }
             focus = Focus(into.id, TextRange(at))
         }
     }
@@ -533,7 +559,14 @@ class Body(
             else -> return
         }
         scope.launch {
-            intent<Unit?>("blocks:edit", mapOf("id" to block.id, "content" to restyled(block, selection, key, set).wire()))
+            if (private) {
+                val (text, _) = block.held
+                val base = block.field.text.toString()
+                val (from, to) = listOf(selection.min, selection.max).map { scalarAt(text, mapped(text, base, it)) }
+                intent<Unit?>("local/blocks:mark", mapOf("space" to space, "id" to block.id, "from" to from.toDouble(), "to" to to.toDouble(), "key" to key, "value" to set?.plain()))
+            } else {
+                intent<Unit?>("blocks:edit", mapOf("id" to block.id, "content" to restyled(block, selection, key, set).wire()))
+            }
         }
     }
 
@@ -566,7 +599,8 @@ class Body(
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
         if (focused == id) held = id
-        intent<Unit?>("blocks:set", mapOf("id" to id, "type" to type, "props" to (defaults(type) + kept + props)))
+        val args = mapOf("id" to id, "type" to type, "props" to (defaults(type) + kept + props))
+        if (private) intent<Unit?>("local/blocks:set", args + ("space" to space)) else intent<Unit?>("blocks:set", args)
     }
 
     fun check(id: String) {
@@ -607,7 +641,8 @@ class Body(
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
         if (focused == id) held = id
-        intent<Unit?>("blocks:convert", mapOf("id" to id, "type" to type, "props" to (defaults(type) + kept + props), "strip" to strip))
+        val args = mapOf("id" to id, "type" to type, "props" to (defaults(type) + kept + props), "strip" to strip)
+        if (private) intent<Unit?>("local/blocks:convert", args + ("space" to space)) else intent<Unit?>("blocks:convert", args)
     }
 
     /** The slash menu's choice: the block becomes [type], the `/` and what follows it leaving its text. */
@@ -642,14 +677,20 @@ class Body(
 
     /** A block inserted after [after], beside it under the same parent. */
     private fun insert(after: String, type: String, props: Map<String, Any?>, text: String): Map<String, Any?> =
-        mapOf(
-            "documentId" to documentId,
-            "parent" to entry(after)?.parent,
-            "after" to after,
-            "type" to type,
-            "props" to defaults(type) + props,
-            "text" to text,
-        )
+        inserted(entry(after)?.parent, after, type, defaults(type) + props, text)
+
+    /**
+     * `blocks:insert`'s arguments for a block of [type] under [parent] after [after]: a shared
+     * block's text and props plain, a private one's sealed by the call.
+     */
+    private fun inserted(parent: String?, after: String?, type: String, props: Map<String, Any?>, text: String): Map<String, Any?> {
+        val place = mapOf("space" to space, "page" to page, "parent" to parent, "after" to after, "type" to type)
+        return if (private) {
+            place + mapOf("props" to emptyMap<String, Any?>(), "text" to "", "sealed" to mapOf("content" to mapOf("text" to text, "marks" to emptyList<Any?>()), "props" to props))
+        } else {
+            place + mapOf("props" to props, "text" to text)
+        }
+    }
 
     /** Adds a paragraph at the end of the body, where a tap below the last block writes. */
     fun append() {
@@ -661,10 +702,7 @@ class Body(
             return
         }
         scope.launch {
-            val created = intent<String>(
-                "blocks:insert",
-                mapOf("documentId" to documentId, "parent" to null, "after" to last?.id, "type" to "paragraph", "props" to PARAGRAPH, "text" to ""),
-            )
+            val created = intent<String>("blocks:insert", inserted(null, last?.id, "paragraph", PARAGRAPH, ""))
             created?.let { focus = Focus(it, TextRange(0)) }
         }
     }
@@ -719,7 +757,7 @@ class Body(
     /** Pastes what was copied after [after] (the end of the body when it is null), each block with its marks. */
     fun paste(after: String?, plain: String?) {
         val rows = copied.takeIf { it.isNotEmpty() && it.joinToString("\n") { row -> row.content.text } == plain }
-            ?: plain?.split("\n")?.map { line -> BlockRow("", "paragraph", emptyMap(), BlockRow.Rich(line, emptyList()), children = BlockRow.Children()) }
+            ?: plain?.split("\n")?.map { line -> BlockRow("", "paragraph", plainContent = BlockRow.Rich(line, emptyList())) }
             ?: return
         scope.launch {
             var previous = after ?: entries.lastOrNull { it.parent == null }?.id
@@ -727,14 +765,7 @@ class Body(
             for (row in rows) {
                 val created = intent<String>(
                     "blocks:insert",
-                    mapOf(
-                        "documentId" to documentId,
-                        "parent" to parent,
-                        "after" to previous,
-                        "type" to row.type,
-                        "props" to row.props.mapValues { it.value.plain() },
-                        "text" to row.content.text,
-                    ),
+                    inserted(parent, previous, row.type, row.props.mapValues { it.value.plain() }, row.content.text),
                 ) ?: return@launch
                 val marked = marks(row.content)
                 if (marked.isNotEmpty()) edit(created, row.content.text, marked)
@@ -792,7 +823,8 @@ class Body(
                         mapOf(
                             "bytes" to bytes,
                             "contentType" to contentType,
-                            "documentId" to documentId,
+                            "space" to space,
+                            "page" to page,
                             "name" to name,
                             "token" to token,
                             "parent" to parent,
@@ -849,7 +881,7 @@ class Body(
 
     private suspend inline fun <reified T> call(name: String, args: Map<String, Any?>): T {
         Perf.bytes(name, args)
-        return client.mutation<T>(name, args)
+        return if (name.startsWith("local/")) client.action<T>(name, args) else client.mutation<T>(name, args)
     }
 
     companion object {

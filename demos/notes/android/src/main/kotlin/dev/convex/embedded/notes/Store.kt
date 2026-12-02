@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import dev.convex.android.ClientException
 import dev.convex.android.ConvexClient
 import dev.convex.android.ConvexError
+import dev.convex.android.EmbeddedErrorCode
 import dev.convex.android.Float64
 import dev.convex.android.InternalError
 import dev.convex.android.ProtocolState
@@ -30,14 +31,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
-
-/** A document as `documents:list`, `documents:search`, `documents:read` and `pins:pinned` return it. */
-@Serializable
-data class Summary(
-    @SerialName("_id") val id: String,
-    val title: String,
-    val updatedAt: Float64,
-)
 
 /** One page of a paginated query. */
 @Serializable
@@ -82,6 +75,21 @@ fun describe(error: Throwable): String =
         else -> error.message ?: error.javaClass.simpleName
     }
 
+/** The Convex Embedded code [error] carries, if any. */
+fun codeOf(error: Throwable): EmbeddedErrorCode? =
+    when (error) {
+        is ClientException.EmbeddedException -> error.code
+        is ServerError -> error.code
+        else -> null
+    }
+
+/** A handler's `ConvexError` code (`{ code: "LOCKED" }`), if it threw one. */
+fun appCode(error: Throwable): String? {
+    val data = (error as? ConvexError)?.data ?: (error as? ClientException.ConvexException)?.data ?: return null
+    val decoded = runCatching { Json.parseToJsonElement(data) }.getOrNull()
+    return ((decoded as? JsonObject)?.get("code") as? JsonPrimitive)?.takeIf { it.isString }?.content
+}
+
 /** A handler's error message without the `Uncaught Error:` prefix and stack Convex adds to it. */
 private fun handlerMessage(message: String): String {
     var text = message
@@ -103,7 +111,7 @@ class Live<Value>(
 
         data class Ready<Value>(val value: Value) : State<Value>
 
-        data class Failed(val message: String) : State<Nothing>
+        data class Failed(val message: String, val code: EmbeddedErrorCode? = null) : State<Nothing>
     }
 
     var state: State<Value> by mutableStateOf<State<Value>>(State.Loading)
@@ -121,6 +129,10 @@ class Live<Value>(
 
     val failure: String?
         get() = (state as? State.Failed)?.message
+
+    /** The typed code the query failed with, when it carries one. */
+    val code: EmbeddedErrorCode?
+        get() = (state as? State.Failed)?.code
 
     /**
      * Holds the query again after it failed: what made it fail (a field the device held only as a
@@ -143,9 +155,9 @@ class Live<Value>(
         job?.cancel()
         job = scope.launch {
             results()
-                .catch { settle(State.Failed(describe(it))) }
+                .catch { settle(State.Failed(describe(it), codeOf(it))) }
                 .collect { result ->
-                    settle(result.fold({ State.Ready(it) }, { State.Failed(describe(it)) }))
+                    settle(result.fold({ State.Ready(it) }, { State.Failed(describe(it), codeOf(it)) }))
                 }
         }
     }
@@ -184,6 +196,8 @@ class Pages<Item>(
     var status: Status by mutableStateOf(Status.LoadingFirstPage)
         private set
     var failure: String? by mutableStateOf(null)
+        private set
+    var code: EmbeddedErrorCode? by mutableStateOf(null)
         private set
 
     /** A page that answered has failed or is being held again: [results] stop short of rows already taken. */
@@ -251,8 +265,12 @@ class Pages<Item>(
             given.add(tail.size - before)
         }
         var failed: String? = null
+        var coded: EmbeddedErrorCode? = null
         for (page in pages) {
-            if (failed == null) failed = page.failure
+            if (failed == null) {
+                failed = page.failure
+                coded = page.code
+            }
             if (page.value == null) break
         }
         if (healing && pages.all { it.value != null }) healing = false
@@ -267,6 +285,7 @@ class Pages<Item>(
         if (tail != results.subList(kept, results.size)) results = results.subList(0, kept) + tail
         if (next != status) status = next
         if (failed != failure) failure = failed
+        if (coded != code) code = coded
         changed?.invoke()
     }
 }
@@ -298,6 +317,10 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
     var pending: Boolean by mutableStateOf(false)
         private set
 
+    /** How many writes the deployment has yet to settle. */
+    var unsent: Int by mutableStateOf(0)
+        private set
+
     /** The deployment is of another wire contract, so syncing waits for an update of this app. */
     var outdated: Boolean by mutableStateOf(false)
         private set
@@ -316,6 +339,7 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
                 val opening = next == Link.Online && link != Link.Online
                 link = next
                 pending = state.inflightMutations > 0
+                unsent = state.inflightMutations.toInt()
                 if (opening) opened?.invoke()
             }
         }

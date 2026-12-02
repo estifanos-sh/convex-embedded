@@ -37,7 +37,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -73,4 +73,7 @@ dependencies {
     // items) is internal or absent in 1.4.0, the BOM's material3; 1.5 is in beta.
     implementation("androidx.compose.material3:material3:1.5.0-beta02")
     implementation("androidx.compose.material3.adaptive:adaptive-layout:1.3.0")
+    // The Google code scanner: Play services' own scan screen, so the app asks for no camera permission.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    implementation("com.google.zxing:core:3.5.3")
 }

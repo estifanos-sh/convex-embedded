@@ -13,7 +13,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
 /**
- * A document's title as the field shows it, each keystroke written by `documents:editTitle` as
+ * A page's title as the field shows it, each keystroke written by `pages:editTitle` as
  * the edit from what the field showed before, laid onto the title the device holds, as the web and
  * Expo demos write it (`demos/notes/lib/title.ts`). A keystroke typed while a write runs is written
  * once that write commits, so writes never overlap and the latest text always lands. The edit
@@ -101,21 +101,34 @@ class Title(
     }
 }
 
-/** A block row as `documents:blocks` returns it. */
+/**
+ * A block row as `pages:blocks` returns it. A private space's block keeps its text and props in
+ * `sealed`, opened for this device; [content] and [props] read whichever the row holds.
+ */
 @Serializable
 data class BlockRow(
     @SerialName("_id") val id: String,
     val type: String,
-    val props: Map<String, JsonElement>,
-    val content: Rich,
+    @SerialName("props") val plainProps: Map<String, JsonElement> = emptyMap(),
+    @SerialName("content") val plainContent: Rich = Rich("", emptyList()),
+    val sealed: Sealed? = null,
     val table: JsonElement? = null,
-    val children: Children,
+    val children: Children = Children(),
 ) {
     @Serializable
     data class Rich(val text: String, val marks: List<JsonElement>)
 
     @Serializable
     data class Children(val blocks: List<String>? = null)
+
+    @Serializable
+    data class Sealed(val content: Rich, val props: Map<String, JsonElement> = emptyMap())
+
+    val content: Rich
+        get() = sealed?.content ?: plainContent
+
+    val props: Map<String, JsonElement>
+        get() = sealed?.props ?: plainProps
 
     /** Whether the block holds text the editor edits: not a table, a file or a divider. */
     val line: Boolean

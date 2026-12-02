@@ -167,6 +167,7 @@ const kotlin = [
   "",
   "import androidx.compose.ui.graphics.Color",
   "import androidx.compose.ui.unit.dp",
+  "import androidx.compose.ui.unit.em",
   "import androidx.compose.ui.unit.sp",
   "",
   "class Palette(",
@@ -227,7 +228,7 @@ const kotlinIcons = [
   "enum class Icon(val symbol: String, val fill: Boolean) {",
   ...glyphs.map(
     ([name, glyph], at) =>
-      `    ${name}("${glyph.material}", ${"fill" in glyph})${at === glyphs.length - 1 ? ";" : ","}`,
+      `    \`${name}\`("${glyph.material}", ${"fill" in glyph})${at === glyphs.length - 1 ? ";" : ","}`,
   ),
   "}",
   "",
