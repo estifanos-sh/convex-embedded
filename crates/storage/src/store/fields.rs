@@ -772,6 +772,8 @@ impl Txn<'_> {
     /// landed row, the seed every start of the unmoved row writes, the deployment's first row
     /// taking the empty value to `value` (docs/spec/fields/log.yaml, Seeded), so the record that
     /// inserts it carries no row of it and every later record is an ordinary row on that seed.
+    /// A value whose row would author only presence seeds none, as no start on the deployment
+    /// logs one, so no later record names a seed never logged (docs/spec/fields/log.yaml, Stated).
     /// Answers what the field renders.
     #[inline(never)]
     fn fields_born(
@@ -784,31 +786,30 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let deployment = Writer::deployment();
-        let row = self.fields_fold(place, kind, &mut |fold| {
-            let frontier = fold.frontier();
-            let ops = fold
-                .write(None, (&deployment, 1), (&deployment, 1), value)
-                .map_err(engine)?;
-            if !ops.is_empty() {
-                fold.settle(&deployment, 1, 1).map_err(engine)?;
-            }
-            Ok(Row {
-                writer: deployment,
-                counter: 1,
-                stamp: 1,
-                frontier,
-                ops,
-            })
-        })?;
+        let mut fold = Fold::new(kind.clone(), Fold::TOP);
+        let frontier = fold.frontier();
+        let ops = fold
+            .write(None, (&deployment, 1), (&deployment, 1), value)
+            .map_err(engine)?;
         let mut meta = Meta {
             landed: true,
             ..Meta::default()
         };
-        if row.ops.is_empty() {
+        if !ops.iter().any(|op| !Step::present(&op.path)) {
             self.driver
                 .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
             return self.fields_landed_render(place, kind, value, false);
         }
+        fold.settle(&deployment, 1, 1).map_err(engine)?;
+        let key = self.fields_key(place)?;
+        self.store().fields.lock().put(key, fold);
+        let row = Row {
+            writer: deployment,
+            counter: 1,
+            stamp: 1,
+            frontier,
+            ops,
+        };
         meta.next = 1;
         meta.known.raise(deployment, 1);
         replica.landed += 1;

@@ -1329,7 +1329,10 @@ Seeded:
     answer.
     The seed is the same row whoever writes it: a device that inserted the row lays it at the
     insert (Born), and the deployment's start of that bare field, by an open, a push or a hosted
-    write, logs that row byte for byte, which the device's feed checks.
+    write, logs that row byte for byte, which the device's feed checks. A value whose row would
+    author only presence, its kind's empty value, is no seed on either side: the device lays none
+    at its insert and names none in a later record's frontier, for no start logs one and a frontier
+    naming a row never logged is refused (Stated).
   from: [Hosted, Started, fields/disclosure.Capability]
 
 Control:

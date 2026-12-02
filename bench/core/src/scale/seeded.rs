@@ -2,7 +2,7 @@
 //! kernel and driver and the bench application's deployment in process (`heavy.rs`,
 //! `packages/embedded/bench/oracle/socket.ts`) (docs/spec/fields/log.yaml, Born). The insert
 //! sends no row of them: the row is their only copy, and the device holds each on the seed every
-//! start of the unmoved row writes (docs/spec/fields/log.yaml, Seeded). Four cases:
+//! start of the unmoved row writes (docs/spec/fields/log.yaml, Seeded). Five cases:
 //!
 //! - `bulk`: `NOTES` notes of `SIZE` characters each, inserted online one call each: the bytes the
 //!   deployment wrote, at most `BULK` times the texts' own, as a plain Convex insert writes the
@@ -15,7 +15,11 @@
 //!   the later record carries the seed's digest, starts the field from the row and merges;
 //! - `moved`: a note inserted online, its text rewritten by a plain mutation (`raw:patch`) while
 //!   the device is offline and types into it: the seed is not the row's, so the record runs at head and the
-//!   device lets the field go (docs/spec/fields/log.yaml, Unlanded).
+//!   device lets the field go (docs/spec/fields/log.yaml, Unlanded);
+//! - `split`: a note inserted empty and rewritten whole by a later call in the same push, as an
+//!   editor's split inserts a block and types into it: the empty value seeds no row on either side,
+//!   so the later record names no seed the deployment never logs (docs/spec/fields/log.yaml,
+//!   Stated).
 //!
 //! In every case each record lands: none is refused, the device's queue ends, and the deployment's
 //! text holds every keystroke.
@@ -44,6 +48,7 @@ enum Case {
     Fed,
     Same,
     Moved,
+    Split,
 }
 
 impl Case {
@@ -53,6 +58,7 @@ impl Case {
             Self::Fed => "fed",
             Self::Same => "same",
             Self::Moved => "moved",
+            Self::Split => "split",
         }
     }
 
@@ -64,6 +70,7 @@ impl Case {
             Self::Fed => ("zPhello", 1, 0),
             Self::Same => ("zQhello", 0, 0),
             Self::Moved => ("zworld", 0, 1),
+            Self::Split => ("z", 0, 0),
         }
     }
 }
@@ -105,6 +112,7 @@ impl Seeded {
                         && self.let_go == let_go
                 }
                 Case::Moved => self.text == text && self.sown == sown && self.let_go == let_go,
+                Case::Split => self.text == text && self.replaced == 0 && self.let_go == let_go,
             }
     }
 
@@ -308,6 +316,27 @@ fn drove(
             socket.answer(driven)?;
             id = Some(at);
         }
+        Case::Split => {
+            let note = born(driven, run, "", 0, None)?;
+            driven.call(
+                CallKind::Mutation,
+                "notes:write",
+                &object(&[
+                    ("id", note),
+                    (
+                        "body",
+                        object(&[
+                            ("text", Value::String("z".to_owned())),
+                            ("marks", Value::Array(Vec::new())),
+                        ]),
+                    ),
+                ]),
+            )?;
+            socket.heard = Some(Vec::new());
+            driven.heard = Some(Vec::new());
+            socket.answer(driven)?;
+            id = Some(hosted(socket, run)?);
+        }
     }
     Ok(id)
 }
@@ -363,7 +392,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let mut red = Vec::new();
-    for case in [Case::Bulk, Case::Fed, Case::Same, Case::Moved] {
+    for case in [Case::Bulk, Case::Fed, Case::Same, Case::Moved, Case::Split] {
         match seeded(pack, program, &dir, case) {
             Ok(seeded) => {
                 println!(
@@ -397,7 +426,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a device's insert sends no row of its log-kind fields: its later records start them from the row's seed, byte for byte the deployment's, and a moved row runs them at head",
+            "gate": "a device's insert sends no row of its log-kind fields: its later records start them from the row's seed, byte for byte the deployment's, an empty row seeds none, and a moved row runs them at head",
             "red": red,
             "pass": red.is_empty(),
         })
