@@ -3,7 +3,7 @@ import { ConvexError } from "convex/values";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import type { Doc, MutationCtx } from "../server";
-import type { Bare, Committed, HeldVerdicts, Receipt } from "./answers";
+import type { Bare, Committed, HeldVerdicts, Receipt, ReceiptField } from "./answers";
 import { Paged } from "../../server/paged";
 import type { Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -51,11 +51,39 @@ export class Receipts {
     return { writer, from: receipt.counter, through: receipt.counter, entries: [receipt] };
   }
 
-  /** `counter`'s receipt, none once `acked` passed it or its document retired. */
+  /** `counter`'s receipt, none once `acked` passed it or its document retired, each field it
+   * answers with the row its log holds under the record's dot ({@link Resend}). */
   async find(counter: number, acked = -1): Promise<Receipt | null> {
     if (counter <= acked) return null;
     const filed = await this.#holding(counter);
-    return filed?.entries[counter - filed.from] ?? null;
+    const receipt = filed?.entries[counter - filed.from] ?? null;
+    if (receipt?.fields === undefined) return receipt;
+    const fields: Committed[] = [];
+    for (const { field, row, logged } of receipt.fields) {
+      const doc =
+        logged === true
+          ? await this.db
+              .query("fieldLog")
+              .withIndex("by_dot", (q) =>
+                q
+                  .eq("field", field)
+                  .eq("writer", this.writer)
+                  .eq("counter", counter + 1),
+              )
+              .unique()
+          : null;
+      const answered = doc?.row ?? row;
+      fields.push(answered === undefined ? { field } : { field, row: answered });
+    }
+    return { ...receipt, fields };
+  }
+
+  /** {@link Resend}: `fields` as a receipt keeps them, a row the log holds under the record's dot
+   * named, not copied. */
+  static kept(this: void, fields: readonly Committed[]): ReceiptField[] {
+    return fields.map(({ field, row }) =>
+      row === undefined ? { field } : { field, logged: true as const },
+    );
   }
 
   async #holding(counter: number): Promise<Filed | null> {
@@ -185,7 +213,7 @@ export class Receipts {
       };
       if (part.effects !== undefined) [part.effects.inserts, inserts] = text(inserts);
       if (part.held !== undefined) [part.held.each, each] = text(each);
-      const kept: Committed[] = [];
+      const kept: ReceiptField[] = [];
       for (; field < fields.length && kept.length < LIMITS.arrayItems; field += 1) {
         const item = fields[field] ?? Receipts.#unfit();
         const bytes = DocumentSize.value(item) + (kept.length === 0 ? FIELDS_BYTES : 0);
@@ -333,14 +361,23 @@ export class Receipts {
   /** Names `field` among the fields `counter`'s receipt answers, where it is held, moving that
    * receipt into a document of its own and halving the rest of its document around it, so the
    * receipts of a call whose records flip one by one are each written again at most a logarithmic
-   * number of times ({@link Resend}). */
-  async refuse(counter: number, field: string): Promise<void> {
+   * number of times ({@link Resend}). The row the flip takes the ops of, `row`, is kept on the
+   * receipt where it named it logged. */
+  async refuse(counter: number, field: string, row: ArrayBuffer): Promise<void> {
     const filed = await this.#holding(counter);
     const at = filed === null ? -1 : counter - filed.from;
     const entry = filed?.entries[at];
     if (filed === null || entry === undefined) return;
     const entries = [...filed.entries];
-    entries[at] = { ...entry, fields: [...(entry.fields ?? []), { field }] };
+    entries[at] = {
+      ...entry,
+      fields: [
+        ...(entry.fields ?? []).map((held) =>
+          held.field === field && held.logged === true ? { field, row } : held,
+        ),
+        { field },
+      ],
+    };
     if (entries.length === 1) return await this.#patch(filed, entries);
     await this.#delete(filed);
     let low = 0;

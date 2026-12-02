@@ -105,6 +105,12 @@ export const bareValidator = () =>
   v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
 export type Bare = Infer<ReturnType<typeof bareValidator>>;
 
+/** {@link Resend}: a field a receipt answers, `logged` where its row is the one the log holds
+ * under the record's dot, which a resend reads there; `row` where a flip took that row's ops. */
+export const receiptFieldValidator = () =>
+  v.object({ ...committedValidator().fields, logged: v.optional(v.literal(true)) });
+export type ReceiptField = Infer<ReturnType<typeof receiptFieldValidator>>;
+
 export const receiptValidator = () =>
   v.object({
     counter: v.number(),
@@ -113,7 +119,7 @@ export const receiptValidator = () =>
     outcome: settledValidator(),
     effects: v.optional(effectsValidator()),
     error: v.optional(errorValidator()),
-    fields: v.optional(v.array(committedValidator())),
+    fields: v.optional(v.array(receiptFieldValidator())),
     /** {@link Resend} */
     held: v.optional(judgedValidator()),
     /** {@link Resent} */

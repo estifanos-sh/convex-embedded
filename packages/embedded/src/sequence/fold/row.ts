@@ -14,6 +14,7 @@ import type {
   Named,
   Row as RowLaw,
 } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Spelled } from "../../../../../docs/spec/fields/log.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Counter } from "../../../../../docs/spec/fields/ids.yaml";
 
@@ -460,6 +461,12 @@ export class Row {
 
   /** This row spelled against `base`, its writer's last logged row: {@link Named}. */
   spell(base: Row | undefined): Uint8Array {
+    return Row.spelled(this.lead(base), this.encode());
+  }
+
+  /** {@link Row.spell}'s bytes before its ops, which its whole encoding ends with alike
+   * ({@link Spelled}). */
+  lead(base: Row | undefined): Uint8Array {
     const stands =
       base !== undefined && base.counter > 0 && base.counter < this.counter ? base : undefined;
     const entries = stands?.frontier.entries ?? [];
@@ -483,11 +490,27 @@ export class Row {
         } else out.count(place);
         out.count(known);
       }
-      const ids = new Writers();
-      for (const [writer] of this.frontier.entries) ids.spelled(writer);
-      out.count(this.ops.length);
-      for (const op of this.ops) Ops.write(op, out, ids);
     });
+  }
+
+  /** The named spelling whose {@link Row.lead} is `lead` of the row `whole` encodes: both name the
+   * frontier's writers first in writer order, so the ops' bytes past them are one. */
+  static spelled(this: void, lead: Uint8Array, whole: Uint8Array): Uint8Array {
+    const reader = new Reader(whole);
+    const ids = new Writers();
+    reader.take(WRITER);
+    Codec.number(reader, "a u64 within a safe integer");
+    Codec.number(reader, "a u64 within a safe integer");
+    const count = reader.count();
+    for (let at = 0; at < count; at++) {
+      ids.readWriter(reader);
+      Codec.number(reader, "a u64 within a safe integer");
+    }
+    const ops = reader.rest;
+    const out = new Uint8Array(lead.length + ops.length);
+    out.set(lead);
+    out.set(ops, lead.length);
+    return out;
   }
 
   /** A row {@link Row.spell} spelled, read against `base`, its writer's last logged row: undefined

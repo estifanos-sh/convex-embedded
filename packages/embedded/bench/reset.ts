@@ -302,7 +302,7 @@ export class ResetCheck {
     for (let n = 0; n < scale; n += 1)
       await writer.mutation(seed, { run: `${run}:bulk`, n, text: "x".repeat(size) });
     await writer.idle();
-    // The bulk rows' 24 MiB, a rich text's log spelled twice beside it (fields/log.yaml, Spelled),
+    // The bulk rows' 24 MiB, a rich text's log and pages beside it (fields/log.yaml, Spelled),
     // pass what a cloud deployment writes in a second: the seeds after them wait out its limit.
     const paced = new Paced(hosted);
     const long = `${run}:long`;

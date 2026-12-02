@@ -1141,13 +1141,15 @@ Stamped:
 Spelled:
   rule: >-
     A log document holds its row closed and whole, which every read of the log at the deployment
-    decodes alone, and its named spelling (fields/merge.yaml, Named), which the feed sends in its
-    place. Its append reads its base, its writer's document below its counter by `["field",
-    "writer", "counter"]`, the last of a range only that writer's own appends and flips write, so
-    two writers' pushes never conflict on it, and closes the row over it; a flip keeps its header
-    and spells it again over the same base. The writer's last frontier is that document's row: no
-    document per writer and no write beside the append, at the price of the named bytes stored
-    beside the whole row.
+    decodes alone, and the lead of its named spelling (fields/merge.yaml, Named), the bytes before
+    its ops: both spellings name the frontier's writers first in writer order, so their ops are the
+    same bytes, and the feed sends the lead and the whole row's ops in the row's place, each op
+    stored once (principles.Cost: a value keeps one representation). Its append reads its base, its
+    writer's document below its counter by `["field", "writer", "counter"]`, the last of a range
+    only that writer's own appends and flips write, so two writers' pushes never conflict on it,
+    and closes the row over it; a flip keeps its header and spells it again over the same base.
+    The writer's last frontier is that document's row: no document per writer and no write beside
+    the append, at the price of the lead's few bytes beside the whole row.
   from: [Cursor, Settled, fields/merge.Named, principles.Cost]
 
 Bounded:
@@ -1646,7 +1648,8 @@ Unshown:
     what is shown conflicts with it and runs again from there. It reads the writer's rows above its row in the transaction, for a
     rendering push of a later row shows the earlier by prefix and now writes nothing else a flip
     reads. The flip names the field on the record's receipt, so a resend answers the
-    refusal (Answered). A failing row already shown does not flip: its field is Wedged.
+    refusal (Answered), and keeps there the row whose ops it takes where the receipt named it
+    logged (mutations/admission.yaml, Resend). A failing row already shown does not flip: its field is Wedged.
   from: [Feed, Rendered, Shown, Control, principles.NoLoss]
 
 Collected:

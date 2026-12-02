@@ -500,12 +500,16 @@ const removed = async (): Promise<boolean> => {
 };
 
 /** `bulk [rows] [size] [batch]`: the live `reset` check's bulk seed through the whole push path,
- * the bytes each table took beside the texts' own ({@link Replay.bulk}). */
+ * the bytes each table took beside the texts' own ({@link Replay.bulk}), each field's within
+ * {@link BULK} of them: a plain Convex insert of the same rows writes the rows alone. */
 const bulk = async (rows: number, size: number, batch: number): Promise<boolean> => {
-  let held = true;
-  for (const field of ["body", "rich"] as const) held &&= await bulked(rows, size, batch, field);
-  return held;
+  const held = [];
+  for (const field of ["body", "rich"] as const) held.push(await bulked(rows, size, batch, field));
+  return held.every(Boolean);
 };
+
+/** The most a bulk insert writes, as a multiple of the bytes its rows hold. */
+const BULK = 1.6;
 
 const bulked = async (
   rows: number,
@@ -516,12 +520,13 @@ const bulked = async (
   const ran = await new Replay(1).bulk(rows, size, batch, field);
   const data = rows * size;
   const total = [...ran.written.values()].reduce((sum, bytes) => sum + bytes, 0);
+  const held = ran.failure === undefined && total <= BULK * data;
   process.stdout.write(
-    `bulk ${field} ${rows} rows of ${size} B, ${batch} a push: wrote ${total} B, ${(total / data).toFixed(2)}x the texts' ${data} B${ran.failure === undefined ? "" : `; ${ran.failure.check}: ${ran.failure.message}`}\n`,
+    `bulk ${field} ${rows} rows of ${size} B, ${batch} a push: wrote ${total} B, ${(total / data).toFixed(2)}x the texts' ${data} B (at most ${BULK.toFixed(2)}x): ${held ? "held" : "red"}${ran.failure === undefined ? "" : `; ${ran.failure.check}: ${ran.failure.message}`}\n`,
   );
   for (const [table, bytes] of [...ran.written].sort(([, a], [, b]) => b - a))
     process.stdout.write(`bulk ${field}   ${table}: ${bytes} B, ${(bytes / data).toFixed(2)}x\n`);
-  return ran.failure === undefined;
+  return held;
 };
 
 const main = async (args: readonly string[]): Promise<number> => {

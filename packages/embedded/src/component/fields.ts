@@ -1386,7 +1386,7 @@ export const flip = mutation({
       ...(await Log.spelled(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
       refused: true,
     });
-    await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field);
+    await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field, doc.row);
     return true;
   },
 });

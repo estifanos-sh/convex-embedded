@@ -113,13 +113,14 @@ export class Log {
     });
   }
 
-  /** {@link Spelled}: `row` closed over its base and whole, and its named spelling over it. */
+  /** {@link Spelled}: `row` closed over its base and whole, and its named spelling's lead over it,
+   * which {@link Log.spelling} ends with the whole row's ops. */
   static async spelled(
     this: void,
     db: QueryCtx["db"],
     field: string,
     row: Row,
-  ): Promise<{ row: ArrayBuffer; named: ArrayBuffer }> {
+  ): Promise<{ row: ArrayBuffer; lead: ArrayBuffer }> {
     const doc = await db
       .query("fieldLog")
       .withIndex("by_dot", (q) =>
@@ -129,7 +130,12 @@ export class Log {
       .first();
     const base = doc === null ? undefined : Row.decode(Bytes.of(doc.row));
     const closed = Log.closed(row, base);
-    return { row: Bytes.buffer(closed.encode()), named: Bytes.buffer(closed.spell(base)) };
+    return { row: Bytes.buffer(closed.encode()), lead: Bytes.buffer(closed.lead(base)) };
+  }
+
+  /** {@link Spelled}: a log document's named spelling, as a feed sends it. */
+  static spelling(this: void, doc: Doc<"fieldLog">): ArrayBuffer {
+    return Bytes.buffer(Row.spelled(Bytes.of(doc.lead), Bytes.of(doc.row)));
   }
 
   /** {@link Shown} */
@@ -365,7 +371,8 @@ export class Log {
       docs + showing.ranges + ids * Lineage.DOCS >= room.documents ||
       showing.ranges + ids >= room.ranges;
     const read = async (doc: Doc<"fieldLog">): Promise<boolean> => {
-      bytes += doc.named.byteLength;
+      const spelled = Log.spelling(doc);
+      bytes += spelled.byteLength;
       docs += 1;
       const exempt = rows.length === 0 && holding && room.taken !== true;
       if (!exempt && (bytes > room.bytes || over(named.size))) return false;
@@ -384,7 +391,7 @@ export class Log {
         past = { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
         prefix = rows.length + 1;
       }
-      rows.push({ row: doc.named, ...(doc.refused === true ? { refused: true as const } : {}) });
+      rows.push({ row: spelled, ...(doc.refused === true ? { refused: true as const } : {}) });
       values.push(...carried);
       return true;
     };

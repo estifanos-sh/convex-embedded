@@ -430,7 +430,7 @@ export class Replicas {
       outcome,
       ...(effects === undefined ? {} : { effects }),
       ...(error === undefined ? {} : { error }),
-      ...(fields.length === 0 ? {} : { fields: [...fields] }),
+      ...(fields.length === 0 ? {} : { fields: Receipts.kept(fields) }),
       ...(verdicts === undefined || verdicts.each.length === 0 ? {} : { held: verdicts }),
     };
     const hex = this.writer.hex;
@@ -459,7 +459,10 @@ export class Replicas {
     } else this.#settled = this.owner.owe(this.row, held);
     if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, acked });
     await this.owner.receipts(hex).file(kept);
-    return Replicas.#receipted(kept, counter);
+    return {
+      ...Replicas.#receipted(kept, counter),
+      ...(fields.length === 0 ? {} : { fields: [...fields] }),
+    };
   }
 
   /**

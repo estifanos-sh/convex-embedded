@@ -54,7 +54,7 @@ export default defineSchema({
     writer: v.string(),
     counter: v.number(),
     row: v.bytes(),
-    named: v.bytes(),
+    lead: v.bytes(),
     refused: v.optional(v.literal(true)),
     rendered: v.optional(v.literal(true)),
     digest: v.optional(v.string()),
