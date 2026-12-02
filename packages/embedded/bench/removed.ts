@@ -53,10 +53,6 @@ export class RemovedCheck {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
     let stage = "start";
     const verdict = new Verdict(out, scale, "removed");
-    const guard = setTimeout(
-      () => verdict.fail(`the check stalled past its guard at ${stage}`),
-      guardMs,
-    );
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();
@@ -64,6 +60,13 @@ export class RemovedCheck {
     const emptied = { settled: 0, heads: 0, retained: 0 };
     const a = new Replica(join(stores, `removed-${run}-a`, "store.db"), url);
     const b = new Replica(join(stores, `removed-${run}-b`, "store.db"), url);
+    const guard = setTimeout(
+      () =>
+        verdict.fail(
+          `the check stalled past its guard at ${stage}: ${[a, b].map((device) => JSON.stringify(device.state()).slice(0, 2000)).join(" ")}`,
+        ),
+      guardMs,
+    );
     await a.open(true);
     await b.open(true);
     const read = (device: Replica, id: string) =>
@@ -190,11 +193,21 @@ export class RemovedCheck {
       await a.mutation(put, { id: removed, field: "text", value: VALUES.text.next });
       await settled(a, "the first device");
       await hosted.mutation(unset, { id: removed, field: "text", how: "patch" });
-      for (const device of [a, b])
-        await new Promise<void>((resolve) => {
-          device.watch<Held>(row, { id: removed as GenericId<"borns"> }, (answer) => {
-            if (answer !== null && answer !== undefined && !("text" in answer)) resolve();
-          });
+      const removing = stage;
+      for (const [name, device] of [
+        ["the first device", a],
+        ["the second device", b],
+      ] as const)
+        await new Promise<void>((resolve, reject) => {
+          device.watch<Held>(
+            row,
+            { id: removed as GenericId<"borns"> },
+            (answer) => {
+              stage = `${removing}: ${name} shows text ${plain(answer?.text)}`;
+              if (answer !== null && answer !== undefined && !("text" in answer)) resolve();
+            },
+            reject,
+          );
         });
       await a.tamper("presence");
       await a.mutation(put, { id: removed, field: "tag", value: "ran" });

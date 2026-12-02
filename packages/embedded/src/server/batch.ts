@@ -103,6 +103,7 @@ export const headValidator = () =>
     argument: v.optional(v.string()),
     expected: v.optional(v.any()),
     digest: v.string(),
+    unminted: v.optional(v.string()),
     moved: v.optional(v.literal(true)),
     born: v.optional(v.literal(true)),
     /** The digest of what the field's row holds, where the call knows it: a seat of it whose row
@@ -137,6 +138,8 @@ export const wroteValidator = () =>
     rowId: v.string(),
     name: v.string(),
     written: v.optional(v.any()),
+    /** The handler wrote the items its record added new, `expected`'s unminted form. */
+    unminted: v.optional(v.literal(true)),
     kept: v.optional(v.literal(true)),
     /** The handler wrote nothing of the field, so its row holds what it held before, or where
      * `seated`, what the record read of it ({@link SeatedLaw}). */

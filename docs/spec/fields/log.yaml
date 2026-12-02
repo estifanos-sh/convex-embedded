@@ -1426,9 +1426,14 @@ Prepared:
     only where it is not the row's value as the call's check read it on the call's own snapshot,
     which the replay reads its rows on (Snapshot), so the handler reads it from its row; and
     `render(S + ops)` only as the declared argument it rewrites. The replay judges what the handler
-    left by `render(S + ops)`'s digest, answering the value only where the handler wrote one apart
-    from it, and that it kept what it read where it wrote none and `render(S + ops)` is not
-    `render(S)`. A record whose handler kept what it read writes nothing to the field, as Convex
+    left by `render(S + ops)`'s digest, and by the digest of its unminted form where the record
+    added a list item or tree node: each item `render(S)` does not hold written new, without the
+    `_id` the record's ops minted it, and a new node's parent by its index, as a handler's run,
+    which never saw those ids, writes them (fields/kinds.yaml, Diff), so a record that appends an
+    object is applied as authored and its item keeps the id its device minted, never corrected to
+    the same value under another id and logged twice. It answers the value only where the handler
+    wrote one apart from both, and that it kept what it read where it wrote none and
+    `render(S + ops)` is not `render(S)`. A record whose handler kept what it read writes nothing to the field, as Convex
     writes nothing to a field its handler leaves: it is logged as sent with its ops retracted, which
     no fold applies and no fold flips, so its effect is the identity, no other writer's write is
     reverted, and a later record that names what it minted applies with that part no work

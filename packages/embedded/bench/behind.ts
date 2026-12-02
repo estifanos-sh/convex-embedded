@@ -119,8 +119,10 @@ export class BehindCheck {
       await writer.mutation(rewrite, { run, ...ITEMS, fill: at });
       await writer.idle();
     }
-    await BehindCheck.#rendered(client, run, REWRITES - 1);
     const wedged = writer.settled.filter((settled) => settled.outcome !== "applied").length;
+    // A refused rewrite never renders: its settlement ends the wait the row's answer would.
+    if (wedged > 0) failures.push(`the writer's rewrites settled ${String(wedged)} not applied`);
+    else await BehindCheck.#rendered(client, run, REWRITES - 1);
     stage = "return";
     const started = performance.now();
     await behind.online(true);
@@ -164,8 +166,12 @@ export class BehindCheck {
     const verdict = new Verdict(out, scale, "behind");
     verdict.watch();
     let stage = "open";
+    let devices: Replica[] = [];
     const guard = setTimeout(
-      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      () =>
+        verdict.fail(
+          `the check stalled past its guard at ${stage}: ${devices.map((device) => JSON.stringify(device.state()).slice(0, 2000)).join(" ")}`,
+        ),
       guardMs,
     );
     if (out === undefined)
@@ -185,6 +191,7 @@ export class BehindCheck {
         await hosted.mutation(seed, { run: tag });
         const behind = new Replica(join(stores, `behind-${run}`, `${records}-${rows}-a.db`), url);
         const writer = new Replica(join(stores, `behind-${run}`, `${records}-${rows}-b.db`), url);
+        devices = [behind, writer];
         await behind.open(true);
         await writer.open(true);
         await behind.hold(get, { run: tag }, Boolean);
@@ -194,9 +201,10 @@ export class BehindCheck {
         for (let at = 0; at < records; at += 1) await behind.mutation(grow, { run: tag, count: 1 });
         await writer.online(false);
         for (let at = 0; at < rows; at += 1) await writer.mutation(grow, { run: tag, count: 1 });
-        stage = `${tag}: the seed`;
+        stage = `${tag}: the seed, the writer's push`;
         await writer.online(true);
         await writer.idle();
+        stage = `${tag}: the seed, the deployment renders ${rows} items`;
         await BehindCheck.#shows(client, tag, rows);
         stage = `${tag}: return`;
         const since = Date.now() / 1000;

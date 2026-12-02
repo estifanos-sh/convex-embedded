@@ -60,6 +60,9 @@
  *   `10n` rows, as `walker/unheld.ts` does (S13);
  * - `born` counts the rows a call inserted that keep a later record's held write, `n` and `10n`
  *   rows, as `walker/born.ts` does (S16);
+ * - `unminted` counts the records adding list items, a rewrite of 1 and 12 items and an append
+ *   after it, whose replayed write applies as authored, and their log row's bytes, as
+ *   `walker/unminted.ts` does;
  * - `presence` removes, empties and writes again a held text and a held map in hosted runs,
  *   unstarted and started, and checks the stored row's key at each step against Removed
  *   (`walker/presence.ts`);
@@ -97,6 +100,7 @@ import { WrittenCost } from "./walker/written";
 import { AttachedCost } from "./walker/attached";
 import { UnheldCheck } from "./walker/unheld";
 import { BornCheck } from "./walker/born";
+import { UnmintedCheck } from "./walker/unminted";
 import { LiftedCheck } from "./walker/lifted";
 import { LargeCost } from "./walker/large";
 import { PresenceCheck } from "./walker/presence";
@@ -243,6 +247,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "unheld") {
   const { lines, flat } = await UnheldCheck.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "unminted") {
+  const { lines, flat } = await UnmintedCheck.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "born") {

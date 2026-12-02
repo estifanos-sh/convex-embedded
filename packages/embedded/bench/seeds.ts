@@ -248,7 +248,9 @@ export class SeedsCheck {
       await writer.idle();
     }
     this.#stage = `${tag}: the row shows the last rewrite`;
-    await this.#shows(tag, writes - 1);
+    // A refused rewrite never renders: its settlement ends the wait the row's answer would.
+    if (writer.settled.every((settled) => String(settled.outcome) === "applied"))
+      await this.#shows(tag, writes - 1);
     const wedged = await this.#failure(field);
     if (wedged !== undefined) this.#failures.push(`${tag}: wedged ${wedged}`);
     const outcomes: Record<string, number> = {};

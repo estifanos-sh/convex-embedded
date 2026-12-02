@@ -43,6 +43,7 @@ import { type Checked, Folds, type Place, type Wake } from "./folds";
 import { Settles, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
+import { Unminted } from "./unminted";
 import { Paged } from "./paged";
 import type { Installation } from "./installation";
 import type {
@@ -79,6 +80,9 @@ export interface Prepared {
   readonly expected?: Value;
   /** `expected`'s digest, by which the record's judge compares what the handler wrote. */
   readonly digest: string;
+  /** The digest of `expected` with the items the record added written new, which the judge takes
+   * as `expected` too ({@link Unminted}); none where it added none. */
+  readonly unminted?: string;
   /** `expected` is not `read`, so a handler that writes none of the field leaves it apart. */
   readonly moved?: true;
   /** The field's row is one a record of the call inserts, so it is bare and its row holds what
@@ -695,6 +699,7 @@ export class Heads {
       if (ended !== undefined) return ended;
       const unkeyed = checked.effects.some((effect) => effect.kind === "unkeyed");
       const expected = await holding.head.render();
+      const unminted = new Unminted(kind, read).written(expected);
       holding.shown = expected;
       this.#move(holding);
       if (held.edit !== undefined)
@@ -709,6 +714,7 @@ export class Heads {
         ...(Heads.#stored(holding, read) ? {} : { read }),
         ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
         digest: digest(expected),
+        ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
         ...(this.#born(holding.place)
           ? { born: true as const }
@@ -890,7 +896,9 @@ export class Heads {
       } else if (left?.seated === true) holding.physical = undefined;
       if (left?.written !== undefined) holding.row = digest(left.written);
       else if (left !== undefined && left.unwritten !== true)
-        holding.row = prepared.prepared.digest;
+        holding.row =
+          (left.unminted === true ? prepared.prepared.unminted : undefined) ??
+          prepared.prepared.digest;
       else if (left?.seated === true && prepared.prepared.read !== undefined)
         holding.row = digest(prepared.prepared.read);
       if (held.stamp !== undefined && !(Number.isSafeInteger(held.stamp) && held.stamp > 0))

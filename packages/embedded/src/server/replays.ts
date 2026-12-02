@@ -485,7 +485,7 @@ export class Replays {
       })),
     };
     const heads: Wrote[] = [];
-    for (const { table, rowId, name, digest: expected, moved } of replay.heads ?? []) {
+    for (const { table, rowId, name, digest: expected, unminted, moved } of replay.heads ?? []) {
       const left = (await capture.ledger.left(table, rowId, name))?.value;
       heads.push(
         left === undefined || left === null
@@ -497,7 +497,7 @@ export class Replays {
               ...(capture.lifted(table, rowId, name) ? { seated: true as const } : {}),
               ...(moved === true ? { kept: true as const } : {}),
             }
-          : { table, rowId, name, ...(digest(left) === expected ? {} : { written: left }) },
+          : Replays.#wrote({ table, rowId, name }, left, expected, unminted),
       );
     }
     let seats: ReadonlyMap<string, Seat> = new Map();
@@ -683,6 +683,21 @@ export class Replays {
       digest === (source?.digest(verdict.ref, value) ?? hashValue(Domain.PLAIN, value ?? null));
     merged.set(verdict.ref, { value: rendered, digest, unmoved, held: value });
     return { digest, unmoved };
+  }
+
+  /** {@link Carried}: what the handler left of a held field it wrote, judged by `render(S + ops)`'s
+   * digest and by its unminted form's, the items the record added written new. */
+  static #wrote(
+    this: void,
+    place: { table: string; rowId: string; name: string },
+    left: unknown,
+    expected: string,
+    unminted: string | undefined,
+  ): Wrote {
+    const at = digest(left);
+    if (at === expected) return place;
+    if (at === unminted) return { ...place, unminted: true };
+    return { ...place, written: left };
   }
 
   static #field(
