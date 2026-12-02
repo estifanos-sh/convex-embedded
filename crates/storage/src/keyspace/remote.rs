@@ -299,7 +299,11 @@ impl Keys<'_> {
             return Ok(());
         }
         let queue = self.envelopes(identity)?;
-        self.queue_delete(&queue, entry)?;
+        if self.remote_pending(identity)? > 1 {
+            self.queue_delete(&queue, entry)?;
+        } else {
+            self.queue_emptied(&queue, entry);
+        }
         self.count_add(identity, Count::Envelopes, -1)
     }
 

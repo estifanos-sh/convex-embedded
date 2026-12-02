@@ -8,7 +8,7 @@ use crate::manifest::Manifest;
 use crate::merge::{Member, Merge};
 use crate::range::Ranges;
 use crate::segment::{Builder, Lane, Near, Segment};
-use crate::version::{Mem, Version};
+use crate::version::{Buffers, Mem, Version};
 use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -356,7 +356,12 @@ impl Engine {
         let mut held: Vec<Near> = older.iter().map(|_| Near::default()).collect();
         let mut sources = Vec::with_capacity(members.len() + 2);
         if let Some(mem) = &job.mem {
-            mem.members((lower, upper), false, u64::MAX, &mut sources);
+            mem.members(
+                (lower, upper),
+                false,
+                u64::MAX,
+                (&mut sources, &mut Buffers::default()),
+            );
         }
         for (segment, lane) in members.iter().zip(job.readers.iter_mut()) {
             sources.push(Member::new(

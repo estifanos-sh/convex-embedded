@@ -82,6 +82,13 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Deletes `key`, the one entry `queue` holds, as its caller's count says: its front moves to
+    /// its prefix's end without a read for the next entry.
+    pub(crate) fn queue_emptied(&mut self, queue: &Queue, key: Vec<u8>) {
+        self.delete(key);
+        self.write(queue.front.clone(), queue.prefix.end());
+    }
+
     /// Moves `queue`'s front past `key`, every entry up to which the caller deleted: a queue
     /// drained in key order, which nothing writes into again.
     pub(crate) fn queue_past(&mut self, queue: &Queue, key: &[u8]) {

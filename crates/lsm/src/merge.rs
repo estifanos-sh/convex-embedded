@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use crate::Error;
 use crate::frame::{Item, Source};
 use crate::range::Shadow;
+use crate::version::Buffers;
 
 /// Sorted sources merged into one, the earliest source winning a key several hold, and a key
 /// an earlier source's range deletes left out. The sources' heads sit in a binary heap, so each
@@ -49,6 +50,15 @@ impl<'a> Member<'a> {
             head: None,
         }
     }
+
+    /// Hands its source's buffers back to `spare`, once its head lets go of the one it holds.
+    pub(crate) fn spare(self, spare: &mut Buffers) {
+        let Self { source, head, .. } = self;
+        drop(head);
+        if let Source::Mem(copies) = source {
+            copies.spare(spare);
+        }
+    }
 }
 
 impl<'a> Merge<'a> {
@@ -73,9 +83,9 @@ impl<'a> Merge<'a> {
         self.hidden
     }
 
-    /// The heap's buffer, for the next merge.
-    pub(crate) fn heap(self) -> Vec<usize> {
-        self.heap
+    /// Its members and its heap's buffer, for the next merge.
+    pub(crate) fn into_parts(self) -> (Vec<Member<'a>>, Vec<usize>) {
+        (self.members, self.heap)
     }
 
     /// Whether source `a`'s head comes before source `b`'s: the nearer key in the merge's

@@ -359,7 +359,8 @@ fn drained(n: u32) -> Result<bool, Error> {
 }
 
 /// Entries parsed, entries returned and allocations per scan of `limit` over a store of `n`
-/// rows at rest, from 100 keys spread across it.
+/// rows at rest, from 100 keys spread across it, each in a fresh transaction lent what the one
+/// before set up, as the store lends it.
 fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
     let options = Options {
         backlog: BACKLOG,
@@ -380,12 +381,14 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
     let engine = Arc::new(Engine::spooled(io, "scanned", options)?);
     host(&engine, Wake::Idle)?;
     let mut out = Vec::new();
+    let mut scratch = lsm::Scratch::default();
     for &limit in limits {
         let before = engine.counters().decoded;
         let (mut returned, mut allocations) = (0u64, 0u64);
         for probe in 0..100 {
             let from = key(probe * (n / 100) + 7);
             let txn = engine.transaction();
+            txn.lend(scratch);
             let (usage, visited) = HEAP.measure(|| {
                 txn.visit(
                     Bound::Included(&from),
@@ -399,6 +402,7 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
                 )
             });
             visited?;
+            scratch = txn.scratch();
             allocations += usage.blocks;
         }
         out.push((

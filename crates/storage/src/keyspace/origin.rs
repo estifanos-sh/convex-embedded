@@ -161,8 +161,7 @@ impl Keys<'_> {
         let prefix = self
             .origin_identity(generation, identity)?
             .ordinal(kind.cast_unsigned());
-        self.clear(&prefix);
-        Ok(())
+        self.clear_held(&prefix)
     }
 
     pub(crate) fn origin_read(

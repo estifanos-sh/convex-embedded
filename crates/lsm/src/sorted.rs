@@ -306,13 +306,15 @@ impl Sorted {
         Ok(found)
     }
 
-    /// Its entries within the bounds, ascending or descending, deletions among them.
+    /// Its entries within the bounds, ascending or descending, deletions among them, walked in
+    /// `buffers`, which [`Entries::buffers`] hands back.
     pub(crate) fn entries<'a>(
         &'a self,
-        lower: Bound<&'a [u8]>,
-        upper: Bound<&'a [u8]>,
+        (lower, upper): (Bound<&'a [u8]>, Bound<&'a [u8]>),
         descending: bool,
+        buffers: Buffers,
     ) -> Entries<'a> {
+        let Buffers { key, run, keys } = buffers;
         Entries {
             sorted: self,
             lower,
@@ -320,9 +322,13 @@ impl Sorted {
             descending,
             started: false,
             ended: false,
-            walk: Walk::default(),
-            run: Vec::new(),
-            keys: Vec::new(),
+            walk: Walk {
+                block: 0,
+                at: 0,
+                key,
+            },
+            run,
+            keys,
         }
     }
 
@@ -354,7 +360,11 @@ impl Sorted {
     /// Bytes of the values it holds, for the bench's resident count.
     #[cfg(feature = "counters")]
     pub(crate) fn values(&self) -> Result<u64, Error> {
-        let mut entries = self.entries(Bound::Unbounded, Bound::Unbounded, false);
+        let mut entries = self.entries(
+            (Bound::Unbounded, Bound::Unbounded),
+            false,
+            Buffers::default(),
+        );
         let (mut key, mut values) = (Vec::new(), 0);
         while let Some(value) = entries.next_into(&mut key)? {
             values += value.value().map_or_default(<[u8]>::len) as u64;
@@ -375,15 +385,6 @@ struct Walk {
 }
 
 impl Walk {
-    /// A walk from offset `at` in `block`, which a restart starts at.
-    const fn new(block: usize, at: usize) -> Self {
-        Self {
-            block,
-            at,
-            key: Vec::new(),
-        }
-    }
-
     /// Rebuilds the next key of `sorted` in [`Self::key`] and answers what the run holds for it,
     /// or `None` once the walk ends.
     fn next<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
@@ -461,6 +462,14 @@ struct Held {
     value: Option<(u32, u32)>,
 }
 
+/// The buffers a walk of a run rebuilds its keys in, kept from one scan to the next.
+#[derive(Default)]
+pub(crate) struct Buffers {
+    key: Vec<u8>,
+    run: Vec<Held>,
+    keys: Vec<u8>,
+}
+
 /// A run's entries within bounds, in one direction. Ascending, it walks each block from the
 /// restart run the lower bound falls in; descending, it reads one restart run at a time from the
 /// one the upper bound falls in and hands its entries out last first.
@@ -480,6 +489,15 @@ pub(crate) struct Entries<'a> {
 }
 
 impl<'a> Entries<'a> {
+    /// Its buffers, emptied, for the next walk.
+    pub(crate) fn buffers(self) -> Buffers {
+        let (mut key, mut run, mut keys) = (self.walk.key, self.run, self.keys);
+        key.clear();
+        run.clear();
+        keys.clear();
+        Buffers { key, run, keys }
+    }
+
     /// Places the walk at its first entry.
     fn start(&mut self) -> Result<(), Error> {
         self.started = true;
@@ -514,10 +532,8 @@ impl<'a> Entries<'a> {
                 (Bound::Included(bound) | Bound::Excluded(bound), Some(_)) => view.run(bound)?,
                 _ => None,
             };
-            self.walk = Walk::new(
-                block.unwrap_or(0),
-                run.map_or_default(|run| view.restart(run)),
-            );
+            self.walk.block = block.unwrap_or(0);
+            self.walk.at = run.map_or_default(|run| view.restart(run));
         }
         Ok(())
     }

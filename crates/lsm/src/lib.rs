@@ -64,3 +64,4 @@ pub use maintenance::{Load, Maintenance, Next, Phase, Pressure, Wake};
 pub use memory::MemoryIo;
 pub use pool::PoolIo;
 pub use range::Savepoint;
+pub use version::Scratch;

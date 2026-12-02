@@ -10,7 +10,7 @@ use crate::maintenance::Phase;
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges, Savepoint};
 use crate::segment::{self, Builder, Lane, Segment};
-use crate::version::{Mem, Version};
+use crate::version::{Mem, Scratch, Version};
 use crate::{Error, Io};
 
 mod clear;
@@ -803,8 +803,9 @@ pub struct Transaction {
     /// The version every read answers from, for a snapshot; otherwise each read pins the
     /// engine's current one.
     pinned: Option<Arc<Version>>,
-    /// What its scans keep from one to the next; a scan inside another's visit takes none.
-    scratch: std::cell::Cell<crate::version::Scratch>,
+    /// What its scans keep from one to the next, lent by its owner ([`Self::lend`]); a scan
+    /// inside another's visit takes none.
+    scratch: std::cell::Cell<Scratch>,
     /// What its reads may cache of what they decode: a write's, no block.
     admit: Admit,
 }
@@ -990,6 +991,19 @@ impl Transaction {
     #[must_use]
     pub fn staged(&self) -> bool {
         !self.overlay.is_empty()
+    }
+
+    /// Hands its scans what an earlier transaction's set up ([`Self::scratch`]), so a scan
+    /// allocates none of it again.
+    pub fn lend(&self, scratch: Scratch) {
+        self.scratch.set(scratch);
+    }
+
+    /// What its scans set up, holding nothing they read, for a later transaction's.
+    pub fn scratch(&self) -> Scratch {
+        let mut scratch = self.scratch.take();
+        scratch.release();
+        scratch
     }
 
     /// Commits every staged write as one frame; nothing staged commits nothing.

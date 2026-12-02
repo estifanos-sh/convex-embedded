@@ -171,19 +171,20 @@ impl Mem {
     }
 
     /// Its entries a reader at `stamp` sees within the bounds, `None` for a deletion, as merge
-    /// members: the memtable's, then the run's, which carries the log's range deletions.
+    /// members: the memtable's, then the run's, which carries the log's range deletions. Their
+    /// buffers come from `spare`, and go back to it through [`Member::spare`].
     pub(crate) fn members<'a>(
         &'a self,
         (lower, upper): (Bound<&'a [u8]>, Bound<&'a [u8]>),
         descending: bool,
         stamp: u64,
-        members: &mut Vec<Member<'a>>,
+        (members, spare): (&mut Vec<Member<'a>>, &mut Buffers),
     ) {
-        let copies = |cursor| {
+        let mut copies = |cursor| {
             Source::Mem(Copies {
                 cursor,
                 mem: self,
-                keys: [None, None],
+                keys: [spare.keys.pop(), spare.keys.pop()],
             })
         };
         let fresh = copies(Cursor::Fresh(
@@ -192,9 +193,10 @@ impl Mem {
         match &self.sorted {
             Some(sorted) => {
                 members.push(Member::new(fresh, &UNRANGED));
+                let walk = spare.walks.pop().unwrap_or_default();
                 members.push(Member::new(
                     copies(Cursor::Sorted(
-                        sorted.entries(lower, upper, descending),
+                        sorted.entries((lower, upper), descending, walk),
                         sorted.stamp,
                     )),
                     &self.ranges,
@@ -229,6 +231,18 @@ pub(crate) struct Copied {
 }
 
 impl<'a> Copies<'a> {
+    /// Hands its buffers back to `spare`: its key buffers no item holds any more, and its run's.
+    pub(crate) fn spare(self, spare: &mut Buffers) {
+        for held in self.keys.into_iter().flatten() {
+            if Arc::strong_count(&held) == 1 {
+                spare.keys.push(held);
+            }
+        }
+        if let Cursor::Sorted(entries, _) = self.cursor {
+            spare.walks.push(entries.buffers());
+        }
+    }
+
     /// A buffer no item holds: one of its two, else a new one.
     fn buffer(&mut self) -> Arc<Copied> {
         for held in &mut self.keys {
@@ -273,17 +287,16 @@ impl<'a> Iterator for Copies<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         let mut key = self.buffer();
         let read = self.read(&mut Arc::make_mut(&mut key).key);
-        let value = match read {
-            Ok(Some(value)) => value,
-            Ok(None) => return None,
-            Err(error) => return Some(Err(error)),
-        };
         let back = Arc::clone(&key);
         match self.keys.iter_mut().find(|held| held.is_none()) {
             Some(free) => *free = Some(back),
             None => self.keys[0] = Some(back),
         }
-        Some(Ok(Item::Copied(key, value)))
+        match read {
+            Ok(Some(value)) => Some(Ok(Item::Copied(key, value))),
+            Ok(None) => None,
+            Err(error) => Some(Err(error)),
+        }
     }
 }
 
@@ -407,8 +420,8 @@ impl Version {
     }
 
     /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, with
-    /// `overlay`'s writes and deletions over them, until it breaks; the scan's buffers come from
-    /// the transaction's `scratch`.
+    /// `overlay`'s writes and deletions over them, until it breaks; what the scan sets up comes
+    /// from the transaction's `scratch` and goes back to it.
     pub(crate) fn visit_over(
         &self,
         (overlay, scratch): (&Layer, &mut Scratch),
@@ -427,32 +440,44 @@ impl Version {
         }
         let descending = order == Order::Desc;
         let segments = self.segments.len();
-        let Scratch { lanes, heap } = scratch;
+        let Scratch {
+            lanes,
+            members,
+            heap,
+            buffers,
+            first,
+            last,
+        } = scratch;
         for lane in lanes.iter_mut().take(segments) {
             lane.reset(segments);
         }
         while lanes.len() < segments {
             lanes.push(Lane::new(segments));
         }
-        let mut members = Vec::with_capacity(1 + 2 * self.mems().count() + segments);
-        members.push(Member::new(
+        let mut sources: Vec<Member<'_>> = std::mem::take(members);
+        sources.reserve(1 + 2 * self.mems().count() + segments);
+        sources.push(Member::new(
             ordered(overlay, lower, upper, descending),
             &overlay.ranges,
         ));
         for mem in self.mems() {
-            mem.members((lower, upper), descending, self.stamp, &mut members);
+            mem.members(
+                (lower, upper),
+                descending,
+                self.stamp,
+                (&mut sources, buffers),
+            );
         }
         for (segment, lane) in self.segments.iter().zip(lanes.iter_mut()) {
-            members.push(Member::new(
+            sources.push(Member::new(
                 segment.range(lower, upper, descending, lane, admit),
                 segment.ranges(),
             ));
         }
-        let mut merge = Merge::new(members, std::mem::take(heap), descending);
+        let mut merge = Merge::new(sources, std::mem::take(heap), descending);
         let mut visited = 0;
         let mut stepped = 0;
         let mut dead = 0;
-        let mut span: Option<(Vec<u8>, Vec<u8>)> = None;
         for item in merge.by_ref() {
             if visited >= limit {
                 break;
@@ -465,23 +490,33 @@ impl Version {
                     break;
                 }
             } else {
-                dead += 1;
-                match &mut span {
-                    Some((_, last)) => {
-                        last.clear();
-                        last.extend_from_slice(item.key());
-                    }
-                    None => span = Some((item.key().to_vec(), item.key().to_vec())),
+                if dead == 0 {
+                    first.clear();
+                    first.extend_from_slice(item.key());
                 }
+                dead += 1;
+                last.clear();
+                last.extend_from_slice(item.key());
             }
         }
         let fair = visited as u64 + RESTART as u64;
         let wasted = (dead + merge.hidden()).saturating_sub(fair);
-        *heap = merge.heap();
+        let (sources, held) = merge.into_parts();
+        *heap = held;
+        // std collects a vector's own iterator in place, so the members, emptied, keep this
+        // scan's allocation for the next.
+        *members = sources
+            .into_iter()
+            .filter_map(|member| {
+                member.spare(buffers);
+                None::<Member<'static>>
+            })
+            .collect();
         Ok(Walk {
             stepped,
             wasted,
-            dead: span.filter(|_| wasted >= fair),
+            dead: (dead > 0 && wasted >= fair)
+                .then(|| (std::mem::take(first), std::mem::take(last))),
         })
     }
 }
@@ -510,10 +545,31 @@ fn ordered<'a>(
     })
 }
 
-/// What a transaction's scans keep from one to the next: each segment's lane and the merge's
-/// heap, so a scan after the first allocates neither again.
+/// What a transaction's scans keep from one to the next, which its owner lends it and takes back
+/// for the next transaction (`Transaction::lend`, `Transaction::scratch`), so a scan allocates
+/// none of it once one before it ran: each segment's lane, the merge's members and heap, the
+/// memtable sources' key buffers and the sorted runs' walks, and the first and last dead key a
+/// scan stepped onto. Taken back, it holds no block, partition or bytes read ahead.
 #[derive(Default)]
-pub(crate) struct Scratch {
+pub struct Scratch {
     lanes: Vec<Lane>,
+    members: Vec<Member<'static>>,
     heap: Vec<usize>,
+    buffers: Buffers,
+    first: Vec<u8>,
+    last: Vec<u8>,
+}
+
+impl Scratch {
+    /// Lets go of what its scans read, keeping its buffers' room.
+    pub(crate) fn release(&mut self) {
+        self.lanes.iter_mut().for_each(Lane::release);
+    }
+}
+
+/// The buffers a memtable's sources take: two key buffers each, and a sorted run's walk.
+#[derive(Default)]
+pub(crate) struct Buffers {
+    keys: Vec<Arc<Copied>>,
+    walks: Vec<crate::sorted::Buffers>,
 }

@@ -88,6 +88,14 @@ const STORE: &str = "store";
 /// Bytes of engine work one frame of a host's step budget stands for.
 pub(crate) const FRAME: u64 = 2048;
 
+/// What one store operation sets up and the next reuses: the buffers the keyspaces build keys
+/// in, and what the engine's scans set up (`lsm::Scratch`), which holds nothing a scan read.
+#[derive(Default)]
+struct Spare {
+    keys: Vec<Vec<u8>>,
+    scans: lsm::Scratch,
+}
+
 /// The store over the log-structured engine: typed keyspace work runs inside the open
 /// transaction, or alone in one committed at once.
 pub(crate) struct Driver {
@@ -97,8 +105,8 @@ pub(crate) struct Driver {
     open: Guarded<Open>,
     names: Guarded<Names>,
     kept: Guarded<crate::keyspace::kept::Kept>,
-    /// The buffers the store's keyspaces build keys in, kept from one operation to the next.
-    spare: Guarded<Vec<Vec<u8>>>,
+    /// What one operation sets up and the next reuses.
+    spare: Guarded<Spare>,
     generation: AtomicI64,
     ended: AtomicBool,
     corrupt: AtomicBool,
@@ -417,7 +425,7 @@ impl Driver {
             }),
             names: Guarded::new(Names::default()),
             kept: Guarded::new(crate::keyspace::kept::Kept::default()),
-            spare: Guarded::new(Vec::new()),
+            spare: Guarded::new(Spare::default()),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             corrupt: AtomicBool::new(false),
@@ -459,8 +467,8 @@ impl Driver {
     pub(crate) fn spared(&self) -> (u64, u64) {
         let spare = self.spare.lock();
         (
-            spare.len() as u64,
-            spare.iter().map(|bytes| bytes.capacity() as u64).sum(),
+            spare.keys.len() as u64,
+            spare.keys.iter().map(|bytes| bytes.capacity() as u64).sum(),
         )
     }
 
@@ -1090,15 +1098,21 @@ impl Driver {
         let mut open = self.open.lock();
         let generation = self.generation();
         let writable = self.writable();
-        let spare = std::mem::take(&mut *self.spare.lock());
+        let Spare { keys: spare, scans } = std::mem::take(&mut *self.spare.lock());
         if let Some(txn) = &mut open.txn {
+            txn.lend(scans);
             let mut keys = Keys::new(txn, (&self.names, &self.kept), generation, writable, spare);
             let done = work(&mut keys);
             keys.names_flush();
-            *self.spare.lock() = keys.spare();
+            let keys = keys.spare();
+            self.spare.write(Spare {
+                keys,
+                scans: txn.scratch(),
+            });
             return done.map_err(|error| self.found(error));
         }
         let mut alone = self.engine.transaction();
+        alone.lend(scans);
         self.kept.lock().begin();
         let mut keys = Keys::new(
             &mut alone,
@@ -1109,7 +1123,11 @@ impl Driver {
         );
         let done = work(&mut keys);
         keys.names_flush();
-        *self.spare.lock() = keys.spare();
+        let keys = keys.spare();
+        self.spare.write(Spare {
+            keys,
+            scans: alone.scratch(),
+        });
         let wrote = alone.staged();
         let done = done.and_then(|()| {
             if wrote && !writable {
@@ -1154,7 +1172,8 @@ impl Driver {
         (snapshot, stamp): (&mut lsm::Transaction, Option<u64>),
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let spare = std::mem::take(&mut *self.spare.lock());
+        let Spare { keys: spare, scans } = std::mem::take(&mut *self.spare.lock());
+        snapshot.lend(scans);
         let mut keys = Keys::reading(
             snapshot,
             (&self.names, &self.kept),
@@ -1163,7 +1182,11 @@ impl Driver {
             spare,
         );
         let out = work(&mut keys);
-        *self.spare.lock() = keys.spare();
+        let keys = keys.spare();
+        self.spare.write(Spare {
+            keys,
+            scans: snapshot.scratch(),
+        });
         let out = out.map_err(|error| self.found(error))?;
         if snapshot.staged() {
             return Err(StorageError::Invariant(

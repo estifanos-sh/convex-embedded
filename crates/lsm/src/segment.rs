@@ -1923,6 +1923,17 @@ impl Lane {
     pub(crate) fn reset(&mut self, sources: usize) {
         self.reader.reset(sources);
     }
+
+    /// Lets go of what its scans read: the partition, the bytes read ahead and the block its
+    /// slice was rebuilt from, keeping the room of its keys and slots.
+    pub(crate) fn release(&mut self) {
+        self.reader.part = None;
+        self.reader.buffer = Vec::new();
+        self.reader.buffered = 0..0;
+        if let Some(keyed) = self.spare.as_mut().and_then(Arc::get_mut) {
+            keyed.block = None;
+        }
+    }
 }
 
 /// The blocks a scan reads, in its order. A run of uncached blocks of one partition comes in one

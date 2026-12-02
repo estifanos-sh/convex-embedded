@@ -575,6 +575,28 @@ impl Keys<'_> {
         self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
     }
 
+    /// [`Self::clear`] only when an entry lies under `prefix`, so a prefix that holds nothing
+    /// leaves no range deletion, which a memtable would paint into its ranges and every later scan
+    /// of its log would merge past.
+    pub(crate) fn clear_held(&mut self, prefix: &Key) -> Result<(), StorageError> {
+        let end = prefix.end();
+        let mut held = false;
+        self.visit(
+            Bound::Included(prefix.as_bytes()),
+            Bound::Excluded(&end),
+            lsm::Order::Asc,
+            1,
+            &mut |_, _| {
+                held = true;
+                ControlFlow::Break(())
+            },
+        )?;
+        if held {
+            self.delete_range(prefix.as_bytes().to_vec(), end);
+        }
+        Ok(())
+    }
+
     /// Every entry under `prefix`, by its whole key.
     pub(crate) fn entries_under(&self, prefix: &Key) -> Result<Entries, StorageError> {
         let head = prefix.as_bytes();
