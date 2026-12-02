@@ -463,7 +463,7 @@ export class System {
         return await this.#push(step.d, 0);
       }
       case "push":
-        return await this.#push(step.d, step.stale, step.raced);
+        return await this.#push(step.d, step.stale, step.raced, step.ahead === true);
       case "hosted":
         return await this.#hosted(step.pick, step.at, step.stale);
       case "plain":
@@ -682,6 +682,7 @@ export class System {
     d: number,
     stale: number,
     raced?: { readonly pick: number; readonly at: number },
+    ended = false,
   ): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined || !device.online) return;
@@ -716,7 +717,7 @@ export class System {
     for (;;)
       try {
         outcomes = await this.#store.write(
-          async (ctx) => await this.#call(ctx, device, sending, checked, now, whole, seed),
+          async (ctx) => await this.#call(ctx, device, sending, checked, now, whole, seed, ended),
         );
         view = this.#deployment.stale ? checked : now;
         break;
@@ -832,6 +833,7 @@ export class System {
     now: number,
     whole: boolean,
     seed: string,
+    ended: boolean,
   ): Promise<Outcome[]> {
     const tie = writerTie(device.writer);
     const call: HeldCall = {
@@ -861,11 +863,13 @@ export class System {
       const held = fields[at];
       if (held === undefined) continue;
       const pushed = System.#pushed(record, held);
+      if (ended && at > 0) heads.unrun();
       stands.add(
         await heads.reads(pushed.counter, new Set(), at === 0, ROWS, async () => undefined),
       );
       const unnamed = stands.get(PLACE.table, PLACE.rowId, ROWS).get(PLACE.name) ?? this.#row.value;
       const preparing = await heads.prepare(pushed, async () => undefined);
+      if (ended) await System.#ahead(heads, sending.slice(at + 1), fields.slice(at + 1));
       const named = preparing.kind === "ready" ? preparing.held[0] : undefined;
       if (named !== undefined && !Values.equal(unnamed, named.read ?? this.#row.value))
         this.#fail(
@@ -936,6 +940,25 @@ export class System {
     await receipts.close();
     await heads.log(() => false);
     return outcomes;
+  }
+
+  /** `server/call.ts`'s shared run: every record after the one a run begins at prepared ahead, in
+   * order, up to the first a held field refuses, which the call drops. */
+  static async #ahead(
+    this: void,
+    heads: Heads,
+    later: readonly Kept[],
+    fields: readonly HeldField[],
+  ): Promise<void> {
+    for (const [at, record] of later.entries()) {
+      const held = fields[at];
+      if (held === undefined) return;
+      const pushed = System.#pushed(record, held);
+      await heads.reads(pushed.counter, new Set(), false, ROWS, async () => undefined);
+      if ((await heads.prepare(pushed, async () => undefined)).kind !== "refused") continue;
+      heads.drop(pushed);
+      return;
+    }
   }
 
   /** What a push whose records name no held field reads of it, beside the head on its snapshot

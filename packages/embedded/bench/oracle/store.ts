@@ -404,8 +404,18 @@ export class Versions {
   };
 
   /** What the deployment's mutations spent (`growth.ts`): every count of {@link counted}, and the
-   * documents they read and wrote and the bytes written, outside any read {@link paused}. */
-  readonly metered = { ranges: 0, gets: 0, read: 0, written: 0, bytes: 0, calls: 0, wire: 0 };
+   * documents they read and wrote, the bytes written and the further reads of a push, outside any
+   * read {@link paused}. */
+  readonly metered = {
+    ranges: 0,
+    gets: 0,
+    read: 0,
+    written: 0,
+    bytes: 0,
+    calls: 0,
+    wire: 0,
+    further: 0,
+  };
   #writing = 0;
   /** Reads the harness makes inside a mutation to check it, which no counter takes. */
   paused = 0;

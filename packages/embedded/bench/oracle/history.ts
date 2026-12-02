@@ -26,6 +26,10 @@ export type Step =
       readonly d: number;
       readonly stale: number;
       readonly raced?: { readonly pick: number; readonly at: number };
+      /** Each record's run ends after it, the call preparing every later record again before the
+       * next run, as a shared run does whose records each render a field the next names
+       * (docs/spec/mutations/replay.yaml, Runs). */
+      readonly ahead?: true;
     }
   /** A device writes and pushes at once, its handler refusing the write (unauthorised). */
   | { readonly t: "refuse"; readonly d: number; readonly pick: number; readonly at: number }
@@ -191,10 +195,11 @@ export class Histories {
           const raced: unknown = Reflect.get(step, "raced");
           const pick: unknown = typeof raced === "object" ? Reflect.get(Object(raced), "pick") : 0;
           const at: unknown = typeof raced === "object" ? Reflect.get(Object(raced), "at") : 0;
+          const ahead = Reflect.get(step, "ahead") === true ? { ahead: true as const } : {};
           decoded.push(
             typeof raced === "object" && typeof pick === "number" && typeof at === "number"
-              ? { t, d, stale: number("stale"), raced: { pick, at } }
-              : { t, d, stale: number("stale") },
+              ? { t, d, stale: number("stale"), raced: { pick, at }, ...ahead }
+              : { t, d, stale: number("stale"), ...ahead },
           );
           break;
         }
@@ -246,7 +251,7 @@ export class Histories {
       case "refuse":
         return `refuse d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
       case "push":
-        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}`;
+        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}`;
       case "hosted":
         return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}`;
       case "plain":

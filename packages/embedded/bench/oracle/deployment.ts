@@ -162,6 +162,7 @@ export class Deployment {
       ) => {
         const run = this.#handler(reference);
         this.calls += 1;
+        if (named(reference) === named(Folds.FURTHER)) this.store.meter("further", 1);
         if (named(reference) === named(Folds.CHECK))
           this.stale = options?.useStaleSnapshot === true;
         if (options?.useStaleSnapshot !== true) return await run(this.ctx(ctx, stale), args);

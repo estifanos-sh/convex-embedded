@@ -23,6 +23,7 @@ import {
 } from "../component/chunked/admit";
 import type { Kept } from "../component/chunked/applied";
 import type { Further } from "../component/chunked/further";
+import type { Doc } from "../component/server";
 import { Head } from "../component/chunked/head";
 import { Judged } from "../component/sequenced/judged";
 import type { Logging } from "../component/chunked/log";
@@ -202,6 +203,8 @@ export class Heads {
   /** Every held field the call's records name is open, so a record that does not name it reads
    * its `S`. */
   #opened = false;
+  /** Each chunk's parts a further read answered, by field, control version and chunk. */
+  readonly #furthered = new Map<string, readonly Doc<"chunkBodies">[]>();
 
   /** `places`: every held field the call's records carry; `held`: each record's entries; `born`:
    * each row a record the call runs inserts, by table and hosted id. */
@@ -278,16 +281,28 @@ export class Heads {
     return `${field}\u0000${counter}`;
   }
 
-  async #further(): Promise<Further> {
-    return {
-      bodies: async (field, incs, version) =>
-        (await this.ctx.runQuery(
+  /** {@link Behind}: a chunk read past the check, read once a call. The stale snapshot and the
+   * control's version fix its parts, so every head the call opens or rebuilds on the field at that
+   * version is handed the call's read of it. */
+  readonly #further: Further = {
+    bodies: async (field, incs, version) => {
+      const key = (inc: number): string =>
+        `${field}\u0000${version.counter}\u0000${version.nonce}\u0000${inc}`;
+      const unread = incs.filter((inc) => !this.#furthered.has(key(inc)));
+      if (unread.length > 0) {
+        const docs = await this.ctx.runQuery(
           Folds.FURTHER,
-          { field, incs: [...incs], version },
+          { field, incs: unread, version },
           { useStaleSnapshot: true },
-        )) ?? undefined,
-    };
-  }
+        );
+        if (docs === null) return undefined;
+        const parts = new Map<number, Doc<"chunkBodies">[]>(unread.map((inc) => [inc, []]));
+        for (const doc of docs) parts.get(doc.inc)?.push(doc);
+        for (const [inc, held] of parts) this.#furthered.set(key(inc), held);
+      }
+      return incs.flatMap((inc) => this.#furthered.get(key(inc)) ?? []);
+    },
+  };
 
   /** {@link Born}: a field of a row a record of the call inserts, whose row the call's
    * transaction writes, is bare: the row holds what the call's records' handlers left, their
@@ -433,7 +448,7 @@ export class Heads {
       ops: this.#ops.get(held.field) ?? [],
       ...(this.#born(place) ? { born: true } : {}),
     };
-    const head = await Head.open(checked.snap, asked, kind, at, await this.#further());
+    const head = await Head.open(checked.snap, asked, kind, at, this.#further);
     return {
       place,
       kind,
@@ -468,7 +483,7 @@ export class Heads {
       asked,
       kind,
       checked.value,
-      await this.#further(),
+      this.#further,
       base?.kept,
     );
     head.carry(holding.head.counter);

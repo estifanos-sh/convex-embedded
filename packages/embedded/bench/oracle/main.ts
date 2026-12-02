@@ -7,13 +7,15 @@
  * shortest failing history with its step log; `seed <n>` replays one seed and shrinks it. Every
  * line states the wall and CPU time it took, and the last the histories a second. Each seed also
  * draws a history of application calls through the whole push path ({@link Replay}); `calls <n>`
- * runs one with its log.
+ * runs one with its log; `behind` the behind check's push, every run ending after its record
+ * ({@link Behind}).
  */
 import { performance } from "node:perf_hooks";
 
 import { type Carried, Carry, type Count, type Shape } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { AXES, Growth, KINDS } from "./growth";
+import { Behind } from "./behind";
 import { FIELDED } from "./fielded";
 import { Replay } from "./replay";
 import { type Failure, System } from "./system";
@@ -442,10 +444,17 @@ const reruns = async (): Promise<boolean> => {
   return held;
 };
 
+const behind = async (): Promise<boolean> => {
+  const { lines, held } = await Behind.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  return held;
+};
+
 const main = async (args: readonly string[]): Promise<number> => {
   const began = performance.now();
   if (args[0] === "carry") return (await carry()) ? 0 : 1;
   if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
+  if (args[0] === "behind") return (await behind()) ? 0 : 1;
   if (args[0] === "growth" && FIELDED.some(([kind]) => args[1] === "fielded" || args[1] === kind)) {
     let red = 0;
     const said = (line: string) =>
@@ -568,10 +577,11 @@ const main = async (args: readonly string[]): Promise<number> => {
   );
   const carried = await carry();
   const rerun = await reruns();
+  const behinds = await behind();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
-  return failures.size === 0 && carried && rerun && grown ? 0 : 1;
+  return failures.size === 0 && carried && rerun && behinds && grown ? 0 : 1;
 };
 
 process.exitCode = await main(process.argv.slice(2));

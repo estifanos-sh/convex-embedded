@@ -1422,7 +1422,9 @@ Behind:
     chunk, map or dictionary entry. A read of `S` past them (a correction's chunks, a chunk, index
     chunk or keyed chunk a fold reaches once a correction or a refusal moved `S` from the state the
     check applied the call's ops to) reads its chunks with `useStaleSnapshot` on a control at `S`'s
-    version, and any other read, or a chunk read once the control moved there, reads `S` whole and
+    version, once a call: every `S` the call opens or builds again on the field at that version
+    reads the call's copy of it (principles.Cost), and any other read, or a chunk read once the
+    control moved there, reads `S` whole and
     judges the call again: its device sends it again with its check reading every chunk, once,
     and a call so read that still reaches a chunk none of its reads holds failed untyped
     (sync/push.yaml, Untyped), its records ending as their stubs, never sent whole again. No read
