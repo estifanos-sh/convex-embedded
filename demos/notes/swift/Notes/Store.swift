@@ -62,15 +62,6 @@ enum JSON: Codable, Equatable, ConvexEncodable {
   }
 }
 
-/// A document as `documents:list`, `documents:search`, `documents:read` and `pins:pinned` return it.
-struct Summary: Decodable, Equatable, Identifiable {
-  let _id: String
-  let title: String
-  @ConvexFloat var updatedAt: Double
-
-  var id: String { _id }
-}
-
 /// One page of a paginated query.
 struct PageResult<Item: Decodable & Equatable>: Decodable, Equatable {
   let page: [Item]
@@ -78,8 +69,26 @@ struct PageResult<Item: Decodable & Equatable>: Decodable, Equatable {
   let continueCursor: String
 }
 
+/// A failure as a screen shows it: what it says to a person, and the typed code it carries, which a
+/// screen switches on (a sealed value still waiting for its key, a write the deployment refused).
+struct Failure: Equatable, Error {
+  let message: String
+  let code: EmbeddedErrorCode?
+
+  init(_ error: Error) {
+    message = describe(error)
+    if case .EmbeddedError(_, let code, _)? = error as? ClientError { self.code = code } else { code = nil }
+  }
+
+  init(message: String) {
+    self.message = message
+    code = nil
+  }
+}
+
 /// What a failure says to a person: the message, and the typed code when it carries one.
 func describe(_ error: Error) -> String {
+  if let failure = error as? Failure { return failure.message }
   guard let failure = error as? ClientError else { return error.localizedDescription }
   switch failure {
   case .EmbeddedError(let message, let code, _):
@@ -110,7 +119,7 @@ final class Live<Value: Decodable & Equatable> {
   enum State: Equatable {
     case loading
     case ready(Value)
-    case failed(String)
+    case failed(Failure)
   }
 
   private(set) var state: State = .loading
@@ -147,7 +156,7 @@ final class Live<Value: Decodable & Equatable> {
       .sink(
         receiveCompletion: { [weak self] completion in
           guard case .failure(let error) = completion else { return }
-          MainActor.assumeIsolated { self?.settle(.failed(describe(error))) }
+          MainActor.assumeIsolated { self?.settle(.failed(Failure(error))) }
         },
         receiveValue: { [weak self] value in
           MainActor.assumeIsolated { self?.settle(.ready(value)) }
@@ -158,8 +167,10 @@ final class Live<Value: Decodable & Equatable> {
     if case .ready(let value) = state { value } else { nil }
   }
 
-  var failure: String? {
-    if case .failed(let message) = state { message } else { nil }
+  var failure: String? { failed?.message }
+
+  var failed: Failure? {
+    if case .failed(let failure) = state { failure } else { nil }
   }
 
   func close() {
@@ -189,7 +200,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
 
   private(set) var results: [Item] = []
   private(set) var status: Status = .loadingFirstPage
-  private(set) var failure: String?
+  private(set) var failed: Failure?
   /// A page that answered failed or is held again, so `results` stop short of rows already taken (`docs/spec/principles.yaml, Deterministic`).
   private(set) var broken = false
   @ObservationIgnored var changed: (() -> Void)?
@@ -210,6 +221,14 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
       return Live(client, name, paged)
     }
     add(nil)
+  }
+
+  var failure: String? { failed?.message }
+
+  /// Loads every page, each once the one before it has answered: a reader that needs the whole
+  /// list (a space's page tree joins every page row) asks again from its `changed`.
+  func loadAll() {
+    if status == .canLoadMore { loadMore() }
   }
 
   /// Asks for the page after the last one, once that one has answered and more remain.
@@ -256,11 +275,11 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
     taken.removeSubrange(first...)
     var items: [Item] = []
     var loading = false
-    var failed: String?
+    var failed: Failure?
     for page in pages[first...] {
       guard let result = page.value else {
         loading = true
-        failed = page.failure
+        failed = page.failed
         break
       }
       let before = items.count
@@ -279,7 +298,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
     let hurt = failed != nil || healing
     if hurt != broken { broken = hurt }
     if next != status { status = next }
-    if failed != failure { failure = failed }
+    if failed != self.failed { self.failed = failed }
     changed?()
   }
 }
@@ -292,8 +311,10 @@ final class Connection {
   enum Link { case starting, online, offline }
 
   private(set) var link: Link
+  /// The writes the deployment has not settled, sent or not.
+  private(set) var unsent = 0
   /// A write the deployment has not settled, sent or not.
-  private(set) var pending = false
+  var pending: Bool { unsent > 0 }
   /// The deployment is of another wire contract, so syncing waits for an update of this app.
   private(set) var outdated = false
   /// Told each time the socket opens.
@@ -314,7 +335,7 @@ final class Connection {
             : !deployed || state.hasEverConnected || state.connectionRetries > 0 ? .offline : .starting
           let opening = next == .online && self.link != .online
           if next != self.link { self.link = next }
-          if (state.inflightMutations > 0) != self.pending { self.pending = state.inflightMutations > 0 }
+          if state.inflightMutations != self.unsent { self.unsent = state.inflightMutations }
           if opening { self.opened?() }
         }
       }
@@ -360,12 +381,6 @@ final class Perf {
   func wrote(_ name: String, _ bytes: Int) {
     written[name, default: []].append(bytes)
     log.notice("wrote \(name, privacy: .public) \(bytes) B")
-  }
-
-  func scrolled(frames: Int, long: Int, worst: Double, budget: Double) {
-    log.notice(
-      "scroll frames=\(frames) long=\(long) worst=\(worst, format: .fixed(precision: 1)) ms budget=\(budget, format: .fixed(precision: 1)) ms"
-    )
   }
 
   func last(_ kind: Kind) -> Double? { samples[kind]?.last }

@@ -136,7 +136,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       guard let self, let first = self.lines.first(where: { Self.shape(self.content.rows[$0.id]) == .text }) else { return }
       focus(first.id, at: 0)
     }
-    content.tour = { [weak self] step in self?.tour(step) }
     watchKeystrokes()
     answer(Set(content.rows.keys))
   }
@@ -607,7 +606,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       let after = sibling(before: id)
       restructure { [content] in
         await content.send("blocks:insert", [
-          "documentId": .string(content.documentId), "parent": line.parent.map(JSON.string) ?? .null,
+          "space": .string(content.space), "page": .string(content.page), "parent": line.parent.map(JSON.string) ?? .null,
           "after": after.map(JSON.string) ?? .null, "type": .string("paragraph"), "props": .object(Typeset.base),
           "text": .string(""),
         ])
@@ -694,7 +693,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       for text in pasted.dropFirst() {
         guard
           let made = await content.send("blocks:insert", [
-            "documentId": .string(content.documentId), "parent": line.parent.map(JSON.string) ?? .null,
+            "space": .string(content.space), "page": .string(content.page), "parent": line.parent.map(JSON.string) ?? .null,
             "after": .string(after), "type": .string("paragraph"), "props": .object(Typeset.base), "text": .string(text),
           ])
         else { return nil }
@@ -710,7 +709,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     restructure { [content] in
       guard
         let made = await content.send("blocks:insert", [
-          "documentId": .string(content.documentId), "parent": parent.map(JSON.string) ?? .null,
+          "space": .string(content.space), "page": .string(content.page), "parent": parent.map(JSON.string) ?? .null,
           "after": .string(id), "type": .string("paragraph"), "props": .object(Typeset.base), "text": .string(""),
         ])
       else { return nil }
@@ -739,7 +738,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     restructure { [content] in
       guard
         let made = await content.send("blocks:insert", [
-          "documentId": .string(content.documentId), "parent": .null, "after": after.map(JSON.string) ?? .null,
+          "space": .string(content.space), "page": .string(content.page), "parent": .null, "after": after.map(JSON.string) ?? .null,
           "type": .string("paragraph"), "props": .object(Typeset.base), "text": .string(""),
         ])
       else { return nil }
@@ -811,11 +810,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       restructure { [content] in
         guard
           let rule = await content.send("blocks:insert", [
-            "documentId": .string(content.documentId), "parent": parent.map(JSON.string) ?? .null,
+            "space": .string(content.space), "page": .string(content.page), "parent": parent.map(JSON.string) ?? .null,
             "after": .string(id), "type": .string("divider"), "props": .object([:]), "text": .string(""),
           ]),
           let made = await content.send("blocks:insert", [
-            "documentId": .string(content.documentId), "parent": parent.map(JSON.string) ?? .null,
+            "space": .string(content.space), "page": .string(content.page), "parent": parent.map(JSON.string) ?? .null,
             "after": .string(rule), "type": .string("paragraph"), "props": .object(Typeset.base), "text": .string(""),
           ])
         else { return nil }
@@ -924,7 +923,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     input.textStorage.replaceCharacters(in: command, with: "")
     input.selectedRange = NSRange(location: at, length: 0)
     textViewDidChange(input)
-    if kind == .image {
+    if kind == .image, content.sealed {
+      content.fail("Images in a private space are not stored on this device yet.")
+    } else if kind == .image {
       placing = (input.id, line(input.id)?.parent)
       let picker = UIImagePickerController()
       picker.sourceType = .photoLibrary
@@ -960,7 +961,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private func place(_ picture: Picture, after: String, parent: String?) {
     content.post("local/attachments:image", [
       "bytes": .object(["$bytes": .string(picture.data.base64EncodedString())]),
-      "contentType": .string(picture.type), "documentId": .string(content.documentId), "name": .string(picture.name),
+      "contentType": .string(picture.type), "space": .string(content.space), "page": .string(content.page), "name": .string(picture.name),
       "token": .string(UUID().uuidString.lowercased()), "parent": parent.map(JSON.string) ?? .null, "after": .string(after),
       "width": .number(picture.width), "height": .number(picture.height),
     ])
@@ -1148,7 +1149,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         let text = item["content"]?["text"]?.string ?? ""
         guard
           let made = await content.send("blocks:insert", [
-            "documentId": .string(content.documentId), "parent": parent.map(JSON.string) ?? .null,
+            "space": .string(content.space), "page": .string(content.page), "parent": parent.map(JSON.string) ?? .null,
             "after": after.map(JSON.string) ?? .null, "type": .string(type),
             "props": item["props"] ?? .object([:]), "text": .string(text),
           ])
@@ -1219,109 +1220,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
   }
 
-  // MARK: Drills
-
-  private func tour(_ step: String) {
-    let texts = lines.filter { Self.shape(row($0.id)) == .text }
-    switch step {
-    case "slash":
-      landed = { input in input.insertText("/") }
-      tappedBelow(UITapGestureRecognizer())
-    case "format":
-      guard texts.count > 1 else { return }
-      focus(texts[1].id, at: 0)
-      active?.selectedRange = NSRange(location: 0, length: 4)
-    case "select":
-      select(lines.dropFirst(3).prefix(4).map(\.id))
-    case "type":
-      guard let line = texts.first(where: { row($0.id)?.content.text.hasPrefix("Still to do") == true }) else { return }
-      focus(line.id, at: Int.max)
-      active?.insertText(" today")
-    case "measure":
-      guard !texts.isEmpty else { return }
-      let middle = texts[texts.count / 2]
-      focus(middle.id, at: Int.max)
-      play(Array("typed in the middle").map(String.init)) { [weak self] in
-        self?.scrollThrough()
-      }
-    case "image":
-      guard let line = texts.first(where: { row($0.id)?.content.text.hasPrefix("Still to do") == true }) else { return }
-      let size = CGSize(width: 1200, height: 800)
-      let drawn = UIGraphicsImageRenderer(size: size, format: { let format = UIGraphicsImageRendererFormat(); format.scale = 1; return format }()).jpegData(withCompressionQuality: 0.85) { context in
-        let colors = [UIColor.systemTeal.cgColor, UIColor.systemIndigo.cgColor] as CFArray
-        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: nil) {
-          context.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
-        }
-      }
-      if let picture = Picture(drawn, .jpeg, "Drill") { place(picture, after: line.id, parent: line.parent) }
-    case "flow":
-      guard let line = texts.first(where: { row($0.id)?.content.text.hasPrefix("Still to do") == true }) else { return }
-      focus(line.id, at: Int.max)
-      play(["\n", "Milk", "\n", "\n", "## ", "Fresh heading", "\n", "- ", "Bullet one", "\n", "Nested", "\t", "\n", "\n", "Back out"])
-    default:
-      break
-    }
-  }
-
-  /// Plays keys into the editor as a keyboard would, each once the one before it has landed:
-  /// `\n` is Return, `\t` Tab, anything else typed text.
-  private func play(_ keys: [String], then: (() -> Void)? = nil) {
-    guard let key = keys.first, let input = active else {
-      then?()
-      return
-    }
-    let rest = Array(keys.dropFirst())
-    switch key {
-    case "\n": enter(input, input.selectedRange)
-    case "\t": format(.indent)
-    default: input.insertText(key)
-    }
-    Task { [weak self] in
-      await self?.content.settle()
-      guard let self else { return }
-      if self.moving > 0 || self.target != nil {
-        self.landed = { [weak self] _ in self?.play(rest, then: then) }
-      } else {
-        self.play(rest, then: then)
-      }
-    }
-  }
-
   // MARK: Measure
 
   /// A key went down: the keystroke's main-thread time runs from here.
   func pressed() {
     if keyAt == nil { keyAt = .now }
-  }
-
-  private var ticker: CADisplayLink?
-  private var frames: [CFTimeInterval] = []
-
-  /// Scrolls the note from top to bottom a step per frame, logging each frame's interval.
-  private func scrollThrough() {
-    view.window?.endEditing(true)
-    collection.setContentOffset(.zero, animated: false)
-    frames = []
-    let link = CADisplayLink(target: self, selector: #selector(stepScroll(_:)))
-    link.add(to: .main, forMode: .common)
-    ticker = link
-  }
-
-  @objc private func stepScroll(_ link: CADisplayLink) {
-    frames.append(link.timestamp)
-    let end = collection.contentSize.height + collection.adjustedContentInset.bottom - collection.bounds.height
-    let next = collection.contentOffset.y + 40
-    if next >= end {
-      link.invalidate()
-      ticker = nil
-      let intervals = zip(frames.dropFirst(), frames).map { ($0 - $1) * 1000 }
-      let budget = link.duration * 1000
-      let long = intervals.filter { $0 > budget * 1.5 }
-      perf.scrolled(frames: intervals.count, long: long.count, worst: intervals.max() ?? 0, budget: budget)
-      perf.report()
-      return
-    }
-    collection.contentOffset.y = next
   }
 
   /// Times each keystroke on the main thread: from the input asking to change to the end of the

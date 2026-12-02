@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Notes scans the code another of your devices shows, to add it to your account.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Notes syncs your edits straight to your other devices on this network.</string>
 	<key>UIAppFonts</key>

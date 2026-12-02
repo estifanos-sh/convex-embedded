@@ -1,0 +1,190 @@
+import ConvexMobile
+import Foundation
+
+// The rows the workspace's functions answer (`demos/notes/convex/lib/rows.ts`), a private space's
+// sealed fields already opened by the client: a sealed field this device cannot open yet fails the
+// whole answer `EMBEDDED_PENDING`, so a decoded row always holds plaintext.
+
+/// A page as `pages:list`, `pages:search`, `pages:get` and `local/pins:pinned` answer it.
+struct PageRow: Decodable, Equatable, Identifiable, Hashable {
+  let _id: String
+  let space: String
+  let title: String
+  /// A private page's title, opened; a shared page's is `title`.
+  let sealed: String?
+  let icon: String?
+  @ConvexFloat var updatedAt: Double
+  @OptionalConvexFloat var trashedAt: Double?
+
+  var id: String { _id }
+
+  /// The page's name: a shared page's merged title, a private one's opened `sealed`.
+  var name: String { sealed ?? title }
+
+  /// The name as a list shows it, "Untitled" while it is empty.
+  var shown: String { name.isEmpty ? "Untitled" : name }
+
+  func hash(into hasher: inout Hasher) { hasher.combine(_id) }
+}
+
+/// A page's tags and lock.
+struct MetaRow: Decodable, Equatable {
+  let tags: [String]
+  let locked: Bool?
+}
+
+/// A page and its meta as `pages:get` answers them.
+struct PageRead: Decodable, Equatable {
+  let page: PageRow
+  let meta: MetaRow?
+}
+
+enum Role: String, Decodable, CaseIterable, Identifiable {
+  case owner, editor, viewer
+
+  var id: String { rawValue }
+
+  var label: String {
+    switch self {
+    case .owner: "Owner"
+    case .editor: "Can edit"
+    case .viewer: "Can view"
+    }
+  }
+
+  var rank: Int {
+    switch self {
+    case .viewer: 0
+    case .editor: 1
+    case .owner: 2
+    }
+  }
+}
+
+/// A space's member: `user` the principal, `name` how they signed in.
+struct MemberRow: Decodable, Equatable, Identifiable {
+  let _id: String
+  let space: String
+  let user: String
+  let name: String
+  let role: Role
+
+  var id: String { _id }
+}
+
+/// One node of a space's page tree as the `e.tree` field holds it: its parent is another node's
+/// `_id`, or none at the top level.
+struct TreeNode: Decodable, Equatable {
+  let _id: String?
+  let parent: String?
+  let page: String
+
+  private enum CodingKeys: String, CodingKey { case _id, parent, page }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    _id = try container.decodeIfPresent(String.self, forKey: ._id)
+    parent = try? container.decodeIfPresent(String.self, forKey: .parent)
+    page = try container.decode(String.self, forKey: .page)
+  }
+}
+
+enum SpaceKind: String, Decodable {
+  case shared
+  case `private`
+}
+
+struct SpaceRow: Decodable, Equatable {
+  let _id: String
+  let kind: SpaceKind
+  let home: String?
+  let pages: [TreeNode]
+}
+
+/// One of the caller's spaces as `spaces:list` answers it.
+struct SpaceEntry: Decodable, Equatable, Identifiable {
+  let member: MemberRow
+  let space: SpaceRow
+  let home: PageRow?
+
+  var id: String { space._id }
+}
+
+/// One space as `spaces:get` answers it.
+struct SpaceRead: Decodable, Equatable {
+  let member: MemberRow
+  let space: SpaceRow
+}
+
+/// A page this device opened, as `local/recent:list` answers it.
+struct Visit: Decodable, Equatable, Identifiable {
+  let page: PageRow
+  @ConvexFloat var at: Double
+
+  var id: String { page._id }
+}
+
+/// A block whose text matched a search, as `blocks:search` answers it.
+struct Hit: Decodable, Equatable, Identifiable {
+  let _id: String
+  let space: String
+  let page: String
+  let text: String
+
+  var id: String { _id }
+}
+
+/// A comment, its private text opened.
+struct CommentRow: Decodable, Equatable, Identifiable {
+  let _id: String
+  @ConvexFloat var _creationTime: Double
+  let author: String
+  let name: String
+  let body: String
+  let sealed: String?
+  @ConvexFloat var reactions: Double
+
+  var id: String { _id }
+  var text: String { sealed ?? body }
+}
+
+/// A page's revision as `rev:list` answers it: a savepoint, or a write the deployment refused.
+struct Revision: Decodable, Equatable, Identifiable, Hashable {
+  let revId: String
+  let origin: String
+  let status: String
+  @ConvexFloat var createdAt: Double
+  let deleted: Bool
+  let value: JSON?
+  let code: String?
+  let data: JSON?
+
+  var id: String { revId }
+
+  var refused: Bool { origin == "rejected" }
+
+  func hash(into hasher: inout Hasher) { hasher.combine(revId) }
+}
+
+/// This device's keys as `_embedded/keys:state` answers them. It holds the codes: never log it.
+struct KeysState: Decodable, Equatable {
+  enum Kind: String, Decodable { case locked, unlocked }
+
+  let kind: Kind
+  let link: String?
+  let recovery: String?
+  let fingerprint: String
+  let unverified: [String]
+  /// The text a locked device shows for one of its account's devices to scan, null when unlocked;
+  /// absent from a core that does not answer it yet.
+  let request: String?
+}
+
+/// One of the account's devices, as `_embedded/keys:devices` lists it.
+struct DeviceRow: Decodable, Equatable, Identifiable {
+  let device: String
+  let name: String
+  let current: Bool
+
+  var id: String { device }
+}

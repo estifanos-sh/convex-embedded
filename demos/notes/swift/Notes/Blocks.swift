@@ -42,12 +42,20 @@ struct Rich: Decodable, Equatable {
   }
 }
 
-/// A block row as `documents:blocks` returns it: a class, so the page that read it, the pages'
-/// results and the body's rows share one copy of it.
+/// A block row as `pages:blocks` returns it: a class, so the page that read it, the pages'
+/// results and the body's rows share one copy of it. A private block's text and props are its
+/// opened `sealed` value, its plain `content` and `props` left empty.
 final class BlockRow: Decodable, Equatable, Identifiable {
   struct Children: Decodable, Equatable {
     let blocks: [String]?
   }
+
+  private struct Sealed: Decodable {
+    let content: Rich
+    let props: [String: JSON]
+  }
+
+  private enum CodingKeys: String, CodingKey { case _id, type, props, content, sealed, table, children }
 
   let _id: String
   let type: String
@@ -57,6 +65,21 @@ final class BlockRow: Decodable, Equatable, Identifiable {
   let children: Children
 
   var id: String { _id }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    _id = try container.decode(String.self, forKey: ._id)
+    type = try container.decode(String.self, forKey: .type)
+    table = try container.decodeIfPresent(JSON.self, forKey: .table)
+    children = try container.decode(Children.self, forKey: .children)
+    if let sealed = try container.decodeIfPresent(Sealed.self, forKey: .sealed) {
+      content = sealed.content
+      props = sealed.props
+    } else {
+      content = try container.decode(Rich.self, forKey: .content)
+      props = try container.decode([String: JSON].self, forKey: .props)
+    }
+  }
 
   static func == (a: BlockRow, b: BlockRow) -> Bool {
     a === b
@@ -74,11 +97,16 @@ struct Line: Equatable {
   let children: Int
 }
 
-/// A document's body as its rows, read a page at a time and laid out by the document's and each
-/// block's order, and the intents the editor sends about it: each a function of `blocks.ts`, sent
-/// one at a time in the order the editor asked, so an intent always meets the text the one before
-/// it left. Keystrokes into one block while a write runs are one write, the latest text with the
-/// base the first of them saw, as `Title` writes the title.
+/// A page's body as its rows, read a page at a time and laid out by the page's and each block's
+/// order, and the intents the editor sends about it: each a function of `blocks.ts`, sent one at a
+/// time in the order the editor asked, so an intent always meets the text the one before it left.
+/// Keystrokes into one block while a write runs are one write, the latest text with the base the
+/// first of them saw, as `Title` writes the title.
+///
+/// A private space's text is sealed, and a handler sees only its envelope
+/// (docs/spec/fields/sealed.yaml, Blind), so each intent that reads text goes to its device-run
+/// twin in `local/blocks.ts`, and a keystroke writes the block's whole value through
+/// `blocks:sealedWrite`: the head run decides between two concurrent writes of one block.
 @MainActor @Observable
 final class Body {
   private(set) var loaded = false
@@ -102,8 +130,8 @@ final class Body {
   /// answer that shows it so: a block this device made is refiled under its hosted id once its
   /// insert settles.
   @ObservationIgnored var renamed: ((String, String) -> Void)?
-  /// Puts the editor in a state a drill shows: `slash`, `format`, `select` or `type`.
-  var tour: ((String) -> Void)?
+  /// Told why the deployment refused a write; the device keeps it as a `rejected` revision.
+  @ObservationIgnored var refused: ((String) -> Void)?
   @ObservationIgnored var appeared: (() -> Void)?
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
   /// The pages' rows the last read met: a read looks up only those between the first and last that differ.
@@ -116,7 +144,10 @@ final class Body {
   /// The content this device last wrote to a block, until the block's row is read again: the row
   /// can predate the write.
   @ObservationIgnored private var wrote: [String: Rich] = [:]
-  @ObservationIgnored let documentId: String
+  @ObservationIgnored let space: String
+  @ObservationIgnored let page: String
+  /// Whether the page is in a private space, its blocks' text sealed.
+  @ObservationIgnored let sealed: Bool
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private let outline: Live<[String]>
   @ObservationIgnored private let blocks: Pages<BlockRow>
@@ -157,11 +188,13 @@ final class Body {
     let done: ((String?) -> Void)?
   }
 
-  init(client: ConvexClient, documentId: String) {
+  init(client: ConvexClient, space: String, page: String, sealed: Bool) {
     self.client = client
-    self.documentId = documentId
-    outline = Live(client, "documents:outline", ["id": documentId])
-    blocks = Pages(client, "documents:blocks", ["id": documentId], numItems: 64)
+    self.space = space
+    self.page = page
+    self.sealed = sealed
+    outline = Live(client, "pages:outline", ["id": page])
+    blocks = Pages(client, "pages:blocks", ["id": page], numItems: 64)
     outline.changed = { [weak self] in self?.answer() }
     blocks.changed = { [weak self] in
       self?.paged = true
@@ -169,7 +202,7 @@ final class Body {
     }
   }
 
-  var readFailure: String? { outline.failure ?? blocks.failure }
+  var readFailed: Failure? { outline.failed ?? blocks.failed }
 
   func reopen() {
     outline.reopen()
@@ -250,6 +283,11 @@ final class Body {
     await drain?.value
   }
 
+  /// Shows a failure of an intent the editor could not send.
+  func fail(_ message: String) {
+    failure = message
+  }
+
   func retry() {
     if failure != nil { failure = nil }
     reopen()
@@ -267,6 +305,7 @@ final class Body {
       let intent = queue.removeFirst()
       running = intent
       var send = intent.args
+      var name = intent.name
       var landed: (id: String, row: BlockRow, content: Rich)?
       if let change = intent.change {
         guard case .string(let id)? = send["id"], let row = rows[id] else {
@@ -275,27 +314,38 @@ final class Body {
           continue
         }
         let content = change.apply(wrote[id] ?? row.content)
-        send["content"] = content.json
+        if sealed {
+          name = "blocks:sealedWrite"
+          send = [
+            "space": .string(space), "id": .string(id), "type": .string(row.type),
+            "sealed": .object(["content": content.json, "props": .object(row.props)]),
+          ]
+        } else {
+          send["content"] = content.json
+        }
         landed = (id, row, content)
+      } else if sealed {
+        (name, send) = Self.sealed(name, send, space: space)
       }
       let args = JSON.object(send)
-      sent?(intent.name, (try? args.convexEncode().utf8.count) ?? 0)
+      sent?(name, (try? args.convexEncode().utf8.count) ?? 0)
       var made: String?
       do {
-        if intent.name.hasPrefix("local/") {
-          made = try await client.action(intent.name, with: send)
-        } else if intent.name == "blocks:insert" || intent.name == "blocks:split" {
-          made = try await client.mutation(intent.name, with: send)
-        } else if intent.name == "blocks:indent" || intent.name == "blocks:outdent" {
-          let _: Bool = try await client.mutation(intent.name, with: send)
+        if name.hasPrefix("local/") {
+          made = try await client.action(name, with: send)
+        } else if name == "blocks:insert" || name == "blocks:split" {
+          made = try await client.mutation(name, with: send)
+        } else if name == "blocks:indent" || name == "blocks:outdent" {
+          let _: Bool = try await client.mutation(name, with: send)
         } else {
-          try await client.mutation(intent.name, with: send)
+          try await client.mutation(name, with: send)
         }
         if let landed, rows[landed.id] === landed.row { wrote[landed.id] = landed.content }
         if failure != nil { failure = nil }
         if intent.typed != nil { committed?(intent.since) }
       } catch {
-        failure = describe(error)
+        let failed = Failure(error)
+        if failed.code == .rejected { refused?(failed.message) } else { failure = failed.message }
       }
       running = nil
       if let made { follow(made) }
@@ -307,12 +357,32 @@ final class Body {
     answer()
   }
 
+  /// A shared block's intent as a private block's: what reads the block's text runs on the device
+  /// (`local/blocks.ts`), and a new block's text and props are sealed, its plain ones left empty.
+  private static func sealed(_ name: String, _ args: [String: JSON], space: String) -> (String, [String: JSON]) {
+    var send = args
+    send["space"] = .string(space)
+    switch name {
+    case "blocks:set", "blocks:convert", "blocks:split", "blocks:merge":
+      return ("local/" + name, send)
+    case "blocks:insert":
+      let text = args["text"] ?? .string("")
+      let props = args["props"] ?? .object([:])
+      send["text"] = .string("")
+      send["props"] = .object([:])
+      send["sealed"] = .object(["content": .object(["text": text, "marks": .array([])]), "props": props])
+      return (name, send)
+    default:
+      return (name, args)
+    }
+  }
+
   /// Holds the id `id` answers until it answers another: a block made here is filed under its
   /// minted id until its insert settles, and is refiled under its hosted id then. A minted id is
   /// spelled with a `|`; a hosted one never changes.
   private func follow(_ id: String) {
     guard id.contains("|"), made[id] == nil else { return }
-    let live = Live<String?>(client, "documents:block", ["id": id])
+    let live = Live<String?>(client, "pages:block", ["id": id])
     live.changed = { [weak self] in self?.answer() }
     made[id] = live
   }

@@ -1,0 +1,392 @@
+import ConvexMobile
+import Foundation
+import Observation
+
+/// Where the detail shows, or the compact stack pushes.
+enum Route: Hashable {
+  case page(String)
+  case trash
+  case settings
+  case devices
+}
+
+/// The sheet over the workspace.
+enum Sheet: Identifiable, Equatable {
+  case newSpace
+  case share(String)
+  case search(String)
+  case scan(Scanning)
+
+  var id: String {
+    switch self {
+    case .newSpace: "new"
+    case .share(let space): "share \(space)"
+    case .search: "search"
+    case .scan(let scanning): "scan \(scanning)"
+    }
+  }
+}
+
+/// What a scan is for: a locked device's link or recovery code, another device's request, or a
+/// person's fingerprint. `keys.unlock` decides what any text does (docs/spec/sync/keys.yaml,
+/// Unlock); this only tells the scanner what to say.
+enum Scanning: String, Equatable {
+  case unlock
+  case add
+  case verify
+}
+
+/// A write the deployment refused, shown once as a banner: the device keeps it in the page's
+/// history (docs/spec/mutations/revisions.yaml).
+struct Refused: Equatable, Identifiable {
+  let id = UUID()
+  let page: String
+  let title: String
+  let reason: String
+}
+
+/// The signed-in user's workspace: their spaces, each space's page tree, this device's favorites
+/// and recent pages, the device's keys, and each page opened, held for the session.
+@MainActor @Observable
+final class Workspace {
+  let name: String
+  let client: ConvexClient
+  let spaces: Pages<SpaceEntry>
+  let pins: Pages<PageRow>
+  let recent: Pages<Visit>
+  let keys: Live<KeysState>
+  let devices: Live<[DeviceRow]>
+  /// The page, trash or settings the wide layout's detail shows.
+  var detail: Route?
+  /// The compact layout's stack above the sidebar.
+  var path: [Route] = []
+  var sheet: Sheet?
+  var failure: String?
+  var refused: Refused?
+  private(set) var models: [String: SpaceModel] = [:]
+  @ObservationIgnored private(set) weak var app: AppModel?
+  @ObservationIgnored private var opened: [String: PageModel] = [:]
+
+  init(app: AppModel, name: String) {
+    self.app = app
+    self.name = name
+    client = app.client
+    spaces = Pages(client, "spaces:list", numItems: 64)
+    pins = Pages(client, "local/pins:pinned", numItems: 64)
+    recent = Pages(client, "local/recent:list", numItems: 8)
+    keys = Live(client, "_embedded/keys:state")
+    devices = Live(client, "_embedded/keys:devices")
+    spaces.changed = { [weak self] in self?.listed() }
+  }
+
+  /// The spaces in the order the list answered them.
+  var ordered: [SpaceModel] { spaces.results.compactMap { models[$0.id] } }
+
+  var pinned: Set<String> { Set(pins.results.map(\.id)) }
+
+  /// The device's lock as the screens read it, nil while the keys load.
+  var lock: KeysState.Kind? { keys.value?.kind }
+
+  private func listed() {
+    spaces.loadAll()
+    for entry in spaces.results {
+      if let held = models[entry.id] {
+        held.listed(entry)
+      } else {
+        models[entry.id] = SpaceModel(entry, workspace: self)
+      }
+    }
+  }
+
+  func space(_ id: String) -> SpaceModel? { models[id] }
+
+  /// The page `id` names, opened once and held for the rest of the session, so it opens again at
+  /// once and offline.
+  func page(_ id: String, in space: SpaceModel) -> PageModel {
+    if let held = opened[id] { return held }
+    let page = PageModel(id: id, space: space, workspace: self)
+    opened[id] = page
+    return page
+  }
+
+  /// The page already held, or one opened in the space its row names.
+  func page(_ id: String) -> PageModel? {
+    if let held = opened[id] { return held }
+    for model in models.values where model.holds(id) { return page(id, in: model) }
+    return nil
+  }
+
+  /// Shows `route` in the detail, or pushed on the compact stack over the sidebar.
+  func show(_ route: Route) {
+    detail = route
+    path = [route]
+    if case .page(let id) = route { visit(id) }
+  }
+
+  /// Pushes a page over the one shown, on the compact stack, as a subpage link does.
+  func push(_ route: Route) {
+    detail = route
+    path.append(route)
+    if case .page(let id) = route { visit(id) }
+  }
+
+  private func visit(_ id: String) {
+    let at = Date().timeIntervalSince1970 * 1000
+    Task { await run("local/recent:visit", ["page": id, "at": at]) }
+  }
+
+  func toggleFavorite(_ page: String) async {
+    do {
+      let _: Bool = try await client.mutation("local/pins:toggle", with: ["page": page])
+    } catch {
+      failure = describe(error)
+    }
+  }
+
+  /// A new space, the caller its owner, its home page named `title`. A private space's name is
+  /// sealed by a second call, since a call seals only to an audience that stands when it is made.
+  func create(_ kind: SpaceKind, title: String) async -> Bool {
+    do {
+      let made: Made = try await client.mutation(
+        "spaces:create", with: ["kind": kind.rawValue, "title": kind == .shared ? title : ""])
+      if kind == .private {
+        try await client.mutation("pages:sealTitle", with: ["space": made.space, "id": made.home, "sealed": title])
+      }
+      return true
+    } catch {
+      failure = describe(error)
+      return false
+    }
+  }
+
+  private struct Made: Decodable {
+    let space: String
+    let home: String
+  }
+
+  /// A new page in `space` under `parent`, opened.
+  func create(in space: SpaceModel, under parent: String?) async {
+    var args: [String: ConvexEncodable?] = [
+      "space": space.id, "parent": parent, "after": nil, "title": "",
+    ]
+    if space.kind == .private { args["sealed"] = "" }
+    do {
+      let made: String = try await client.mutation("pages:create", with: args)
+      if let parent { space.collapsed.remove(parent) }
+      show(.page(made))
+    } catch {
+      failure = describe(error)
+    }
+  }
+
+  func trash(_ page: String) async {
+    if detail == .page(page) { detail = nil }
+    path.removeAll { $0 == .page(page) }
+    await run("pages:trash", ["id": page])
+  }
+
+  func restore(_ page: String) async { await run("pages:restore", ["id": page]) }
+
+  func purge(_ page: String) async { await run("pages:purge", ["id": page]) }
+
+  /// Drag in the sidebar: `page` dropped `where` `target` in `space`'s tree.
+  func move(_ page: String, onto target: String, _ place: Tree.Drop, in space: SpaceModel) async {
+    guard let moved = space.tree.moved(page, target, place) else { return }
+    await run("pages:move", ["id": page, "parent": moved.parent, "after": moved.after])
+  }
+
+  /// Takes a page to its space's top level, last.
+  func lift(_ page: String, in space: SpaceModel) async {
+    await run("pages:move", ["id": page, "parent": nil, "after": space.tree.last])
+  }
+
+  /// A scanned or typed code, given to `keys.unlock`, which decides what it does: a link or
+  /// recovery code unlocks a locked device, another device's request adds it, a recovery code on an
+  /// unlocked device confirms it, and a person's fingerprint pins their account.
+  func unlock(_ value: String) async -> String? {
+    do {
+      try await client.mutation("_embedded/keys:unlock", with: ["value": value])
+      return nil
+    } catch {
+      return describe(error)
+    }
+  }
+
+  func remove(device: String) async {
+    await run("_embedded/keys:remove", ["device": device])
+  }
+
+  func run(_ name: String, _ args: [String: ConvexEncodable?]) async {
+    do {
+      try await client.mutation(name, with: args)
+    } catch {
+      failure = describe(error)
+    }
+  }
+
+  /// Holds every failed query again, as the link that may have made it fail comes back.
+  func reopen() {
+    spaces.reopen()
+    pins.reopen()
+    recent.reopen()
+    keys.reopen()
+    devices.reopen()
+    for model in models.values { model.reopen() }
+    for page in opened.values { page.reopen() }
+  }
+
+  func close() async {
+    spaces.close()
+    pins.close()
+    recent.close()
+    keys.close()
+    devices.close()
+    for model in models.values { model.close() }
+    for page in opened.values { await page.close() }
+    opened = [:]
+  }
+}
+
+/// One space: its row and page tree, its pages, and which of them the sidebar folds.
+@MainActor @Observable
+final class SpaceModel: Identifiable {
+  let id: String
+  private(set) var entry: SpaceEntry
+  let row: Live<SpaceRead>
+  let pages: Pages<PageRow>
+  var collapsed: Set<String> = [] {
+    didSet { if collapsed != oldValue { build() } }
+  }
+  private(set) var tree = Tree(nodes: [], pages: [:], collapsed: [])
+  @ObservationIgnored private weak var workspace: Workspace?
+
+  init(_ entry: SpaceEntry, workspace: Workspace) {
+    id = entry.id
+    self.entry = entry
+    self.workspace = workspace
+    row = Live(workspace.client, "spaces:get", ["id": entry.id])
+    pages = Pages(workspace.client, "pages:list", ["space": entry.id], numItems: 64)
+    row.changed = { [weak self] in self?.build() }
+    pages.changed = { [weak self] in
+      self?.pages.loadAll()
+      self?.build()
+    }
+  }
+
+  func listed(_ next: SpaceEntry) {
+    if next != entry { entry = next }
+  }
+
+  var kind: SpaceKind { entry.space.kind }
+  var role: Role { (row.value?.member ?? entry.member).role }
+  var home: String? { entry.space.home }
+  var name: String { entry.home.map(\.name).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled space" }
+  var editable: Bool { role.rank >= Role.editor.rank }
+
+  /// Whether the page is this space's, as far as the loaded rows and the tree tell.
+  func holds(_ page: String) -> Bool {
+    page == home || byId[page] != nil || tree.rows.contains { $0.page == page }
+  }
+
+  @ObservationIgnored private var byId: [String: PageRow] = [:]
+
+  func row(_ page: String) -> PageRow? { page == home ? entry.home : byId[page] }
+
+  /// The pages above `page`, the top first.
+  func ancestors(_ page: String) -> [String] { tree.ancestors(page) }
+
+  private func build() {
+    byId = Dictionary(pages.results.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+    let next = Tree(nodes: (row.value?.space ?? entry.space).pages, pages: byId, collapsed: collapsed)
+    if next != tree { tree = next }
+  }
+
+  func reopen() {
+    row.reopen()
+    pages.reopen()
+  }
+
+  func close() {
+    row.close()
+    pages.close()
+  }
+}
+
+/// A space's page tree as the sidebar shows it, as `demos/notes/lib/workspace.ts` builds it: the
+/// space row's tree in pre-order joined to the page rows loaded so far, a trashed page hiding with
+/// its subpages. Built whole from one answer of each, in one pass over the nodes.
+struct Tree: Equatable {
+  /// One visible row: the page row once a page of `pages:list` delivered it, since the tree may
+  /// name it first.
+  struct Row: Equatable, Identifiable {
+    let page: String
+    let row: PageRow?
+    let depth: Int
+    let parent: String?
+    let children: Bool
+
+    var id: String { page }
+  }
+
+  /// Where a drop over a row puts the dragged page.
+  enum Drop { case before, inside, after }
+
+  let rows: [Row]
+  private let nodes: [(page: String, parent: String?)]
+
+  init(nodes tree: [TreeNode], pages: [String: PageRow], collapsed: Set<String>) {
+    var byKey: [String: String] = [:]
+    for node in tree { if let key = node._id { byKey[key] = node.page } }
+    let nodes = tree.map { node in (page: node.page, parent: node.parent.flatMap { byKey[$0] }) }
+    let parents = Set(nodes.compactMap(\.parent))
+    var depth: [String: Int] = [:]
+    var hidden: Set<String> = []
+    var rows: [Row] = []
+    for node in nodes {
+      let row = pages[node.page]
+      let level = node.parent.map { (depth[$0] ?? 0) + 1 } ?? 0
+      depth[node.page] = level
+      if node.parent.map(hidden.contains) == true || row?.trashedAt != nil {
+        hidden.insert(node.page)
+        continue
+      }
+      if collapsed.contains(node.page) { hidden.insert(node.page) }
+      rows.append(Row(page: node.page, row: row, depth: level, parent: node.parent, children: parents.contains(node.page)))
+    }
+    self.nodes = nodes
+    self.rows = rows
+  }
+
+  static func == (a: Tree, b: Tree) -> Bool { a.rows == b.rows }
+
+  /// The last page at the top level.
+  var last: String? { nodes.last { $0.parent == nil }?.page }
+
+  /// The `pages:move` arguments that put `page` `place` relative to `target`: before or after it
+  /// among its siblings, or last inside it; nil when the drop would put a page inside itself.
+  func moved(_ page: String, _ target: String, _ place: Drop) -> (parent: String?, after: String?)? {
+    if page == target || ancestors(target).contains(page) { return nil }
+    guard let at = nodes.first(where: { $0.page == target }) else { return nil }
+    let parent = place == .inside ? target : at.parent
+    let siblings = nodes.filter { $0.parent == parent && $0.page != page }.map(\.page)
+    switch place {
+    case .inside: return (parent, siblings.last)
+    case .after: return (parent, target)
+    case .before:
+      let index = siblings.firstIndex(of: target) ?? 0
+      return (parent, index > 0 ? siblings[index - 1] : nil)
+    }
+  }
+
+  /// The pages above `page`, the top first.
+  func ancestors(_ page: String) -> [String] {
+    let parents = Dictionary(nodes.map { ($0.page, $0.parent) }, uniquingKeysWith: { $1 })
+    var found: [String] = []
+    var at = parents[page] ?? nil
+    while let next = at, !found.contains(next) {
+      found.insert(next, at: 0)
+      at = parents[next] ?? nil
+    }
+    return found
+  }
+}
