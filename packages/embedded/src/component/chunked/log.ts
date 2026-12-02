@@ -62,11 +62,11 @@ export interface Logging {
 export class Log {
   constructor(private readonly store: Store) {}
 
-  /** `stamp`: the state's stamp in the transaction, read where the call trusted a view. */
-  async write(logging: Logging, stamp?: string): Promise<Id<"chunkRows">[]> {
+  /** `stood`: whether the state stands at the stamp the call's trusted view read. */
+  async write(logging: Logging, stood = true): Promise<Id<"chunkRows">[]> {
     if (
       logging.trusted !== undefined &&
-      (logging.trusted.stamp !== stamp ||
+      (!stood ||
         ((await this.store.admission(logging.writer))?.logged ?? null) !== logging.trusted.logged)
     )
       throw new ConvexError({ embeddedUnread: true });

@@ -89,7 +89,21 @@ export class Stamp {
   /** The stamp and the latest epoch as one value: two reads answer it alike only when no reset or
    * rotation came between them. */
   async version(): Promise<string> {
+    return Stamp.#version(await Stamp.row(this.db));
+  }
+
+  /** Whether the state stands as it did where {@link version} read `stamp`: no reset or rotation
+   * came between, the first stamp continuing the state before it ({@link Adopted}). */
+  async since(stamp: string): Promise<boolean> {
     const row = await Stamp.row(this.db);
+    const version = Stamp.#version(row);
+    return (
+      version === stamp ||
+      (stamp === Stamp.#version(null) && row?.first === true && row.resetting !== true)
+    );
+  }
+
+  static #version(this: void, row: Doc<"contracts"> | null): string {
     return [row?.wire ?? "", row?.resetting === true ? "resetting" : "", row?.epoch ?? ""].join(
       "\u0000",
     );

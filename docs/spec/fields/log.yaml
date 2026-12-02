@@ -1429,7 +1429,9 @@ Behind:
     a change that writes `S` for a writer without logging breaks this rule. A reset clears the
     counters with what they count (sync/reset.md), so the check also reads the state's stamp and
     epoch on its snapshot, and the log reads them again beside the counter, rolling the call back
-    whole when either moved; a call that trusted its snapshot and refused a held record logs, with
+    whole when either moved, but for the state's first stamp, whose epoch continues the state a
+    snapshot before it read (sync/reset.md, Adopted), so a deployment's first push, which stamps
+    it, is not rolled back for its own stamp; a call that trusted its snapshot and refused a held record logs, with
     no row, so its counter and stamp are read again too. A call naming the commit of its writer's
     last call answered since its driver opened trusts no snapshot older than it, which its log
     would roll back whole; a call naming none is judged by the counters and the stamp alone.

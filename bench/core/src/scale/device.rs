@@ -119,6 +119,15 @@ pub(super) struct Driven {
     pub(super) logged: BTreeMap<Option<u32>, u64>,
     /// The landing the core's last `landed` effect named (docs/spec/fields/base.yaml, Landed).
     pub(super) landed: Option<i64>,
+    /// Each call settled and what the core had published for every watch as it settled, kept
+    /// only for a gate that reads them.
+    pub(super) settles: Option<Vec<Settlement>>,
+}
+
+/// A call the core settled, and what it had published for each watch as it did.
+pub(super) struct Settlement {
+    pub(super) call: u32,
+    pub(super) shown: BTreeMap<u32, Vec<u8>>,
 }
 
 pub(super) struct Publication {
@@ -245,6 +254,7 @@ impl Driven {
             held: BTreeMap::new(),
             logged: BTreeMap::new(),
             landed: None,
+            settles: None,
         })
     }
 
@@ -305,6 +315,7 @@ impl Driven {
         let held = &mut self.held;
         let logged = &mut self.logged;
         let landed = &mut self.landed;
+        let settles = &mut self.settles;
         let plays = self.plays;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
@@ -313,7 +324,15 @@ impl Driven {
             }
             while !input.rest().is_empty() {
                 match CoreEffect::decode(input)? {
-                    CoreEffect::Settle { call, answer } => answers.push((call, answer)),
+                    CoreEffect::Settle { call, answer } => {
+                        if let Some(settles) = settles.as_mut() {
+                            settles.push(Settlement {
+                                call,
+                                shown: held.clone(),
+                            });
+                        }
+                        answers.push((call, answer));
+                    }
                     CoreEffect::Log { provider, .. } => {
                         *logged.entry(provider).or_default() += 1;
                     }

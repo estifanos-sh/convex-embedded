@@ -299,11 +299,11 @@ export const log = mutation({
   },
   handler: async (ctx, { verdicts, rows, forget, ...args }) => {
     await new Receipts(ctx.db, args.writer).hold(Paged.decode(verdicts ?? []));
-    const stamp = args.trusted === undefined ? undefined : await new Stamp(ctx.db).version();
+    const stood = args.trusted === undefined || (await new Stamp(ctx.db).since(args.trusted.stamp));
     return Paged.encode(
       await new Log(new ConvexStore(ctx)).write(
         { ...args, rows: Paged.decode(rows), forget: Paged.decode(forget) },
-        stamp,
+        stood,
       ),
     );
   },

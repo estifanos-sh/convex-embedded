@@ -498,7 +498,9 @@ export class Replay {
    * later to commit, stands: the row holds no key and the field renders the empty value. Unsettled,
    * the hosted run's `S` holds no other writer's unfolded row (docs/spec/fields/log.yaml, Hosted), so
    * the device's insert beside the removal is left: the row and the field both hold it
-   * (docs/spec/fields/log.yaml, Removed).
+   * (docs/spec/fields/log.yaml, Removed). The device's push is its writer's first and stamps the
+   * state, which no call stamped before: its view, read before that stamp, stands under the epoch
+   * the stamp begins (docs/spec/fields/log.yaml, Behind).
    */
   async removed(stand: "settled" | "unsettled"): Promise<Removal> {
     return await this.#quiet(async () => {
@@ -518,23 +520,6 @@ export class Replay {
       };
       try {
         await this.#guard(async () => {
-          const before = this.#key();
-          const local = this.#local();
-          this.#counter += 1;
-          await this.#push([
-            this.#sent(
-              "insert",
-              { key: before },
-              this.#counter,
-              before,
-              false,
-              [],
-              local,
-              (rows) => {
-                rows.set(before, { ...EMPTY, key: before });
-              },
-            ),
-          ]);
           await this.#registry.mutation("notes:note", { key, value: "written", insert: true });
           const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
           if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
