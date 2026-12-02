@@ -112,6 +112,19 @@ trace drawing four: their counts at N and 10N, the reopen, the work-left and the
 what a view shows is the trace's.
 The outbox, peer and admit models (`lean/Embedded/Outbox.lean`, `Peer.lean`, `Admit.lean`) keep their
 theorems and proofs and have no trace race: each is one engine, held by `--race oracle`.
+The deployment side of `--race oracle` also draws, each seed, a history of application calls
+(`bench/oracle/replay.ts`) over a small app (`bench/oracle/app.ts`: one table with a plain number
+and a held field of each kind): each call is one push through the app's `embedded:push`, `Runs`,
+`Replays`, the component's push and its carried functions, run in process by their registered
+handlers (`bench/oracle/registry.ts`), the scheduled settle jobs drained between calls. Its records
+insert (one refused after it wrote), insert and write a field of the row in one handler, edit a
+field reading an app query before or after the write, edit through a nested replicated call, and
+delete, born rows edited in the call that inserted them and in a later call with the insert still
+unsettled. The judge: a record answered `merge`, `head` or `none` leaves its write in the row, a
+record answered `rejected` leaves none, and after each settle every row holds what plain Convex
+running the same calls holds (docs/spec/principles.yaml, NoLoss); a record a settle's fold flips
+after an applied answer is counted and printed, not gated. `oracle.mjs calls <seed>` runs one
+history with its log.
 `run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
 store of its own (laid out by `bench-peer book lay`) and an endpoint that advertises itself by DNS-SD and
 browses the local network, each told the other's key as its core's wanted set, whose `browse`

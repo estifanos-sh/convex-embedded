@@ -1,0 +1,228 @@
+/**
+ * The deployment's functions in process, each run by its registered handler over a
+ * {@link Versions} transaction as Convex runs it: the component's every module, and whatever an
+ * application registers beside them (its push endpoint, its replicated functions, their
+ * transports, its run and settle modules). A function's `ctx` answers `runQuery` and
+ * `runMutation` in the caller's transaction, a nested mutation behind a savepoint its throw drops
+ * (Convex's subtransaction), and a query asked `useStaleSnapshot` on the newest committed version;
+ * values cross every call as Convex's JSON carries them. `scheduler.runAfter` and `runAt` insert a
+ * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
+ * in a mutation of its own, as Convex's scheduler does once the caller commits.
+ */
+import { convexToJson, jsonToConvex, type Value } from "convex/values";
+
+import * as chunks from "../../src/component/chunks";
+import * as contracts from "../../src/component/contracts";
+import * as directory from "../../src/component/directory";
+import * as fields from "../../src/component/fields";
+import * as keyrings from "../../src/component/keyrings";
+import * as protocol from "../../src/component/protocol";
+import * as receipts from "../../src/component/receipts";
+import * as replicas from "../../src/component/replicas";
+import * as rev from "../../src/component/rev";
+import * as rows from "../../src/component/rows";
+import * as steps from "../../src/component/steps";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import type { Ctx, Doc, Versions } from "./store";
+
+type Handler = (ctx: object, args: unknown) => Promise<unknown>;
+
+const COMPONENT = "_reference/childComponent/embedded/";
+const JOBS = "_scheduled_functions";
+
+/** A function reference's name: `module:export` as Convex's `getFunctionName` spells it, and a
+ * component reference (`components.embedded.fields.push`) by its module and export too. */
+const named = (reference: unknown): string => {
+  const name: unknown = Reflect.get(Object(reference), Symbol.for("functionName"));
+  if (typeof name === "string") return name;
+  const path: unknown = Reflect.get(Object(reference), Symbol.for("toReferencePath"));
+  if (typeof path !== "string" || !path.startsWith(COMPONENT))
+    throw new EmbeddedInvariantError(`oracle: a reference to no function (${String(path)})`);
+  const rest = path.slice(COMPONENT.length);
+  const at = rest.lastIndexOf("/");
+  return `${rest.slice(0, at)}:${rest.slice(at + 1)}`;
+};
+
+/** A value as it crosses a function call: Convex's JSON and back, `undefined` as `null`. */
+const crossed = (value: unknown): unknown =>
+  value === undefined ? null : jsonToConvex(convexToJson(Registry.value(value)));
+
+export class Registry {
+  readonly #handlers = new Map<string, Handler>();
+  /** The jobs {@link drain} ran, by name. */
+  readonly ran = new Map<string, number>();
+
+  constructor(private readonly store: Versions) {
+    for (const [module, exports] of Object.entries({
+      chunks,
+      contracts,
+      directory,
+      fields,
+      keyrings,
+      protocol,
+      receipts,
+      replicas,
+      rev,
+      rows,
+      steps,
+    }))
+      for (const [name, registration] of Object.entries(exports))
+        this.add(`${module}:${name}`, registration);
+  }
+
+  /** `value` typed as a Convex value: the oracle's own values are built as Convex's. */
+  static value(this: void, value: unknown): Value {
+    const held: Value = Reflect.apply((input: Value) => input, undefined, [value]);
+    return held;
+  }
+
+  /** `registration` under `name`, where it is a registered Convex function. */
+  add(name: string, registration: unknown): void {
+    const held: unknown = Reflect.get(Object(registration), "_handler");
+    const kind =
+      Reflect.get(Object(registration), "isQuery") === true ||
+      Reflect.get(Object(registration), "isMutation") === true;
+    if (typeof held !== "function" || !kind) return;
+    this.#handlers.set(name, async (ctx, args) =>
+      Promise.resolve(Reflect.apply(held, undefined, [ctx, args])),
+    );
+  }
+
+  #handler(reference: unknown): { name: string; run: Handler } {
+    const name = named(reference);
+    const run = this.#handlers.get(name);
+    if (run === undefined) throw new EmbeddedInvariantError(`oracle: no function ${name}`);
+    return { name, run };
+  }
+
+  /** A function's context over `ctx`, `name` its metadata's. */
+  ctx(ctx: Ctx, name: string, writable: boolean): object {
+    const meta: unknown = ctx.meta;
+    const schedule = async (at: number, reference: unknown, args: unknown): Promise<string> => {
+      if (!writable) throw new EmbeddedInvariantError("oracle: a query scheduled a function");
+      ctx.used.functionsScheduled += 1;
+      return await ctx.db.insert(JOBS, {
+        name: named(reference),
+        args: crossed(args ?? {}),
+        scheduledTime: at,
+        state: { kind: "pending" },
+      });
+    };
+    return {
+      db: ctx.db,
+      meta: {
+        getSnapshotTs: Reflect.get(Object(meta), "getSnapshotTs"),
+        getTransactionMetrics: Reflect.get(Object(meta), "getTransactionMetrics"),
+        getFunctionMetadata: async () => ({ name, visibility: "public" }),
+        getRequestMetadata: async () => ({ requestId: "oracle", ip: null, userAgent: null }),
+      },
+      auth: { getUserIdentity: async () => null },
+      storage: {
+        getUrl: async () => null,
+        generateUploadUrl: async () => "oracle:upload",
+        delete: async () => undefined,
+      },
+      ...(writable
+        ? {
+            scheduler: {
+              runAfter: async (delay: number, reference: unknown, args?: unknown) =>
+                await schedule(delay, reference, args),
+              runAt: async (at: number, reference: unknown, args?: unknown) =>
+                await schedule(at, reference, args),
+              cancel: async (id: string) => {
+                await ctx.db.patch(JOBS, id, { state: { kind: "canceled" } });
+              },
+            },
+          }
+        : {}),
+      runQuery: async (
+        reference: unknown,
+        args?: unknown,
+        options?: { useStaleSnapshot?: boolean },
+      ) => {
+        const { name: called, run } = this.#handler(reference);
+        if (options?.useStaleSnapshot === true)
+          return await this.store.read(this.store.now, async (read) =>
+            crossed(await run(this.ctx(read, called, false), crossed(args ?? {}))),
+          );
+        return crossed(await run(this.ctx(ctx, called, false), crossed(args ?? {})));
+      },
+      runMutation: async (reference: unknown, args?: unknown) => {
+        if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
+        const { name: called, run } = this.#handler(reference);
+        const restore = ctx.mark();
+        try {
+          return crossed(await run(this.ctx(ctx, called, true), crossed(args ?? {})));
+        } catch (error) {
+          restore();
+          throw error;
+        }
+      },
+    };
+  }
+
+  /** The mutation `name` run on its own, committed unless it throws. */
+  async mutation(name: string, args: unknown): Promise<unknown> {
+    const { run } = this.#handler(Registry.reference(name));
+    return await this.store.write(async (ctx) =>
+      crossed(await run(this.ctx(ctx, name, true), crossed(args))),
+    );
+  }
+
+  /** The query `name` at the newest version. */
+  async query(name: string, args: unknown): Promise<unknown> {
+    const { run } = this.#handler(Registry.reference(name));
+    return await this.store.read(this.store.now, async (ctx) =>
+      crossed(await run(this.ctx(ctx, name, false), crossed(args))),
+    );
+  }
+
+  static reference(this: void, name: string): object {
+    return { [Symbol.for("functionName")]: name };
+  }
+
+  /** Every pending job run, each in a mutation of its own, in the order its time and then its
+   * scheduling put it, until none is left; a job that throws is marked failed and named. At most
+   * `most` runs: past them the jobs never went idle. */
+  async drain(most: number): Promise<{ runs: number; failed: string[] }> {
+    const failed: string[] = [];
+    for (let runs = 0; ; runs += 1) {
+      const next = this.#next();
+      if (next === undefined) return { runs, failed };
+      if (runs >= most)
+        throw new EmbeddedInvariantError(
+          `oracle: the scheduled jobs never went idle (${most} runs, next ${String(next.name)})`,
+        );
+      const name = String(next.name);
+      const { run } = this.#handler(Registry.reference(name));
+      this.ran.set(name, (this.ran.get(name) ?? 0) + 1);
+      try {
+        await this.store.write(async (ctx) => {
+          await ctx.db.patch(JOBS, next._id, { state: { kind: "inProgress" } });
+          await run(this.ctx(ctx, name, true), crossed(next.args));
+          await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
+        });
+      } catch (error) {
+        failed.push(`${name}: ${error instanceof Error ? error.message : JSON.stringify(error)}`);
+        await this.store.write(async (ctx) => {
+          await ctx.db.patch(JOBS, next._id, { state: { kind: "failed" } });
+        });
+      }
+    }
+  }
+
+  #next(): Doc | undefined {
+    let next: Doc | undefined;
+    for (const job of this.store.docs(JOBS)) {
+      if (Reflect.get(Object(job.state), "kind") !== "pending") continue;
+      if (
+        next === undefined ||
+        Number(job.scheduledTime) < Number(next.scheduledTime) ||
+        (Number(job.scheduledTime) === Number(next.scheduledTime) &&
+          job._creationTime < next._creationTime)
+      )
+        next = job;
+    }
+    return next;
+  }
+}

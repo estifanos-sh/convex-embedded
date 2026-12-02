@@ -8,6 +8,7 @@
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
+import { TableNumber } from "../../src/lib/table";
 import schema from "../../src/component/schema";
 
 export type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
@@ -103,6 +104,7 @@ class Scan implements AsyncIterable<Doc> {
   async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
+    this.txn.used.databaseQueries += 1;
     const fields = this.txn.versions.fields(this.table, this.#index);
     const read: Read = {
       table: this.table,
@@ -120,6 +122,8 @@ class Scan implements AsyncIterable<Doc> {
       for (const doc of held) {
         read.until = doc;
         this.txn.versions.meter("read", 1);
+        this.txn.used.documentsRead += 1;
+        this.txn.used.bytesRead += DocumentSize.value(doc);
         yield { ...doc };
       }
       done = true;
@@ -176,12 +180,41 @@ class Scan implements AsyncIterable<Doc> {
   }
 }
 
+/** What a transaction spent, as Convex's `getTransactionMetrics` counts it. */
+export type Used = Record<
+  | "documentsRead"
+  | "bytesRead"
+  | "databaseQueries"
+  | "documentsWritten"
+  | "bytesWritten"
+  | "functionsScheduled"
+  | "scheduledFunctionArgsBytes"
+  | "filesWritten"
+  | "fileWriteBytes"
+  | "filesRead"
+  | "fileReadBytes",
+  number
+>;
+
 /** One transaction: reads at its version, writes into tables it copied from it. */
 class Txn {
-  readonly #copied = new Map<string, Map<string, Doc>>();
+  #copied = new Map<string, Map<string, Doc>>();
   readonly written = new Set<Doc>();
   readonly reads: Read[] = [];
   readonly writes: Write[] = [];
+  readonly used: Used = {
+    documentsRead: 0,
+    bytesRead: 0,
+    databaseQueries: 0,
+    documentsWritten: 0,
+    bytesWritten: 0,
+    functionsScheduled: 0,
+    scheduledFunctionArgsBytes: 0,
+    filesWritten: 0,
+    fileWriteBytes: 0,
+    filesRead: 0,
+    fileReadBytes: 0,
+  };
 
   constructor(
     private readonly base: Tables,
@@ -209,34 +242,81 @@ class Txn {
     return out;
   }
 
+  /** A savepoint, as Convex opens one for a nested call: the returned function drops every write
+   * made since, as a nested call that throws drops its own. */
+  mark(): () => void {
+    const copied = new Map([...this.#copied].map(([name, table]) => [name, new Map(table)]));
+    const writes = this.writes.length;
+    const written = new Set(this.written);
+    return () => {
+      this.#copied = copied;
+      this.writes.length = writes;
+      for (const doc of this.written) if (!written.has(doc)) this.written.delete(doc);
+    };
+  }
+
+  #wrote(doc: Doc | undefined): void {
+    this.used.documentsWritten += 1;
+    this.used.bytesWritten += doc === undefined ? 0 : DocumentSize.value(doc);
+  }
+
+  /** The table an id names: an application table by the number it spells, else its prefix. */
+  #owner(id: string): string {
+    const number = TableNumber.decode(id);
+    const named =
+      number === undefined
+        ? undefined
+        : [...this.versions.numbers].find(([, held]) => held === number)?.[0];
+    return named ?? id.split(":")[0] ?? "";
+  }
+
+  #id(table: string, id: string): string | null {
+    const number = this.versions.numbers.get(table);
+    if (number !== undefined) return TableNumber.decode(id) === number ? id : null;
+    return id.startsWith(`${table}:`) ? id : null;
+  }
+
   readonly db = {
     query: (table: string) => new Scan(this, table),
     get: async (table: string, id?: string) => {
       this.versions.counted.gets += 1;
       this.versions.meter("gets", 1);
-      const name = id === undefined ? table.split(":")[0] : table;
-      this.reads.push({ table: name ?? "", id: id ?? table });
-      const held = this.table(name ?? "").get(id ?? table);
+      const name = id === undefined ? this.#owner(table) : table;
+      const key = id ?? table;
+      this.reads.push({ table: name, id: key });
+      const held = this.table(name).get(key);
       const found =
-        held === undefined
-          ? this.versions.outside(name ?? "", this.version, id ?? table)
-          : { ...held };
-      if (found !== undefined && found !== null) this.versions.meter("read", 1);
+        held === undefined ? this.versions.outside(name, this.version, key) : { ...held };
+      if (found !== undefined && found !== null) {
+        this.versions.meter("read", 1);
+        this.used.documentsRead += 1;
+        this.used.bytesRead += DocumentSize.value(found);
+      }
       return found ?? null;
     },
-    normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
+    normalizeId: (table: string, id: string) => this.#id(table, id),
     insert: async (table: string, value: Record<string, unknown>) => {
       const created = this.versions.create();
-      const _id = typeof value._id === "string" ? value._id : `${table}:${created}`;
+      const number = this.versions.numbers.get(table);
+      const bits = new Uint8Array(16);
+      new DataView(bits.buffer).setUint32(12, created);
+      const _id =
+        typeof value._id === "string"
+          ? value._id
+          : number === undefined
+            ? `${table}:${created}`
+            : TableNumber.encode(number, bits);
       const doc: Doc = { ...value, _id, _creationTime: created };
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
+      this.#wrote(doc);
       this.#mutable(table).set(_id, doc);
       this.written.add(doc);
       this.writes.push({ table, id: _id, before: undefined, after: doc });
       return _id;
     },
-    patch: async (table: string, id: string, value: Record<string, unknown>) => {
+    patch: async (...args: unknown[]) => {
+      const [table, id, value] = this.#args(args);
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id) ?? this.versions.outside(table, this.version, id) ?? undefined;
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
@@ -246,35 +326,66 @@ class Txn {
         else doc[key] = next;
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
+      this.#wrote(doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
     },
-    replace: async (table: string, id: string, value: Record<string, unknown>) => {
+    replace: async (...args: unknown[]) => {
+      const [table, id, value] = this.#args(args);
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id);
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
+      for (const [key, next] of Object.entries(doc))
+        if (next === undefined) Reflect.deleteProperty(doc, key);
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
+      this.#wrote(doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
     },
-    delete: async (table: string, id: string) => {
+    delete: async (...args: unknown[]) => {
+      const table = args.length >= 2 ? String(args[0]) : this.#owner(String(args[0]));
+      const id = String(args.length >= 2 ? args[1] : args[0]);
       const tableOf = this.#mutable(table);
       this.writes.push({ table, id, before: tableOf.get(id), after: undefined });
       this.versions.meter("written", 1);
+      this.#wrote(undefined);
       tableOf.delete(id);
+    },
+    system: {
+      normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
+      get: async (table: string, id?: string) =>
+        this.table(id === undefined ? (table.split(":")[0] ?? "") : table).get(id ?? table) ?? null,
     },
     vars: { commitTs: PENDING },
   };
+
+  /** A `patch` or `replace`'s arguments, with the table named or not, as Convex takes them. */
+  #args(args: readonly unknown[]): [string, string, Record<string, unknown>] {
+    const named = args.length >= 3;
+    const id = String(named ? args[1] : args[0]);
+    const value: unknown = named ? args[2] : args[1];
+    if (typeof value !== "object" || value === null)
+      throw new EmbeddedInvariantError("oracle store: a write of no value");
+    return [
+      named ? String(args[0]) : this.#owner(id),
+      id,
+      Object.fromEntries(Object.entries(value)),
+    ];
+  }
 }
 
 export interface Ctx {
   readonly db: Txn["db"];
   readonly meta: unknown;
   readonly runQuery: (reference: unknown, args: { writers: string[] }) => Promise<number[]>;
+  /** {@link Txn.mark} */
+  readonly mark: () => () => void;
+  /** What the transaction spent so far. */
+  readonly used: Used;
 }
 
 /** Every committed version of the component's tables, oldest first; a table outside them (the
@@ -299,9 +410,15 @@ export class Versions {
   /** Reads the harness makes inside a mutation to check it, which no counter takes. */
   paused = 0;
 
+  /**
+   * @param numbers each application table's number, which its inserts' ids spell as Convex's do
+   * @param indexes each application table's indexes, by name, with the fields each orders by
+   */
   constructor(
     readonly outside: (table: string, version: number, id: string) => Doc | null | undefined = () =>
       undefined,
+    readonly numbers: ReadonlyMap<string, number> = new Map(),
+    private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
   ) {}
 
   get metering(): boolean {
@@ -360,9 +477,11 @@ export class Versions {
     const held = this.#indexed.get(key);
     if (held !== undefined) return held;
     const declared = Object.entries(schema.tables).find(([name]) => name === table)?.[1];
-    const found = declared?.[" indexes"]().find(({ indexDescriptor }) => indexDescriptor === index);
+    const found =
+      this.indexes.get(table)?.get(index) ??
+      declared?.[" indexes"]().find(({ indexDescriptor }) => indexDescriptor === index)?.fields;
     if (found === undefined) throw new EmbeddedInvariantError(`oracle store: no index ${key}`);
-    const fields = [...found.fields, "_creationTime"];
+    const fields = [...found, "_creationTime"];
     this.#indexed.set(key, fields);
     return fields;
   }
@@ -384,23 +503,22 @@ export class Versions {
 
   #ctx(txn: Txn, version: number): Ctx {
     const snapshot = Versions.ts(version);
-    const left = { used: 0, remaining: Number.MAX_SAFE_INTEGER };
     return {
       db: txn.db,
       meta: {
         getSnapshotTs: () => snapshot,
-        getTransactionMetrics: async () => ({
-          bytesRead: left,
-          bytesWritten: left,
-          databaseQueries: left,
-          documentsRead: left,
-          documentsWritten: left,
-          functionsScheduled: left,
-          scheduledFunctionArgsBytes: left,
-        }),
+        getTransactionMetrics: async () =>
+          Object.fromEntries(
+            Object.entries(txn.used).map(([metric, used]) => [
+              metric,
+              { used, remaining: Number.MAX_SAFE_INTEGER - used },
+            ]),
+          ),
       },
       // The fold's one nested query, its writers' stale lows: none past 0.
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
+      mark: () => txn.mark(),
+      used: txn.used,
     };
   }
 

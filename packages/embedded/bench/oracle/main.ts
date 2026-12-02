@@ -5,7 +5,9 @@
  * each handler's correction, then steps, deleting while the same check fails with the same message
  * shape) and prints the
  * shortest failing history with its step log; `seed <n>` replays one seed and shrinks it. Every
- * line states the wall and CPU time it took, and the last the histories a second.
+ * line states the wall and CPU time it took, and the last the histories a second. Each seed also
+ * draws a history of application calls through the whole push path ({@link Replay}); `calls <n>`
+ * runs one with its log.
  */
 import { performance } from "node:perf_hooks";
 
@@ -13,6 +15,7 @@ import { type Carried, Carry, type Count, type Shape } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { AXES, Growth, KINDS } from "./growth";
 import { FIELDED } from "./fielded";
+import { Replay } from "./replay";
 import { type Failure, System } from "./system";
 import { LIMITS } from "../../src/lib/limits";
 import type { Kind } from "../../src/sequence/schema";
@@ -480,6 +483,18 @@ const main = async (args: readonly string[]): Promise<number> => {
     );
     return ran.failure === undefined ? 0 : 1;
   }
+  if (args[0] === "calls") {
+    const replay = new Replay(Number(args[1] ?? 1));
+    const ran = await replay.run();
+    process.stdout.write(
+      [
+        `calls seed ${args[1] ?? 1}: ${ran.calls} calls, ${ran.records} records ${JSON.stringify(ran.outcomes)}, ${ran.flipped} flipped: ${ran.failure === undefined ? "pass" : `${ran.failure.check} at call ${ran.failure.step}: ${ran.failure.message}`}`,
+        ...replay.lines,
+        "",
+      ].join("\n"),
+    );
+    return ran.failure === undefined ? 0 : 1;
+  }
   if (args[0] === "seed") {
     const history = drawn(Number(args[1] ?? 1));
     const ran = await new System(history).run();
@@ -496,7 +511,30 @@ const main = async (args: readonly string[]): Promise<number> => {
   let runs = 0;
   let commits = 0;
   let firstAt: number | undefined;
+  let played = 0;
+  let flipped = 0;
   for (let seed = from; seed < from + count; seed += 1) {
+    const playing = performance.now();
+    const replay = new Replay(seed);
+    const calls = await replay.run();
+    played += performance.now() - playing;
+    flipped += calls.flipped;
+    if (calls.failure !== undefined) {
+      const key = `calls ${shape(calls.failure)}`;
+      const seen = failures.get(key);
+      if (seen === undefined) {
+        failures.set(key, [seed]);
+        firstAt ??= performance.now() - began;
+        process.stdout.write(
+          [
+            `calls seed ${seed}: ${calls.failure.check} at call ${calls.failure.step}: ${calls.failure.message}`,
+            ...replay.lines,
+            "",
+          ].join("\n"),
+        );
+        if (!all) break;
+      } else seen.push(seed);
+    }
     const history = drawn(seed);
     const ran = await new System(history).run();
     runs += 1;
@@ -524,6 +562,9 @@ const main = async (args: readonly string[]): Promise<number> => {
     );
   process.stdout.write(
     `oracle: ${runs} histories, ${commits} commits, ${failures.size} failure class(es); wall ${seconds(wall)}, CPU ${seconds((used.user + used.system) / 1000)}; ${(runs / (wall / 1000)).toFixed(1)} histories/s; first failure ${firstAt === undefined ? "none" : seconds(firstAt)}\n`,
+  );
+  process.stdout.write(
+    `calls: ${runs} histories of application calls, ${seconds(played)} (${(played / Math.max(runs, 1)).toFixed(1)} ms a seed); ${flipped} record(s) answered applied a fold then flipped (reported, not gated)\n`,
   );
   const carried = await carry();
   const rerun = await reruns();

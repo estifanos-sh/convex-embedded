@@ -1,0 +1,258 @@
+/**
+ * The application the replay oracle ({@link Replay}) runs: one replicated table, `notes`, keyed by
+ * a plain `key`, with a plain number and a held field of each kind (text, rich text, list, tree,
+ * a map of plain keys, an object nesting a text), and the replicated functions a device's records
+ * replay: an insert (refused after it wrote, when asked), an insert that writes a held field of
+ * its row again, an edit of one field (reading the `count` query before or after its write when
+ * asked, and writing more than its argument when asked), an edit through a nested replicated
+ * call that reads and writes the caller's row, and a delete. Each is registered in a
+ * {@link Registry} as Convex registers the application's modules: its functions, their
+ * transports, the module's run, the settle module and the push endpoint.
+ */
+import { componentsGeneric, makeFunctionReference } from "convex/server";
+import { ConvexError, type Value, v } from "convex/values";
+
+import { encodeAnalysis } from "../../src/schema/analysis";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
+import { e } from "../../src/values";
+import { type EmbeddedComponent, defineEmbedded } from "../../src/server/define";
+import { Computed } from "../../src/server/computed";
+import { Installation } from "../../src/server/installation";
+import { Runs } from "../../src/server/runs";
+import { Settle } from "../../src/server/settle";
+import { Transport } from "../../src/server/transport";
+import { Transports } from "../../src/server/transports";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import type { Kind } from "../../src/sequence/schema";
+import type { Registry } from "./registry";
+
+/** The held fields, by the kind the generator draws their values as. */
+export const HELD = {
+  body: "text",
+  rich: "rich",
+  items: "list",
+  nodes: "tree",
+  props: "map",
+  meta: "object",
+} as const;
+export type Held = keyof typeof HELD;
+export type Column = Held | "n";
+
+const schema = defineEmbeddedSchema({
+  notes: replicatedTable({
+    key: v.string(),
+    n: v.number(),
+    body: e.text(),
+    rich: e.rich(),
+    items: e.list(v.object({ k: v.string() })),
+    nodes: e.tree(v.object({ k: v.string() })),
+    props: e.object(v.object({ a: v.optional(v.string()), b: v.optional(v.string()) })),
+    meta: e.object(v.object({ title: v.optional(e.text()), m: v.optional(v.string()) })),
+  }).index("by_key", ["key"]),
+});
+
+const MODULE = "notes";
+const NAMES = ["count", "insert", "born", "edit", "write", "nested", "remove"] as const;
+const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
+const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
+  "notes:write",
+);
+
+const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+const manifest = {
+  notes: Object.fromEntries(
+    NAMES.map((name) => [
+      name,
+      {
+        kind: name === "count" ? ("query" as const) : ("mutation" as const),
+        placement: "replicated" as const,
+        visibility: "public" as const,
+      },
+    ]),
+  ),
+};
+const embedded = defineEmbedded({ component, manifest: { notes: manifest.notes }, schema });
+const { replicated } = embedded;
+
+const FIRST = {
+  n: 0,
+  body: "",
+  rich: { marks: [], text: "" },
+  items: [],
+  nodes: [],
+  props: {},
+  meta: {},
+};
+/** A row's first values: what an insert writes beside its key. */
+export const EMPTY: Readonly<Record<Column, Value>> = FIRST;
+
+/** What the `edit` handler asked for more writes: its argument and a mark of its own. */
+export const more = (field: Column, value: Value): Value => {
+  switch (field) {
+    case "n":
+      return Number(value) + 1;
+    case "body":
+      return `${typeof value === "string" ? value : ""}!`;
+    case "rich": {
+      const text = String(Reflect.get(Object(value), "text") ?? "");
+      const marks: unknown = Reflect.get(Object(value), "marks");
+      return { marks: Array.isArray(marks) ? marks : [], text: `${text}!` };
+    }
+    case "items":
+    case "nodes":
+      return [...(Array.isArray(value) ? value : []), { k: "more" }];
+    case "props":
+    case "meta":
+      return { ...Object(value), ...(field === "props" ? { b: "more" } : { m: "more" }) };
+  }
+};
+
+export const HELDS: readonly Held[] = ["body", "rich", "items", "nodes", "props", "meta"];
+const COLUMNS: readonly Column[] = ["n", ...HELDS];
+/** The column `field` names. */
+export const column = (field: string): Column => {
+  const found = COLUMNS.find((each) => each === field);
+  if (found === undefined) throw new EmbeddedInvariantError(`oracle app: no column ${field}`);
+  return found;
+};
+
+/** The application's module of replicated functions. */
+const notes = {
+  count: replicated.query({
+    args: {},
+    handler: async (ctx) => (await ctx.db.query("notes").take(100)).length,
+  }),
+  insert: replicated.mutation({
+    args: { key: v.string(), fail: v.optional(v.boolean()) },
+    handler: async (ctx, { key, fail }) => {
+      await ctx.db.insert("notes", { key, ...FIRST });
+      if (fail === true) throw new ConvexError("oracle: the insert is refused");
+      return null;
+    },
+  }),
+  born: replicated.mutation({
+    args: { key: v.string(), field: v.string(), value: v.any() },
+    handler: async (ctx, { key, field, value }) => {
+      const id = await ctx.db.insert("notes", { key, ...FIRST });
+      await ctx.db.patch("notes", id, { [column(field)]: value });
+      return null;
+    },
+  }),
+  edit: replicated.mutation({
+    args: {
+      key: v.string(),
+      field: v.string(),
+      value: v.any(),
+      query: v.optional(v.union(v.literal("before"), v.literal("after"))),
+      more: v.optional(v.boolean()),
+    },
+    handler: async (ctx, args) => {
+      if (args.query === "before") await ctx.runQuery(count, {});
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", args.key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      const field = column(args.field);
+      await ctx.db.patch("notes", row._id, {
+        [field]: args.more === true ? more(field, args.value) : args.value,
+      });
+      if (args.query === "after") await ctx.runQuery(count, {});
+      return null;
+    },
+  }),
+  write: replicated.mutation({
+    args: { key: v.string(), field: v.string(), value: v.any() },
+    handler: async (ctx, { key, field, value }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.db.patch("notes", row._id, { [column(field)]: value, n: row.n + 1 });
+      return null;
+    },
+  }),
+  nested: replicated.mutation({
+    args: { key: v.string(), field: v.string(), value: v.any() },
+    handler: async (ctx, { key, field, value }) => {
+      const before = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (before === null) throw new ConvexError("oracle: no note");
+      await ctx.db.patch("notes", before._id, { n: before.n + 10 });
+      await ctx.runMutation(write, { key, field, value });
+      const after = await ctx.db.get("notes", before._id);
+      if (after === null) throw new ConvexError("oracle: the nested call deleted the note");
+      await ctx.db.patch("notes", before._id, { n: after.n + 100 });
+      return null;
+    },
+  }),
+  remove: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.db.delete("notes", row._id);
+      return null;
+    },
+  }),
+};
+
+export class App {
+  static readonly TABLE = "notes";
+  static readonly NUMBER = 10_101;
+  static readonly PUSH = "embedded:push";
+
+  /** Each held field's kind as the engine reads it. */
+  readonly kinds: ReadonlyMap<Held, Kind>;
+  /** The table's indexes, as the store orders them. */
+  readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
+  readonly installation = new Installation({
+    component,
+    manifest: { notes: manifest.notes },
+    schema: new Computed(schema),
+  });
+  readonly #settle = new Settle({ component, analysis: encodeAnalysis(schema.analysis) });
+
+  constructor() {
+    const kinds = this.installation.kinds.get(App.TABLE);
+    this.kinds = new Map(
+      HELDS.map((name) => {
+        const kind = kinds?.get(name);
+        if (kind === undefined) throw new EmbeddedInvariantError(`oracle app: no kind ${name}`);
+        return [name, kind];
+      }),
+    );
+    this.indexes = new Map([[App.TABLE, new Map(this.installation.indexes.get(App.TABLE) ?? [])]]);
+  }
+
+  /** Every function of the application into `registry`, under the names Convex gives them. */
+  register(registry: Registry): void {
+    registry.add(App.PUSH, embedded.push);
+    registry.add("embedded:pull", embedded.pull);
+    for (const [name, registration] of Object.entries(notes))
+      registry.add(`${MODULE}:${name}`, registration);
+    const transports = new Transports(notes, MODULE).register(NAMES);
+    for (const [name, registration] of Object.entries(transports))
+      registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
+    registry.add(`${Transport.MODULE}/${MODULE}:${Transport.RUN}`, Runs.of(notes, MODULE));
+    const settle = this.#settle;
+    const settled: Record<string, unknown> = {
+      run: settle.run,
+      fold: settle.fold,
+      rows: settle.rows,
+      driving: settle.driving,
+      settle: settle.folds.settle,
+      deciding: settle.folds.deciding,
+      checking: settle.folds.checking,
+      further: settle.folds.further,
+    };
+    for (const [name, registration] of Object.entries(settled))
+      registry.add(`${Transport.MODULE}/_settle:${name}`, registration);
+  }
+}

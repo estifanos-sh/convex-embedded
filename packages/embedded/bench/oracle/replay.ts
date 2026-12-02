@@ -1,0 +1,797 @@
+/**
+ * One drawn history of a device's calls against the deployment's whole push path, held to plain
+ * Convex: each call is the application's `embedded:push` (`server/push.ts`), whose `Call` prepares
+ * its records, runs them through the module's real run (`Runs`, `Replays`, `Capture`, `Ledger`)
+ * over the {@link App}'s handlers and logs, holds and answers them through the component's own
+ * functions, every one run by its registered handler over a {@link Versions} store by the
+ * {@link Registry}; a settle is every job the calls scheduled run until none is left. The device
+ * is the engine's TypeScript port authoring each held write over its view: the field as the
+ * deployment holds it once settled, or seeded from its row where no chunk holds it (a row a
+ * record of the call inserted, or one no record named yet), with its call's earlier records
+ * applied pending.
+ *
+ * A seed draws calls of one to four records: inserts (one refused after it wrote), an insert that
+ * writes a held field of its row again, edits of a plain or held field of a row an earlier call or
+ * an earlier record of the same call inserted (born), each maybe reading the `count` query before
+ * or after its write or writing more than its argument (replaced), edits through a nested
+ * replicated call reading and writing the caller's row, and deletes, born rows among them; calls
+ * follow each other settled or not.
+ *
+ * The judge (principles.NoLoss): every record not drawn to throw is answered `merge` or `head`,
+ * and one drawn to throw `rejected` with a typed code; once settled, every row holds what plain
+ * Convex's run of the same records in order leaves, field for field (a rich text's marks painted,
+ * every list and tree item's `_id` aside), so a record answered applied whose value its row does
+ * not hold is a lost write; no scheduled job fails, and nothing answers `EMBEDDED_INVARIANT`.
+ */
+import type { Value } from "convex/values";
+
+import { Addressed } from "../../src/component/chunked/addressed";
+import { Field, PENDING } from "../../src/component/chunked/field";
+import { ConvexReads } from "../../src/component/chunked/reads";
+import { writerTie } from "../../src/component/chunked/records";
+import { digest } from "../../src/component/chunked/version";
+import { Lineage } from "../../src/component/sequenced/lineage";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
+import { Hex } from "../../src/lib/digest";
+import { EntropyStream, withEntropy } from "../../src/lib/entropy";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Minted } from "../../src/lib/minted";
+import { Writer } from "../../src/sequence/id";
+import { Author } from "../../src/sequence/chunk/key";
+import type { Edited } from "../../src/sequence/chunk/fold";
+import { Row as Chunk } from "../../src/sequence/chunk/op";
+import type { Kind } from "../../src/sequence/schema";
+import { Values } from "../../src/sequence/values";
+import { HeldKind } from "../../src/server/held";
+import { Paged } from "../../src/server/paged";
+import { Nested } from "../walker/nested";
+import { App, EMPTY, HELD, HELDS, type Held, column, more } from "./app";
+import { Random } from "./history";
+import { Registry } from "./registry";
+import { type Ctx, Versions } from "./store";
+import type { Failure } from "./system";
+
+const EPOCH = 1_700_000_000_000;
+const REPLICA = "d1".repeat(16);
+/** The writer the replica's held rows go under. */
+const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
+/** The most job runs one settle takes before it is no settle. */
+const JOBS = 400;
+
+type Row = Record<string, Value>;
+/** A row a record of the call inserted: its local id, whether its insert throws, and what the
+ * record wrote of it. */
+interface Born {
+  readonly local: string;
+  readonly fails: boolean;
+  readonly values: Readonly<Record<string, Value>>;
+}
+
+/** One record as the device built it. */
+interface Sent {
+  readonly name: "insert" | "born" | "edit" | "nested" | "remove";
+  readonly args: Record<string, Value>;
+  readonly counter: number;
+  readonly key: string;
+  /** Drawn to throw: answered `rejected`. */
+  readonly fails: boolean;
+  readonly local?: string;
+  readonly held: HeldSent[];
+  /** What plain Convex's run of it does to the model's rows. */
+  readonly apply: (rows: Map<string, Row>) => void;
+}
+
+interface HeldSent {
+  readonly table: string;
+  readonly rowId: string;
+  readonly name: string;
+  readonly field: string;
+  readonly counter: number;
+  readonly rows: { address: string[]; row: ArrayBuffer }[];
+  readonly argument: string;
+  readonly pair: Record<string, unknown>;
+}
+
+/** A field as the device holds it while it builds a call: its view, and the index its ops go
+ * under. */
+interface Viewed {
+  readonly field: Field;
+  readonly own: number;
+  readonly stored: boolean;
+  readonly seed: Value;
+  readonly ref: string;
+  readonly rowId: string;
+}
+
+class Stop {
+  constructor(readonly failure: Failure) {}
+}
+
+const buffer = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
+const queried = (ctx: Ctx): ConvexReads => Reflect.construct(ConvexReads, [ctx]);
+const message = (error: unknown): string =>
+  error instanceof Error ? `${error.name}: ${error.message}` : JSON.stringify(error);
+
+/** `value` as it must read back: each rich text painted, each tree outlined, every `_id` aside,
+ * keys in order. */
+const shown = (kind: string, value: Value | undefined): string => {
+  const strip = (held: Value | undefined): Value | undefined => {
+    if (Array.isArray(held)) return held.map((item) => strip(item) ?? null);
+    const fields = Values.object(held);
+    if (fields === undefined) return held;
+    const out: Record<string, Value> = {};
+    for (const key of Object.keys(fields).sort()) {
+      const each = key === "_id" ? undefined : strip(fields[key]);
+      if (each !== undefined) out[key] = each;
+    }
+    return out;
+  };
+  if (kind === "rich") return JSON.stringify(strip(painted(value)));
+  if (kind === "tree") return JSON.stringify(strip(Nested.outline(value)));
+  if (kind === "object") {
+    const fields = Values.object(value) ?? {};
+    return JSON.stringify(
+      strip({ ...fields, ...(fields.title === "" ? { title: undefined } : {}) }),
+    );
+  }
+  return JSON.stringify(strip(value));
+};
+
+/** A rich text's marks painted per char, the latest over an earlier, as maximal runs. */
+const painted = (value: Value | undefined): Value => {
+  const text = Values.text(Values.get(value, "text"));
+  const chars = text.length;
+  const keyed = new Map<string, (Value | undefined)[]>();
+  for (const mark of Values.items(Values.get(value, "marks"))) {
+    const key = Values.text(Values.get(mark, "key"));
+    let held = keyed.get(key);
+    if (held === undefined) keyed.set(key, (held = Array.from({ length: chars }, () => undefined)));
+    const to = Math.min(Number(Values.get(mark, "to")), chars);
+    for (let at = Number(Values.get(mark, "from")); at < to; at++)
+      held[at] = Values.get(mark, "value") ?? null;
+  }
+  const marks: Value[] = [];
+  for (const [key, held] of [...keyed].sort(([a], [b]) => Values.compare(a, b))) {
+    let at = 0;
+    while (at < chars) {
+      const mark = held[at];
+      let end = at + 1;
+      while (end < chars && Values.equal(held[end], mark)) end += 1;
+      if (mark !== undefined) marks.push({ from: at, key, to: end, value: mark });
+      at = end;
+    }
+  }
+  return { marks, text };
+};
+
+export interface Replayed {
+  readonly failure?: Failure;
+  readonly calls: number;
+  readonly records: number;
+  readonly outcomes: Readonly<Record<string, number>>;
+  /** The records a fold flipped after their answers said applied. */
+  readonly flipped: number;
+}
+
+export class Replay {
+  readonly #app = new App();
+  readonly #store = new Versions(
+    () => undefined,
+    new Map([[App.TABLE, App.NUMBER]]),
+    this.#app.indexes,
+  );
+  readonly #registry = new Registry(this.#store);
+  readonly #random: Random;
+  /** The rows plain Convex's run of every applied record leaves, by key. */
+  readonly #model = new Map<string, Row>();
+  /** Each row's hosted id, as its insert's answer named it, by key. */
+  readonly #ids = new Map<string, string>();
+  readonly #offs = { next: 0 };
+  readonly #outcomes: Record<string, number> = {};
+  readonly #flipped = new Set<number>();
+  readonly #origins = new Map<number, string>();
+  /** The last counter the device spent: a replica's first record is its push 0. */
+  #counter = -1;
+  #acked = -1;
+  #keys = 0;
+  #calls = 0;
+  #records = 0;
+  /** Whether every job a call scheduled ran since the last call. */
+  #settled = true;
+  #step = 0;
+  readonly #log: string[] = [];
+
+  constructor(private readonly seed: number) {
+    this.#random = new Random(seed ^ 0x5eed);
+    this.#app.register(this.#registry);
+  }
+
+  get lines(): readonly string[] {
+    return this.#log;
+  }
+
+  #say(line: string): void {
+    this.#log.push(`  [${this.#step}] ${line}`);
+  }
+
+  #fail(check: Failure["check"], text: string): never {
+    throw new Stop({ step: this.#step, check, message: text });
+  }
+
+  /** The history run under the entropy its seed starts, what the deployment's functions log
+   * kept as its lines under `ORACLE_DEBUG` alone, as Convex keeps a function's logs apart. */
+  async run(): Promise<Replayed> {
+    const kept = { log: console.log, error: console.error, warn: console.warn };
+    const said = (...args: unknown[]): void => {
+      if (process.env.ORACLE_DEBUG !== undefined)
+        this.#say(
+          `debug log: ${args
+            .map((arg) => message(arg))
+            .join(" ")
+            .slice(0, 300)}`,
+        );
+    };
+    Object.assign(console, { log: said, error: said, warn: said });
+    try {
+      return await withEntropy(
+        EPOCH,
+        EntropyStream.seeded(`replay:${this.seed}`),
+        async () => await this.#run(),
+      );
+    } finally {
+      Object.assign(console, kept);
+    }
+  }
+
+  async #run(): Promise<Replayed> {
+    try {
+      const calls = 3 + this.#random.below(6);
+      for (; this.#step < calls; this.#step += 1) {
+        if (this.#random.next() < 0.5) await this.#settle();
+        await this.#guard(async () => await this.#call());
+      }
+      await this.#guard(async () => await this.#settle());
+      return this.#ran();
+    } catch (error) {
+      if (error instanceof Stop) return this.#ran(error.failure);
+      throw error;
+    }
+  }
+
+  #ran(failure?: Failure): Replayed {
+    return {
+      ...(failure === undefined ? {} : { failure }),
+      calls: this.#calls,
+      records: this.#records,
+      outcomes: this.#outcomes,
+      flipped: this.#flipped.size,
+    };
+  }
+
+  async #guard(body: () => Promise<void>): Promise<void> {
+    try {
+      await body();
+    } catch (error) {
+      if (error instanceof Stop) throw error;
+      if (process.env.ORACLE_DEBUG !== undefined && error instanceof Error)
+        this.#say(`debug stack: ${error.stack ?? ""}`);
+      const text = message(error);
+      this.#fail(
+        text.includes("INVARIANT") || text.includes("Invariant") ? "invariant" : "threw",
+        text,
+      );
+    }
+  }
+
+  /** Every scheduled job run until none is left, then every row held to the model. */
+  async #settle(): Promise<void> {
+    if (process.env.ORACLE_DEBUG !== undefined)
+      this.#say(
+        `debug before settle: logged ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [row.rowId, row.seed, row.hosted ?? null]))}; ids ${JSON.stringify([...this.#ids])}; ${["chunkRows", "chunkHeads", "chunkBodies", "_scheduled_functions"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; rows ${JSON.stringify(this.#store.docs(App.TABLE).map((doc) => [doc.key, doc.body]))}; jobs ${JSON.stringify([...this.#store.docs("_scheduled_functions")].filter((job) => Reflect.get(Object(job.state), "kind") === "pending").map((job) => job.name))}`,
+      );
+    const { runs, failed } = await this.#registry.drain(JOBS);
+    if (runs > 0) this.#say(`settled in ${runs} job(s)`);
+    if (process.env.ORACLE_DEBUG !== undefined)
+      this.#say(
+        `debug after settle: markers ${JSON.stringify(this.#store.docs("chunkMarkers").map((marker) => marker.flipped))}; ${["chunkRows", "chunkHeads", "chunkBodies", "chunkMarkers"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; ran ${JSON.stringify([...this.#registry.ran])}; rows ${JSON.stringify(this.#store.docs(App.TABLE).map((doc) => [doc.key, doc.items, doc.nodes, doc.embedded]))}`,
+      );
+    if (failed.length > 0) this.#fail("threw", `a scheduled job failed: ${failed.join("; ")}`);
+    this.#settled = true;
+    this.#flips();
+    this.#hold();
+  }
+
+  /** docs/spec/fields/merge.yaml, Row: each record a fold flipped after its answer said applied,
+   * counted and reported, not gated: one writer's records over its own views meet no conflict, so
+   * each such flip is a finding, its cause not yet measured. */
+  #flips(): void {
+    for (const marker of this.#store.docs("chunkMarkers")) {
+      if (marker.writer !== WRITER) continue;
+      for (const each of Values.items(Registry.value(marker.flipped))) {
+        const counter = Number(Values.get(each, "counter"));
+        if (this.#flipped.has(counter)) continue;
+        this.#flipped.add(counter);
+        this.#say(
+          `fold flipped #${counter} (${this.#origins.get(counter) ?? "?"}): ${Values.text(Values.get(each, "code"))}`,
+        );
+      }
+    }
+  }
+
+  /** {@link principles.NoLoss}: every row as plain Convex's run of the applied records leaves it. */
+  #hold(): void {
+    const stored = new Map<string, Record<string, unknown>>();
+    for (const doc of this.#store.docs(App.TABLE)) stored.set(String(doc.key), doc);
+    for (const key of new Set([...stored.keys(), ...this.#model.keys()])) {
+      const row = stored.get(key);
+      const model = this.#model.get(key);
+      if (row === undefined || model === undefined) {
+        this.#fail(
+          "lost",
+          row === undefined
+            ? `row ${key} plain Convex holds is gone`
+            : `row ${key} plain Convex does not hold stands`,
+        );
+      }
+      for (const name of Object.keys(EMPTY)) {
+        const named = column(name);
+        const kind = named === "n" ? "n" : HELD[named];
+        const [at, want] = [shown(kind, Registry.value(row[name])), shown(kind, model[name])];
+        if (at !== want)
+          this.#fail("lost", `row ${key}'s ${name} holds ${at}, plain Convex ${want}`);
+      }
+    }
+  }
+
+  /** One call: its records drawn over the device's views, pushed until every one is answered,
+   * each answer judged and the model moved by each applied record. */
+  async #call(): Promise<void> {
+    const count = 1 + this.#random.below(4);
+    const sent: Sent[] = [];
+    /** Each row a record of this call inserted, by key: its local id, and whether it throws. */
+    const born = new Map<string, Born>();
+    const removed = new Set<string>();
+    /** The fields a record of the call wrote more than asked: none later edits them. */
+    const replaced = new Set<string>();
+    const views = new Map<string, Viewed>();
+    /** What the call's records wrote of each field the device holds no chunk of, by row and field. */
+    const written = new Map<string, Value>();
+    for (let at = 0; at < count; at += 1) {
+      const record = await this.#draw(born, removed, replaced, views, written);
+      if (record !== undefined) sent.push(record);
+    }
+    if (sent.length === 0) return;
+    this.#calls += 1;
+    this.#records += sent.length;
+    this.#settled = false;
+    let left = sent;
+    for (let pushes = 0; left.length > 0; pushes += 1) {
+      if (pushes >= 8) this.#fail("threw", `a call's ${left.length} records never answered`);
+      const answered = await this.#push(left);
+      left = left.slice(answered);
+    }
+  }
+
+  /** One push of `records`, answering how many its answer covers. */
+  async #push(records: readonly Sent[]): Promise<number> {
+    const held = records.some((record) => record.held.length > 0);
+    const request = {
+      kind: "batch",
+      contract: CURRENT_WIRE_CONTRACT_ID,
+      replicaId: REPLICA,
+      partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+      ...(this.#acked >= 0 ? { acked: this.#acked } : {}),
+      ...(held ? { held: { writer: WRITER, forget: [], members: [], whole: false } } : {}),
+      records: records.map((record) => {
+        const inserts = record.local === undefined ? [] : [record.local];
+        return {
+          n: `notes:${record.name}`,
+          a: record.args,
+          c: record.counter,
+          k: record.counter,
+          s: "0".repeat(32),
+          t: EPOCH + record.counter,
+          p: new ArrayBuffer(8),
+          ...(inserts.length > 0 ? { i: inserts.join(","), m: inserts.length } : {}),
+          ...(record.held.length > 0
+            ? {
+                h: Paged.encode(
+                  record.held.map((each) => ({ ...each, rows: Paged.encode(each.rows) })),
+                ),
+              }
+            : {}),
+        };
+      }),
+    };
+    const answer = await this.#registry.mutation(App.PUSH, { request });
+    const answers = Values.items(Values.get(Registry.value(answer), "answers"));
+    if (answers.length === 0) this.#fail("threw", "a push answered no record");
+    for (const [at, each] of answers.entries()) {
+      const record = records[at];
+      if (record === undefined) this.#fail("threw", "a push answered more records than it sent");
+      this.#judge(record, each);
+    }
+    return answers.length;
+  }
+
+  /** A record's answer: the outcome its draw expects, the model moved where it applied. */
+  #judge(record: Sent, answer: Value): void {
+    const outcome = Values.text(Values.get(answer, "outcome"));
+    const code = Values.text(Values.get(Values.get(answer, "error") ?? null, "code"));
+    this.#outcomes[outcome] = (this.#outcomes[outcome] ?? 0) + 1;
+    this.#acked = Math.max(this.#acked, record.counter);
+    this.#say(
+      `#${record.counter} ${record.name} ${record.key} ${JSON.stringify(record.args).slice(0, 80)}: ${outcome}${code === "" ? "" : ` ${code}`}`,
+    );
+    if (code.includes("INVARIANT"))
+      this.#fail("invariant", `record #${record.counter} answered ${code}`);
+    if (record.fails) {
+      if (outcome !== "rejected" || !code.startsWith("EMBEDDED_"))
+        this.#fail(
+          "refused",
+          `record #${record.counter} (${record.name}) throws, answered ${outcome} ${code}`,
+        );
+      return;
+    }
+    if (outcome !== "merge" && outcome !== "head" && outcome !== "none")
+      this.#fail(
+        "refused",
+        `record #${record.counter} (${record.name} ${record.key}) answered ${outcome} ${code}: ${JSON.stringify(Values.get(answer, "error") ?? null).slice(0, 300)}`,
+      );
+    record.apply(this.#model);
+    if (record.local !== undefined) {
+      const inserts = Values.get(Values.get(answer, "effects") ?? null, "inserts");
+      const id = Paged.decode(Values.items(inserts).map((page) => Values.items(page)))[0];
+      if (typeof id !== "string")
+        this.#fail("threw", `record #${record.counter}'s insert answered no hosted id`);
+      this.#ids.set(record.key, id);
+    }
+  }
+
+  #key(): string {
+    this.#keys += 1;
+    return `k${this.#keys}`;
+  }
+
+  #local(): string {
+    const bits = new Uint8Array(16);
+    new DataView(bits.buffer).setUint32(0, 0xd1d1d1d1);
+    new DataView(bits.buffer).setUint32(12, this.#counter + 1);
+    return Minted.text(App.TABLE, bits);
+  }
+
+  /** One record drawn over the device's views, or none where its draw has nothing to stand on. */
+  async #draw(
+    born: Map<string, Born>,
+    removed: Set<string>,
+    replaced: Set<string>,
+    views: Map<string, Viewed>,
+    written: Map<string, Value>,
+  ): Promise<Sent | undefined> {
+    const random = this.#random;
+    const roll = random.next();
+    const counter = this.#counter + 1;
+    const standing = [
+      ...[...this.#model.keys()].filter((key) => !removed.has(key)),
+      ...[...born].flatMap(([key, { fails }]) => (fails || removed.has(key) ? [] : [key])),
+    ];
+    if (roll < 0.2 || standing.length === 0) {
+      const key = this.#key();
+      const local = this.#local();
+      const fails = random.next() < 0.15;
+      if (roll < 0.1 && !fails) {
+        const field = random.of(HELDS);
+        const value = this.#drawn(field, EMPTY[field]);
+        born.set(key, { local, fails, values: { [field]: value } });
+        this.#counter = counter;
+        return this.#sent("born", { key, field, value }, counter, key, false, [], local, (rows) => {
+          rows.set(key, { ...EMPTY, key, [field]: value });
+        });
+      }
+      born.set(key, { local, fails, values: {} });
+      this.#counter = counter;
+      return this.#sent(
+        "insert",
+        { key, ...(fails ? { fail: true } : {}) },
+        counter,
+        key,
+        fails,
+        [],
+        local,
+        (rows) => {
+          rows.set(key, { ...EMPTY, key });
+        },
+      );
+    }
+    const inCall = standing.filter((key) => born.has(key));
+    const key = inCall.length > 0 && random.next() < 0.5 ? random.of(inCall) : random.of(standing);
+    if (roll < 0.3) {
+      removed.add(key);
+      this.#counter = counter;
+      return this.#sent("remove", { key }, counter, key, false, [], undefined, (rows) => {
+        rows.delete(key);
+      });
+    }
+    const nested = roll >= 0.75;
+    const field = nested || random.next() < 0.8 ? random.of(HELDS) : "n";
+    if (replaced.has(`${key}\u0000${field}`)) return undefined;
+    if (field === "n") {
+      const value = random.below(1000);
+      const wants = random.next() < 0.2;
+      if (wants) replaced.add(`${key}\u0000${field}`);
+      this.#counter = counter;
+      return this.#sent(
+        "edit",
+        { key, field, value, ...(wants ? { more: true } : {}) },
+        counter,
+        key,
+        false,
+        [],
+        undefined,
+        (rows) => {
+          const row = rows.get(key);
+          if (row !== undefined) rows.set(key, { ...row, n: wants ? more("n", value) : value });
+        },
+      );
+    }
+    const holds = HeldKind.decode(this.#kind(field)) !== undefined;
+    const viewed = holds ? await this.#view(key, field, born, views) : undefined;
+    const before =
+      viewed === undefined
+        ? await this.#unheld(key, field, born, written)
+        : await viewed.field.render();
+    const value = this.#drawn(field, before);
+    this.#counter = counter;
+    const held = viewed === undefined ? [] : [await this.#held(viewed, field, value, counter)];
+    written.set(`${key}\u0000${field}`, value);
+    if (nested)
+      return this.#sent(
+        "nested",
+        { key, field, value },
+        counter,
+        key,
+        false,
+        held,
+        undefined,
+        (rows) => {
+          const row = rows.get(key);
+          if (row !== undefined) rows.set(key, { ...row, [field]: value, n: Number(row.n) + 111 });
+        },
+      );
+    const query = random.next();
+    const wants = random.next() < 0.15;
+    if (wants) replaced.add(`${key}\u0000${field}`);
+    return this.#sent(
+      "edit",
+      {
+        key,
+        field,
+        value,
+        ...(query < 0.2 ? { query: "before" } : query < 0.4 ? { query: "after" } : {}),
+        ...(wants ? { more: true } : {}),
+      },
+      counter,
+      key,
+      false,
+      held,
+      undefined,
+      (rows) => {
+        const row = rows.get(key);
+        if (row !== undefined)
+          rows.set(key, { ...row, [field]: wants ? more(field, value) : value });
+      },
+    );
+  }
+
+  #sent(
+    name: Sent["name"],
+    args: Record<string, Value>,
+    counter: number,
+    key: string,
+    fails: boolean,
+    held: HeldSent[],
+    local: string | undefined,
+    apply: Sent["apply"],
+  ): Sent {
+    return {
+      name,
+      args,
+      counter,
+      key,
+      fails,
+      held,
+      ...(local === undefined ? {} : { local }),
+      apply,
+    };
+  }
+
+  /** The device's view of `key`'s `field`: the one its call's earlier records left, else the
+   * field as the deployment holds it, settled first where a chunk holds it, else seeded from its
+   * row (a row a record of this call inserted, from the value that record wrote). */
+  async #view(
+    key: string,
+    field: Held,
+    born: Map<string, Born>,
+    views: Map<string, Viewed>,
+  ): Promise<Viewed> {
+    const at = `${key}\u0000${field}`;
+    const held = views.get(at);
+    if (held !== undefined) return held;
+    const kind = this.#kind(field);
+    const local = born.get(key)?.local;
+    const rowId = local ?? this.#ids.get(key);
+    if (rowId === undefined) this.#fail("threw", `the device holds no id for ${key}`);
+    const ref = Lineage.ref(App.TABLE, rowId, field);
+    // A field holding a document (a head, or a logged row no fold took yet) is the deployment's
+    // only once settled; one holding none is its row (docs/spec/fields/log.yaml, Born).
+    const documented = async (): Promise<boolean> =>
+      local === undefined &&
+      ((await this.#store.read(
+        this.#store.now,
+        async (ctx) => await Field.open(queried(ctx), ref, kind),
+      )) !== undefined ||
+        this.#store.docs("chunkRows").some((row) => row.field === ref));
+    if (!this.#settled && (await documented())) await this.#settle();
+    const seed: Value =
+      local !== undefined
+        ? (born.get(key)?.values[field] ?? EMPTY[field])
+        : this.#rowValue(key, field);
+    const viewed = await this.#store.read(this.#store.now, async (ctx) => {
+      const reads = queried(ctx);
+      const stored = local === undefined ? await Field.open(reads, ref, kind) : undefined;
+      const opened =
+        stored ??
+        Field.seeded(
+          reads,
+          Field.first({ field: ref, table: App.TABLE, rowId, name: field }, kind, seed),
+          kind,
+          seed,
+        );
+      if (stored === undefined && (await opened.adopted(seed)).length > 0)
+        await opened.finish(opened.control.version.counter + 1);
+      await opened.all();
+      const own = (await reads.name(ref, WRITER))?.index ?? PENDING;
+      return { field: opened, own, stored: stored !== undefined, seed, ref, rowId };
+    });
+    views.set(at, viewed);
+    if (process.env.ORACLE_DEBUG !== undefined)
+      this.#say(
+        `debug view ${key}.${field} (${ref.slice(-12)}; rows ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [String(row.field).slice(-12), row.rowId]))}): ${viewed.stored ? `stored at ${JSON.stringify(viewed.field.control.version)}` : `seeded ${JSON.stringify(seed)}`}, renders ${JSON.stringify(await viewed.field.render())}`,
+      );
+    return viewed;
+  }
+
+  /** The device's view of a field of a kind it holds no chunk of: what its call's records wrote
+   * of it, else what the record of the call that inserted its row wrote, else its row settled. */
+  async #unheld(
+    key: string,
+    field: Held,
+    born: Map<string, Born>,
+    written: Map<string, Value>,
+  ): Promise<Value> {
+    const held = written.get(`${key}\u0000${field}`);
+    if (held !== undefined) return held;
+    const inserted = born.get(key);
+    if (inserted !== undefined) return inserted.values[field] ?? EMPTY[field];
+    if (!this.#settled) await this.#settle();
+    return this.#rowValue(key, field);
+  }
+
+  #rowValue(key: string, field: Held): Value {
+    const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+    if (doc === undefined) this.#fail("threw", `the deployment holds no row ${key}`);
+    return Registry.value(doc[field] ?? EMPTY[field]);
+  }
+
+  #kind(field: Held): Kind {
+    const kind = this.#app.kinds.get(field);
+    if (kind === undefined) throw new EmbeddedInvariantError(`oracle replay: no kind ${field}`);
+    return kind;
+  }
+
+  /** The held field a record writing `value` over `viewed` sends, its ops then applied to the view
+   * as the device applies its own pending records. */
+  async #held(viewed: Viewed, field: Held, value: Value, counter: number): Promise<HeldSent> {
+    this.#origins.set(
+      counter,
+      `${field} ${viewed.stored ? "stored" : `seeded ${JSON.stringify(viewed.seed)}`}`,
+    );
+    const tie = writerTie(WRITER);
+    const { field: opened, own } = viewed;
+    const pair = viewed.stored
+      ? { control: opened.control.version }
+      : { seed: digest(viewed.seed) };
+    const minted = Field.spell(opened.diff(value, Author.device(own), tie, this.#offs), own);
+    const ops: Edited[] = Addressed.decode(Addressed.encode(minted, tie), tie);
+    await this.#store.read(this.#store.now, async () => {
+      await opened.apply(ops, own, await opened.judge(ops, own));
+    });
+    return {
+      table: App.TABLE,
+      rowId: viewed.rowId,
+      name: field,
+      field: viewed.ref,
+      counter,
+      rows: ops.map((edited) => ({
+        address: [...edited.address],
+        row: buffer(new Chunk(edited.ops).encode(Chunk.OWN, tie)),
+      })),
+      argument: "value",
+      pair,
+    };
+  }
+
+  /** A write of `field` drawn over `view`: one token inserted or one dropped, as an application
+   * edits its value and writes it whole. */
+  #drawn(field: Held, view: Value): Value {
+    const random = this.#random;
+    const token = `t${this.#counter + 1}`;
+    const text = (held: string): string => {
+      const chars = held.split("");
+      if (chars.length > 0 && random.next() < 0.3) chars.splice(random.below(chars.length), 1);
+      else
+        chars.splice(
+          random.below(chars.length + 1),
+          0,
+          String.fromCharCode(0x61 + random.below(26)),
+        );
+      return chars.join("");
+    };
+    switch (field) {
+      case "body":
+        return text(Values.text(view));
+      case "rich": {
+        const written = text(Values.text(Values.get(view, "text")));
+        const chars = written.length;
+        const marks = Values.items(Values.get(view, "marks")).filter(
+          (mark) => Number(Values.get(mark, "to")) <= chars,
+        );
+        if (chars > 0 && random.next() < 0.4) {
+          const from = random.below(chars);
+          marks.push({
+            from,
+            key: random.next() < 0.5 ? "b" : "i",
+            to: from + 1 + random.below(chars - from),
+            value: random.below(3),
+          });
+        }
+        return { marks, text: written };
+      }
+      case "items": {
+        const items = [...Values.items(view)];
+        if (items.length > 0 && random.next() < 0.3) items.splice(random.below(items.length), 1);
+        else items.splice(random.below(items.length + 1), 0, { k: token });
+        return items;
+      }
+      case "nodes": {
+        const nodes = [...Values.items(view)];
+        const ids = nodes.flatMap((node) => {
+          const id = Values.get(node, "_id");
+          return typeof id === "string" ? [id] : [];
+        });
+        const parents = new Set(nodes.map((node) => Values.get(node, "parent")));
+        const leaves = ids.filter((id) => !parents.has(id));
+        if (leaves.length > 0 && random.next() < 0.3) {
+          const gone = random.of(leaves);
+          return nodes.filter((node) => Values.get(node, "_id") !== gone);
+        }
+        const parent = ids.length > 0 && random.next() < 0.5 ? random.of(ids) : undefined;
+        return [...nodes, { k: token, ...(parent === undefined ? {} : { parent }) }];
+      }
+      case "props": {
+        const props: Record<string, Value | undefined> = { ...Values.object(view) };
+        const key = random.next() < 0.5 ? "a" : "b";
+        if (props[key] !== undefined && random.next() < 0.3) delete props[key];
+        else props[key] = token;
+        return props;
+      }
+      case "meta": {
+        const meta: Record<string, Value | undefined> = { ...Values.object(view) };
+        if (random.next() < 0.5) meta.m = token;
+        else meta.title = text(Values.text(meta.title));
+        return meta;
+      }
+    }
+  }
+}
