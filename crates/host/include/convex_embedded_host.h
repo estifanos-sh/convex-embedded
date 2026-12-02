@@ -294,6 +294,24 @@ bool cem_android_cancel_download(uint64_t handle, uint32_t op, struct CemBuffer 
 #endif
 
 #if defined(__ANDROID__)
+bool cem_android_advertise(uint64_t handle,
+                           struct CemSlice key,
+                           uint32_t port,
+                           struct CemBuffer *error);
+#endif
+
+#if defined(__ANDROID__)
+bool cem_android_browse(uint64_t handle,
+                        struct CemSlice add,
+                        struct CemSlice drop,
+                        struct CemBuffer *error);
+#endif
+
+#if defined(__ANDROID__)
+bool cem_android_unadvertise(uint64_t handle, struct CemBuffer *error);
+#endif
+
+#if defined(__ANDROID__)
 bool cem_android_slot_read(struct CemSlice store,
                            struct CemSlice name,
                            void *context,

@@ -50,6 +50,17 @@ export interface Step {
   readonly wake?: number;
 }
 
+/**
+ * The platform's DNS-SD for a host whose library runs none (Android under React Native): the
+ * core's `advertise`, `browse` and `unlisten`, which the platform performs and answers with the
+ * core's `found` and `browsed` inputs (docs/spec/sync/peers.yaml, Advertised).
+ */
+export interface Nearby {
+  advertise(key: Uint8Array, port: number): void;
+  browse(add: Uint8Array, drop: Uint8Array): void;
+  unadvertise(): void;
+}
+
 export class Performer {
   state: State = { kind: "open" };
   private readonly answers = new Map<number, Answer>();
@@ -87,6 +98,7 @@ export class Performer {
     private readonly inputs: Inputs,
     private readonly host: Host,
     private readonly peer: Peer,
+    private readonly nearby?: Nearby,
   ) {}
 
   ask(request: Request): Promise<CoreAnswer> {
@@ -282,6 +294,15 @@ export class Performer {
     };
   }
 
+  private near(span: string, perform: (nearby: Nearby) => void): void {
+    if (this.nearby === undefined) return;
+    try {
+      perform(this.nearby);
+    } catch (error) {
+      this.host.fault(`peer.${span}`, errorMessage(error));
+    }
+  }
+
   /**
    * Performs one effect of the turn `transition` holds: the settlement of a call or a commit is
    * told once the turn's publications are, as the core released it behind them.
@@ -290,16 +311,20 @@ export class Performer {
     switch (effect.kind) {
       case "landed":
       case "took":
+        return;
       case "advertise":
+        this.near("advertise", (nearby) => nearby.advertise(effect.key, effect.port));
         return;
       case "browse":
         this.peer.browse(effect.add, effect.drop);
+        this.near("browse", (nearby) => nearby.browse(effect.add, effect.drop));
         return;
       case "listen":
         this.peer.listen(effect.contract, effect.schema, effect.relay);
         return;
       case "unlisten":
         this.peer.unlisten();
+        this.near("unlisten", (nearby) => nearby.unadvertise());
         return;
       case "dial":
         this.peer.dial(effect.key, effect.addresses, effect.relay);

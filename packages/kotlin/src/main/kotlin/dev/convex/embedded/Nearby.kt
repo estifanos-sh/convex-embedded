@@ -11,12 +11,10 @@ import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
-import dev.convex.embedded.wire.CoreInput
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
-import kotlinx.coroutines.asExecutor
-import kotlinx.coroutines.launch
+import java.util.concurrent.Executor
 
 /**
  * The local network's DNS-SD on Android, through the system's responder (`NsdManager`): the
@@ -37,14 +35,14 @@ import kotlinx.coroutines.launch
  * address's flags or lifetimes (a router's advertisement refreshes them) is no change, since
  * [LinkAddress]'s equality counts them; a found instance opens a service-info callback, which
  * reports its addresses and every change to them, and a lost one ends it. Every callback runs on
- * the device's thread, and [close] is called on it.
+ * the host's serial thread ([Reports.post]), and [close] is called on it.
  *
  * Browsing needs `registerServiceInfoCallback` (API 34); below it the device advertises and does
  * not browse, since following addresses through `resolveService` would be a second
  * implementation of the browse (docs/spec/sync/peers.yaml, Advertised): such a device is found by
  * its peers and dials them through the relay.
  */
-internal class Nearby(private val device: Device, context: Context, key: ByteArray, port: Int) {
+internal class Nearby(private val core: Reports, context: Context, key: ByteArray, port: Int) {
   private val nsd = context.getSystemService(NsdManager::class.java)
   private val connectivity = context.getSystemService(ConnectivityManager::class.java)
   private val own = Label.encode(key)
@@ -90,7 +88,7 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
   /** The browse, the instances it found and the networks it runs on. */
   @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
   private inner class Browsing {
-    private val executor = device.host.asExecutor()
+    private val executor = core.executor
     private var listener: Listener? = null
     /** Each network's addresses, whose change starts the browse again. */
     private val links = HashMap<Network, Set<InetAddress>>()
@@ -104,13 +102,13 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     private val networks = object : ConnectivityManager.NetworkCallback() {
       override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
         val addresses = properties.linkAddresses.mapTo(HashSet(), LinkAddress::getAddress)
-        device.scope.launch {
+        core.post {
           if (open && links.put(network, addresses) != addresses) restart()
         }
       }
 
       override fun onLost(network: Network) {
-        device.scope.launch {
+        core.post {
           if (open && links.remove(network) != null) restart()
         }
       }
@@ -162,7 +160,7 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     /** Ends the browse and every instance's callback, then browses again: `browsed` first. */
     private fun restart() {
       stop()
-      device.give(CoreInput.Browsed)
+      core.browsed()
       if (wanted.isEmpty()) return
       val made = Listener()
       listener = made
@@ -180,15 +178,15 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
 
     private inner class Listener : NsdManager.DiscoveryListener {
       override fun onServiceFound(info: NsdServiceInfo) {
-        device.scope.launch { if (listener === this@Listener) found(info) }
+        core.post { if (listener === this@Listener) found(info) }
       }
 
       override fun onServiceLost(info: NsdServiceInfo) {
-        device.scope.launch { if (listener === this@Listener) lost(info) }
+        core.post { if (listener === this@Listener) lost(info) }
       }
 
       override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-        device.scope.launch { if (listener === this@Listener) listener = null }
+        core.post { if (listener === this@Listener) listener = null }
       }
 
       override fun onDiscoveryStarted(serviceType: String) = Unit
@@ -277,7 +275,7 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
       if ((reported[label] ?: emptyList()) == addresses) return
       if (addresses.isEmpty()) reported.remove(label) else reported[label] = addresses
       if (keys[label].isNullOrEmpty()) keys.remove(label)
-      device.give(CoreInput.Found(key, Addresses.encode(addresses)))
+      core.found(key, Addresses.encode(addresses))
     }
   }
 
@@ -297,6 +295,21 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
       }
     }
   }
+}
+
+/** What the browse needs of the host that owns the store's core: its serial thread and the two inputs the browse gives it. */
+internal interface Reports {
+  /** Runs callbacks of the system's responder, on the thread every other call into [Nearby] is made on. */
+  val executor: Executor
+
+  /** Runs [work] on that thread, after what was posted before it. */
+  fun post(work: () -> Unit)
+
+  /** The addresses [key] answers at now, as [Addresses] encodes them; none when it has none. */
+  fun found(key: ByteArray, addresses: ByteArray)
+
+  /** The browse started again: every address reported before it is forgotten. */
+  fun browsed()
 }
 
 /** A key as its DNS label: RFC 4648's extended hex alphabet, lowercase, 52 characters. */

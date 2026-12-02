@@ -869,6 +869,27 @@ void NativeConvexEmbedded::releaseFile(jsi::Runtime &, double handle, std::strin
   platform_->releaseFile(stores_->find(handle), url);
 }
 
+namespace {
+std::vector<uint8_t> copied(jsi::Runtime &rt, jsi::Object &object) {
+  auto [bytes, length] = convex_embedded::viewed(rt, object);
+  return std::vector<uint8_t>(bytes, bytes + length);
+}
+}  // namespace
+
+void NativeConvexEmbedded::advertise(jsi::Runtime &rt, double handle, jsi::Object key,
+                                     double port) {
+  platform_->advertise(stores_->find(handle), copied(rt, key), small(port));
+}
+
+void NativeConvexEmbedded::browse(jsi::Runtime &rt, double handle, jsi::Object add,
+                                  jsi::Object drop) {
+  platform_->browse(stores_->find(handle), copied(rt, add), copied(rt, drop));
+}
+
+void NativeConvexEmbedded::unadvertise(jsi::Runtime &, double handle) {
+  platform_->unadvertise(stores_->find(handle));
+}
+
 jsi::Value NativeConvexEmbedded::importBlob(jsi::Runtime &rt, double handle, std::string blobId,
                                             double offset, double size, double op, double chunk) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {

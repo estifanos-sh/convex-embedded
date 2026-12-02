@@ -233,6 +233,12 @@ class ApplePlatform final : public Platform {
     [swift_ releaseFile:handle url:ns(url)];
   }
 
+  void advertise(uint64_t, const std::vector<uint8_t> &, uint32_t) override {}
+
+  void browse(uint64_t, const std::vector<uint8_t> &, const std::vector<uint8_t> &) override {}
+
+  void unadvertise(uint64_t) override {}
+
   void importBlob(uint64_t handle, const std::string &blobId, uint64_t offset, uint64_t size,
                   uint32_t op, uint32_t chunk, Done done) override {
     [swift_ importBlob:handle

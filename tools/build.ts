@@ -1807,6 +1807,9 @@ const MODULE_SYMBOLS = [
     "download",
     "cancel_download",
     "fetch",
+    "advertise",
+    "browse",
+    "unadvertise",
   ].map((name) => `cem_android_${name}`),
 ];
 // What a diagnostics build adds (`CONVEX_EMBEDDED_DIAGNOSTICS=1`) and a shipped one must lack.

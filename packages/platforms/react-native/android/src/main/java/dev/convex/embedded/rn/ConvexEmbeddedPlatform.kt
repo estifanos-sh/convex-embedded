@@ -1,5 +1,6 @@
 package dev.convex.embedded.rn
 
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.webkit.MimeTypeMap
@@ -13,7 +14,9 @@ import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import okhttp3.Call
@@ -56,7 +59,22 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   fun opened(handle: Long) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    stores[handle] = Store(handle, Files.open(context.cacheDir), connectivity).also { it.watch() }
+    stores[handle] = Store(handle, Files.open(context.cacheDir), connectivity, Near(handle, context)).also { it.watch() }
+  }
+
+  /** The core's `advertise`: the local network's DNS-SD announces [key]'s endpoint at [port] and browses for the keys wanted. */
+  fun advertise(handle: Long, key: ByteArray, port: Int) {
+    stores[handle]?.near?.advertise(key, port)
+  }
+
+  /** The core's `browse`: the keys of [add] are wanted and those of [drop] no more, 32 bytes each. */
+  fun browse(handle: Long, add: ByteArray, drop: ByteArray) {
+    stores[handle]?.near?.browse(add, drop)
+  }
+
+  /** The core's `unlisten`: the advertisement and the browse end. */
+  fun unadvertise(handle: Long) {
+    stores[handle]?.near?.unadvertise()
   }
 
   fun closing(handle: Long) {
@@ -302,7 +320,12 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     return blobs()
   }
 
-  private class Store(val handle: Long, val files: Files, private val connectivity: ConnectivityManager) {
+  private class Store(
+    val handle: Long,
+    val files: Files,
+    private val connectivity: ConnectivityManager,
+    val near: Near,
+  ) {
     private val downloads = ConcurrentHashMap<Int, Call>()
     val sockets = Sockets()
 
@@ -427,6 +450,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     }
 
     fun close() {
+      near.close()
       connectivity.unregisterNetworkCallback(reachability)
       for (call in downloads.values) call.cancel()
       sockets.closeAll()
@@ -610,4 +634,45 @@ private class Socket(private val frame: (String) -> String?, private var opened:
     ended = null
   }
 
+}
+
+/**
+ * The local network's DNS-SD for one store ([Nearby], the Android library's own), run on a thread
+ * of its own that every call and callback of it is made on; what the browse finds reaches the core
+ * as the `found` and `browsed` inputs.
+ */
+internal class Near(private val handle: Long, private val context: Context) : Reports {
+  private val serial = Executors.newSingleThreadExecutor { Thread(it, "convex-embedded-nearby") }
+  private var nearby: Nearby? = null
+
+  override val executor: Executor = serial
+
+  override fun post(work: () -> Unit) {
+    try {
+      serial.execute { work() }
+    } catch (error: RejectedExecutionException) {
+      Unit
+    }
+  }
+
+  override fun found(key: ByteArray, addresses: ByteArray) = Library.found(handle, key, addresses)
+
+  override fun browsed() = Library.browsed(handle)
+
+  fun advertise(key: ByteArray, port: Int) = post {
+    nearby?.close()
+    nearby = Nearby(this, context, key, port)
+  }
+
+  fun browse(add: ByteArray, drop: ByteArray) = post { nearby?.browse(add, drop) }
+
+  fun unadvertise() = post {
+    nearby?.close()
+    nearby = null
+  }
+
+  fun close() {
+    unadvertise()
+    serial.shutdown()
+  }
 }

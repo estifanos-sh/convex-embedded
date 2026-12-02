@@ -788,6 +788,93 @@ pub unsafe extern "C" fn cem_android_cancel_download(
     })
 }
 
+/// The core's `advertise` (docs/spec/sync/peers.yaml, Advertised): the local network's DNS-SD
+/// announces the 32-byte endpoint `key` at `port` for the store `handle`, and browses.
+///
+/// # Safety
+///
+/// `key` is lent for the call; a non-null `error` points to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_android_advertise(
+    handle: u64,
+    key: CemSlice,
+    port: u32,
+    error: *mut CemBuffer,
+) -> bool {
+    decoded::<&[u8]>(
+        error,
+        // SAFETY: the caller's contract above.
+        || unsafe { items(key.ptr, key.len) },
+        &mut |env, attached, key| {
+            let key = env.byte_array_from_slice(key)?;
+            env.call_method(
+                &attached.platform,
+                jni_str!("advertise"),
+                jni_sig!("(J[BI)V"),
+                &[
+                    JValue::Long(long(handle)),
+                    JValue::Object(&key),
+                    JValue::Int(int(port)),
+                ],
+            )?;
+            Ok(())
+        },
+    )
+}
+
+/// The core's `browse`: the keys of `add` are wanted and those of `drop` no more, 32 bytes each.
+///
+/// # Safety
+///
+/// `add` and `drop` are lent for the call; a non-null `error` points to writable `CemBuffer`
+/// storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_android_browse(
+    handle: u64,
+    add: CemSlice,
+    drop: CemSlice,
+    error: *mut CemBuffer,
+) -> bool {
+    decoded::<(&[u8], &[u8])>(
+        error,
+        // SAFETY: the caller's contract above.
+        || unsafe { Ok((items(add.ptr, add.len)?, items(drop.ptr, drop.len)?)) },
+        &mut |env, attached, (add, drop)| {
+            let add = env.byte_array_from_slice(add)?;
+            let drop = env.byte_array_from_slice(drop)?;
+            env.call_method(
+                &attached.platform,
+                jni_str!("browse"),
+                jni_sig!("(J[B[B)V"),
+                &[
+                    JValue::Long(long(handle)),
+                    JValue::Object(&add),
+                    JValue::Object(&drop),
+                ],
+            )?;
+            Ok(())
+        },
+    )
+}
+
+/// The core's `unlisten`: the advertisement and the browse of the store `handle` end.
+///
+/// # Safety
+///
+/// A non-null `error` points to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_android_unadvertise(handle: u64, error: *mut CemBuffer) -> bool {
+    run(error, &mut |env, attached| {
+        env.call_method(
+            &attached.platform,
+            jni_str!("unadvertise"),
+            jni_sig!("(J)V"),
+            &[JValue::Long(long(handle))],
+        )?;
+        Ok(())
+    })
+}
+
 /// Reads the secret slot `name` beside the store at `store` (docs/spec/sync/keys.yaml, Slot) on the
 /// Kotlin library's Keystore path; `settled` answers its seed as its text, which is wiped once the
 /// call returns, a null text for an empty slot, or the failure's text.

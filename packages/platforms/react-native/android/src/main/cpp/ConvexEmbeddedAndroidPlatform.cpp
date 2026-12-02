@@ -246,6 +246,24 @@ class AndroidPlatform final : public Platform {
     check(cem_android_cancel_download(handle, op, &error), error);
   }
 
+  void advertise(uint64_t handle, const std::vector<uint8_t> &key, uint32_t port) override {
+    CemBuffer error{nullptr, 0, 0};
+    check(cem_android_advertise(handle, CemSlice{key.data(), key.size()}, port, &error), error);
+  }
+
+  void browse(uint64_t handle, const std::vector<uint8_t> &add,
+              const std::vector<uint8_t> &drop) override {
+    CemBuffer error{nullptr, 0, 0};
+    check(cem_android_browse(handle, CemSlice{add.data(), add.size()},
+                             CemSlice{drop.data(), drop.size()}, &error),
+          error);
+  }
+
+  void unadvertise(uint64_t handle) override {
+    CemBuffer error{nullptr, 0, 0};
+    check(cem_android_unadvertise(handle, &error), error);
+  }
+
   void fetch(const std::string &method, const std::string &url, const Headers &values,
              std::optional<std::string> body, Answer<Fetched> done) override {
     std::vector<CemHeader> named = headers(values);

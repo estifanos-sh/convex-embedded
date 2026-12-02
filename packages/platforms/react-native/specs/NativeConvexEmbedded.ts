@@ -62,6 +62,16 @@ export interface Spec extends TurboModule {
     contentType: string | null,
   ): Promise<string | null>;
   releaseFile(handle: number, url: string): void;
+  /**
+   * The core's `advertise` (docs/spec/sync/peers.yaml, Advertised), which only Android performs:
+   * the platform's DNS-SD announces the store's endpoint, the 32-byte `key` at `port`, and browses
+   * for the keys wanted. What it finds reaches the core as its own inputs.
+   */
+  advertise(handle: number, key: UnsafeObject, port: number): void;
+  /** The core's `browse`: the keys of `add` are wanted and those of `drop` no more, 32 bytes each. */
+  browse(handle: number, add: UnsafeObject, drop: UnsafeObject): void;
+  /** The core's `unlisten`: the advertisement and the browse end. */
+  unadvertise(handle: number): void;
   importBlob(
     handle: number,
     blobId: string,

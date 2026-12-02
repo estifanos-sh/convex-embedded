@@ -54,12 +54,18 @@ export const FILES = {
   "ErrorCode.swift": "packages/swift/Sources/ConvexMobile/ErrorCode.swift",
   "ErrorCode.kt": "packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt",
   "Slot.kt": "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Slot.kt",
+  "Nearby.kt":
+    "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Nearby.kt",
   "Slot.swift": "packages/platforms/react-native/ios/Slot.swift",
 } as const;
 
-/** The libraries' secret slots, which React Native's module performs as its own copy of each. */
+/**
+ * The libraries' secret slots and the Android library's local-network browse, which React Native's
+ * module performs as its own copy of each.
+ */
 const SLOTS = {
   "Slot.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Slot.kt",
+  "Nearby.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Nearby.kt",
   "Slot.swift": "packages/swift/Sources/ConvexMobile/Slot.swift",
 } as const;
 
@@ -181,6 +187,12 @@ const render = (
   outputs[join(root, FILES["Slot.kt"])] =
     HEADER +
     readFileSync(join(root, SLOTS["Slot.kt"]), "utf8").replace(
+      /^package dev\.convex\.embedded$/m,
+      "package dev.convex.embedded.rn",
+    );
+  outputs[join(root, FILES["Nearby.kt"])] =
+    HEADER +
+    readFileSync(join(root, SLOTS["Nearby.kt"]), "utf8").replace(
       /^package dev\.convex\.embedded$/m,
       "package dev.convex.embedded.rn",
     );

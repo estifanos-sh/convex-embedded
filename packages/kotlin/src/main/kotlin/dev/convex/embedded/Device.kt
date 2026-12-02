@@ -148,6 +148,21 @@ internal class Device private constructor(
   val shared = MutableStateFlow<SessionState>(SessionState.Closed)
   /** The local network's DNS-SD while the loop's endpoint is open (docs/spec/sync/peers.yaml, Advertised). */
   private var nearby: Nearby? = null
+  private val reports = object : Reports {
+    override val executor = this@Device.executor
+
+    override fun post(work: () -> Unit) {
+      scope.launch { work() }
+    }
+
+    override fun found(key: ByteArray, addresses: ByteArray) {
+      give(CoreInput.Found(key, addresses))
+    }
+
+    override fun browsed() {
+      give(CoreInput.Browsed)
+    }
+  }
   private lateinit var context: Context
 
   /**
@@ -368,7 +383,7 @@ internal class Device private constructor(
       is CoreEffect.Attend -> Unit
       is CoreEffect.Deposed -> Unit
       is CoreEffect.Moved -> Unit
-      is CoreEffect.Trace -> Unit
+      is CoreEffect.Trace -> Log.e("ConvexEmbedded", "${effect.span}: ${effect.error}")
       is CoreEffect.Log -> Unit
       is CoreEffect.Tick -> Unit
       is CoreEffect.Migrated -> Unit
@@ -400,7 +415,7 @@ internal class Device private constructor(
       }
       is CoreEffect.Advertise -> {
         nearby?.close()
-        nearby = Nearby(this, context, effect.key, effect.port.toInt())
+        nearby = Nearby(reports, context, effect.key, effect.port.toInt())
       }
       is CoreEffect.Dial -> Unit
       is CoreEffect.Transmit -> Unit

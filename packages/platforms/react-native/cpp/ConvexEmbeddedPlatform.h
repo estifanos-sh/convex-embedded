@@ -106,6 +106,15 @@ class Platform {
                         Answer<int> done) = 0;
   /// Cancels the download `op`, which still answers.
   virtual void cancelDownload(uint64_t handle, uint32_t op) = 0;
+  /// The core's `advertise` (docs/spec/sync/peers.yaml, Advertised): the platform's DNS-SD
+  /// announces the store's endpoint, its 32-byte `key` at `port`, and browses for the keys it
+  /// wants. Apple's discovery runs in the library, so iOS performs nothing.
+  virtual void advertise(uint64_t handle, const std::vector<uint8_t> &key, uint32_t port) = 0;
+  /// The core's `browse`: the keys of `add` are wanted and those of `drop` no more, 32 bytes each.
+  virtual void browse(uint64_t handle, const std::vector<uint8_t> &add,
+                      const std::vector<uint8_t> &drop) = 0;
+  /// The core's `unlisten`: the advertisement and the browse end.
+  virtual void unadvertise(uint64_t handle) = 0;
   /// An action's fetch, redirects not followed: the action's `fetch` follows them itself, as
   /// Convex's runtime does.
   virtual void fetch(const std::string &method, const std::string &url, const Headers &headers,

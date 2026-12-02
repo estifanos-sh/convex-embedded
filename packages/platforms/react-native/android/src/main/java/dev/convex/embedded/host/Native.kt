@@ -44,6 +44,12 @@ object Native {
   /** The device's network went up or down; a store already closed ignores it. */
   external fun network(handle: Long, online: Boolean)
 
+  /** The addresses `key` answers at now, as the library's book carries them; a closed store ignores it. */
+  external fun found(handle: Long, key: ByteArray, addresses: ByteArray)
+
+  /** The local network's browse started again; a closed store ignores it. */
+  external fun browsed(handle: Long)
+
   external fun exportFile(handle: Long, op: Int, size: Long, path: String): Boolean
 
   external fun transferChunk(handle: Long, op: Int, index: Int, reuse: ByteBuffer?): ByteBuffer?

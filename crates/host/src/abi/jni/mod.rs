@@ -434,6 +434,51 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_network<'local>(
     });
 }
 
+/// Hands the core the addresses the local network's browse found for `key`. A store already
+/// closed ignores it, as the browse may outlive it by one report.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_host_Native_found<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    key: JByteArray<'local>,
+    addresses: JByteArray<'local>,
+) {
+    bridge(&mut env, "found", &mut |env| {
+        let key = android::java_bytes(env, &key)
+            .map_err(|error| host_error(error.to_string()).marker())?;
+        let addresses = android::java_bytes(env, &addresses)
+            .map_err(|error| host_error(error.to_string()).marker())?;
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a closed store ignores the browse, and a panic is the store's own to report"
+        )]
+        Host::find(store(handle))
+            .give(vec![CoreInput::Found { key, addresses }])
+            .ok();
+        Ok(())
+    });
+}
+
+/// Tells the core the local network's browse started again. A store already closed ignores it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_host_Native_browsed<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    bridge(&mut env, "browsed", &mut |_| {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a closed store ignores the browse, and a panic is the store's own to report"
+        )]
+        Host::find(store(handle))
+            .give(vec![CoreInput::Browsed])
+            .ok();
+        Ok(())
+    });
+}
+
 /// Writes the `size` bytes the transfer `op` reads to `path`; whether the store held them all.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_exportFile<'local>(
