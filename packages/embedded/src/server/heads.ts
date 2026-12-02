@@ -51,6 +51,7 @@ import type {
   Behind,
   Born,
   Holding,
+  Inserted,
   Prepared as Carried,
   Reads,
   Unlanded,
@@ -79,6 +80,9 @@ export interface Prepared {
   readonly digest: string;
   /** `expected` is not `read`, so a handler that writes none of the field leaves it apart. */
   readonly moved?: true;
+  /** The field's row is one a record of the call inserts, so it is bare and its row holds what
+   * the handler leaves of it ({@link Born}, {@link Inserted}). */
+  readonly born?: true;
 }
 
 /** A record prepared, or refused: the call answers the refusal ({@link Heads.reject}) or, for a
@@ -692,6 +696,7 @@ export class Heads {
         ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
         digest: digest(expected),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
+        ...(this.#born(holding.place) ? { born: true as const } : {}),
       };
       pending.push([
         holding,

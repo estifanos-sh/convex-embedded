@@ -58,6 +58,8 @@
  *   handler, as `walker/large.ts` does;
  * - `unheld` counts the rows a record naming no field keeps its run's held write of, `n` and
  *   `10n` rows, as `walker/unheld.ts` does (S13);
+ * - `born` counts the rows a call inserted that keep a later record's held write, `n` and `10n`
+ *   rows, as `walker/born.ts` does (S16);
  * - `presence` removes, empties and writes again a held text and a held map in hosted runs,
  *   unstarted and started, and checks the stored row's key at each step against Removed
  *   (`walker/presence.ts`);
@@ -94,6 +96,7 @@ import { BacklogCost } from "./walker/backlog";
 import { WrittenCost } from "./walker/written";
 import { AttachedCost } from "./walker/attached";
 import { UnheldCheck } from "./walker/unheld";
+import { BornCheck } from "./walker/born";
 import { LiftedCheck } from "./walker/lifted";
 import { LargeCost } from "./walker/large";
 import { PresenceCheck } from "./walker/presence";
@@ -240,6 +243,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "unheld") {
   const { lines, flat } = await UnheldCheck.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "born") {
+  const { lines, flat } = await BornCheck.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "split") {

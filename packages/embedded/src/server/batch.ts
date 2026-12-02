@@ -104,6 +104,7 @@ export const headValidator = () =>
     expected: v.optional(v.any()),
     digest: v.string(),
     moved: v.optional(v.literal(true)),
+    born: v.optional(v.literal(true)),
   });
 
 /** A held field a record does not name, as the head on the push's snapshot and the call's records

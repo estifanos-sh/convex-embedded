@@ -218,18 +218,21 @@ export class Ledger {
     return out;
   }
 
-  /** {@link Inserted}: each row's values its row does not hold (of a row it inserted, when `inserted`). */
+  /** {@link Inserted}: each row's values its row does not hold (of a row it inserted, when
+   * `inserted`, and each field of another row `born` names by row and field). */
   unseated(
     inserted: boolean,
+    born: ReadonlySet<string> = new Set(),
   ): Array<{ table: string; id: string; fields: Array<{ field: string; value: unknown }> }> {
     return [...this.#unseated].flatMap((row) => {
       const written = this.#values.get(row);
-      if (inserted && this.#rows.get(row)?.inserted !== true) return [];
+      const whole = !inserted || this.#rows.get(row)?.inserted === true;
+      if (!whole && born.size === 0) return [];
       const unseated = [...(written?.fields ?? [])].flatMap(([field, { value, seated }]) =>
-        seated ? [] : [{ field, value }],
+        seated || !(whole || born.has(`${row}\u0000${field}`)) ? [] : [{ field, value }],
       );
       if (written === undefined || unseated.length === 0) {
-        this.#unseated.delete(row);
+        if (whole) this.#unseated.delete(row);
         return [];
       }
       return [{ table: written.table, id: written.id, fields: unseated }];

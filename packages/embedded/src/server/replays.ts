@@ -335,6 +335,7 @@ export class Replays {
         head.rowId,
         head.name,
         head.read === undefined ? await this.#stored(ctx, run.capture, head) : head.read,
+        head.born === true,
       );
     run.capture.stand(
       replay.stood,

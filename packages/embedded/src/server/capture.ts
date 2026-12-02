@@ -36,6 +36,7 @@ import { Turn } from "./turn";
 import { Budget } from "./budget";
 import type { Views } from "./views";
 import type {
+  Born,
   Collected,
   Deferred,
   Faithful,
@@ -83,6 +84,9 @@ export class Capture implements HostedWriter {
   readonly #forgotten = new Set<string>();
   /** {@link Seated}: the held fields the record names whose head a seat wrote to their row. */
   readonly #lifted = new Set<string>();
+  /** {@link Born}: the held fields the record names of rows a record of its call inserted, by row
+   * and field, which the run stores as it closes as it stores those of rows it inserted. */
+  readonly #born = new Set<string>();
   /** What a read of each field held as chunks the record does not name answers, its run's. */
   #stands: { readonly stands: Stands; readonly rows: ReadonlySet<string> } | undefined;
   /** {@link Needed}: for a record replayed alone by need, the tables a field named before it
@@ -449,8 +453,8 @@ export class Capture implements HostedWriter {
 
   /**
    * {@link Seated}, {@link Inserted}: writes each value the run holds that its row does not (of the
-   * rows it inserted alone when `inserted`), and each of `views`, one patch a row, first keeping
-   * what each field it writes held.
+   * rows it inserted and the held fields of rows its call inserted alone when `inserted`), and each
+   * of `views`, one patch a row, first keeping what each field it writes held.
    */
   async seat(
     views: readonly {
@@ -464,7 +468,7 @@ export class Capture implements HostedWriter {
     const rows: Rows = new Map();
     for (const { table, rowId, field, value } of views)
       fieldsOf(rows, table, rowId).set(field, value);
-    for (const { table, id, fields } of this.ledger.unseated(inserted))
+    for (const { table, id, fields } of this.ledger.unseated(inserted, this.#born))
       for (const { field, value } of fields)
         fieldsOf(rows, table, id).set(field, value ?? undefined);
     for (const { table, id } of rows.values()) this.ledger.seated(table, id);
@@ -605,12 +609,14 @@ export class Capture implements HostedWriter {
     return this.#stands?.stands.get(table, rowId, this.#stands.rows);
   }
 
-  /** A field held as chunks reads `read` in this record. */
-  head(table: string, rowId: string, field: string, read: ConvexValue): void {
+  /** A field held as chunks reads `read` in this record; `born` where a record of the call
+   * inserted its row. */
+  head(table: string, rowId: string, field: string, read: ConvexValue, born = false): void {
     const key = memberKey(table, rowId);
     const held = this.#heads.get(key) ?? new Map<string, ConvexValue>();
     held.set(field, read);
     this.#heads.set(key, held);
+    if (born) this.#born.add(`${key}\u0000${field}`);
   }
 
   /** {@link Seated}: whether a seat wrote the record's head of the field to its row. */

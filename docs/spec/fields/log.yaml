@@ -997,7 +997,11 @@ Inserted:
     as holding the record's value (Born). So the run stores each value the row does not hold as it
     closes, before anything is logged or answered, and a digest hashes what the row then holds, or a
     later adoption would revert the log to the insert's value (Adopted). A value the insert stored
-    and nothing replaced is not stored twice.
+    and nothing replaced is not stored twice. A held field of a row a record before it in the call
+    inserted is bare, its row no hold folds (Born), so a later record's run stores what its handler
+    left of each such field it names as it closes, as it stores a row it inserted: the row then
+    holds the record's judged value, or the push answers that field unstarted with the digest of a
+    value its row never held and the device's write is lost unseen (principles.NoLoss).
   from: [Once, Hosted, Born, Adopted, mutations/nested.Seated, principles.Convex, principles.NoLoss]
 
 Removed:
