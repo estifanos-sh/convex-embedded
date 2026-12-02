@@ -8,7 +8,7 @@ import type { GenericId } from "convex/values";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Rotate } from "../../../docs/spec/sync/reclaim.yaml";
+import type { Copies, Moved, Rotate, Taken } from "../../../docs/spec/sync/reclaim.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
@@ -61,19 +61,18 @@ export interface Wire {
  *    no page while it settles and reads after, so the tails bringing the twin's rows follow the
  *    rotation, and the moved rows' answers wait for them.
  *
- * The deployment answers the restored records at the twin's counters `reclaimed` (or `acked`, once
- * the twin's receipts retired), and the device takes a fresh replica (its batches carry another
- * id, with records). It passes when the deployment's text holds every keystroke before the copy and every one of the twin once, every
- * restored keystroke is in it once or else in a rejected revision the device archived (the
- * after-image it showed for that keystroke), every archived revision is one of those after-images,
- * no keystroke is in it twice (nothing pushed twice), and the device shows what the deployment
- * holds. The archives are counted exactly: the `TWIN` records at the twin's counters are answered
- * `reclaimed` or `acked`, each archived, and the records past them, moved to the fresh replica on
- * a view that holds the reclaimed ones, render on the deployment what their runs wrote, so they
- * merge (docs/spec/sync/reclaim.yaml, Moved), and nothing else is archived. The second note's
- * record is past the twin's counters, so the device moves it to
- * its fresh replica, and it lands under the prefix the first note bound: every batch names one
- * root, and the deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
+ * The copy closed clean, so it holds no marker and its open takes no fresh writer ({@link Copies}):
+ * the first restored record at a counter the twin's receipt holds under another seed is answered
+ * `taken`, never refused, and every later one of its call out of order ({@link Taken}); the device
+ * rotates, moving every restored record to a fresh replica (its batches carry another id, with
+ * records), each minted again there and run once after the twin's. It passes when no record is
+ * answered `reclaimed` or `acked`, at least one is answered `taken`, the deployment's text holds
+ * every keystroke before the copy, every one of the twin and every restored one exactly once (nothing
+ * pushed twice, nothing lost), and the device shows what the deployment holds. The moved records
+ * render on the deployment what their runs wrote, so all `RESTORED` keystrokes and the second
+ * note's insert merge and none is archived ({@link Moved}; `docs/spec/mutations/revisions.yaml`,
+ * Archive: a merged record keeps no revision). The second note lands under the prefix the first
+ * note bound: every batch names one root, and the deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
  * and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.reclaim.json` and exits
  * 1 when red.
  */
@@ -113,7 +112,7 @@ export class ReclaimCheck {
           .length,
         intended: {
           heads: 0,
-          rejected: TWIN * CASES.length,
+          rejected: 0,
         },
         happened: {
           heads: played.reduce((sum, one) => sum + one.heads, 0),
@@ -256,7 +255,12 @@ export class ReclaimCheck {
     const taken = after.find((batch) => batch.replicaId !== left);
     const reclaimed = wire.outcomes.get("reclaimed") ?? 0;
     const acked = wire.outcomes.get("acked") ?? 0;
-    if (reclaimed === 0) failed(`no record was answered reclaimed (acked: ${acked})`);
+    const takenAnswers = wire.outcomes.get("taken") ?? 0;
+    if (takenAnswers === 0) failed("no record was answered taken");
+    if (reclaimed + acked !== 0)
+      failed(
+        `${reclaimed} records answered reclaimed and ${acked} acked, where a copy's are taken`,
+      );
     if (taken === undefined) failed("the device pushed under no other replica");
     else {
       if (taken.records === 0) failed("the fresh replica pushed no record");
@@ -271,36 +275,28 @@ export class ReclaimCheck {
     for (const ch of [...before, ...twin])
       if (count(ch) === 0) failed(`keystroke ${ch}, pushed before the restore, is lost`);
     let landed = 0;
-    for (const [at, ch] of restored.entries()) {
+    for (const ch of restored) {
       if (count(ch) === 1) landed += 1;
-      else if (!archives.includes(images[at]!))
-        failed(`restored keystroke ${ch} is neither in the note nor archived`);
+      else if (count(ch) === 0) failed(`restored keystroke ${ch} is lost`);
     }
-    if (landed === 0) failed("no restored keystroke past the twin's counters landed");
-    for (const image of archives)
-      if (!images.includes(image)) failed(`an archive the device never showed: ${image}`);
-    const moved = RESTORED - TWIN + 1;
+    const moved = RESTORED + 1;
     const merges = wire.outcomes.get("merge") ?? 0;
-    if (reclaimed + acked !== TWIN)
-      failed(`${reclaimed + acked} records answered reclaimed or acked, not the twin's ${TWIN}`);
-    if (merges !== moved) failed(`${merges} moved records merged, not the ${moved} past the twin`);
-    const struck = (from: number, to: number) =>
-      images.slice(from, to).filter((image) => archives.includes(image)).length;
-    const rejected = struck(0, TWIN);
-    const headed = struck(TWIN, RESTORED);
-    if (archives.length !== rejected || rejected !== TWIN || headed !== 0)
+    if (merges !== moved) failed(`${merges} moved records merged, not the ${moved} restored`);
+    const shown = archives.filter((image) => images.includes(image)).length;
+    if (archives.length !== 0)
       failed(
-        `${archives.length} archives: ${rejected} of the ${TWIN} reclaimed and ${headed} of the ${moved} moved records`,
+        `${archives.length} archives (${shown} of them after-images the device showed) where every moved record merged`,
       );
     return {
       idle,
       matches,
-      heads: headed,
-      rejected,
+      heads: 0,
+      rejected: archives.length,
       reclaim: {
         name: how.name,
         reclaimed,
         acked,
+        taken: takenAnswers,
         landed,
         archived: archives.length,
         replicas: new Set(after.map((batch) => batch.replicaId)).size,

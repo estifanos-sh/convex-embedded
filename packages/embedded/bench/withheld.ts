@@ -20,6 +20,9 @@ const set = makeFunctionReference<"mutation">("refused:set");
 const bump = makeFunctionReference<"mutation">("watch:bump");
 const rows = makeFunctionReference<"query">("refused:rows");
 
+/** The body the `fixed` stage's first shrink leaves its row: 900,100 bytes of 1,000,100, so the run's 16,901,700 still pass 16 MiB. */
+const SHRUNK = 900_000;
+
 type Json = Record<string, unknown>;
 type Row = { n: number; body: string };
 type Counts = { connects: number; reads: number };
@@ -41,10 +44,12 @@ type Asked = { open?: Json; watch?: Json };
  * 4. `reconnected`: the network drops and returns while the query stays refused: the new session
  *    reports its refusal once more, on the query's standing watch with no read of its own,
  *    as Convex reports a failing query again in a new session ({@link Withheld}).
- * 5. `fixed`: the deployment shrinks one of the refused query's rows, which runs it again and
- *    reports only a reason other than the last ({@link Owed}); on that report the network drops,
- *    the rest shrink while it is down, and it returns: the reconnect, the refused query's event,
- *    reads it once, and it answers every row.
+ * 5. `fixed`: the deployment shrinks one of the refused query's rows by a tenth, which runs it
+ *    again past the same limit: it reports nothing, the reason its last ({@link Owed}). The network
+ *    drops, every row shrinks while it is down, and it returns: the reconnect, the refused query's
+ *    event, reads it once, and it answers every row. A first shrink to nothing would leave the
+ *    run 16,002,004 bytes, inside the 16 MiB Convex reads and returns, so the standing watch
+ *    answers it and no refusal follows.
  * 6. `forged`: a second device signed in as one caller holds `signin:read`, whose page is that
  *    caller's row; its open and its watch, taken off its wire, are sent again under another caller
  *    and signed out, as an open, a re-run, the watch and a `rows` read
@@ -144,8 +149,6 @@ export class WithheldCheck {
     const aloneRows = new Map<string, number>();
     let reported = Promise.resolve();
     let reportedSettled = (): void => {};
-    let refusedAnew = Promise.resolve();
-    let refusedAnewSettled = (): void => {};
     let aloneSettled = (): void => {};
     const aloneDone = new Promise<void>((resolve) => (aloneSettled = resolve));
     const aloneCheck = () => {
@@ -169,13 +172,11 @@ export class WithheldCheck {
             phase,
           });
           if (phase === "reconnected") reportedSettled();
-          if (phase === "fixed") refusedAnewSettled();
           aloneCheck();
         },
       ),
     );
     reported = new Promise<void>((resolve) => (reportedSettled = resolve));
-    refusedAnew = new Promise<void>((resolve) => (refusedAnewSettled = resolve));
     await aloneDone;
     await device.idle();
     const atAlone = taken();
@@ -200,10 +201,9 @@ export class WithheldCheck {
     const errorsAfterReconnect = aloneErrors.filter((error) => error.phase === phase).length;
 
     phase = "fixed";
-    await hosted.mutation(set, { run: over, n: 0, body: "x" });
-    await refusedAnew;
+    await hosted.mutation(set, { run: over, n: 0, body: "x".repeat(SHRUNK) });
     device.network.cut();
-    for (let n = 1; n < 17; n += 1) await hosted.mutation(set, { run: over, n, body: "x" });
+    for (let n = 0; n < 17; n += 1) await hosted.mutation(set, { run: over, n, body: "x" });
     device.network.raise();
     const fixed = await device.until<Row[]>(rows, { run: over }, (answer) => answer.length === 17);
     await device.idle();

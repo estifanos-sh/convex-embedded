@@ -28,6 +28,7 @@ import type {
   Unreached,
 } from "../../../docs/spec/sync/reset.md";
 import type { Owed, Watch } from "../../../docs/spec/sync/pages.yaml";
+import type { Device } from "../../../docs/spec/fields/base.yaml";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
@@ -246,7 +247,9 @@ class Reads {
  *
  * Between them, `survivor`: a device offline across a reset writes on a list item read before it;
  * the write replays on the restored list, whose ids were minted again, and is kept as one rejected
- * revision.
+ * revision. The device's insert leaves the list unstarted, its items read with no `_id` on either
+ * side ({@link Device}), so a hosted write of the row's `nested` starts it and the item is read
+ * once the device holds the started head's `_id`s.
  */
 export class ResetCheck {
   constructor(private readonly setting: Setting) {}
@@ -548,10 +551,12 @@ export class ResetCheck {
     const survivor = device("survivor");
     await survivor.open(true);
     await survivor.mutation(seed, { run: survived, n: 0, text: WORD });
-    const named = await survivor.until<{ _id: string; v: number }[]>(
+    await survivor.idle();
+    await hosted.mutation(link, { run: survived });
+    const named = await survivor.until<{ _id?: string; v: number }[]>(
       items,
       { run: survived },
-      (answer) => answer.length === 2,
+      (answer) => answer.length === 2 && answer.every((held) => held._id !== undefined),
     );
     // A device holds only what a held query disclosed, and a field's value only once a read of it
     // loaded it: the watch of whole rows keeps the row its write reads, every field loaded.
