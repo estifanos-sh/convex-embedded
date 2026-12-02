@@ -2583,20 +2583,7 @@ fn land_containers(
             .ok_or_else(|| broken("a document no container names"))?
             .map_err(|_| broken("a document"))?;
     }
-    for map in maps {
-        let at = field
-            .head
-            .iter()
-            .position(|docs| docs.router.holds(map.inc))
-            .unwrap_or(0);
-        let address = field
-            .addresses
-            .get(at)
-            .ok_or_else(|| broken("a container"))?;
-        if let Some((_, _, head)) = heads.iter_mut().find(|(held, _, _)| held == address) {
-            head.maps.push(map);
-        }
-    }
+    place(field, &mut heads, maps)?;
     let heads = heads
         .into_iter()
         .map(|(address, _, head)| (address, head))
@@ -2606,6 +2593,63 @@ fn land_containers(
     }
     field.jump(heads, own)?;
     Ok(Vec::new())
+}
+
+/// docs/spec/fields/log.yaml, Repointed: each of the answer's maps joins the head of the
+/// container the incarnation it retired stands in ([`owner`]).
+fn place(
+    field: &Containers,
+    heads: &mut [(Vec<String>, Content, Head)],
+    maps: Vec<Map>,
+) -> Out<()> {
+    if maps.is_empty() {
+        return Ok(());
+    }
+    let mut owners: HashMap<Inc, usize> = HashMap::new();
+    for (at, docs) in field.head.iter().enumerate() {
+        owners.extend(docs.router.entries().iter().map(|entry| (entry.inc, at)));
+    }
+    for (address, _, head) in heads.iter() {
+        if let Some(at) = field.addresses.iter().position(|held| held == address) {
+            for entry in head.router.entries() {
+                owners.entry(entry.inc).or_insert(at);
+            }
+        }
+    }
+    let placed: Vec<Option<usize>> = {
+        let made: HashMap<Inc, &Map> = maps.iter().map(|map| (map.inc, map)).collect();
+        maps.iter()
+            .map(|map| owner(&mut owners, &made, map.inc))
+            .collect()
+    };
+    for (map, at) in maps.into_iter().zip(placed) {
+        let at = at.unwrap_or(0);
+        let address = field
+            .addresses
+            .get(at)
+            .ok_or_else(|| broken("a container"))?;
+        if let Some((_, _, head)) = heads.iter_mut().find(|(held, _, _)| held == address) {
+            head.maps.push(map);
+        }
+    }
+    Ok(())
+}
+
+/// docs/spec/fields/log.yaml, Repointed: the container incarnation `inc` stands in, by the
+/// routers the device's head and the answer hold, else through the incarnations the map that
+/// retired it made, for a chunk made and retired since the device's version stands in no router.
+fn owner(owners: &mut HashMap<Inc, usize>, made: &HashMap<Inc, &Map>, inc: Inc) -> Option<usize> {
+    if let Some(at) = owners.get(&inc) {
+        return Some(*at);
+    }
+    let map = made.get(&inc)?;
+    let at = map.entries.iter().find_map(|entry| {
+        (entry.inc != inc)
+            .then(|| owner(owners, made, entry.inc))
+            .flatten()
+    })?;
+    owners.insert(inc, at);
+    Some(at)
 }
 
 /// Records whose fold the chunks are at: a char of theirs the head never held was deleted by

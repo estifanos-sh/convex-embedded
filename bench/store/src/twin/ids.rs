@@ -20,7 +20,7 @@ use super::deployment::{Deployment, Ran, held};
 use super::drain::{broke, landed, mint, none, refusals, scratch, since};
 use super::{Device, NAME, Out};
 
-fn items(view: &Value) -> Vec<String> {
+pub(super) fn items(view: &Value) -> Vec<String> {
     let Value::Object(body) = view else {
         return Vec::new();
     };
@@ -36,7 +36,7 @@ fn items(view: &Value) -> Vec<String> {
     }
 }
 
-fn list(items: &[String]) -> Value {
+pub(super) fn list(items: &[String]) -> Value {
     let mut body = Object::with_capacity(1);
     body.insert(
         "blocks",
@@ -46,7 +46,7 @@ fn list(items: &[String]) -> Value {
 }
 
 /// The deployment files the row under its own id: every minted id the list names, hosted.
-fn hosted(value: &Value) -> Value {
+pub(super) fn hosted(value: &Value) -> Value {
     list(
         &items(value)
             .iter()
@@ -92,7 +92,7 @@ fn pair(id: &str) -> String {
 /// Writes `next` as the device's call, each id named as its view holds the row, as the store
 /// names a held write's ids (docs/spec/fields/lineage.yaml, Held): the commands its record holds
 /// (docs/spec/fields/kinds.yaml, Commands).
-fn written(device: &mut Device, next: &[String]) -> Out<usize> {
+pub(super) fn written(device: &mut Device, next: &[String]) -> Out<usize> {
     let field = device.field()?;
     let spelling = field.spelling().map_err(held)?;
     let next: Vec<String> = next

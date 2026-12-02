@@ -5,7 +5,7 @@
 //! while a field log owes its row, `twin/sealed.rs`; `twin archived`: a refused
 //! held record's archive, `twin/archived.rs`; `twin shown [from] [count]`: each seed's drawn
 //! field-log case alone, `twin/shown.rs`, which every history also runs; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
-//! hand built in `twin/drain.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
+//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts`, `twin/inserts.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
 //! written whole, keyed, landed, re-keyed) stored in its own store under
@@ -51,6 +51,7 @@ mod drain;
 mod growth;
 mod history;
 mod ids;
+mod inserts;
 mod model;
 mod pairs;
 mod read;
@@ -2719,6 +2720,14 @@ pub fn run(args: &[String]) -> ExitCode {
         let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let seed = u32::try_from(number(3, 7)).unwrap_or(7);
         return if drain::drains(number(1, 200), number(2, 200), seed) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("inserts") {
+        let count = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(200);
+        return if inserts::inserts(count) {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
