@@ -10,7 +10,8 @@
  * column after a nested query on the stale snapshot, a delete, and an append to the row's list as
  * it reads it (the `behind` check's `kinds:grow`), and `large`: rows' texts read, the first
  * `writes` of them written, then the first by a nested call (`bench/linear/convex/nests.ts`,
- * `large`). Each is registered in a
+ * `large`), and `type`: text typed into the row's text at a position, as it reads it (the
+ * `unread` check's `notes:edit`). Each is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
  */
@@ -70,6 +71,7 @@ const NAMES = [
   "remove",
   "grow",
   "large",
+  "type",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -124,6 +126,12 @@ export const more = (field: Column, value: Value): Value => {
     case "meta":
       return { ...Object(value), ...(field === "props" ? { b: "more" } : { m: "more" }) };
   }
+};
+
+/** `body` with `text` typed at `pos`, or at its end where `pos` is past it: what `type` writes. */
+export const typed = (body: string, pos: number, text: string): string => {
+  const at = Math.min(pos, body.length);
+  return `${body.slice(0, at)}${text}${body.slice(at)}`;
 };
 
 export const HELDS: readonly Held[] = ["body", "rich", "items", "nodes", "props", "meta"];
@@ -288,6 +296,18 @@ const notes = {
       const after = await ctx.db.get("notes", first._id);
       if (after === null) throw new ConvexError("oracle: the nested call deleted the note");
       await ctx.db.patch("notes", first._id, { n: after.n + 1 });
+      return null;
+    },
+  }),
+  type: replicated.mutation({
+    args: { key: v.string(), pos: v.number(), text: v.string() },
+    handler: async (ctx, { key, pos, text }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.db.patch("notes", row._id, { body: typed(row.body, pos, text) });
       return null;
     },
   }),

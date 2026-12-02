@@ -19,8 +19,11 @@
  * replicated call reading and writing the caller's row, a nested call stamping the text the
  * call's earlier records left in a plain column (docs/spec/mutations/nested.yaml, Seated), an edit
  * of a plain column after a nested query on the stale snapshot, each such nested call's row the
- * next record's of the call as often as not, and deletes, born rows among them; calls
- * follow each other settled or not.
+ * next record's of the call as often as not, text typed into a row's text at a position as the
+ * handler reads it (`type`), and deletes, born rows among them; calls follow each other settled or
+ * not. In half the calls that type into a row's text another client types into it too, after the
+ * device built the call's records and before their push holds them (docs/spec/fields/log.yaml,
+ * Hosted), a field no write started among them.
  *
  * The judge (principles.NoLoss): every record not drawn to throw is answered `merge` or `head`,
  * and one drawn to throw `rejected` with a typed code; no fold flips a record plain Convex's run
@@ -53,7 +56,7 @@ import { Values } from "../../src/sequence/values";
 import { HeldKind } from "../../src/server/held";
 import { Paged } from "../../src/server/paged";
 import { Nested } from "../walker/nested";
-import { App, EMPTY, HELD, HELDS, type Held, column, more, stamped } from "./app";
+import { App, EMPTY, HELD, HELDS, type Held, column, more, stamped, typed } from "./app";
 import { Random } from "./history";
 import { Registry } from "./registry";
 import type { Hashed } from "./hashed";
@@ -89,7 +92,8 @@ interface Sent {
     | "glance"
     | "remove"
     | "grow"
-    | "large";
+    | "large"
+    | "type";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -600,6 +604,22 @@ export class Replay {
       if (record !== undefined) sent.push(record);
     }
     if (sent.length === 0) return;
+    const whole = new Set(
+      sent.flatMap((record) =>
+        record.name !== "type" && record.args.field === "body" ? [record.key] : [],
+      ),
+    );
+    const typing = [
+      ...new Set(
+        sent.flatMap((record) =>
+          record.name === "type" && !born.has(record.key) && !whole.has(record.key)
+            ? [record.key]
+            : [],
+        ),
+      ),
+    ];
+    if (typing.length > 0 && this.#random.next() < 0.5)
+      await this.#outside(this.#random.of(typing));
     this.#calls += 1;
     this.#records += sent.length;
     this.#settled = false;
@@ -609,6 +629,23 @@ export class Replay {
       const { answered, unstarted } = await this.#push(left);
       left = await this.#rekey(left.slice(answered), unstarted);
     }
+  }
+
+  /** docs/spec/fields/log.yaml, Hosted: another client types into the text of `key` the call's
+   * records type into, after the device built them over its views and before their push holds
+   * them, as plain Convex runs its write before theirs; settled first, so it reads the row as
+   * plain Convex holds it. */
+  async #outside(key: string): Promise<void> {
+    if (!this.#settled) await this.#settle();
+    const row = this.#model.get(key);
+    if (row === undefined) return;
+    const body = Values.text(row.body);
+    const pos = this.#random.below(body.length + 1);
+    const text = String.fromCharCode(0x41 + this.#random.below(26));
+    await this.#registry.mutation("notes:type", { key, pos, text });
+    this.#say(`outside type ${key} at ${pos}: ${text}`);
+    this.#model.set(key, { ...row, body: typed(body, pos, text) });
+    this.#settled = false;
   }
 
   /** docs/spec/fields/log.yaml, Unlanded: a push answering a field unstarted with the digest of
@@ -624,7 +661,11 @@ export class Replay {
       for (const each of record.held) {
         const field = HELDS.find((name) => name === each.name);
         const value = record.args.value;
-        if (!unstarted.has(each.field) || field === undefined || value === undefined) {
+        if (
+          !unstarted.has(each.field) ||
+          field === undefined ||
+          (value === undefined && record.name !== "type")
+        ) {
           held.push(each);
           continue;
         }
@@ -635,7 +676,14 @@ export class Replay {
             "threw",
             `record #${record.counter}'s ${field} answered unstarted on a value its row does not hold`,
           );
-        held.push(await this.#held(viewed, field, value, record.counter));
+        const retyped =
+          value ??
+          typed(
+            Values.text(await viewed.field.render()),
+            Number(record.args.pos),
+            Values.text(record.args.text ?? ""),
+          );
+        held.push(await this.#held(viewed, field, retyped, record.counter, value === undefined));
       }
       out.push({ ...record, held });
     }
@@ -854,6 +902,29 @@ export class Replay {
       viewed === undefined
         ? await this.#unheld(key, field, born, written)
         : await viewed.field.render();
+    if (!nested && field === "body" && viewed !== undefined && random.next() < 0.3) {
+      const read = Values.text(before);
+      const pos = random.below(read.length + 1);
+      const text = String.fromCharCode(0x61 + random.below(26));
+      this.#counter = counter;
+      const value = typed(read, pos, text);
+      const held = [await this.#held(viewed, field, value, counter, true)];
+      written.set(`${key}\u0000${field}`, value);
+      return this.#sent(
+        "type",
+        { key, pos, text },
+        counter,
+        key,
+        false,
+        held,
+        undefined,
+        (rows) => {
+          const row = rows.get(key);
+          if (row !== undefined)
+            rows.set(key, { ...row, body: typed(Values.text(row.body), pos, text) });
+        },
+      );
+    }
     const value = this.#drawn(field, before);
     this.#counter = counter;
     const held = viewed === undefined ? [] : [await this.#held(viewed, field, value, counter)];
