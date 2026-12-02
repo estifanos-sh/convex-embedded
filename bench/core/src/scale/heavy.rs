@@ -1,0 +1,242 @@
+//! `heavy <pack> <socket> [dir]`: the reads check's `heavy` stage (`packages/embedded/bench/reads.ts`)
+//! in process, over the deployment's own code: the core speaks to the bench application's
+//! deployment behind one sync socket (`packages/embedded/bench/oracle/socket.ts`, run as `node
+//! <socket>`), whose `embedded:push` replays the device's records and whose `embedded:pull` answers
+//! its reads. Cut, the device writes `n` rows (`reads:bulk`, 100 a call) and runs a query taking
+//! them; raised, its pushes settle, then it watches the same query hosted: the watch must be
+//! handed the deployment's count (docs/spec/queries/watches.yaml, Online; Principle 4), at 210
+//! and 2,100 rows.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+
+use binding::{CallKind, CoreEffect, CoreInput};
+use value::{Object, Value};
+
+use super::device::{Driven, request};
+
+/// The rows one `reads:bulk` call inserts.
+const BATCH: u32 = 100;
+/// The exchanges the core and the socket may trade before the gate calls the run unquiet.
+const ROUNDS: usize = 10_000;
+
+/// The deployment's socket: the process running it, and the frames the core sent it by type.
+struct Socket {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    current: u32,
+    sent: BTreeMap<String, u64>,
+}
+
+impl Socket {
+    fn open(program: &str) -> Result<Self, String> {
+        let mut child = Command::new("node")
+            .arg(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("node {program}: {error}"))?;
+        let input = child.stdin.take().ok_or("the socket has no stdin")?;
+        let output = BufReader::new(child.stdout.take().ok_or("the socket has no stdout")?);
+        Ok(Self {
+            child,
+            input,
+            output,
+            current: 0,
+            sent: BTreeMap::new(),
+        })
+    }
+
+    fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
+        writeln!(self.input, "{line}").map_err(|error| error.to_string())?;
+        let mut answer = String::new();
+        self.output
+            .read_line(&mut answer)
+            .map_err(|error| error.to_string())?;
+        let answer: serde_json::Value = serde_json::from_str(&answer)
+            .map_err(|error| format!("the socket answered {error}"))?;
+        Ok(answer["frames"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|frame| frame.as_str().map(str::to_owned))
+            .collect())
+    }
+
+    /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
+    fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
+        for round in 0..ROUNDS {
+            let mut replies = Vec::new();
+            for effect in std::mem::take(&mut driven.wire) {
+                match effect {
+                    CoreEffect::Connect { socket, .. } => {
+                        self.current = socket;
+                        self.exchange(r#"{"connect":true}"#)?;
+                        replies.push(CoreInput::Connected {
+                            socket,
+                            failure: None,
+                        });
+                    }
+                    CoreEffect::Send { socket, message } if socket == self.current => {
+                        let frame: serde_json::Value =
+                            serde_json::from_str(&message).map_err(|error| error.to_string())?;
+                        let kind = frame["type"].as_str().unwrap_or("").to_owned();
+                        let kinds = frame["modifications"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|add| {
+                                add["args"][0]["request"]["kind"]
+                                    .as_str()
+                                    .map_or_else(|| kind.clone(), |asked| format!("pull {asked}"))
+                            })
+                            .collect::<Vec<_>>();
+                        for asked in kinds {
+                            *self.sent.entry(asked).or_default() += 1;
+                        }
+                        *self.sent.entry(kind).or_default() += 1;
+                        let line = serde_json::json!({ "frame": message }).to_string();
+                        for text in self.exchange(&line)? {
+                            replies.push(CoreInput::Frame {
+                                socket,
+                                text: text.into(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if replies.is_empty() {
+                return Ok(round);
+            }
+            driven.drive(replies)?;
+        }
+        Err(format!(
+            "the core and the deployment never quieted in {ROUNDS} rounds ({:?})",
+            self.sent
+        ))
+    }
+
+    fn close(mut self) {
+        drop(self.input);
+        self.child.wait().ok();
+    }
+}
+
+/// What the device answered its own run of the query, and each answer its hosted watch was
+/// handed in order, `None` loading.
+struct Heavy {
+    asked: Option<Value>,
+    handed: Vec<Option<Value>>,
+    sent: BTreeMap<String, u64>,
+}
+
+fn heavy(pack: &str, program: &str, dir: &Path, rows: u32, ask: bool) -> Result<Heavy, String> {
+    let mut driven = Driven::opened(
+        pack,
+        &dir.join(format!("heavy-{rows}-{ask}")),
+        true,
+        &|_| Ok(()),
+    )?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<(Option<Value>, Vec<Option<Value>>), String> {
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        socket.answer(&mut driven)?;
+        for from in (0..rows).step_by(BATCH as usize) {
+            let mut bulk = Object::new();
+            bulk.insert("run", Value::String("r:bulk".to_owned()));
+            bulk.insert("from", Value::Float64(f64::from(from)));
+            bulk.insert("count", Value::Float64(f64::from(BATCH)));
+            driven.call(CallKind::Mutation, "reads:bulk", &Value::Object(bulk))?;
+        }
+        let mut taken = Object::new();
+        taken.insert("run", Value::String("r:bulk".to_owned()));
+        taken.insert("count", Value::Float64(f64::from(rows)));
+        let args = Value::Object(taken);
+        let asked = if ask {
+            driven.call(CallKind::Query, "reads:heavy", &args)?
+        } else {
+            Some(Value::Float64(f64::from(rows)))
+        };
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        driven.published = Some(Vec::new());
+        driven.drive(vec![CoreInput::Watch {
+            watch: 1,
+            provider: 0,
+            request: request(CallKind::Query, "reads:heavy", &args),
+            hosted: true,
+        }])?;
+        socket.answer(&mut driven)?;
+        let mut handed = Vec::new();
+        for publication in driven.published.take().into_iter().flatten() {
+            if !publication.subscribers.contains(&1) {
+                continue;
+            }
+            handed.push(match publication.answer {
+                Some(binding::CoreAnswer::Returned { value }) => {
+                    Some(Value::decode(&value).map_err(|_| "an undecodable answer".to_owned())?)
+                }
+                Some(
+                    binding::CoreAnswer::Threw { failure }
+                    | binding::CoreAnswer::Failed { failure },
+                ) => Some(Value::String(failure.message)),
+                _ => None,
+            });
+        }
+        Ok((asked, handed))
+    })();
+    let sent = std::mem::take(&mut socket.sent);
+    socket.close();
+    let (asked, handed) = ran?;
+    Ok(Heavy {
+        asked,
+        handed,
+        sent,
+    })
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale heavy <pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness/heavy"),
+        std::path::PathBuf::from,
+    );
+    let mut pass = true;
+    for (rows, ask) in [(210, true), (2_100, true), (210, false), (2_100, false)] {
+        let count = Some(Value::Float64(f64::from(rows)));
+        match heavy(pack, program, &dir, rows, ask) {
+            Ok(heavy) => {
+                let answered = heavy.handed.last() == Some(&count) && heavy.asked == count;
+                pass &= answered;
+                println!(
+                    "gate {}",
+                    serde_json::json!({
+                        "gate": format!("a hosted watch taking the {rows} rows the device wrote{} is handed the deployment's count", if ask { " and ran the query over" } else { "" }),
+                        "asked": format!("{:?}", heavy.asked),
+                        "handed": format!("{:?}", heavy.handed),
+                        "sent": heavy.sent,
+                        "pass": answered,
+                    })
+                );
+            }
+            Err(error) => {
+                pass = false;
+                eprintln!("heavy {rows}: {error}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    if pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

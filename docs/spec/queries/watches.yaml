@@ -249,9 +249,10 @@ OwnWrites:
     time, and a run so refused reads each such table whole, so each such write and each release runs
     it again and the refusal answers once the last is released. The trade: a write to another row
     of that table holds the refusal back too, until it is released; a row the run reads by id alone
-    counts only while the run reads it. Release takes 256 rows a turn,
-    oldest first, and a refused page lists none of them, so a run over more applied rows than that,
-    or over a stream of writes, reads back fewer rows each turn until the refusal answers.
+    counts only while the run reads it. Release takes every row due in the turn the last held page
+    answers, 256 to a store job, oldest first, and no event follows it, so a turn that left rows due
+    would leave a watch over them loading with nothing to end the wait; a run over a stream of
+    writes reads back fewer rows each turn until the refusal answers.
   from: [Unreturned, Refused, sync/pages.Applied, principles.Convex, principles.Deterministic]
   checked: [reads]
 

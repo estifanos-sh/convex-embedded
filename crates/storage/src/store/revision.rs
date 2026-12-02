@@ -562,7 +562,7 @@ impl Txn<'_> {
         through: i64,
         limit: usize,
         projection: &mut crate::types::AuthoritativeApplyResult,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(usize, bool), StorageError> {
         let identity = self.identity_key.read();
         let rows = self
             .driver
@@ -586,8 +586,10 @@ impl Txn<'_> {
                 )?),
             }
         }
-        self.driver
-            .keys(&mut |keys| keys.dirty_committed_any(&identity))
+        let awaited = self
+            .driver
+            .keys(&mut |keys| keys.dirty_committed_any(&identity))?;
+        Ok((rows.len(), awaited))
     }
 
     #[inline(never)]

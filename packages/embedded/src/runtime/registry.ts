@@ -1,6 +1,7 @@
 import type { ValidatorJSON } from "convex/values";
 
 import { encodeFields, encodeValidator } from "../schema/meta";
+import { DEVTOOLS } from "./devtools";
 import type { Lazy } from "../../../../docs/spec/runtime/modules.yaml";
 
 /** What kind of function a registration is, as Convex names it. */
@@ -173,6 +174,15 @@ export class Registry {
    * runs, by path and kind, which a replicated mutation may schedule, and each of its tables, kind
    * `table`. It evaluates every module, which only the pack compiler asks.
    */
+  /**
+   * The index ranges `name`'s module context adds to a call on the deployment: none for the
+   * runtime's own module, which no deployment bundles, so no context of it is read.
+   */
+  private context(name: string): number | undefined {
+    const module = name.split(":")[0] ?? name;
+    return module === DEVTOOLS ? 0 : this.hosted.contexts[module];
+  }
+
   describe(): Described[] {
     for (const module of this.unloaded.keys()) this.load(module);
     return [
@@ -185,7 +195,7 @@ export class Registry {
         returns: registered.returns,
         declared: registered.declared,
         sealed: registered.sealed,
-        context: this.hosted.contexts[name.split(":")[0] ?? name],
+        context: this.context(name),
       })),
       ...Object.entries(this.hosted.functions).map(([name, kind]) => ({
         name,

@@ -27,6 +27,8 @@
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 //! - `carry <pack> [dir]`: a page's writes across its leader's death at every step of a carry,
 //!   (`carry.rs`, the `device` feature).
+//! - `heavy <pack> <socket> [dir]`: a hosted watch over the rows the device wrote, answered by the
+//!   bench application's deployment in process (`heavy.rs`, `packages/embedded/bench/oracle/socket.ts`).
 //! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
 //!   deployment's copy lands (`owned.rs`).
 //! - `fielded`: what the meter predicts a record's replay reads over the rows its fields name
@@ -58,6 +60,7 @@ mod fielded;
 mod floor;
 mod found;
 mod fresh;
+mod heavy;
 mod held;
 mod host;
 mod inserted;
@@ -140,6 +143,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("slid") => slid::run(&args[1..]),
         Some("members") => members::run(&args[1..]),
         Some("owned") => owned::run(&args[1..]),
+        Some("heavy") => heavy::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),

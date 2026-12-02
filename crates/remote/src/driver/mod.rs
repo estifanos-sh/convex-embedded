@@ -78,7 +78,8 @@ use subscription::{PullLane, Written};
 use unlogged::Unlogged;
 use uploads::Uploads;
 
-/// Settled rows one turn reads to release, so a turn's store job stays bounded.
+/// Settled rows one store job reads to release, so each job stays bounded; a turn runs as many
+/// as the rows due through the answered time take (docs/spec/sync/pages.yaml, Applied).
 const SETTLED_BATCH: usize = 256;
 
 /// The pull subscription a client publishes: the query `fn(args)` the server re-runs to
@@ -1963,20 +1964,23 @@ impl RemoteDriver {
             return Ok(());
         }
         let through = i64::from(through);
-        let (released, remaining) = self
-            .session
-            .store
-            .write(move |store| Ok(store.remote().settled().release(through, SETTLED_BATCH)?))?;
-        self.settled_waiting = remaining;
-        tick.rows_applied += released.committed.len();
-        tick.revisions(released.reroots);
-        for commit in &released.committed {
-            tick.committed(commit);
+        loop {
+            let (released, remaining, full) = self.session.store.write(move |store| {
+                Ok(store.remote().settled().release(through, SETTLED_BATCH)?)
+            })?;
+            self.settled_waiting = remaining;
+            tick.rows_applied += released.committed.len();
+            tick.revisions(released.reroots);
+            for commit in &released.committed {
+                tick.committed(commit);
+            }
+            for row in released.kept {
+                tick.kept(row);
+            }
+            if !(remaining && full) {
+                return Ok(());
+            }
         }
-        for row in released.kept {
-            tick.kept(row);
-        }
-        Ok(())
     }
 
     /// Settle what the socket delivered, take up the feeds' answers and install what they could

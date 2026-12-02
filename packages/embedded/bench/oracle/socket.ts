@@ -1,0 +1,248 @@
+/**
+ * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
+ * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
+ * application's own (`bench/linear/convex`: the `reads` module, its transports and run, the settle
+ * module, `embedded:push` and `embedded:pull`), each run by its registered handler over a
+ * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
+ * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
+ * query set's change with a transition holding each added query's value, a mutation with its
+ * response at its commit's timestamp and a transition to that commit, then each job it scheduled
+ * run in a mutation of its own and a transition to its commit, each holding every subscribed query
+ * whose value it moved.
+ *
+ * One JSON line in on stdin a frame the core sent (`{"frame": text}`) or a new connection
+ * (`{"connect": true}`, which clears the query set as a new session's); one JSON line out the
+ * frames it answers (`{"frames": [text]}`). Each `embedded:pull` run is counted by its request's
+ * kind, with the index ranges and point reads it spent, on stderr at the end.
+ */
+import { createInterface } from "node:readline";
+
+import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
+
+import { Computed } from "../../src/server/computed";
+import { Installation } from "../../src/server/installation";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import * as reads from "../linear/convex/reads";
+import * as transport from "../linear/convex/_embedded/transport/reads";
+import * as settled from "../linear/convex/_embedded/transport/_settle";
+import { embeddedManifest } from "../linear/convex/_embedded/contract";
+import { components } from "../linear/convex/mount";
+import schema from "../linear/convex/schema";
+import { pull, push } from "../linear/convex/embedded";
+import { Registry } from "./registry";
+import { Versions } from "./store";
+
+/** The most scheduled job runs one mutation's settle takes, each answered with a transition. */
+const JOBS = 4_000;
+
+interface Subscribed {
+  readonly udfPath: string;
+  readonly args: Value;
+  value?: string;
+}
+
+/** A frame's field as a count, or a typed refusal of the frame. */
+const counted = (frame: Record<string, unknown>, name: string): number => {
+  const value = frame[name];
+  if (typeof value !== "number") throw new EmbeddedInvariantError(`socket: ${name} is no count`);
+  return value;
+};
+
+class Socket {
+  readonly #store: Versions;
+  readonly #registry: Registry;
+  readonly #queries = new Map<number, Subscribed>();
+  #set = 0;
+  #ts = 0;
+  /** Each pull kind's runs and the index ranges and point reads they spent. */
+  readonly pulls = new Map<string, { runs: number; ranges: number; gets: number }>();
+
+  constructor() {
+    const installation = new Installation({
+      component: components.embedded,
+      manifest: embeddedManifest,
+      schema: new Computed(schema),
+    });
+    const tables = [...installation.indexes.keys()];
+    this.#store = new Versions(
+      () => undefined,
+      new Map(tables.map((table, at) => [table, 10_001 + at])),
+      installation.indexes,
+    );
+    this.#registry = new Registry(this.#store);
+    this.#registry.add("embedded:push", push);
+    this.#registry.add("embedded:pull", pull);
+    for (const [name, registration] of Object.entries(reads))
+      this.#registry.add(`reads:${name}`, registration);
+    for (const [name, registration] of Object.entries(transport))
+      this.#registry.add(`_embedded/transport/reads:${name}`, registration);
+    for (const [name, registration] of Object.entries(settled))
+      this.#registry.add(`_embedded/transport/_settle:${name}`, registration);
+  }
+
+  static #stamp(this: void, ts: number): string {
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setBigUint64(0, BigInt(ts), true);
+    return Buffer.from(bytes).toString("base64");
+  }
+
+  #version(set: number, ts: number): Record<string, JSONValue> {
+    return { querySet: set, identity: 0, ts: Socket.#stamp(ts) };
+  }
+
+  /** A new connection: Convex starts its session at the initial version, every count zero. */
+  connect(): string[] {
+    this.#queries.clear();
+    this.#set = 0;
+    this.#ts = 0;
+    return [];
+  }
+
+  async #run(query: Subscribed): Promise<Record<string, JSONValue>> {
+    const request: unknown = Reflect.get(Object(query.args), "request");
+    const kind = String(Reflect.get(Object(request), "kind") ?? query.udfPath);
+    const before = { ...this.#store.counted };
+    try {
+      const value = convexToJson(
+        Registry.value(await this.#registry.query(query.udfPath, query.args)),
+      );
+      const text = JSON.stringify(value);
+      query.value = text;
+      return { type: "QueryUpdated", value, logLines: [] };
+    } catch (error) {
+      const data: unknown = Reflect.get(Object(error), "data");
+      query.value = `error:${String(error)}`;
+      return {
+        type: "QueryFailed",
+        errorMessage: error instanceof Error ? error.message : String(error),
+        logLines: [],
+        ...(data === undefined ? {} : { errorData: convexToJson(Registry.value(data)) }),
+      };
+    } finally {
+      const held = this.pulls.get(kind) ?? { runs: 0, ranges: 0, gets: 0 };
+      held.runs += 1;
+      held.ranges += this.#store.counted.ranges - before.ranges;
+      held.gets += this.#store.counted.gets - before.gets;
+      this.pulls.set(kind, held);
+    }
+  }
+
+  async #modified(frame: Record<string, unknown>): Promise<string[]> {
+    const base = counted(frame, "baseVersion");
+    const next = counted(frame, "newVersion");
+    const modifications: JSONValue[] = [];
+    const changes: unknown = frame.modifications;
+    for (const change of Array.isArray(changes) ? changes : []) {
+      const queryId = counted(Object(change), "queryId");
+      if (Reflect.get(Object(change), "type") === "Remove") {
+        this.#queries.delete(queryId);
+        modifications.push({ type: "QueryRemoved", queryId });
+        continue;
+      }
+      const args: unknown = Reflect.get(Object(change), "args");
+      const query: Subscribed = {
+        udfPath: String(Reflect.get(Object(change), "udfPath")),
+        args: jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
+      };
+      this.#queries.set(queryId, query);
+      modifications.push({ queryId, ...(await this.#run(query)) });
+    }
+    this.#set = next;
+    const start = this.#ts;
+    this.#ts = this.#store.now;
+    const text = JSON.stringify({
+      type: "Transition",
+      startVersion: this.#version(base, start),
+      endVersion: this.#version(next, this.#ts),
+      modifications,
+    });
+    return [text];
+  }
+
+  async #mutation(frame: Record<string, unknown>): Promise<string[]> {
+    const requestId = counted(frame, "requestId");
+    const args: unknown = frame.args;
+    const name = String(frame.udfPath);
+    let response: Record<string, JSONValue>;
+    try {
+      const value = await this.#registry.mutation(
+        name,
+        jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
+      );
+      response = { success: true, result: convexToJson(Registry.value(value)) };
+    } catch (error) {
+      const data: unknown = Reflect.get(Object(error), "data");
+      response = {
+        success: false,
+        result: error instanceof Error ? error.message : String(error),
+        ...(data === undefined ? {} : { errorData: convexToJson(Registry.value(data)) }),
+      };
+    }
+    const frames = [
+      JSON.stringify({
+        type: "MutationResponse",
+        requestId,
+        ...response,
+        ts: Socket.#stamp(this.#store.now),
+        logLines: [],
+      }),
+      await this.#transition(),
+    ];
+    for (let runs = 0; this.#registry.pending; runs += 1) {
+      if (runs >= JOBS)
+        throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
+      const failed = await this.#registry.step();
+      if (failed !== undefined) process.stderr.write(`socket: a job failed: ${failed}\n`);
+      frames.push(await this.#transition());
+    }
+    return frames;
+  }
+
+  /** A transition to the newest commit, holding each subscribed query whose value it moved. */
+  async #transition(): Promise<string> {
+    const start = this.#ts;
+    this.#ts = Math.max(this.#store.now, this.#ts);
+    const modifications: JSONValue[] = [];
+    for (const [queryId, query] of this.#queries) {
+      const was = query.value;
+      const ran = await this.#run(query);
+      if (query.value !== was) modifications.push({ queryId, ...ran });
+    }
+    return JSON.stringify({
+      type: "Transition",
+      startVersion: this.#version(this.#set, start),
+      endVersion: this.#version(this.#set, this.#ts),
+      modifications,
+    });
+  }
+
+  async frame(text: string): Promise<string[]> {
+    const frame: unknown = JSON.parse(text);
+    const record: Record<string, unknown> = Object(frame);
+    switch (record.type) {
+      case "ModifyQuerySet":
+        return await this.#modified(record);
+      case "Mutation":
+        return await this.#mutation(record);
+      default:
+        return [];
+    }
+  }
+}
+
+const socket = new Socket();
+const quiet = { log: console.log, info: console.info, warn: console.warn, error: console.error };
+const said = (...args: unknown[]): void => {
+  if (process.env.SOCKET_DEBUG !== undefined)
+    process.stderr.write(`${args.map(String).join(" ")}\n`);
+};
+Object.assign(console, { log: said, info: said, warn: said, error: said });
+for await (const line of createInterface({ input: process.stdin })) {
+  if (line === "") continue;
+  const asked: unknown = JSON.parse(line);
+  const frame: unknown = Reflect.get(Object(asked), "frame");
+  const frames = typeof frame === "string" ? await socket.frame(frame) : socket.connect();
+  process.stdout.write(`${JSON.stringify({ frames })}\n`);
+}
+Object.assign(console, quiet);
+process.stderr.write(`socket pulls ${JSON.stringify(Object.fromEntries(socket.pulls))}\n`);

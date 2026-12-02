@@ -48,12 +48,13 @@ impl Txn<'_> {
     /// page has answered at or after: one a held query lists, or the device's own pending write
     /// still holds, stays; every other leaves the device. The device's own revisions it holds no
     /// hosted id for wait beside them ([`Self::rev_release`]). A release reads at most `limit`
-    /// of them; whether any wait still is returned beside what it changed.
+    /// of them; whether any wait still, and whether it read all `limit` (so more may be due
+    /// through `through`), are returned beside what it changed.
     pub(in super::super) fn remote_settled_release(
         &self,
         through: i64,
         limit: usize,
-    ) -> Result<(AuthoritativeApplyResult, bool), StorageError> {
+    ) -> Result<(AuthoritativeApplyResult, bool, bool), StorageError> {
         let mut projection = AuthoritativeApplyResult::default();
         let identity = self.identity_key.read();
         let due = self
@@ -76,9 +77,13 @@ impl Txn<'_> {
             )?;
         }
         let settled = self.driver.keys(&mut |keys| keys.settled_any(&identity))?;
-        let awaited =
+        let (revisions, awaited) =
             self.rev_release(through, limit.saturating_sub(due.len()), &mut projection)?;
-        Ok((projection, settled || awaited))
+        Ok((
+            projection,
+            settled || awaited,
+            due.len() + revisions >= limit,
+        ))
     }
 
     /// Lets a released row leave the device unless a held query lists it, which it then takes

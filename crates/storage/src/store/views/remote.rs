@@ -928,12 +928,13 @@ impl Session<'_> {
 impl Settled<'_> {
     /// Releases the rows applied settlements wrote at or before `through` that no held query
     /// lists and no pending write of the device holds, reading at most `limit` of them; answers
-    /// what it changed and whether any still wait.
+    /// what it changed, whether any still wait, and whether it read all `limit`, so more may be
+    /// due through `through`.
     pub fn release(
         &self,
         through: i64,
         limit: usize,
-    ) -> Result<(AuthoritativeApplyResult, bool), StorageError> {
+    ) -> Result<(AuthoritativeApplyResult, bool, bool), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.remote_settled_release(through, limit)))
     }

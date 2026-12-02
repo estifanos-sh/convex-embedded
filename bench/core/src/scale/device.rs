@@ -330,6 +330,7 @@ impl Driven {
                     | CoreEffect::Close { .. }
                     | CoreEffect::Tick { .. }
                     | CoreEffect::Moved { .. }
+                    | CoreEffect::Status { .. }
                     | CoreEffect::Trace { .. }) => {
                         if let Some(heard) = heard.as_mut() {
                             heard.push(effect);

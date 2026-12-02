@@ -114,6 +114,7 @@ export class Registry {
         getSnapshotTs: Reflect.get(Object(meta), "getSnapshotTs"),
         getTransactionMetrics: Reflect.get(Object(meta), "getTransactionMetrics"),
         getFunctionMetadata: async () => ({ name, visibility: "public" }),
+        getDeploymentMetadata: async () => ({ name: "oracle", region: null, class: "s16" }),
         getRequestMetadata: async () => ({ requestId: "oracle", ip: null, userAgent: null }),
       },
       auth: { getUserIdentity: async () => null },
@@ -187,28 +188,42 @@ export class Registry {
   async drain(most: number): Promise<{ runs: number; failed: string[] }> {
     const failed: string[] = [];
     for (let runs = 0; ; runs += 1) {
-      const next = this.#next();
-      if (next === undefined) return { runs, failed };
+      if (this.#next() === undefined) return { runs, failed };
       if (runs >= most)
         throw new EmbeddedInvariantError(
-          `oracle: the scheduled jobs never went idle (${most} runs, next ${String(next.name)})`,
+          `oracle: the scheduled jobs never went idle (${most} runs, next ${String(this.#next()?.name)})`,
         );
-      const name = String(next.name);
-      const { run } = this.#handler(Registry.reference(name));
-      this.ran.set(name, (this.ran.get(name) ?? 0) + 1);
-      try {
-        await this.store.write(async (ctx) => {
-          await ctx.db.patch(JOBS, next._id, { state: { kind: "inProgress" } });
-          await run(this.ctx(ctx, name, true), crossed(next.args));
-          await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
-        });
-      } catch (error) {
-        failed.push(`${name}: ${error instanceof Error ? error.message : JSON.stringify(error)}`);
-        await this.store.write(async (ctx) => {
-          await ctx.db.patch(JOBS, next._id, { state: { kind: "failed" } });
-        });
-      }
+      const ran = await this.step();
+      if (ran !== undefined) failed.push(ran);
     }
+  }
+
+  /** The next pending job run in a mutation of its own, as {@link drain} runs each: what failed
+   * of it, if it threw. */
+  async step(): Promise<string | undefined> {
+    const next = this.#next();
+    if (next === undefined) return undefined;
+    const name = String(next.name);
+    const { run } = this.#handler(Registry.reference(name));
+    this.ran.set(name, (this.ran.get(name) ?? 0) + 1);
+    try {
+      await this.store.write(async (ctx) => {
+        await ctx.db.patch(JOBS, next._id, { state: { kind: "inProgress" } });
+        await run(this.ctx(ctx, name, true), crossed(next.args));
+        await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
+      });
+      return undefined;
+    } catch (error) {
+      await this.store.write(async (ctx) => {
+        await ctx.db.patch(JOBS, next._id, { state: { kind: "failed" } });
+      });
+      return `${name}: ${error instanceof Error ? error.message : JSON.stringify(error)}`;
+    }
+  }
+
+  /** Whether a job is pending. */
+  get pending(): boolean {
+    return this.#next() !== undefined;
   }
 
   #next(): Doc | undefined {
