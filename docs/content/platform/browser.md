@@ -76,7 +76,9 @@ of the `convex-embedded.storageId` key in `localStorage` when it is made of lett
 `.` and `-`; otherwise `origin`, which the client then stores under that key.
 
 `EmbeddedDevtools.open(client)` from `/devtools` mounts a panel of the client's spans, connection
-and store.
+and store. Its data tab edits and erases the rows of device tables; a replicated table's rows are
+read only there, since they change through the application's mutations, and the deployment's copy
+through the Convex dashboard.
 
 `Session.open(client)` from `/peer` opens a session of the store, which shares each write with
 the signed-in user's other devices as it lands, before the deployment answers. A page has no UDP

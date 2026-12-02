@@ -29,6 +29,8 @@
 //!   (`carry.rs`, the `device` feature).
 //! - `heavy <pack> <socket> [dir]`: a hosted watch over the rows the device wrote, answered by the
 //!   bench application's deployment in process (`heavy.rs`, `packages/embedded/bench/oracle/socket.ts`).
+//! - `devtools <pack> <socket> [dir]`: the devtools' row editor over a replicated row, offline then
+//!   answered by the same deployment (`devtools.rs`).
 //! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
 //!   deployment's copy lands (`owned.rs`).
 //! - `fielded`: what the meter predicts a record's replay reads over the rows its fields name
@@ -52,6 +54,7 @@ mod ceiling;
 mod cleared;
 mod deleted;
 mod device;
+mod devtools;
 mod dormant;
 pub(crate) mod edited;
 mod entered;
@@ -144,6 +147,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("members") => members::run(&args[1..]),
         Some("owned") => owned::run(&args[1..]),
         Some("heavy") => heavy::run(&args[1..]),
+        Some("devtools") => devtools::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),
@@ -157,7 +161,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

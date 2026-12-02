@@ -355,7 +355,9 @@ export class DataTab implements Tab {
       this.detail.replaceChildren();
       return;
     }
-    const editable = this.tables?.some((table) => table.name === loaded.table) ?? false;
+    const editable =
+      this.tables?.some((table) => table.name === loaded.table && table.placement === "device") ??
+      false;
     const status = el("span", { className: "ce-status" });
     replace(
       this.detail,

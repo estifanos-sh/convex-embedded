@@ -1,4 +1,4 @@
-import type { Placement } from "./registry";
+import type { Devtools } from "../../../../docs/spec/errors/unsupported.yaml";
 
 /** The module the runtime's own functions are registered under. */
 export const DEVTOOLS = "$devtools";
@@ -16,41 +16,31 @@ interface Args {
   fields: Record<string, unknown>;
 }
 
-function replacing(placement: Placement) {
-  return {
+/**
+ * What the devtools' row editor does to the store, as local mutations the core runs like any
+ * other: a device table's document replaced by its editor's fields, or erased. A replicated row's
+ * edit is the core's refusal of a local function's write to it ({@link Devtools}).
+ */
+export const devtools = {
+  replace: {
     kind: "mutation",
     visibility: "internal",
-    placement,
+    placement: "local",
     handler: async ({ db }: { db: Db }, { table, id, fields }: Args): Promise<null> => {
       const typed = db.normalizeId(table, id);
       if (typed === null) throw new Error(`replace: id does not belong to table ${table}`);
       await db.replace(typed, fields);
       return null;
     },
-  };
-}
-
-function removing(placement: Placement) {
-  return {
+  },
+  remove: {
     kind: "mutation",
     visibility: "internal",
-    placement,
+    placement: "local",
     handler: async ({ db }: { db: Db }, { table, id }: Args): Promise<null> => {
       const typed = db.normalizeId(table, id);
       if (typed !== null && (await db.get(typed)) !== null) await db.delete(typed);
       return null;
     },
-  };
-}
-
-/**
- * What the devtools' row editor does to the store, as mutations the core runs like any other:
- * a document replaced by its editor's fields, or erased, in a table both the device and the
- * deployment hold or in one the device alone does.
- */
-export const devtools = {
-  replace: replacing("replicated"),
-  replaceDevice: replacing("local"),
-  remove: removing("replicated"),
-  removeDevice: removing("local"),
+  },
 };

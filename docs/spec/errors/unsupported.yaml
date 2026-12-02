@@ -38,3 +38,13 @@ Handles:
     `log.audit`): a handle names a row of the deployment's, and the audit log is the deployment's;
     the deployment's run answers as Convex does.
   from: [principles.Convex, principles.Typed]
+
+Devtools:
+  rule: >-
+    The devtools' row editor replaces and erases a device table's rows, as a local mutation of the
+    runtime's own; its edit of a replicated row is refused `EMBEDDED_UNSUPPORTED` and writes and
+    queues nothing. No device holds the deployment's admin key, and a record naming a function no
+    deployment holds would only be refused there and archived `rejected` (mutations/revisions.yaml,
+    Archive): a replicated row changes through the application's mutations, and the deployment's
+    copy through Convex's dashboard, a plain write (sync/drift.yaml, Raw).
+  from: [principles.Convex, principles.Authorization, principles.OnePath, Jwt]

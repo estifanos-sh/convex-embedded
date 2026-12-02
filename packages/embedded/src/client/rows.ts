@@ -1,3 +1,4 @@
+import type { Devtools } from "../../../../docs/spec/errors/unsupported.yaml";
 import { Cursor } from "../lib/cursor";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Value } from "./value";
@@ -71,24 +72,21 @@ export class Rows {
     return { next: page.next ?? undefined, rows: page.docs };
   }
 
-  /** Replaces the document's fields; a field the editor dropped is gone, not kept by a merge. */
+  /**
+   * Replaces a device table's document fields; a field the editor dropped is gone, not kept by a
+   * merge. A replicated row's edit is refused ({@link Devtools}).
+   */
   async write(
     table: string,
     id: string,
     fields: Record<string, unknown>,
     stand: Stand,
   ): Promise<void> {
-    const device = await this.device(table);
-    await this.edit(device ? "$devtools:replaceDevice" : "$devtools:replace", stand, {
-      table,
-      id,
-      fields: Value.object(fields),
-    });
+    await this.edit("$devtools:replace", stand, { table, id, fields: Value.object(fields) });
   }
 
   async delete(table: string, id: string, stand: Stand): Promise<void> {
-    const device = await this.device(table);
-    await this.edit(device ? "$devtools:removeDevice" : "$devtools:remove", stand, { table, id });
+    await this.edit("$devtools:remove", stand, { table, id });
   }
 
   async clear(): Promise<void> {
@@ -98,14 +96,6 @@ export class Rows {
     const tables = [...layout.schema.tables.map((table) => table.name), ...SYSTEM_TABLES];
     await core.trace.span("store.commit", { source: "local", tables }, clear);
     watch.invalidate(Change.wholesale(layout.tables));
-  }
-
-  /** Whether `table` is an application table only the device holds; any other may not be written. */
-  private async device(table: string): Promise<boolean> {
-    const def = (await this.core.layout).schemas.get(table);
-    if (def === undefined)
-      throw new EmbeddedInvalidArgumentError(`devtools may only write app table rows: ${table}`);
-    return def.placement === "device";
   }
 
   /** One of the runtime's own mutations, which the core runs as it runs the application's. */

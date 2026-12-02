@@ -23,16 +23,19 @@ const BATCH: u32 = 100;
 const ROUNDS: usize = 10_000;
 
 /// The deployment's socket: the process running it, and the frames the core sent it by type.
-struct Socket {
+pub(super) struct Socket {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     current: u32,
-    sent: BTreeMap<String, u64>,
+    pub(super) sent: BTreeMap<String, u64>,
+    /// The frames the core sent and the deployment answered, in order, kept only for a gate that
+    /// reads them.
+    pub(super) heard: Option<Vec<String>>,
 }
 
 impl Socket {
-    fn open(program: &str) -> Result<Self, String> {
+    pub(super) fn open(program: &str) -> Result<Self, String> {
         let mut child = Command::new("node")
             .arg(program)
             .stdin(Stdio::piped())
@@ -47,6 +50,7 @@ impl Socket {
             output,
             current: 0,
             sent: BTreeMap::new(),
+            heard: None,
         })
     }
 
@@ -67,7 +71,7 @@ impl Socket {
     }
 
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
-    fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
+    pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
@@ -99,7 +103,13 @@ impl Socket {
                         }
                         *self.sent.entry(kind).or_default() += 1;
                         let line = serde_json::json!({ "frame": message }).to_string();
+                        if let Some(heard) = self.heard.as_mut() {
+                            heard.push(message);
+                        }
                         for text in self.exchange(&line)? {
+                            if let Some(heard) = self.heard.as_mut() {
+                                heard.push(text.clone());
+                            }
                             replies.push(CoreInput::Frame {
                                 socket,
                                 text: text.into(),
@@ -120,7 +130,7 @@ impl Socket {
         ))
     }
 
-    fn close(mut self) {
+    pub(super) fn close(mut self) {
         drop(self.input);
         self.child.wait().ok();
     }
