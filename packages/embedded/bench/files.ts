@@ -17,7 +17,7 @@ import type { Parity } from "../../../docs/spec/files/storage.yaml";
 
 const attach = makeFunctionReference<"mutation">("attachments:attach");
 const list = makeFunctionReference<"query">("attachments:list");
-const copies = makeFunctionReference<"query">("storage:copies");
+const copies = makeFunctionReference<"query", { sha256: string[] }, number[]>("storage:copies");
 const urls = makeFunctionReference<"query">("attachments:urls");
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
@@ -93,7 +93,7 @@ type Report =
  * Every write applies: the deployment holds every row, each naming a file whose bytes it holds
  * and whose digest is the one its device stored. Every device lists the deployment's rows with
  * each file's sha256 and size, and holds each file's bytes; the first device reads each file by
- * the id it minted; the deployment stores each file once. It passes when every device went idle and agrees with the deployment on every
+ * the id it minted; the run stores each file on the deployment once. It passes when every device went idle and agrees with the deployment on every
  * row and every file's bytes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`, and the run by
  * `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.files.json` and exits 1 when red.
  */
@@ -318,6 +318,10 @@ export class FilesCheck {
       [ONLINE, FilesCheck.#digest(fileBytes, run, ONLINE)],
     ]);
     const rows = [...expected.keys()].flatMap((n) => [n, n + 1]).sort((a, b) => a - b);
+    const sha256 = [...expected.values()].map((hex) => Buffer.from(hex, "hex").toString("base64"));
+    // Row 0's one byte is every run's same file, and nothing collects a bound upload
+    // (docs/spec/files/upload.yaml, Provenance), so a deployment an earlier run reached holds it.
+    const before = await hosted.query(copies, { sha256 });
 
     const [note] = (await hosted.mutation(seed, { run, count: 1 })) as string[];
 
@@ -389,7 +393,9 @@ export class FilesCheck {
         ];
       }),
       ...[...expected.keys()].flatMap((n, at) =>
-        stored[at] === 1 ? [] : [`the deployment stores row ${n}'s file ${stored[at]} times`],
+        stored[at] === 1
+          ? []
+          : [`the run stores row ${n}'s file on the deployment ${stored[at]} times`],
       ),
       ...read.flatMap((held, index) => [
         ...held.errors.map((error) => `device ${index} could not read: ${error}`),
@@ -414,9 +420,9 @@ export class FilesCheck {
     let left: string[] = [];
     do {
       target = ((await hosted.query(list, { run })) as Listed[]).sort((a, b) => a.n - b.n);
-      stored = (await hosted.query(copies, {
-        sha256: [...expected.values()].map((hex) => Buffer.from(hex, "hex").toString("base64")),
-      })) as number[];
+      stored = (await hosted.query(copies, { sha256 })).map(
+        (count, at) => count - (before[at] ?? 0),
+      );
       bytes = new Map();
       for (const { n, url } of (await hosted.query(urls, { run })) as {
         n: number;
