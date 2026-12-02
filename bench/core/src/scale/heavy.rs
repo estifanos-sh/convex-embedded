@@ -71,8 +71,13 @@ impl Socket {
     }
 
     /// Runs mutation `name` with `args` as another client of the deployment would, its answer
-    /// handed to no core: what the device's next connection finds already committed.
-    pub(super) fn write(&mut self, name: &str, args: &serde_json::Value) -> Result<(), String> {
+    /// handed to no core: what the device's next connection finds already committed. Answers what
+    /// the mutation returned, as Convex's JSON carries it.
+    pub(super) fn write(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
         let frame = serde_json::json!({
             "type": "Mutation",
             "requestId": 0,
@@ -81,9 +86,14 @@ impl Socket {
         });
         let line = serde_json::json!({ "frame": frame.to_string() }).to_string();
         let answered = self.exchange(&line)?;
-        match answered.first() {
-            Some(text) if text.contains(r#""success":true"#) => Ok(()),
-            other => Err(format!("{name} answered {other:?}")),
+        let response: serde_json::Value = answered
+            .first()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default();
+        if response["success"] == true {
+            Ok(response["result"].clone())
+        } else {
+            Err(format!("{name} answered {:?}", answered.first()))
         }
     }
 

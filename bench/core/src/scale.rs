@@ -35,6 +35,8 @@
 //!   inserted, rolled back to the deployment's answer (`rejected.rs`).
 //! - `mixed <pack> <socket> [seeds] [dir]`: seeded pushes mixing inserts, edits, deletes and
 //!   refused writes, settled to the same deployment's rows, each refusal kept (`mixed.rs`).
+//! - `savepoint <pack> <socket> [dir]`: the `revisions` check's save over the same deployment, each
+//!   wait that never ends named (`savepoint.rs`).
 //! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
 //!   deployment's copy lands (`owned.rs`).
 //! - `fielded`: what the meter predicts a record's replay reads over the rows its fields name
@@ -82,6 +84,7 @@ mod rewritten;
 mod rolled;
 mod runs;
 mod saved;
+mod savepoint;
 mod scheduled;
 mod sealer;
 mod siblings;
@@ -156,6 +159,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("devtools") => devtools::run(&args[1..]),
         Some("rejected") => rejected::run(&args[1..]),
         Some("mixed") => mixed::run(&args[1..]),
+        Some("savepoint") => savepoint::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),
@@ -169,7 +173,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

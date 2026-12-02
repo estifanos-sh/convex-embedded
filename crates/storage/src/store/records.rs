@@ -866,6 +866,18 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     }),
                 )?;
             }
+            keys.dirty_write(
+                IDENTITY,
+                &RowKey {
+                    table: super::REVISIONS.to_owned(),
+                    document_id: format!("{}|{ROW}", super::REVISIONS),
+                },
+                RowChangeOp::Write,
+                7,
+                3,
+                None,
+                None,
+            )?;
         }
         Table::Memberships => {
             let page = keys.membership_enter(IDENTITY, "subscription")?;
@@ -1203,6 +1215,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::ResultDigests
         | Table::ResultsLive
         | Table::DirtyHeadsByCommit
+        | Table::DirtyRevisionsBySeq
         | Table::MembershipsByRow
         | Table::WithheldByRow
         | Table::RefsByHolder

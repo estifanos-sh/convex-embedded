@@ -129,6 +129,8 @@ type Report =
       errors: string[];
     }
   | { done: "closed" }
+  /** The call the device now waits on, which the parent names if the run stalls. */
+  | { done: "waits"; what: string }
   /** The device could not go on: what it was doing, and why it is not replicating. */
   | { done: "failed"; error: string };
 
@@ -153,6 +155,10 @@ async function device(index: number): Promise<void> {
     process.send!(report, undefined, undefined, sent);
   const me = new Device(replica, settleMs);
   me.watch();
+  const awaited = <T>(what: string, call: () => Promise<T>) => {
+    send({ done: "waits", what });
+    return me.within(() => what, call());
+  };
   await replica.open(true);
   const held = await me.within(
     () => "the run's note to land",
@@ -232,8 +238,7 @@ async function device(index: number): Promise<void> {
   process.on("message", (order: Order) => {
     void (async () => {
       if (order.go === "save") {
-        const saved = (await me.within(
-          () => "the savepoint to resolve",
+        const saved = (await awaited("history:save to resolve", () =>
           replica.mutation(save, { id }),
         )) as Note & { revId: string };
         send({
@@ -257,7 +262,11 @@ async function device(index: number): Promise<void> {
       } else if (order.go === "restore" || order.go === "refused") {
         let revId = order.go === "restore" ? order.revId : "";
         if (order.go === "refused") {
-          const listed = listing((await replica.query(revised, { id })) as Whole[]);
+          const listed = listing(
+            (await awaited("history:whole to answer", () =>
+              replica.query(revised, { id }),
+            )) as Whole[],
+          );
           revId = listed.find((revision) => revision.origin === "rejected")?.revId ?? "";
         }
         let note: Note | null = null;
@@ -276,9 +285,19 @@ async function device(index: number): Promise<void> {
         let listed: Entry[] = [];
         let projected: Entry[] = [];
         const errors = await attempt(async () => {
-          note = (await replica.query(get, { id })) as Note | null;
-          projected = (await replica.query(revisions, { id })) as Entry[];
-          listed = typed ? listing((await replica.query(revised, { id })) as Whole[]) : projected;
+          note = (await awaited("history:get to answer", () =>
+            replica.query(get, { id }),
+          )) as Note | null;
+          projected = (await awaited("history:list to answer", () =>
+            replica.query(revisions, { id }),
+          )) as Entry[];
+          listed = typed
+            ? listing(
+                (await awaited("history:whole to answer", () =>
+                  replica.query(revised, { id }),
+                )) as Whole[],
+              )
+            : projected;
         });
         send({ done: "read", note, revisions: listed, projected, errors });
       } else if (order.go === "close") {
@@ -300,8 +319,20 @@ async function parent(): Promise<void> {
   };
   const verdict = new Verdict(out, scale, "revisions");
   verdict.watch();
+  /** The reports the parent waits for, each with the devices yet to send it. */
+  const pending = new Set<{ done: string; left: Set<number> }>();
+  const waits: string[] = [];
+  const stalled = () =>
+    [...pending]
+      .flatMap(({ done, left }) =>
+        [...left].map(
+          (index) =>
+            `device ${index}'s "${done}"${waits[index] === undefined ? "" : ` (it waits on ${waits[index]})`}`,
+        ),
+      )
+      .join("; ") || "no device report";
   const guard = setTimeout(
-    () => verdict.fail(`the check stalled past its guard at ${stage.at}`),
+    () => verdict.fail(`the check stalled past its guard at ${stage.at}, waiting on ${stalled()}`),
     guardMs,
   );
   const run = crypto.randomUUID().slice(0, 8);
@@ -339,6 +370,10 @@ async function parent(): Promise<void> {
       if (code !== 0) verdict.fail(`device ${index} exited ${code} at ${stage.at}`);
     });
     child.on("message", (report: Report) => {
+      if (report.done === "waits") {
+        waits[index] = report.what;
+        return;
+      }
       if (report.done === "failed")
         verdict.fail(`device ${index} failed at ${stage.at}: ${report.error}`);
       reports[index]!.push(report);
@@ -353,14 +388,18 @@ async function parent(): Promise<void> {
   ): Promise<Extract<Report, { done: K }>[]> =>
     new Promise((resolve) => {
       const got = new Map<number, Extract<Report, { done: K }>>();
+      const wait = { done, left: new Set(from) };
+      pending.add(wait);
       const take = (index: number, report: Report) => {
         if (report.done !== done || got.has(index) || !from.includes(index)) return false;
         got.set(index, report as Extract<Report, { done: K }>);
+        wait.left.delete(index);
         return true;
       };
       const listener = (index: number, report: Report) => {
         if (take(index, report)) reports[index]!.splice(reports[index]!.indexOf(report), 1);
         if (got.size === from.length) {
+          pending.delete(wait);
           listeners.splice(listeners.indexOf(listener), 1);
           resolve(from.map((at) => got.get(at)!));
         }

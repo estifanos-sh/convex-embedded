@@ -51,6 +51,7 @@ pub(crate) enum Table {
     Mutations = 13,
     Revs = 15,
     DirtyHeads = 16,
+    DirtyRevisionsBySeq = 17,
     Memberships = 29,
     MembershipsByRow = 30,
     Results = 31,
@@ -124,11 +125,12 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 64] = [
+    pub(crate) const GENERATION: [Self; 65] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
         Self::DirtyHeads,
+        Self::DirtyRevisionsBySeq,
         Self::DirtyHeadsByCommit,
         Self::Memberships,
         Self::MembershipsByRow,

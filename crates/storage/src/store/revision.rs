@@ -7,7 +7,7 @@ use crate::push::{Image, Push};
 use crate::types::{Bound, ColValue};
 
 /// The component's revisions table as the device store holds it; `revisions(table)` reads it.
-pub(super) const REVISIONS: &str = "__e_revisions";
+pub(crate) const REVISIONS: &str = "__e_revisions";
 
 /// The sequence a revision's settled write waits under: below every commit, so no push holds it.
 const SETTLED: i64 = 0;
@@ -429,23 +429,13 @@ impl Txn<'_> {
     pub(super) fn rev_settle(
         &self,
         commit_seq: i64,
-        push: Option<&crate::push::Push>,
         outcome: &crate::types::RemoteSettlementOutcome,
         now_ms: i64,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let mut rows = Vec::new();
-        for image in push.map_or(&[][..], |push| &push.after_images) {
-            let (crate::push::Image::Value { table, row_id, .. }
-            | crate::push::Image::Deleted { table, row_id }) = image;
-            if table != REVISIONS {
-                continue;
-            }
-            if let Some(head) = self.read_dirty_head(REVISIONS, row_id)?
-                && head.updated_commit_seq == commit_seq
-            {
-                rows.push(head.row);
-            }
-        }
+        let identity = self.identity_key.read();
+        let rows = self
+            .driver
+            .keys(&mut |keys| keys.dirty_revisions_at(&identity, commit_seq))?;
         let mut committed = Vec::new();
         for row in &rows {
             let head = self.remote_doc_read(REVISIONS, &row.document_id)?;

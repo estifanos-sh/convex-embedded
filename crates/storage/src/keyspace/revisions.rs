@@ -3,13 +3,17 @@
 //! - revs: `[Revs][identity][table][row][rev]` → the snapshot, frontier, lifecycle and times;
 //! - dirty heads: `[DirtyHeads][identity][table][row]` → the pending change, with
 //!   `[DirtyHeadsByCommit][identity][committed at][table][row]` a queue of those a settled write
-//!   keeps, by the deployment time each waits for.
+//!   keeps, by the deployment time each waits for, and
+//!   `[DirtyRevisionsBySeq][identity][updated sequence][table][row]` the revisions' alone, by the
+//!   commit that last wrote them: a push writes a revision through the embedded component, so no
+//!   image of its own names it, and its settlement finds it here.
 
 use super::Keys;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
+use crate::store::REVISIONS;
 use crate::types::{RevKey, RevLifecycle, RevState, RowChangeOp, RowKey};
 
 /// A row's pending local change.
@@ -167,6 +171,22 @@ impl Keys<'_> {
         Ok(Some(self.row_named(key, table, document_id)?.into_bytes()))
     }
 
+    fn dirty_seq_key(
+        &self,
+        identity: &str,
+        updated_commit_seq: i64,
+        table: &str,
+        document_id: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        if table != REVISIONS {
+            return Ok(None);
+        }
+        let at = self
+            .scoped(Table::DirtyRevisionsBySeq, identity)?
+            .ordinal(updated_commit_seq.cast_unsigned());
+        Ok(Some(self.row_named(at, table, document_id)?.into_bytes()))
+    }
+
     fn dirty_index(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
         if let Some(key) = self.dirty_commit_key(
             identity,
@@ -177,6 +197,14 @@ impl Keys<'_> {
             let queue = self.committed(identity)?;
             self.queue_write(&queue, key, Vec::new())?;
         }
+        if let Some(key) = self.dirty_seq_key(
+            identity,
+            dirty.updated_commit_seq,
+            &dirty.row.table,
+            &dirty.row.document_id,
+        )? {
+            self.write(key, Vec::new());
+        }
         Ok(())
     }
 
@@ -184,12 +212,16 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         committed_at: Option<i64>,
+        updated_commit_seq: i64,
         table: &str,
         document_id: &str,
     ) -> Result<(), StorageError> {
         if let Some(key) = self.dirty_commit_key(identity, committed_at, table, document_id)? {
             let queue = self.committed(identity)?;
             self.queue_delete(&queue, key)?;
+        }
+        if let Some(key) = self.dirty_seq_key(identity, updated_commit_seq, table, document_id)? {
+            self.delete(key);
         }
         Ok(())
     }
@@ -256,11 +288,18 @@ impl Keys<'_> {
         base: Option<Base>,
     ) -> Result<(), StorageError> {
         let held = self.dirty_read(identity, &row.table, &row.document_id)?;
-        let moved = held
-            .as_ref()
-            .is_none_or(|held| held.committed_at != committed_at);
+        let moved = held.as_ref().is_none_or(|held| {
+            held.committed_at != committed_at
+                || (row.table == REVISIONS && held.updated_commit_seq != commit_seq)
+        });
         if let Some(held) = held.as_ref().filter(|_| moved) {
-            self.dirty_unindex(identity, held.committed_at, &row.table, &row.document_id)?;
+            self.dirty_unindex(
+                identity,
+                held.committed_at,
+                held.updated_commit_seq,
+                &row.table,
+                &row.document_id,
+            )?;
         }
         let mut dirty = held.unwrap_or_else(|| Dirty {
             row: row.clone(),
@@ -327,8 +366,10 @@ impl Keys<'_> {
         document_id: &str,
     ) -> Result<(), StorageError> {
         let key = self.dirty_key(identity, table, document_id)?;
-        if let Some(committed_at) = self.decoded(key, Dirty::committed)? {
-            self.dirty_unindex(identity, committed_at, table, document_id)?;
+        if let Some((committed_at, updated)) = self.decoded(key, |bytes| {
+            Ok((Dirty::committed(bytes)?, Dirty::updated(bytes)?))
+        })? {
+            self.dirty_unindex(identity, committed_at, updated, table, document_id)?;
             let key = self.dirty_key(identity, table, document_id)?.into_bytes();
             self.delete(key);
         }
@@ -357,6 +398,31 @@ impl Keys<'_> {
             .into_bytes();
         self.write(key, dirty.encode());
         Ok(())
+    }
+
+    /// The revisions whose pending change `commit_seq` last wrote.
+    pub(crate) fn dirty_revisions_at(
+        &mut self,
+        identity: &str,
+        commit_seq: i64,
+    ) -> Result<Vec<RowKey>, StorageError> {
+        let prefix = self
+            .scoped(Table::DirtyRevisionsBySeq, identity)?
+            .ordinal(commit_seq.cast_unsigned());
+        let keys = &*self;
+        let mut rows = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let (table, document_id) = keys.row_of(&mut fields)?;
+                rows.push(RowKey { table, document_id });
+                Ok(true)
+            },
+        )?;
+        Ok(rows)
     }
 
     /// The rows a settled write keeps for a deployment time at or before `through`, oldest first,

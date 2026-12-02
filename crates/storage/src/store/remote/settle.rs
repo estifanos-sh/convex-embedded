@@ -63,7 +63,6 @@ impl Txn<'_> {
         let _revisions = crate::Phase::enter("store settle after apply");
         projection.committed.extend(self.rev_settle(
             commit_seq,
-            queued.as_ref(),
             &settlement.outcome,
             settlement.now_ms,
         )?);
