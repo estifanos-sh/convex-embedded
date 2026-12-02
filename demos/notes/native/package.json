@@ -13,6 +13,7 @@
     "convex": "catalog:",
     "expo": "catalog:",
     "expo-dev-client": "catalog:",
+    "expo-font": "catalog:",
     "expo-haptics": "catalog:",
     "expo-splash-screen": "catalog:",
     "expo-status-bar": "catalog:",

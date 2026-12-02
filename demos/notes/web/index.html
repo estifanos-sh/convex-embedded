@@ -7,16 +7,17 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover"
     />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="stylesheet" href="/src/theme.css" />
     <title>Documents · @estifanos-sh/convex-embedded</title>
   </head>
-  <body style="margin: 0; background: #0a0a0a; color: #e5e5e5">
+  <body style="margin: 0; background: var(--background-primary); color: var(--content-primary)">
     <div id="app">
-      <div style="display: flex; height: 100vh; font-family: system-ui, sans-serif">
+      <div style="display: flex; height: 100vh; font-family: var(--font-sans)">
         <aside
           style="
             width: 240px;
-            border-right: 1px solid #1f1f1f;
+            border-right: 1px solid var(--line-standard);
             padding: 16px;
             box-sizing: border-box;
           "
@@ -25,8 +26,8 @@
             style="
               height: 20px;
               width: 60%;
-              border-radius: 6px;
-              background: #1a1a1a;
+              border-radius: var(--radius-small);
+              background: var(--background-tertiary);
               margin-bottom: 24px;
             "
           ></div>
@@ -34,8 +35,8 @@
             style="
               height: 12px;
               width: 80%;
-              border-radius: 6px;
-              background: #161616;
+              border-radius: var(--radius-small);
+              background: var(--background-tertiary);
               margin-bottom: 12px;
             "
           ></div>
@@ -43,12 +44,19 @@
             style="
               height: 12px;
               width: 70%;
-              border-radius: 6px;
-              background: #161616;
+              border-radius: var(--radius-small);
+              background: var(--background-tertiary);
               margin-bottom: 12px;
             "
           ></div>
-          <div style="height: 12px; width: 75%; border-radius: 6px; background: #161616"></div>
+          <div
+            style="
+              height: 12px;
+              width: 75%;
+              border-radius: var(--radius-small);
+              background: var(--background-tertiary);
+            "
+          ></div>
         </aside>
         <main style="flex: 1; padding: 32px 48px; box-sizing: border-box">
           <div
@@ -56,8 +64,8 @@
               height: 28px;
               width: 320px;
               max-width: 60%;
-              border-radius: 6px;
-              background: #1a1a1a;
+              border-radius: var(--radius-small);
+              background: var(--background-tertiary);
               margin-bottom: 28px;
             "
           ></div>
@@ -65,8 +73,8 @@
             style="
               height: 14px;
               width: 90%;
-              border-radius: 6px;
-              background: #141414;
+              border-radius: var(--radius-small);
+              background: var(--background-tertiary);
               margin-bottom: 14px;
             "
           ></div>
@@ -74,12 +82,19 @@
             style="
               height: 14px;
               width: 82%;
-              border-radius: 6px;
-              background: #141414;
+              border-radius: var(--radius-small);
+              background: var(--background-tertiary);
               margin-bottom: 14px;
             "
           ></div>
-          <div style="height: 14px; width: 88%; border-radius: 6px; background: #141414"></div>
+          <div
+            style="
+              height: 14px;
+              width: 88%;
+              border-radius: var(--radius-small);
+              background: var(--background-tertiary);
+            "
+          ></div>
         </main>
       </div>
     </div>

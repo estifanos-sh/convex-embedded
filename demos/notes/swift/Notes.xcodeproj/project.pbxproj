@@ -16,6 +16,7 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000040 /* Notes */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Notes; sourceTree = "<group>"; };
+		A10000000000000000000041 /* Fonts */ = {isa = PBXFileSystemSynchronizedRootGroup; name = Fonts; path = ../lib/fonts/res/font; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -34,6 +35,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000040 /* Notes */,
+				A10000000000000000000041 /* Fonts */,
 				A10000000000000000000070 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -64,6 +66,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000040 /* Notes */,
+				A10000000000000000000041 /* Fonts */,
 			);
 			name = Notes;
 			packageProductDependencies = (

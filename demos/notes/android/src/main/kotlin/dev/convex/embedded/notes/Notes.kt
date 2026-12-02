@@ -536,10 +536,10 @@ enum class Phase(val label: String, @param:DrawableRes val icon: Int) {
 @Composable
 private fun Phase.tone(): Color =
     when (this) {
-        Phase.Connecting, Phase.Syncing, Phase.Saving -> MaterialTheme.colorScheme.primary
-        Phase.Synced -> Tones.synced
-        Phase.Offline -> Tones.offline
-        Phase.Retry, Phase.Outdated -> MaterialTheme.colorScheme.error
+        Phase.Connecting, Phase.Syncing, Phase.Saving -> palette.statusSyncing
+        Phase.Synced -> palette.statusSynced
+        Phase.Offline -> palette.statusOffline
+        Phase.Retry, Phase.Outdated -> palette.statusRejected
     }
 
 @Composable
@@ -613,7 +613,7 @@ fun PerfReadout(perf: Perf, kinds: List<Perf.Kind>, modifier: Modifier = Modifie
         shown.joinToString("  ·  "),
         style = MaterialTheme.typography.labelSmall,
         fontFamily = FontFamily.Monospace,
-        color = Tones.synced,
+        color = palette.statusSynced,
         minLines = 2,
         maxLines = 2,
         modifier = modifier.fillMaxWidth().semantics { contentDescription = "Local store latency" },

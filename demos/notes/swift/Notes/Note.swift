@@ -11,7 +11,7 @@ struct NoteScreen: View {
 
   var body: some View {
     ZStack {
-      Theme.surface.ignoresSafeArea()
+      Theme.backgroundSecondary.ignoresSafeArea()
       if let reason = note.unavailable {
         Placeholder(
           title: "Document unavailable", message: reason, error: true,
@@ -21,8 +21,8 @@ struct NoteScreen: View {
         editor.transition(.opacity)
       } else {
         VStack(spacing: 12) {
-          ProgressView().tint(Theme.accent)
-          Text("Opening").font(.system(size: 15)).foregroundStyle(Theme.secondary)
+          ProgressView().tint(Theme.accentBase)
+          Text("Opening").font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentSecondary)
         }
         .transition(.opacity)
       }
@@ -30,7 +30,7 @@ struct NoteScreen: View {
     .animation(.smooth, value: note.loaded)
     .animation(.smooth, value: note.unavailable)
     .navigationBarTitleDisplayMode(.inline)
-    .toolbarBackground(Theme.surface, for: .navigationBar)
+    .toolbarBackground(Theme.backgroundSecondary, for: .navigationBar)
     .toolbar {
       ToolbarItem(placement: .principal) { NoteStatus(note: note, link: app.connection) }
       ToolbarItemGroup(placement: .topBarTrailing) { NoteActions(note: note, app: app) }
@@ -47,7 +47,7 @@ struct NoteScreen: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
       NoteBanner(note: note)
-      Divider().overlay(Theme.border)
+      Divider().overlay(Theme.lineStandard)
       BlockEditor(content: note.body, perf: app.perf)
       NoteFooter(perf: app.perf)
     }
@@ -102,8 +102,8 @@ private struct TitleField: View {
   var body: some View {
     let draft = title.draft
     TextField("Untitled", text: Binding(get: { draft }, set: type), axis: .vertical)
-      .font(.system(size: 28, weight: .bold))
-      .foregroundStyle(Theme.primary)
+      .font(.figtree(Theme.sizeHeading1, .bold))
+      .foregroundStyle(Theme.contentPrimary)
       .focused(focus, equals: .title)
       .submitLabel(.next)
       .onSubmit {
@@ -151,10 +151,10 @@ private struct MetaBar: View {
           Task { await note.like() }
         } label: {
           Label(meta.map { "\(Int($0.likes))" } ?? "–", systemImage: "heart.fill")
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Theme.primary)
+            .font(.figtree(Theme.sizeFootnote, .semibold))
+            .foregroundStyle(Theme.contentPrimary)
             .padding(.horizontal, 10).frame(height: 30)
-            .background(Theme.raised, in: Capsule())
+            .background(Theme.backgroundTertiary, in: Capsule())
         }
         .buttonStyle(.plain)
         .disabled(meta == nil)
@@ -162,9 +162,9 @@ private struct MetaBar: View {
         .accessibilityLabel("Like document")
         if let review = note.review.value ?? nil {
           Label(review.status.capitalized, systemImage: "checkmark.seal")
-            .font(.system(size: 13)).foregroundStyle(Theme.secondary)
+            .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
             .padding(.horizontal, 10).frame(height: 30)
-            .overlay(Capsule().stroke(Theme.border))
+            .overlay(Capsule().stroke(Theme.lineStandard))
             .accessibilityLabel("Review status \(review.status)")
             .transition(.blurReplace)
         }
@@ -175,14 +175,14 @@ private struct MetaBar: View {
               Task { await note.tag(held, present: false) }
             }
             .labelStyle(.iconOnly)
-            .font(.system(size: 10, weight: .bold))
+            .font(.figtree(10, .bold))
           }
-          .font(.system(size: 13)).foregroundStyle(Theme.secondary)
+          .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
           .padding(.horizontal, 10).frame(height: 30)
-          .background(Theme.background, in: Capsule())
+          .background(Theme.backgroundPrimary, in: Capsule())
         }
         TextField("Add tag", text: $tag)
-          .font(.system(size: 13))
+          .font(.figtree(Theme.sizeFootnote))
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
           .submitLabel(.done)
@@ -212,14 +212,14 @@ private struct RevisionsSheet: View {
       Group {
         switch note.revisions?.state ?? .loading {
         case .loading:
-          ProgressView().tint(Theme.accent).frame(maxWidth: .infinity, maxHeight: .infinity)
+          ProgressView().tint(Theme.accentBase).frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
           Placeholder(title: "Couldn’t read revisions", message: message, error: true)
         case .ready(let page):
           list(page.page.filter { $0.status == "retained" }.sorted { $0.createdAt > $1.createdAt })
         }
       }
-      .background(Theme.background)
+      .background(Theme.backgroundPrimary)
       .navigationTitle("Revisions")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -256,15 +256,15 @@ private struct RevisionsSheet: View {
                 NavigationLink(value: revision) {
                   Label {
                     VStack(alignment: .leading, spacing: 2) {
-                      Text(Self.origin(revision.origin)).font(.system(size: 15, weight: .semibold))
+                      Text(Self.origin(revision.origin)).font(.figtree(Theme.sizeBody, .semibold))
                       Text(Date(timeIntervalSince1970: revision.createdAt / 1000), format: Self.time)
-                        .font(.system(size: 12)).foregroundStyle(Theme.tertiary)
+                        .font(.figtree(Theme.sizeCaption)).foregroundStyle(Theme.contentTertiary)
                     }
                   } icon: {
                     Image(systemName: revision.origin == "rejected" ? "nosign" : "bookmark")
                   }
                 }
-                .listRowBackground(Theme.surface)
+                .listRowBackground(Theme.backgroundSecondary)
               }
             }
           }
@@ -315,13 +315,13 @@ private struct RevisionDetail: View {
         if let code = revision.code { LabeledContent("refused", value: code) }
         if let data = revision.data { LabeledContent("why", value: data.shown) }
       }
-      .listRowBackground(Theme.surface)
+      .listRowBackground(Theme.backgroundSecondary)
       if let failure = note.failure {
         Banner(message: failure) { note.failure = nil }.listRowBackground(Color.clear)
       }
     }
     .scrollContentBackground(.hidden)
-    .background(Theme.background)
+    .background(Theme.backgroundPrimary)
     .navigationTitle(RevisionsSheet.origin(revision.origin))
     .toolbar {
       Button("Restore", systemImage: "arrow.uturn.backward") {

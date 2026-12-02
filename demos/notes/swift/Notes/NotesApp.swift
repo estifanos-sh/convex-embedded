@@ -12,38 +12,19 @@ private let deploymentUrl =
 struct NotesApp: App {
   @State private var app = AppModel(client: ConvexClient(deploymentUrl: deploymentUrl), deployed: !deploymentUrl.isEmpty)
 
+  init() {
+    let bar = UINavigationBar.appearance()
+    bar.titleTextAttributes = [.font: Figtree.font(Theme.sizeHeadline, .semibold, .headline)]
+    bar.largeTitleTextAttributes = [.font: Figtree.font(Theme.sizeDisplay, .bold, .largeTitle)]
+  }
+
   var body: some Scene {
     WindowGroup {
       NotesScreen(app: app)
-        .preferredColorScheme(.dark)
-        .tint(Theme.primary)
+        .tint(Theme.accentBase)
+        .font(.figtree(Theme.sizeBody))
         .task { await Drill.run(app) }
     }
-  }
-}
-
-/// The Expo demo's palette (`demos/notes/native/src/theme.ts`).
-enum Theme {
-  static let background = Color(rgb: 0x1e1c1a)
-  static let surface = Color(rgb: 0x2a2825)
-  static let raised = Color(rgb: 0x3c3a37)
-  static let errorBackground = Color(rgb: 0x6b211f)
-  static let primary = Color.white
-  static let secondary = Color(rgb: 0xb9b1aa)
-  static let tertiary = Color(rgb: 0x97908a)
-  static let errorText = Color(rgb: 0xffcac1)
-  static let border = Color(red: 163 / 255, green: 156 / 255, blue: 148 / 255).opacity(0.3)
-  static let accent = Color(red: 63 / 255, green: 82 / 255, blue: 149 / 255)
-  static let progress = Color(rgb: 0x63a8f8)
-  static let warning = Color(rgb: 0xe6e2a8)
-  static let success = Color(rgb: 0xb4ec92)
-}
-
-extension Color {
-  init(rgb: UInt32) {
-    self.init(
-      red: Double((rgb >> 16) & 0xff) / 255, green: Double((rgb >> 8) & 0xff) / 255,
-      blue: Double(rgb & 0xff) / 255)
   }
 }
 

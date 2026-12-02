@@ -50,7 +50,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
@@ -417,10 +416,8 @@ private fun Editor(note: NoteModel, app: AppModel) {
     val body = note.body
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val dark = colors.surface.luminance() < 0.5f
-    val link = colors.primary
-    val code = colors.onSurface.copy(alpha = 0.08f)
-    LaunchedEffect(dark, link, code) { body.styles = Styles(dark, link, code) }
+    val shown = palette
+    LaunchedEffect(shown) { body.styles = Styles(shown) }
     val list = rememberLazyListState()
     val lifted = RoundedCornerShape(12.dp)
     val dragged = remember { mutableFloatStateOf(0f) }

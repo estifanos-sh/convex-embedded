@@ -2,7 +2,7 @@ import { type AndroidSymbol, type SFSymbol, SymbolView } from "expo-symbols";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { DocumentStatus, DocumentStatusPhase, DocumentStatusTone } from "./status";
-import { colors, fontSize, radius, spacing } from "./theme";
+import { palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
 
 const ios = process.env.EXPO_OS === "ios";
 
@@ -18,19 +18,23 @@ const symbols = {
   unsaved: { ios: "pencil.circle", android: "edit" },
 } satisfies Record<DocumentStatusPhase, { ios: SFSymbol; android: AndroidSymbol }>;
 
-const tones = {
-  error: colors.content.error,
-  idle: colors.content.tertiary,
-  progress: colors.status.progress,
-  success: colors.status.success,
-  warning: colors.status.warning,
-} satisfies Record<DocumentStatusTone, string>;
+function tones(colors: Palette): Record<DocumentStatusTone, string> {
+  return {
+    error: colors.status.rejected,
+    idle: colors.content.tertiary,
+    progress: colors.status.syncing,
+    success: colors.status.synced,
+    warning: colors.status.offline,
+  };
+}
 
 /**
  * Where the writes and the link to the deployment stand, in a navigation bar; a failed save makes
  * it a button that retries.
  */
 export function StatusPill({ status, onRetry }: { status: DocumentStatus; onRetry?: () => void }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const content = (
     <>
       <SymbolView
@@ -39,7 +43,7 @@ export function StatusPill({ status, onRetry }: { status: DocumentStatus; onRetr
         }
         name={symbols[status.phase]}
         size={ios ? 15 : 16}
-        tintColor={tones[status.tone]}
+        tintColor={tones(colors)[status.tone]}
         weight={ios ? "semibold" : undefined}
       />
       <Text maxFontSizeMultiplier={1.4} numberOfLines={1} style={styles.label}>
@@ -53,7 +57,7 @@ export function StatusPill({ status, onRetry }: { status: DocumentStatus; onRetr
         accessibilityHint="Saves the title again"
         accessibilityLabel={status.accessibilityLabel}
         accessibilityRole="button"
-        android_ripple={{ color: colors.ripple }}
+        android_ripple={{ color: colors.background.hover }}
         onPress={onRetry}
         style={({ pressed }) => [styles.pill, ios && pressed && styles.pressed]}
       >
@@ -74,29 +78,34 @@ export function StatusPill({ status, onRetry }: { status: DocumentStatus; onRetr
   );
 }
 
-const styles = StyleSheet.create({
-  pill: {
-    minHeight: 30,
-    paddingHorizontal: spacing.md,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    overflow: "hidden",
-    borderRadius: radius.full,
-    ...(ios
-      ? {}
-      : {
-          backgroundColor: colors.background.secondary,
-          borderWidth: 1,
-          borderColor: colors.border,
-        }),
-  },
-  pressed: {
-    opacity: 0.6,
-  },
-  label: {
-    color: colors.content.secondary,
-    fontSize: fontSize.footnote,
-    fontWeight: "600",
-  },
-});
+function sheet(colors: Palette) {
+  return StyleSheet.create({
+    pill: {
+      minHeight: 30,
+      paddingHorizontal: space.md,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      overflow: "hidden",
+      borderRadius: radius.pill,
+      ...(ios
+        ? {}
+        : {
+            backgroundColor: colors.background.secondary,
+            borderWidth: 1,
+            borderColor: colors.line.standard,
+          }),
+    },
+    pressed: {
+      opacity: 0.6,
+    },
+    label: {
+      fontFamily: type.family,
+      color: colors.content.secondary,
+      fontSize: type.size.footnote,
+      fontWeight: "600",
+    },
+  });
+}
+
+const sheets = { light: sheet(palettes.light), dark: sheet(palettes.dark) };

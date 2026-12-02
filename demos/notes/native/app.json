@@ -5,8 +5,8 @@
     "scheme": "convex-embedded-demo",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "dark",
-    "backgroundColor": "#1e1c1a",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#f7eedb",
     "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "dev.convex.embedded.demo",
@@ -25,7 +25,48 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#1e1c1a"
+          "backgroundColor": "#f7eedb",
+          "dark": {
+            "backgroundColor": "#211718"
+          }
+        }
+      ],
+      [
+        "expo-font",
+        {
+          "ios": {
+            "fonts": [
+              "../lib/fonts/res/font/figtree_regular.ttf",
+              "../lib/fonts/res/font/figtree_medium.ttf",
+              "../lib/fonts/res/font/figtree_semibold.ttf",
+              "../lib/fonts/res/font/figtree_bold.ttf"
+            ]
+          },
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "Figtree",
+                "fontDefinitions": [
+                  {
+                    "path": "../lib/fonts/res/font/figtree_regular.ttf",
+                    "weight": 400
+                  },
+                  {
+                    "path": "../lib/fonts/res/font/figtree_medium.ttf",
+                    "weight": 500
+                  },
+                  {
+                    "path": "../lib/fonts/res/font/figtree_semibold.ttf",
+                    "weight": 600
+                  },
+                  {
+                    "path": "../lib/fonts/res/font/figtree_bold.ttf",
+                    "weight": 700
+                  }
+                ]
+              }
+            ]
+          }
         }
       ]
     ],

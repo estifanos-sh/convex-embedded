@@ -30,9 +30,6 @@ catalogs:
     '@convex-dev/static-hosting':
       specifier: ^0.2.2
       version: 0.2.2
-    '@fontsource-variable/inter':
-      specifier: ^5.3.0
-      version: 5.3.0
     '@rspack/core':
       specifier: ^2.3.4
       version: 2.3.4
@@ -93,6 +90,9 @@ catalogs:
     expo-dev-client:
       specifier: ~58.0.21
       version: 58.0.21
+    expo-font:
+      specifier: ~58.0.12
+      version: 58.0.12
     expo-haptics:
       specifier: ~58.0.8
       version: 58.0.8
@@ -225,6 +225,9 @@ importers:
       expo-dev-client:
         specifier: 'catalog:'
         version: 58.0.21(expo@58.0.26)(react-native@0.88.1(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(@types/react@19.3.1)(react@19.3.0))
+      expo-font:
+        specifier: 'catalog:'
+        version: 58.0.12(expo@58.0.26)(react-native@0.88.1(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(@types/react@19.3.1)(react@19.3.0))(react@19.3.0)
       expo-haptics:
         specifier: 'catalog:'
         version: 58.0.8(expo@58.0.26)
@@ -268,9 +271,6 @@ importers:
       '@estifanos-sh/convex-embedded':
         specifier: workspace:*
         version: link:../../../packages/embedded
-      '@fontsource-variable/inter':
-        specifier: 'catalog:'
-        version: 5.3.0
       convex:
         specifier: 'catalog:'
         version: 1.51.0(react@19.3.0)
@@ -1592,9 +1592,6 @@ packages:
 
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
-
-  '@fontsource-variable/inter@5.3.0':
-    resolution: {integrity: sha512-OupL48va4JNofb97w6NYeF9S7W/kHNKM0Er8Dem5nqi4jeOLrVJDoE8tZEpnMJmtkvNbB1EIPPwHcdkF6b1oUA==}
 
   '@hexagon/base64@1.1.28':
     resolution: {integrity: sha512-lhqDEAvWixy3bZ+UOYbPwUbBkwBq5C1LAJ/xPC8Oi+lL54oyakv/npbA0aU2hgCsx/1NUd4IBvV03+aUBWxerw==}
@@ -6716,8 +6713,6 @@ snapshots:
       react-dom: 19.3.0(react@19.3.0)
 
   '@floating-ui/utils@0.2.12': {}
-
-  '@fontsource-variable/inter@5.3.0': {}
 
   '@hexagon/base64@1.1.28': {}
 

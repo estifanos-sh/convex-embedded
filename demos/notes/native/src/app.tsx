@@ -16,7 +16,7 @@ export function App() {
           <DocumentsScreen />
         </QueryBoundary>
       </ConvexProvider>
-      <StatusBar style="light" />
+      <StatusBar style="auto" />
     </SafeAreaProvider>
   );
 }

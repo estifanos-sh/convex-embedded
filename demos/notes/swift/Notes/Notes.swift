@@ -11,7 +11,7 @@ struct NotesScreen: View {
   var body: some View {
     NavigationStack(path: $app.path) {
       ZStack {
-        Theme.background.ignoresSafeArea()
+        Theme.backgroundPrimary.ignoresSafeArea()
         ListArea(app: app)
       }
       .toolbar(.hidden, for: .navigationBar)
@@ -70,9 +70,9 @@ private struct ListArea: View {
         Placeholder(title: "Couldn’t open documents", message: failure, error: true)
       } else {
         VStack(spacing: 12) {
-          ProgressView().tint(Theme.accent)
+          ProgressView().tint(Theme.accentBase)
           Text("Opening the embedded store…")
-            .font(.system(size: 15)).foregroundStyle(Theme.secondary)
+            .font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentSecondary)
         }
       }
     } else if app.rows.isEmpty {
@@ -108,7 +108,7 @@ private struct DocumentList: View {
         .listRowSeparator(.hidden)
       if !pinned.isEmpty, app.found == nil {
         Label("\(pinned.count) pinned on this device", systemImage: "pin.fill")
-          .font(.system(size: 12)).foregroundStyle(Theme.tertiary)
+          .font(.figtree(Theme.sizeCaption)).foregroundStyle(Theme.contentTertiary)
           .listRowBackground(Color.clear)
           .listRowSeparator(.hidden)
       }
@@ -135,14 +135,14 @@ private struct DocumentList: View {
           ) {
             Task { await app.togglePin(document.id) }
           }
-          .tint(Theme.accent)
+          .tint(Theme.accentBase)
         }
         .onAppear {
           if document.id == rows.last?.id { pages.loadMore() }
         }
       }
       if pages.status == .loadingMore {
-        ProgressView().tint(Theme.accent)
+        ProgressView().tint(Theme.accentBase)
           .frame(maxWidth: .infinity)
           .listRowBackground(Color.clear)
           .listRowSeparator(.hidden)
@@ -171,15 +171,15 @@ private struct DocumentRow: View {
       Button(action: open) {
         HStack(spacing: 12) {
           Image(systemName: "doc.text")
-            .font(.system(size: 17)).foregroundStyle(Theme.tertiary)
+            .font(.figtree(Theme.sizeHeadline)).foregroundStyle(Theme.contentTertiary)
           VStack(alignment: .leading, spacing: 4) {
             Text(document.title.isEmpty ? "Untitled" : document.title)
-              .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.primary)
+              .font(.figtree(Theme.sizeBody, .semibold)).foregroundStyle(Theme.contentPrimary)
               .lineLimit(1)
             // Formatted to a plain string: `Text(_:format:)` resolves through an attributed
             // string, whose attribute scopes are reflected the first time a row renders.
             Text(Self.updated.format(Date(timeIntervalSince1970: document.updatedAt / 1000)))
-              .font(.system(size: 12)).foregroundStyle(Theme.tertiary)
+              .font(.figtree(Theme.sizeCaption)).foregroundStyle(Theme.contentTertiary)
           }
           Spacer(minLength: 0)
         }
@@ -189,19 +189,19 @@ private struct DocumentRow: View {
       .accessibilityHint(opening ? "Opening; tap again to cancel" : "Opens this document")
       Button(action: pin) {
         Image(systemName: pinned ? "star.fill" : "star")
-          .font(.system(size: 16))
-          .foregroundStyle(pinned ? Theme.primary : Theme.tertiary)
+          .font(.figtree(Theme.sizeText))
+          .foregroundStyle(pinned ? Theme.contentAccent : Theme.contentTertiary)
           .frame(width: 32, height: 32)
       }
       .buttonStyle(.borderless)
       .accessibilityLabel(pinned ? "Unpin document" : "Pin document")
       Image(systemName: "chevron.right")
-        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.tertiary)
+        .font(.figtree(Theme.sizeFootnote, .semibold)).foregroundStyle(Theme.contentTertiary)
     }
     .padding(.horizontal, 12)
     .frame(minHeight: 62)
-    .background(opening ? Theme.raised : Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border))
+    .background(opening ? Theme.backgroundTertiary : Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous).stroke(Theme.lineStandard))
   }
 
   private static let updated = Date.FormatStyle().month(.abbreviated).day().hour().minute()
@@ -297,10 +297,10 @@ enum Phase: CaseIterable {
 
   var tone: Color {
     switch self {
-    case .connecting, .syncing, .saving: Theme.progress
-    case .synced: Theme.success
-    case .offline: Theme.warning
-    case .retry, .outdated: Theme.errorText
+    case .connecting, .syncing, .saving: Theme.statusSyncing
+    case .synced: Theme.statusSynced
+    case .offline: Theme.statusOffline
+    case .retry, .outdated: Theme.statusRejected
     }
   }
 }
@@ -352,7 +352,7 @@ struct SyncIcon: View {
       retry?()
     } label: {
       Image(systemName: phase.symbol)
-        .foregroundStyle(phase == .synced ? Theme.secondary : phase.tone)
+        .foregroundStyle(phase == .synced ? Theme.contentSecondary : phase.tone)
         .id(phase)
         .transition(.blurReplace)
         .symbolEffect(.pulse, options: .repeating, isActive: phase == .connecting)
@@ -407,7 +407,7 @@ struct StatusPill: View {
   private static func content(_ phase: Phase) -> some View {
     HStack(spacing: 5) {
       Image(systemName: phase.symbol).foregroundStyle(phase.tone)
-      Text(phase.label).foregroundStyle(Theme.secondary)
+      Text(phase.label).foregroundStyle(Theme.contentSecondary)
     }
   }
 }
@@ -464,10 +464,10 @@ struct Banner: View {
       Text(message).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       Button("Dismiss", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly)
     }
-    .font(.system(size: 13))
-    .foregroundStyle(Theme.errorText)
+    .font(.figtree(Theme.sizeFootnote))
+    .foregroundStyle(Theme.contentError)
     .padding(12)
-    .background(Theme.errorBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    .background(Theme.backgroundError, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
   }
 }
 
@@ -480,17 +480,17 @@ struct Placeholder: View {
   var body: some View {
     VStack(spacing: 12) {
       Text(title)
-        .font(.system(size: 18, weight: .bold)).foregroundStyle(Theme.primary)
+        .font(.figtree(Theme.sizeTitle, .bold)).foregroundStyle(Theme.contentPrimary)
       Text(message)
-        .font(.system(size: 15)).foregroundStyle(error ? Theme.errorText : Theme.secondary)
+        .font(.figtree(Theme.sizeBody)).foregroundStyle(error ? Theme.contentError : Theme.contentSecondary)
         .textSelection(.enabled)
       if let (label, run) = action {
         Button(label, action: run)
-          .font(.system(size: 15, weight: .bold))
-          .foregroundStyle(.white)
+          .font(.figtree(Theme.sizeBody, .bold))
+          .foregroundStyle(Theme.contentOnAccent)
           .padding(.horizontal, 20)
           .frame(minHeight: 46)
-          .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+          .background(Theme.accentBase, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
           .padding(.top, 8)
       }
     }
@@ -513,7 +513,7 @@ struct PerfReadout: View {
     }
     Text(shown.joined(separator: "  ·  "))
       .font(.system(size: 11, design: .monospaced))
-      .foregroundStyle(Theme.success.opacity(0.8))
+      .foregroundStyle(Theme.statusSynced.opacity(0.8))
       .lineLimit(2, reservesSpace: true)
       .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityLabel("Local store latency")

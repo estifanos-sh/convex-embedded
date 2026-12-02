@@ -32,34 +32,30 @@ enum Typeset {
     switch type {
     case "heading":
       switch Int(props["level"]?.number ?? 1) {
-      case 1: return scaled(.title1, .systemFont(ofSize: 28, weight: .bold))
-      case 2: return scaled(.title2, .systemFont(ofSize: 22, weight: .bold))
-      default: return scaled(.title3, .systemFont(ofSize: 19, weight: .semibold))
+      case 1: return Figtree.font(Theme.sizeHeading1, .bold, .title1)
+      case 2: return Figtree.font(Theme.sizeHeading2, .bold, .title2)
+      default: return Figtree.font(Theme.sizeHeading3, .semibold, .title3)
       }
-    case "codeBlock": return scaled(.body, .monospacedSystemFont(ofSize: 15, weight: .regular))
-    default: return scaled(.body, .systemFont(ofSize: 17))
+    case "codeBlock":
+      return UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: Theme.sizeLabel, weight: .regular))
+    default: return Figtree.font(Theme.sizeText)
     }
   }
 
-  private static func scaled(_ style: UIFont.TextStyle, _ font: UIFont) -> UIFont {
-    UIFontMetrics(forTextStyle: style).scaledFont(for: font)
-  }
-
+  /// A color mark's text color, or with `background` its wash, by BlockNote's color names.
   static func color(_ name: String?, background: Bool = false) -> UIColor? {
-    let color: UIColor? =
-      switch name {
-      case "gray": .systemGray
-      case "brown": .systemBrown
-      case "red": .systemRed
-      case "orange": .systemOrange
-      case "yellow": .systemYellow
-      case "green": .systemGreen
-      case "blue": .systemBlue
-      case "purple": .systemPurple
-      case "pink": .systemPink
-      default: nil
-      }
-    return background ? color?.withAlphaComponent(0.3) : color
+    switch name {
+    case "gray": background ? Theme.UI.washGray : Theme.UI.markGray
+    case "brown": background ? Theme.UI.washBrown : Theme.UI.markBrown
+    case "red": background ? Theme.UI.washRed : Theme.UI.markRed
+    case "orange": background ? Theme.UI.washOrange : Theme.UI.markOrange
+    case "yellow": background ? Theme.UI.washYellow : Theme.UI.markYellow
+    case "green": background ? Theme.UI.washGreen : Theme.UI.markGreen
+    case "blue": background ? Theme.UI.washBlue : Theme.UI.markBlue
+    case "purple": background ? Theme.UI.washPurple : Theme.UI.markPurple
+    case "pink": background ? Theme.UI.washPink : Theme.UI.markPink
+    default: nil
+    }
   }
 
   /// The attributes a run with `marks` shows in a block of `type`.
@@ -74,10 +70,12 @@ enum Typeset {
       font = .monospacedSystemFont(ofSize: font.pointSize * 0.9, weight: traits.contains(.traitBold) ? .semibold : .regular)
     } else if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
       font = UIFont(descriptor: descriptor, size: font.pointSize)
+    } else if let descriptor = font.fontDescriptor.withSymbolicTraits(traits.subtracting(.traitItalic)) {
+      font = UIFont(descriptor: descriptor, size: font.pointSize)
     }
     let checked = type == "checkListItem" && props["checked"] == .bool(true)
-    var text = color(marks["textColor"].flatMap(\.string)) ?? color(props["textColor"]?.string) ?? .label
-    if checked { text = .tertiaryLabel }
+    var text = color(marks["textColor"].flatMap(\.string)) ?? color(props["textColor"]?.string) ?? Theme.UI.contentPrimary
+    if checked { text = Theme.UI.contentTertiary }
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineSpacing = type == "heading" ? 2 : 4
     switch props["textAlignment"]?.string {
@@ -95,11 +93,13 @@ enum Typeset {
     if marks["strike"] == .bool(true) || checked {
       attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
     }
-    if marks["link"] != nil { attributes[.foregroundColor] = UIColor.link }
-    if marks["code"] == .bool(true) {
-      attributes[.backgroundColor] = UIColor.tertiarySystemFill
-      attributes[.foregroundColor] = UIColor.systemPink
+    // Figtree ships upright only, so an italic run leans the upright face as the web and Android
+    // demos synthesize it.
+    if marks["italic"] == .bool(true), !font.fontDescriptor.symbolicTraits.contains(.traitItalic) {
+      attributes[.obliqueness] = 0.2
     }
+    if marks["link"] != nil { attributes[.underlineColor] = Theme.UI.accentBase }
+    if marks["code"] == .bool(true) { attributes[.backgroundColor] = Theme.UI.backgroundInset }
     if let background = color(marks["backgroundColor"].flatMap(\.string), background: true) {
       attributes[.backgroundColor] = background
     }

@@ -41,6 +41,7 @@ catalog:
   # expo-router's router-server peers on ^58.0.17; Expo's own dependency resolves 58.0.14.
   "@expo/metro-runtime": ~58.0.17
   expo-dev-client: ~58.0.21
+  expo-font: ~58.0.12
   expo-haptics: ~58.0.8
   expo-splash-screen: ~58.0.14
   expo-status-bar: ~58.0.5
@@ -56,7 +57,6 @@ catalog:
   # (docs/spec/sync/auth/partitions.yaml, Principal); shipped code never imports it.
   "@convex-dev/auth": ^2.1.0
   "@tanstack/react-query": ^5.108.4
-  "@fontsource-variable/inter": ^5.3.0
   "@tanstack/devtools": ^0.17.0
   codemirror: ^6.0.2
   "@codemirror/lang-json": ^6.0.2

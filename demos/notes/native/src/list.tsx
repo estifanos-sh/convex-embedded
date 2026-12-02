@@ -5,7 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-nati
 import type { FunctionReturnType } from "convex/server";
 
 import type { api } from "$convex/_generated/api";
-import { colors, fontSize, radius, spacing } from "./theme";
+import { palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
 
 export type DocumentSummary = Omit<FunctionReturnType<typeof api.documents.read>[number], "slug">;
 
@@ -33,6 +33,8 @@ export const DocumentRow = React.memo(function DocumentRow({
   onOpen,
   onTogglePin,
 }: DocumentRowProps) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const open = React.useCallback(() => {
     onOpen(document._id);
   }, [document._id, onOpen]);
@@ -46,7 +48,7 @@ export const DocumentRow = React.memo(function DocumentRow({
       <Pressable
         accessibilityHint="Opens this document"
         accessibilityRole="button"
-        android_ripple={{ color: colors.ripple }}
+        android_ripple={{ color: colors.background.hover }}
         onPress={open}
         style={({ pressed }) => [styles.row, ios && pressed && styles.rowPressed]}
       >
@@ -66,7 +68,7 @@ export const DocumentRow = React.memo(function DocumentRow({
           accessibilityLabel={pinned ? "Unpin document" : "Pin document"}
           accessibilityRole="button"
           accessibilityState={{ selected: pinned }}
-          android_ripple={{ color: colors.ripple, borderless: true, radius: 20 }}
+          android_ripple={{ color: colors.background.hover, borderless: true, radius: 20 }}
           hitSlop={ios ? 8 : 4}
           onPress={togglePin}
           style={({ pressed }) => [styles.pinButton, ios && pressed && styles.pinPressed]}
@@ -74,7 +76,7 @@ export const DocumentRow = React.memo(function DocumentRow({
           <SymbolView
             name={{ ios: pinned ? "star.fill" : "star", android: "star" }}
             size={ios ? 17 : 24}
-            tintColor={pinned ? colors.status.warning : colors.content.tertiary}
+            tintColor={pinned ? colors.content.accent : colors.content.tertiary}
           />
         </Pressable>
         {opening ? (
@@ -104,47 +106,53 @@ function documentRowIsEqual(left: DocumentRowProps, right: DocumentRowProps): bo
   );
 }
 
-const styles = StyleSheet.create({
-  card: {
-    overflow: "hidden",
-    backgroundColor: colors.background.secondary,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.lg,
-    borderCurve: "continuous",
-  },
-  row: {
-    minHeight: 62,
-    paddingLeft: spacing.md,
-    paddingRight: ios ? spacing.md : spacing.sm,
-    paddingVertical: spacing.sm,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-  },
-  rowPressed: {
-    backgroundColor: colors.background.tertiary,
-  },
-  rowCopy: {
-    flex: 1,
-    gap: spacing.xs,
-  },
-  rowTitle: {
-    color: colors.content.primary,
-    fontSize: fontSize.body,
-    fontWeight: "600",
-  },
-  rowMeta: {
-    color: colors.content.tertiary,
-    fontSize: fontSize.caption,
-  },
-  pinButton: {
-    width: ios ? 32 : 40,
-    height: ios ? 32 : 40,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  pinPressed: {
-    opacity: 0.5,
-  },
-});
+function sheet(colors: Palette) {
+  return StyleSheet.create({
+    card: {
+      overflow: "hidden",
+      backgroundColor: colors.background.secondary,
+      borderWidth: 1,
+      borderColor: colors.line.standard,
+      borderRadius: radius.small,
+      borderCurve: "continuous",
+    },
+    row: {
+      minHeight: 62,
+      paddingLeft: space.md,
+      paddingRight: ios ? space.md : space.sm,
+      paddingVertical: space.sm,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.md,
+    },
+    rowPressed: {
+      backgroundColor: colors.background.tertiary,
+    },
+    rowCopy: {
+      flex: 1,
+      gap: space.xs,
+    },
+    rowTitle: {
+      fontFamily: type.family,
+      color: colors.content.primary,
+      fontSize: type.size.body,
+      fontWeight: "600",
+    },
+    rowMeta: {
+      fontFamily: type.family,
+      color: colors.content.tertiary,
+      fontSize: type.size.caption,
+    },
+    pinButton: {
+      width: ios ? 32 : 40,
+      height: ios ? 32 : 40,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    pinPressed: {
+      opacity: 0.5,
+    },
+  });
+}
+
+const sheets = { light: sheet(palettes.light), dark: sheet(palettes.dark) };

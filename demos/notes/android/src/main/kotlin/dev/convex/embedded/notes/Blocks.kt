@@ -68,6 +68,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -113,10 +114,11 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
 /**
- * How marks look: the keys and values BlockNote writes (`demos/notes/web/src/lib/blocks.ts`), its
- * colors for `textColor` and `backgroundColor`, and a mark this editor has no look for kept unshown.
+ * How marks look: the keys and values BlockNote writes (`demos/notes/web/src/lib/blocks.ts`), the
+ * theme's colors for `textColor` and `backgroundColor`, and a mark this editor has no look for kept
+ * unshown.
  */
-data class Styles(val dark: Boolean, val link: Color, val code: Color) {
+data class Styles(val palette: Palette) {
     /** The row's marks as runs of one combined style, in UTF-16 offsets of its text. */
     fun runs(rich: BlockRow.Rich): List<Triple<Int, Int, SpanStyle>> {
         val marks = marks(rich)
@@ -151,9 +153,9 @@ data class Styles(val dark: Boolean, val link: Color, val code: Color) {
                 "italic" -> if (on) style = style.merge(SpanStyle(fontStyle = FontStyle.Italic))
                 "underline" -> if (on) decorations = decorations + TextDecoration.Underline
                 "strike" -> if (on) decorations = decorations + TextDecoration.LineThrough
-                "code" -> if (on) style = style.merge(SpanStyle(fontFamily = FontFamily.Monospace, background = code, fontSize = 0.92.em))
+                "code" -> if (on) style = style.merge(SpanStyle(fontFamily = FontFamily.Monospace, background = palette.backgroundInset, fontSize = 0.92.em))
                 "link" -> {
-                    style = style.merge(SpanStyle(color = link))
+                    style = style.merge(SpanStyle(color = palette.contentAccent))
                     decorations = decorations + TextDecoration.Underline
                 }
                 "textColor" -> color(name, text = true)?.let { style = style.merge(SpanStyle(color = it)) }
@@ -167,38 +169,19 @@ data class Styles(val dark: Boolean, val link: Color, val code: Color) {
         return style
     }
 
-    private fun color(name: String?, text: Boolean): Color? {
-        val pair = (if (dark) DARK else LIGHT)[name ?: return null] ?: return null
-        return Color(if (text) pair.first else pair.second)
-    }
-
-    private companion object {
-        /** BlockNote's `COLORS_DEFAULT`, text then background. */
-        val LIGHT = mapOf(
-            "gray" to (0xff9b9a97 to 0xffebeced),
-            "brown" to (0xff64473a to 0xffe9e5e3),
-            "red" to (0xffe03e3e to 0xfffbe4e4),
-            "orange" to (0xffd9730d to 0xfff6e9d9),
-            "yellow" to (0xffdfab01 to 0xfffbf3db),
-            "green" to (0xff4d6461 to 0xffddedea),
-            "blue" to (0xff0b6e99 to 0xffddebf1),
-            "purple" to (0xff6940a5 to 0xffeae4f2),
-            "pink" to (0xffad1a72 to 0xfff4dfeb),
-        )
-
-        /** BlockNote's `COLORS_DARK_MODE_DEFAULT`. */
-        val DARK = mapOf(
-            "gray" to (0xffbebdb8 to 0xff9b9a97),
-            "brown" to (0xff8e6552 to 0xff64473a),
-            "red" to (0xffec4040 to 0xffbe3434),
-            "orange" to (0xffe3790d to 0xffb7600a),
-            "yellow" to (0xffdfab01 to 0xffb58b00),
-            "green" to (0xff6b8b87 to 0xff4d6461),
-            "blue" to (0xff0e87bc to 0xff0b6e99),
-            "purple" to (0xff8552d7 to 0xff6940a5),
-            "pink" to (0xffda208f to 0xffad1a72),
-        )
-    }
+    private fun color(name: String?, text: Boolean): Color? =
+        when (name) {
+            "gray" -> if (text) palette.markGray else palette.washGray
+            "brown" -> if (text) palette.markBrown else palette.washBrown
+            "red" -> if (text) palette.markRed else palette.washRed
+            "orange" -> if (text) palette.markOrange else palette.washOrange
+            "yellow" -> if (text) palette.markYellow else palette.washYellow
+            "green" -> if (text) palette.markGreen else palette.washGreen
+            "blue" -> if (text) palette.markBlue else palette.washBlue
+            "purple" -> if (text) palette.markPurple else palette.washPurple
+            "pink" -> if (text) palette.markPink else palette.washPink
+            else -> null
+        }
 }
 
 /** A slash menu entry: what it is called, its icon, and the block it makes. */
@@ -230,15 +213,14 @@ private fun BlockRow.text(key: String): String? = (props[key] as? JsonPrimitive)
 fun proseOf(row: BlockRow?): TextStyle {
     val typography = MaterialTheme.typography
     val colors = MaterialTheme.colorScheme
-    val prose = typography.bodyLarge.copy(color = colors.onSurface, fontSize = 17.sp, lineHeight = 26.sp)
+    val prose = typography.bodyLarge.copy(color = colors.onSurface, fontSize = Theme.sizeText, lineHeight = 26.sp)
     return when (row?.type) {
         "heading" -> when (row.number("level") ?: 1) {
-            1 -> typography.headlineSmallEmphasized
-            2 -> typography.titleLargeEmphasized
-            3 -> typography.titleMediumEmphasized
-            else -> typography.titleSmallEmphasized
-        }.copy(color = colors.onSurface)
-        "codeBlock" -> prose.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 21.sp)
+            1 -> prose.copy(fontSize = Theme.sizeHeading1, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+            2 -> prose.copy(fontSize = Theme.sizeHeading2, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+            else -> prose.copy(fontSize = Theme.sizeHeading3, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
+        }
+        "codeBlock" -> prose.copy(fontFamily = FontFamily.Monospace, fontSize = Theme.sizeLabel, lineHeight = 21.sp)
         "checkListItem" -> if (row.flag("checked")) prose.copy(color = colors.onSurfaceVariant, textDecoration = TextDecoration.LineThrough) else prose
         "quote" -> prose.copy(fontStyle = FontStyle.Italic)
         else -> prose
@@ -283,7 +265,7 @@ fun BlockItem(
     Row(
         modifier
             .fillMaxWidth()
-            .background(if (selected) colors.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(12.dp))
+            .background(if (selected) palette.backgroundSelected else Color.Transparent, RoundedCornerShape(Theme.radiusSmall))
             .padding(start = 4.dp + 24.dp * entry.depth, end = 20.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -367,20 +349,25 @@ fun BlockItem(
                     )
                 }
                 when (row.type) {
-                    "codeBlock" -> Surface(content.padding(vertical = 4.dp), color = colors.surfaceContainerHighest, shape = MaterialTheme.shapes.medium) {
+                    "codeBlock" -> Surface(content.padding(vertical = 4.dp), color = palette.backgroundInset, shape = RoundedCornerShape(Theme.radiusSmall)) {
                         field(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp))
                     }
-                    "callout" -> Surface(content.padding(vertical = 4.dp), color = colors.secondaryContainer, shape = MaterialTheme.shapes.large) {
+                    "callout" -> Surface(content.padding(vertical = 4.dp), color = palette.backgroundTertiary, shape = RoundedCornerShape(Theme.radiusSmall)) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Icon(painterResource(R.drawable.ic_lightbulb), contentDescription = null, tint = colors.onSecondaryContainer, modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(20.dp))
+                            Icon(painterResource(R.drawable.ic_lightbulb), contentDescription = null, tint = palette.stripeYellow, modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(20.dp))
                             field(Modifier.weight(1f))
                         }
                     }
                     "quote" -> {
-                        val bar = colors.primary
+                        val stripes = listOf(palette.stripeYellow, palette.stripeRed, palette.stripePlum)
                         field(
                             content
-                                .drawBehind { drawLine(bar, Offset(0f, 4.dp.toPx()), Offset(0f, size.height - 4.dp.toPx()), strokeWidth = 3.dp.toPx()) }
+                                .drawBehind {
+                                    val third = size.height / 3
+                                    stripes.forEachIndexed { at, stripe ->
+                                        drawRect(stripe, Offset(0f, third * at), Size(4.dp.toPx(), third))
+                                    }
+                                }
                                 .padding(start = 14.dp, top = 5.dp, bottom = 5.dp),
                         )
                     }
@@ -474,8 +461,8 @@ private fun Marker(body: Body, row: BlockRow, entry: Body.Entry) {
     val prose = proseOf(row)
     val marker = Modifier.widthIn(min = 22.dp).padding(top = 5.dp)
     when (row.type) {
-        "bulletListItem" -> Text(listOf("•", "◦", "▪")[entry.depth % 3], style = prose, color = colors.primary, modifier = marker)
-        "numberedListItem" -> Text("${entry.number}.", style = prose, color = colors.primary, modifier = marker)
+        "bulletListItem" -> Text(listOf("•", "◦", "▪")[entry.depth % 3], style = prose, color = palette.contentSecondary, modifier = marker)
+        "numberedListItem" -> Text("${entry.number}.", style = prose, color = palette.contentSecondary, modifier = marker)
         "checkListItem" -> Checkbox(
             checked = row.flag("checked"),
             onCheckedChange = { body.check(row.id) },

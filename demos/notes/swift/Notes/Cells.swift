@@ -62,7 +62,7 @@ final class BlockTextView: UITextView {
 final class Handle: UIImageView {
   init() {
     super.init(image: UIImage(systemName: "line.3.horizontal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
-    tintColor = .tertiaryLabel
+    tintColor = Theme.UI.contentTertiary
     contentMode = .center
     translatesAutoresizingMaskIntoConstraints = false
     isAccessibilityElement = false
@@ -86,6 +86,13 @@ final class TextCell: UICollectionViewCell {
   let marker = UIButton(type: .custom)
   private let glyph = UILabel()
   private let bar = UIView()
+  /// The quote's rule: the site's three stripes, top to bottom, as the web demo draws it.
+  private let stripes: CAGradientLayer = {
+    let layer = CAGradientLayer()
+    layer.colors = [Theme.UI.stripeYellow, Theme.UI.stripeYellow, Theme.UI.stripeRed, Theme.UI.stripeRed, Theme.UI.stripePlum, Theme.UI.stripePlum].map(\.cgColor)
+    layer.locations = [0, 0.33, 0.33, 0.66, 0.66, 1]
+    return layer
+  }()
   private let chrome = UIView()
   private let hint = UILabel()
   private let handle = Handle()
@@ -101,15 +108,14 @@ final class TextCell: UICollectionViewCell {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    contentView.layer.cornerRadius = 8
+    contentView.layer.cornerRadius = Theme.radiusSmall
     for view in [chrome, bar, marker, glyph, input, hint, handle] as [UIView] {
       view.translatesAutoresizingMaskIntoConstraints = true
       contentView.addSubview(view)
     }
-    chrome.layer.cornerRadius = 10
-    chrome.backgroundColor = .secondarySystemFill
-    bar.backgroundColor = .label
-    bar.layer.cornerRadius = 1.5
+    chrome.layer.cornerRadius = Theme.radiusSmall
+    chrome.backgroundColor = Theme.UI.backgroundTertiary
+    bar.layer.addSublayer(stripes)
     input.isScrollEnabled = false
     input.backgroundColor = .clear
     input.textContainer.lineFragmentPadding = 0
@@ -118,7 +124,7 @@ final class TextCell: UICollectionViewCell {
     input.adjustsFontForContentSizeCategory = true
     input.smartDashesType = .no
     input.keyboardDismissMode = .interactive
-    marker.tintColor = .secondaryLabel
+    marker.tintColor = Theme.UI.contentSecondary
     marker.contentHorizontalAlignment = .center
     marker.addAction(UIAction { [weak self] _ in self?.tap?() }, for: .touchUpInside)
     glyph.textAlignment = .center
@@ -131,7 +137,7 @@ final class TextCell: UICollectionViewCell {
   required init?(coder: NSCoder) { nil }
 
   override var isSelected: Bool {
-    didSet { contentView.backgroundColor = isSelected ? UIColor.systemBlue.withAlphaComponent(0.22) : .clear }
+    didSet { contentView.backgroundColor = isSelected ? Theme.UI.backgroundSelected : .clear }
   }
 
   private func inputWidth(_ width: CGFloat) -> CGFloat {
@@ -162,7 +168,11 @@ final class TextCell: UICollectionViewCell {
     marker.frame = CGRect(x: lead, y: top, width: markerWidth, height: markerHeight)
     glyph.frame = marker.frame
     input.frame = CGRect(x: marker.frame.maxX, y: top, width: wide, height: tall)
-    bar.frame = CGRect(x: lead + 4, y: top, width: 3, height: tall)
+    bar.frame = CGRect(x: lead + 4, y: top, width: 4, height: tall)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    stripes.frame = bar.bounds
+    CATransaction.commit()
     chrome.frame = CGRect(x: lead - 10, y: top - 10, width: input.frame.maxX + 10 - (lead - 10), height: tall + 20)
     let inset = input.textContainerInset
     if !hint.isHidden {
@@ -205,7 +215,7 @@ final class TextCell: UICollectionViewCell {
     tap = nil
     var config = UIButton.Configuration.plain()
     config.contentInsets = .zero
-    config.baseForegroundColor = .label
+    config.baseForegroundColor = Theme.UI.contentPrimary
     var title: (String, UIFont)?
     var width: CGFloat = 26
     switch type {
@@ -218,12 +228,12 @@ final class TextCell: UICollectionViewCell {
       let checked = row.props["checked"] == .bool(true)
       config.image = UIImage(systemName: checked ? "checkmark.square.fill" : "square")
       config.preferredSymbolConfigurationForImage = .init(pointSize: font.pointSize - 1, weight: .regular)
-      config.baseForegroundColor = checked ? .tintColor : .secondaryLabel
+      config.baseForegroundColor = checked ? Theme.UI.accentBase : Theme.UI.contentSecondary
       tap = { [weak editor] in editor?.check(row.id) }
     case "toggleListItem":
       config.image = UIImage(systemName: open ? "chevron.down" : "chevron.right")
       config.preferredSymbolConfigurationForImage = .init(pointSize: 13, weight: .semibold)
-      config.baseForegroundColor = line.children > 0 ? .label : .tertiaryLabel
+      config.baseForegroundColor = line.children > 0 ? Theme.UI.contentPrimary : Theme.UI.contentTertiary
       tap = { [weak editor] in editor?.fold(row.id) }
     case "callout":
       title = (row.props["emoji"]?.string ?? "💡", font)
@@ -330,8 +340,8 @@ final class RuleCell: UICollectionViewCell {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    contentView.layer.cornerRadius = 8
-    rule.backgroundColor = .separator
+    contentView.layer.cornerRadius = Theme.radiusSmall
+    rule.backgroundColor = Theme.UI.lineStandard
     rule.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(rule)
     lead = rule.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28)
@@ -351,7 +361,7 @@ final class RuleCell: UICollectionViewCell {
   required init?(coder: NSCoder) { nil }
 
   override var isSelected: Bool {
-    didSet { contentView.backgroundColor = isSelected ? UIColor.systemBlue.withAlphaComponent(0.22) : .clear }
+    didSet { contentView.backgroundColor = isSelected ? Theme.UI.backgroundSelected : .clear }
   }
 
   func fill(_ line: Line) {
@@ -368,7 +378,7 @@ final class MediaCell: UICollectionViewCell {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    contentView.layer.cornerRadius = 8
+    contentView.layer.cornerRadius = Theme.radiusSmall
     stack.axis = .vertical
     stack.alignment = .leading
     stack.spacing = 6
@@ -398,7 +408,7 @@ final class MediaCell: UICollectionViewCell {
   }
 
   override var isSelected: Bool {
-    didSet { contentView.backgroundColor = isSelected ? UIColor.systemBlue.withAlphaComponent(0.22) : .clear }
+    didSet { contentView.backgroundColor = isSelected ? Theme.UI.backgroundSelected : .clear }
   }
 
   func fill(_ row: BlockRow, _ line: Line, file: (String) -> URL?, loaded: @escaping () -> Void) {
@@ -445,7 +455,7 @@ final class MediaCell: UICollectionViewCell {
         let label = UILabel()
         label.text = caption
         label.font = .preferredFont(forTextStyle: .footnote)
-        label.textColor = .secondaryLabel
+        label.textColor = Theme.UI.contentSecondary
         stack.addArrangedSubview(label)
       }
     default:
@@ -473,10 +483,10 @@ final class MediaCell: UICollectionViewCell {
     let grid = UIStackView()
     grid.axis = .vertical
     grid.spacing = 1
-    grid.backgroundColor = .separator
-    grid.layer.borderColor = UIColor.separator.cgColor
+    grid.backgroundColor = Theme.UI.lineStandard
+    grid.layer.borderColor = Theme.UI.lineStandard.cgColor
     grid.layer.borderWidth = 1
-    grid.layer.cornerRadius = 6
+    grid.layer.cornerRadius = Theme.radiusSmall
     grid.clipsToBounds = true
     for (index, row) in cells.enumerated() {
       let line = UIStackView()

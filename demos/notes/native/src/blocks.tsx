@@ -44,18 +44,18 @@ import {
   type Row,
   type View as Shown,
 } from "./body";
-import { colors, fontSize, radius, spacing } from "./theme";
+import { mono, palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
 
 import { matching, solid } from "../../lib/kinds";
 import { utf16, type Rich } from "../../lib/rich";
 import { decodeTable } from "../../lib/table";
+import { decodeColor } from "../../lib/theme";
 import type { Signal } from "../../lib/signal";
 
 const ios = process.env.EXPO_OS === "ios";
 
 type Glyph = Extract<SymbolViewProps["name"], { ios?: unknown }>;
 const INDENT = 22;
-const mono = ios ? "Menlo" : "monospace";
 
 type BlockEntry = Extract<Entry, { kind: "block" }>;
 type UploadEntry = Extract<Entry, { kind: "upload" }>;
@@ -64,36 +64,13 @@ function useSignal<T>(signal: Signal<T>): T {
   return useSyncExternalStore(signal.subscribe, signal.get);
 }
 
-const TEXT_COLORS: Record<string, string> = {
-  gray: "#9b9b9b",
-  brown: "#ba856f",
-  red: "#ff7369",
-  orange: "#ffa344",
-  yellow: "#ffdc49",
-  green: "#4dab9a",
-  blue: "#529cca",
-  purple: "#9a6dd7",
-  pink: "#e255a1",
-};
-const BACKGROUND_COLORS: Record<string, string> = {
-  gray: "#454b4e",
-  brown: "#434040",
-  red: "#594141",
-  orange: "#594a3a",
-  yellow: "#59563b",
-  green: "#354c4b",
-  blue: "#364954",
-  purple: "#443f57",
-  pink: "#533b4c",
-};
-
-function markStyle(marks: ReadonlyMap<string, unknown>): TextStyle {
+function markStyle(colors: Palette, marks: ReadonlyMap<string, unknown>): TextStyle {
   const link = typeof marks.get("link") === "string";
   const underline = marks.get("underline") === true || link;
   const strike = marks.get("strike") === true;
   const code = marks.get("code") === true;
-  const text = TEXT_COLORS[String(marks.get("textColor"))];
-  const background = BACKGROUND_COLORS[String(marks.get("backgroundColor"))];
+  const text = decodeColor(marks.get("textColor"));
+  const background = decodeColor(marks.get("backgroundColor"));
   return {
     ...(marks.get("bold") === true ? { fontWeight: "700" } : {}),
     ...(marks.get("italic") === true ? { fontStyle: "italic" } : {}),
@@ -107,16 +84,14 @@ function markStyle(marks: ReadonlyMap<string, unknown>): TextStyle {
                 : "line-through",
         }
       : {}),
-    ...(code
-      ? { fontFamily: mono, backgroundColor: colors.background.tertiary, color: "#ff9e8f" }
-      : {}),
-    ...(link ? { color: "#8ab4ff" } : {}),
-    ...(text === undefined ? {} : { color: text }),
-    ...(background === undefined ? {} : { backgroundColor: background }),
+    ...(code ? { fontFamily: mono, backgroundColor: colors.background.inset } : {}),
+    ...(link ? { textDecorationColor: colors.accent.base } : {}),
+    ...(text === undefined ? {} : { color: colors.mark[text] }),
+    ...(background === undefined ? {} : { backgroundColor: colors.wash[background] }),
   };
 }
 
-function spans(rich: Rich, epoch: number): ReactElement[] | string {
+function spans(colors: Palette, rich: Rich, epoch: number): ReactElement[] | string {
   const { text, marks } = rich;
   if (marks.length === 0 && epoch === 0) return text;
   const cuts = new Set([0, text.length]);
@@ -136,7 +111,10 @@ function spans(rich: Rich, epoch: number): ReactElement[] | string {
     for (const span of spansOf)
       if (span.from <= from && span.to >= to) active.set(span.mark.key, span.mark.value);
     out.push(
-      <Text key={`${epoch}:${from}`} style={active.size === 0 ? undefined : markStyle(active)}>
+      <Text
+        key={`${epoch}:${from}`}
+        style={active.size === 0 ? undefined : markStyle(colors, active)}
+      >
         {text.slice(from, to)}
       </Text>,
     );
@@ -144,7 +122,7 @@ function spans(rich: Rich, epoch: number): ReactElement[] | string {
   return out;
 }
 
-function kindStyle(row: Row): TextStyle | undefined {
+function kindStyle(styles: Sheet, row: Row): TextStyle | undefined {
   if (row.type === "heading") {
     const level = Number(row.props.level ?? 1);
     return level === 1 ? styles.h1 : level === 2 ? styles.h2 : styles.h3;
@@ -164,19 +142,14 @@ function placeholder(row: Row, focused: boolean): string | undefined {
   return "List";
 }
 
-function Symbol({
-  name,
-  size = 18,
-  color = colors.content.secondary,
-}: {
-  name: Glyph;
-  size?: number;
-  color?: string;
-}) {
-  return <SymbolView name={name} size={size} tintColor={color} />;
+function Symbol({ name, size = 18, color }: { name: Glyph; size?: number; color?: string }) {
+  const colors = usePalette();
+  return <SymbolView name={name} size={size} tintColor={color ?? colors.content.secondary} />;
 }
 
 function Handle({ body, id }: { body: Body; id: BlockId }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const start = useRef<number | null>(null);
   const grant = useCallback(
     (event: GestureResponderEvent) => {
@@ -268,6 +241,7 @@ function Shown({
   entry: BlockEntry;
   first: boolean;
 }) {
+  const styles = sheets[useScheme()];
   const view = useSyncExternalStore(block.view.subscribe, block.view.get);
   const selected = useSyncExternalStore(body.selected.subscribe, () =>
     body.selected.get().has(block.id),
@@ -309,6 +283,8 @@ function Shown({
 }
 
 function Marker({ body, row, entry }: { body: Body; row: Row; entry: BlockEntry }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const folded = useSyncExternalStore(body.folded.subscribe, () => body.folded.get().has(entry.id));
   if (row.type === "bulletListItem")
     return <Text style={styles.bullet}>{["•", "◦", "▪"][entry.depth % 3]}</Text>;
@@ -327,7 +303,7 @@ function Marker({ body, row, entry }: { body: Body; row: Row; entry: BlockEntry 
         style={styles.marker}
       >
         <Symbol
-          color={checked ? colors.status.progress : colors.content.secondary}
+          color={checked ? colors.accent.base : colors.content.secondary}
           name={
             checked
               ? { ios: "checkmark.square.fill", android: "check_box" }
@@ -354,7 +330,7 @@ function Marker({ body, row, entry }: { body: Body; row: Row; entry: BlockEntry 
     return (
       <View style={styles.marker}>
         <Symbol
-          color={colors.status.warning}
+          color={colors.stripe.yellow}
           name={{ ios: "lightbulb", android: "lightbulb" }}
           size={18}
         />
@@ -374,12 +350,14 @@ function Typed({
   entry: BlockEntry;
   view: Shown;
 }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const focused = useSyncExternalStore(
     body.focused.subscribe,
     () => body.focused.get() === block.id,
   );
   const { row, rich, epoch } = view;
-  const children = useMemo(() => spans(rich, epoch), [rich, epoch]);
+  const children = useMemo(() => spans(colors, rich, epoch), [colors, rich, epoch]);
   const attach = useCallback(
     (input: ComponentRef<typeof TextInput> | null) => body.attach(block, input),
     [body, block],
@@ -408,16 +386,26 @@ function Typed({
       placeholderTextColor={colors.content.tertiary}
       ref={attach}
       scrollEnabled={false}
-      selectionColor={ios ? colors.status.progress : colors.accent}
+      selectionColor={colors.accent.base}
       spellCheck={!code}
       submitBehavior={code ? "newline" : "submit"}
-      style={[styles.input, kindStyle(row)]}
+      style={[styles.input, kindStyle(styles, row)]}
       underlineColorAndroid="transparent"
     >
       {children}
     </TextInput>
   );
-  if (row.type === "quote") return <View style={styles.quote}>{input}</View>;
+  if (row.type === "quote")
+    return (
+      <View style={styles.quote}>
+        <View style={styles.stripes}>
+          <View style={[styles.stripe, { backgroundColor: colors.stripe.yellow }]} />
+          <View style={[styles.stripe, { backgroundColor: colors.stripe.red }]} />
+          <View style={[styles.stripe, { backgroundColor: colors.stripe.plum }]} />
+        </View>
+        {input}
+      </View>
+    );
   if (code) return <View style={styles.codeBox}>{input}</View>;
   const marker = <Marker body={body} entry={entry} row={row} />;
   if (row.type === "callout")
@@ -455,6 +443,7 @@ function useFile(body: Body, row: Row): string | undefined {
 }
 
 function Media({ body, row }: { body: Body; row: Row }) {
+  const styles = sheets[useScheme()];
   if (row.type === "divider") return <View style={styles.divider} />;
   if (row.type === "image") return <Picture body={body} row={row} />;
   if (row.type === "table") return <Table row={row} />;
@@ -468,6 +457,8 @@ function aspectOf(width: unknown, height: unknown): number {
 }
 
 function Picture({ body, row }: { body: Body; row: Row }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const uri = useFile(body, row);
   const aspect = aspectOf(row.props.width ?? row.props.previewWidth, row.props.height);
   const caption = typeof row.props.caption === "string" ? row.props.caption : "";
@@ -493,13 +484,15 @@ function Picture({ body, row }: { body: Body; row: Row }) {
 }
 
 function FileCard({ body, row }: { body: Body; row: Row }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const uri = useFile(body, row);
   const name =
     typeof row.props.name === "string" && row.props.name !== "" ? row.props.name : "File";
   return (
     <Pressable
       accessibilityRole="button"
-      android_ripple={{ color: colors.ripple }}
+      android_ripple={{ color: colors.background.hover }}
       disabled={uri === undefined}
       onPress={() => {
         if (uri !== undefined) void Linking.openURL(uri);
@@ -516,6 +509,7 @@ function FileCard({ body, row }: { body: Body; row: Row }) {
 }
 
 function Table({ row }: { row: Row }) {
+  const styles = sheets[useScheme()];
   const rows = decodeTable(row.table);
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.table}>
@@ -535,6 +529,8 @@ function Table({ row }: { row: Row }) {
 }
 
 const UploadRow = memo(function UploadRow({ entry }: { entry: UploadEntry }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const { upload } = entry;
   const state = useSignal(upload.state);
   const aspect = aspectOf(upload.picked.width, upload.picked.height);
@@ -583,6 +579,8 @@ const SYMBOLS: Record<string, Glyph> = {
 };
 
 function KindMenu({ body }: { body: Body }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const menu = useSignal(body.menu);
   if (menu === null) return null;
   const shown = matching(menu.mode === "slash" ? menu.query : "").filter(
@@ -594,7 +592,7 @@ function KindMenu({ body }: { body: Body }) {
       {shown.map((kind) => (
         <Pressable
           accessibilityRole="menuitem"
-          android_ripple={{ color: colors.ripple }}
+          android_ripple={{ color: colors.background.hover }}
           key={kind.id}
           onPress={() => body.choose(kind)}
           style={({ pressed }) => [styles.menuItem, ios && pressed && styles.pressed]}
@@ -626,11 +624,13 @@ function Tool({
   onPress: () => void;
   active?: boolean;
 }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   return (
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="button"
-      android_ripple={{ color: colors.ripple, borderless: true, radius: 20 }}
+      android_ripple={{ color: colors.background.hover, borderless: true, radius: 20 }}
       hitSlop={4}
       onPress={onPress}
       style={({ pressed }) => [
@@ -692,6 +692,7 @@ function MarkTools({ body, block, onLink }: { body: Body; block: Block; onLink: 
 }
 
 function Tools({ body, onLink }: { body: Body; onLink: () => void }) {
+  const styles = sheets[useScheme()];
   const ranged = useSignal(body.range) !== null;
   const focused = useSignal(body.focused);
   const block = focused === null ? undefined : body.block(focused);
@@ -755,6 +756,8 @@ function LinkPrompt({
   target: Block | undefined;
   onClose: () => void;
 }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const [url, setUrl] = useState("https://");
   const save = () => {
     if (target !== undefined && url.trim() !== "") body.mark("link", url.trim(), target);
@@ -773,7 +776,7 @@ function LinkPrompt({
             onChangeText={setUrl}
             onSubmitEditing={save}
             placeholderTextColor={colors.content.tertiary}
-            selectionColor={colors.status.progress}
+            selectionColor={colors.accent.base}
             style={styles.dialogInput}
             value={url}
           />
@@ -823,12 +826,13 @@ function Toolbar({ body }: { body: Body }) {
 }
 
 function SelectionBar({ body }: { body: Body }) {
+  const styles = sheets[useScheme()];
   const selected = useSignal(body.selected);
   const insets = useSafeAreaInsets();
   if (selected.size === 0) return null;
   return (
     <View
-      style={[styles.floating, styles.selectionBar, { paddingBottom: insets.bottom + spacing.sm }]}
+      style={[styles.floating, styles.selectionBar, { paddingBottom: insets.bottom + space.sm }]}
     >
       <KindMenu body={body} />
       <View style={styles.tools}>
@@ -871,6 +875,7 @@ function SelectionBar({ body }: { body: Body }) {
 }
 
 function Viewer({ body }: { body: Body }) {
+  const styles = sheets[useScheme()];
   const viewing = useSignal(body.viewing);
   const insets = useSafeAreaInsets();
   const close = () => body.viewing.write(null);
@@ -898,7 +903,7 @@ function Viewer({ body }: { body: Body }) {
             />
           </ScrollView>
         ) : null}
-        <View style={[styles.viewerBar, { top: insets.top + spacing.sm }]}>
+        <View style={[styles.viewerBar, { top: insets.top + space.sm }]}>
           <Tool label="Close" onPress={close} symbol={{ ios: "xmark", android: "close" }} />
           <Tool
             label="Share"
@@ -915,6 +920,7 @@ function Viewer({ body }: { body: Body }) {
 }
 
 function Footer({ body }: { body: Body }) {
+  const styles = sheets[useScheme()];
   return (
     <Pressable
       accessibilityLabel="Add a block"
@@ -925,6 +931,7 @@ function Footer({ body }: { body: Body }) {
 }
 
 export function BlockList({ body, header }: { body: Body; header: ReactElement }) {
+  const styles = sheets[useScheme()];
   const entries = useSignal(body.entries);
   const whole = useSignal(body.whole);
   const held = useSyncExternalStore(body.drag.subscribe, () => body.drag.get() !== null);
@@ -977,364 +984,391 @@ function keyOf(entry: Entry): string {
   return entry.key;
 }
 
-const styles = StyleSheet.create({
-  page: {
-    flex: 1,
-    backgroundColor: colors.background.secondary,
-  },
-  list: {
-    paddingHorizontal: spacing.md,
-    paddingTop: spacing.sm,
-  },
-  row: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    borderRadius: radius.sm,
-  },
-  selected: {
-    backgroundColor: "rgba(99, 168, 248, 0.18)",
-  },
-  lifted: {
-    opacity: 0.4,
-  },
-  drop: {
-    position: "absolute",
-    right: 0,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: colors.status.progress,
-  },
-  dropAbove: {
-    top: -1,
-    left: 0,
-  },
-  dropBelow: {
-    bottom: -1,
-  },
-  handle: {
-    width: 22,
-    height: 34,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  content: {
-    flex: 1,
-    minWidth: 0,
-  },
-  line: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-  },
-  marker: {
-    minWidth: 24,
-    height: 34,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 2,
-  },
-  open: {
-    transform: [{ rotate: "90deg" }],
-  },
-  bullet: {
-    minWidth: 24,
-    color: colors.content.primary,
-    fontSize: 20,
-    lineHeight: 34,
-    textAlign: "center",
-    marginRight: 2,
-  },
-  number: {
-    minWidth: 24,
-    color: colors.content.primary,
-    fontSize: 16,
-    lineHeight: 34,
-    textAlign: "right",
-    marginRight: 6,
-    fontVariant: ["tabular-nums"],
-  },
-  input: {
-    flex: 1,
-    color: colors.content.primary,
-    fontSize: 16,
-    lineHeight: 24,
-    paddingHorizontal: 0,
-    paddingVertical: 5,
-    textAlignVertical: "top",
-  },
-  h1: {
-    fontSize: 28,
-    lineHeight: 34,
-    fontWeight: "700",
-    paddingTop: spacing.md,
-  },
-  h2: {
-    fontSize: 22,
-    lineHeight: 28,
-    fontWeight: "700",
-    paddingTop: spacing.sm,
-  },
-  h3: {
-    fontSize: 18,
-    lineHeight: 24,
-    fontWeight: "600",
-    paddingTop: spacing.xs,
-  },
-  code: {
-    fontFamily: mono,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  codeBox: {
-    backgroundColor: colors.background.primary,
-    borderRadius: radius.md,
-    borderCurve: "continuous",
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-    marginVertical: spacing.xs,
-  },
-  checked: {
-    color: colors.content.tertiary,
-    textDecorationLine: "line-through",
-  },
-  quote: {
-    borderLeftWidth: 3,
-    borderLeftColor: colors.content.secondary,
-    paddingLeft: spacing.md,
-    marginVertical: 2,
-  },
-  callout: {
-    backgroundColor: colors.background.tertiary,
-    borderRadius: radius.md,
-    borderCurve: "continuous",
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-    marginVertical: spacing.xs,
-  },
-  divider: {
-    height: StyleSheet.hairlineWidth * 2,
-    backgroundColor: colors.border,
-    marginVertical: 16,
-  },
-  media: {
-    paddingVertical: spacing.xs,
-    gap: spacing.xs,
-  },
-  picture: {
-    width: "100%",
-    overflow: "hidden",
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: radius.md,
-    borderCurve: "continuous",
-    backgroundColor: colors.background.primary,
-  },
-  caption: {
-    color: colors.content.secondary,
-    fontSize: fontSize.footnote,
-  },
-  storing: {
-    opacity: 0.55,
-  },
-  badge: {
-    position: "absolute",
-    left: spacing.sm,
-    bottom: spacing.sm,
-    right: spacing.sm,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    borderRadius: radius.md,
-    backgroundColor: "rgba(0, 0, 0, 0.6)",
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  failed: {
-    backgroundColor: colors.background.error,
-  },
-  badgeText: {
-    flexShrink: 1,
-    color: colors.content.primary,
-    fontSize: fontSize.footnote,
-  },
-  file: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    borderCurve: "continuous",
-    backgroundColor: colors.background.primary,
-    padding: spacing.md,
-    marginVertical: spacing.xs,
-  },
-  fileName: {
-    flex: 1,
-    color: colors.content.primary,
-    fontSize: fontSize.body,
-  },
-  table: {
-    marginVertical: spacing.xs,
-  },
-  tableRow: {
-    flexDirection: "row",
-  },
-  cell: {
-    minWidth: 96,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    color: colors.content.primary,
-    fontSize: fontSize.body,
-    padding: spacing.sm,
-  },
-  headCell: {
-    fontWeight: "600",
-    backgroundColor: colors.background.primary,
-  },
-  pressed: {
-    opacity: 0.6,
-  },
-  bar: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.background.primary,
-  },
-  floating: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: colors.background.primary,
-  },
-  selectionBar: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-  },
-  tools: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 2,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 6,
-    flexGrow: 1,
-  },
-  tool: {
-    width: 40,
-    height: 36,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: radius.md,
-    borderCurve: "continuous",
-  },
-  toolActive: {
-    backgroundColor: colors.background.tertiary,
-  },
-  spacer: {
-    flex: 1,
-  },
-  count: {
-    color: colors.content.secondary,
-    fontSize: fontSize.footnote,
-    paddingHorizontal: spacing.sm,
-  },
-  menu: {
-    maxHeight: 248,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  menuItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: 10,
-  },
-  menuIcon: {
-    width: 30,
-    height: 30,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    backgroundColor: colors.background.secondary,
-  },
-  menuText: {
-    flex: 1,
-    gap: 1,
-  },
-  menuLabel: {
-    color: colors.content.primary,
-    fontSize: fontSize.body,
-  },
-  menuHint: {
-    color: colors.content.tertiary,
-    fontSize: fontSize.caption,
-  },
-  scrim: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(0, 0, 0, 0.5)",
-    padding: spacing.xxl,
-  },
-  dialog: {
-    width: "100%",
-    maxWidth: 360,
-    gap: spacing.md,
-    borderRadius: ios ? 14 : 28,
-    borderCurve: "continuous",
-    backgroundColor: colors.background.tertiary,
-    padding: spacing.xl,
-  },
-  dialogTitle: {
-    color: colors.content.primary,
-    fontSize: fontSize.title,
-    fontWeight: "600",
-  },
-  dialogInput: {
-    color: colors.content.primary,
-    fontSize: fontSize.body,
-    borderRadius: radius.md,
-    backgroundColor: colors.background.primary,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  dialogActions: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    gap: spacing.sm,
-  },
-  dialogButton: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  dialogCancel: {
-    color: colors.content.secondary,
-    fontSize: fontSize.body,
-  },
-  dialogSave: {
-    color: colors.status.progress,
-    fontSize: fontSize.body,
-    fontWeight: "600",
-  },
-  viewer: {
-    flex: 1,
-    backgroundColor: "#000000",
-  },
-  viewerContent: {
-    flexGrow: 1,
-    justifyContent: "center",
-  },
-  viewerBar: {
-    position: "absolute",
-    left: spacing.lg,
-    right: spacing.lg,
-    flexDirection: "row",
-    justifyContent: "space-between",
-  },
-  footer: {
-    height: 160,
-  },
-});
+function sheet(colors: Palette) {
+  return StyleSheet.create({
+    page: {
+      flex: 1,
+      backgroundColor: colors.background.secondary,
+    },
+    list: {
+      paddingHorizontal: space.md,
+      paddingTop: space.sm,
+    },
+    row: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      borderRadius: radius.small,
+    },
+    selected: {
+      backgroundColor: colors.background.selected,
+    },
+    lifted: {
+      opacity: 0.4,
+    },
+    drop: {
+      position: "absolute",
+      right: 0,
+      height: 3,
+      borderRadius: 2,
+      backgroundColor: colors.accent.base,
+    },
+    dropAbove: {
+      top: -1,
+      left: 0,
+    },
+    dropBelow: {
+      bottom: -1,
+    },
+    handle: {
+      width: 22,
+      height: 34,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    content: {
+      flex: 1,
+      minWidth: 0,
+    },
+    line: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+    },
+    marker: {
+      minWidth: 24,
+      height: 34,
+      alignItems: "center",
+      justifyContent: "center",
+      marginRight: 2,
+    },
+    open: {
+      transform: [{ rotate: "90deg" }],
+    },
+    bullet: {
+      fontFamily: type.family,
+      minWidth: 24,
+      color: colors.content.primary,
+      fontSize: 20,
+      lineHeight: 34,
+      textAlign: "center",
+      marginRight: 2,
+    },
+    number: {
+      fontFamily: type.family,
+      minWidth: 24,
+      color: colors.content.primary,
+      fontSize: type.size.text,
+      lineHeight: 34,
+      textAlign: "right",
+      marginRight: 6,
+      fontVariant: ["tabular-nums"],
+    },
+    input: {
+      fontFamily: type.family,
+      flex: 1,
+      color: colors.content.primary,
+      fontSize: type.size.text,
+      lineHeight: 24,
+      paddingHorizontal: 0,
+      paddingVertical: 5,
+      textAlignVertical: "top",
+    },
+    h1: {
+      fontFamily: type.family,
+      fontSize: type.size.heading1,
+      lineHeight: 34,
+      fontWeight: "700",
+      paddingTop: space.md,
+    },
+    h2: {
+      fontFamily: type.family,
+      fontSize: type.size.heading2,
+      lineHeight: 28,
+      fontWeight: "700",
+      paddingTop: space.sm,
+    },
+    h3: {
+      fontFamily: type.family,
+      fontSize: type.size.heading3,
+      lineHeight: 24,
+      fontWeight: "600",
+      paddingTop: space.xs,
+    },
+    code: {
+      fontFamily: mono,
+      fontSize: type.size.label,
+      lineHeight: 20,
+    },
+    codeBox: {
+      backgroundColor: colors.background.primary,
+      borderRadius: radius.small,
+      borderCurve: "continuous",
+      paddingHorizontal: space.md,
+      paddingVertical: space.xs,
+      marginVertical: space.xs,
+    },
+    checked: {
+      color: colors.content.tertiary,
+      textDecorationLine: "line-through",
+    },
+    quote: {
+      flexDirection: "row",
+      gap: space.md,
+      marginVertical: 2,
+    },
+    stripes: {
+      width: 4,
+    },
+    stripe: {
+      flex: 1,
+    },
+    callout: {
+      backgroundColor: colors.background.tertiary,
+      borderRadius: radius.small,
+      borderCurve: "continuous",
+      paddingHorizontal: space.sm,
+      paddingVertical: space.xs,
+      marginVertical: space.xs,
+    },
+    divider: {
+      height: StyleSheet.hairlineWidth * 2,
+      backgroundColor: colors.line.standard,
+      marginVertical: 16,
+    },
+    media: {
+      paddingVertical: space.xs,
+      gap: space.xs,
+    },
+    picture: {
+      width: "100%",
+      overflow: "hidden",
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: radius.small,
+      borderCurve: "continuous",
+      backgroundColor: colors.background.primary,
+    },
+    caption: {
+      fontFamily: type.family,
+      color: colors.content.secondary,
+      fontSize: type.size.footnote,
+    },
+    storing: {
+      opacity: 0.55,
+    },
+    badge: {
+      position: "absolute",
+      left: space.sm,
+      bottom: space.sm,
+      right: space.sm,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.sm,
+      borderRadius: radius.small,
+      backgroundColor: "rgba(0, 0, 0, 0.6)",
+      paddingHorizontal: space.md,
+      paddingVertical: space.sm,
+    },
+    failed: {
+      backgroundColor: colors.background.error,
+    },
+    badgeText: {
+      fontFamily: type.family,
+      flexShrink: 1,
+      color: colors.content.primary,
+      fontSize: type.size.footnote,
+    },
+    file: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.md,
+      overflow: "hidden",
+      borderWidth: 1,
+      borderColor: colors.line.standard,
+      borderRadius: radius.small,
+      borderCurve: "continuous",
+      backgroundColor: colors.background.primary,
+      padding: space.md,
+      marginVertical: space.xs,
+    },
+    fileName: {
+      fontFamily: type.family,
+      flex: 1,
+      color: colors.content.primary,
+      fontSize: type.size.body,
+    },
+    table: {
+      marginVertical: space.xs,
+    },
+    tableRow: {
+      flexDirection: "row",
+    },
+    cell: {
+      fontFamily: type.family,
+      minWidth: 96,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line.standard,
+      color: colors.content.primary,
+      fontSize: type.size.body,
+      padding: space.sm,
+    },
+    headCell: {
+      fontWeight: "600",
+      backgroundColor: colors.background.primary,
+    },
+    pressed: {
+      opacity: 0.6,
+    },
+    bar: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line.standard,
+      backgroundColor: colors.background.primary,
+    },
+    floating: {
+      position: "absolute",
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: colors.background.primary,
+    },
+    selectionBar: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line.standard,
+    },
+    tools: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 2,
+      paddingHorizontal: space.sm,
+      paddingVertical: 6,
+      flexGrow: 1,
+    },
+    tool: {
+      width: 40,
+      height: 36,
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: radius.small,
+      borderCurve: "continuous",
+    },
+    toolActive: {
+      backgroundColor: colors.background.tertiary,
+    },
+    spacer: {
+      flex: 1,
+    },
+    count: {
+      fontFamily: type.family,
+      color: colors.content.secondary,
+      fontSize: type.size.footnote,
+      paddingHorizontal: space.sm,
+    },
+    menu: {
+      maxHeight: 248,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.line.standard,
+    },
+    menuItem: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.md,
+      paddingHorizontal: space.lg,
+      paddingVertical: 10,
+    },
+    menuIcon: {
+      width: 30,
+      height: 30,
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: radius.small,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line.standard,
+      backgroundColor: colors.background.secondary,
+    },
+    menuText: {
+      flex: 1,
+      gap: 1,
+    },
+    menuLabel: {
+      fontFamily: type.family,
+      color: colors.content.primary,
+      fontSize: type.size.body,
+    },
+    menuHint: {
+      fontFamily: type.family,
+      color: colors.content.tertiary,
+      fontSize: type.size.caption,
+    },
+    scrim: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: "rgba(0, 0, 0, 0.5)",
+      padding: space.xxl,
+    },
+    dialog: {
+      width: "100%",
+      maxWidth: 360,
+      gap: space.md,
+      borderRadius: ios ? 14 : 28,
+      borderCurve: "continuous",
+      backgroundColor: colors.background.tertiary,
+      padding: space.xl,
+    },
+    dialogTitle: {
+      fontFamily: type.family,
+      color: colors.content.primary,
+      fontSize: type.size.title,
+      fontWeight: "600",
+    },
+    dialogInput: {
+      fontFamily: type.family,
+      color: colors.content.primary,
+      fontSize: type.size.body,
+      borderRadius: radius.small,
+      backgroundColor: colors.background.primary,
+      paddingHorizontal: space.md,
+      paddingVertical: space.sm,
+    },
+    dialogActions: {
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      gap: space.sm,
+    },
+    dialogButton: {
+      paddingHorizontal: space.md,
+      paddingVertical: space.sm,
+    },
+    dialogCancel: {
+      fontFamily: type.family,
+      color: colors.content.secondary,
+      fontSize: type.size.body,
+    },
+    dialogSave: {
+      fontFamily: type.family,
+      color: colors.content.accent,
+      fontSize: type.size.body,
+      fontWeight: "600",
+    },
+    viewer: {
+      flex: 1,
+      backgroundColor: "#000000",
+    },
+    viewerContent: {
+      flexGrow: 1,
+      justifyContent: "center",
+    },
+    viewerBar: {
+      position: "absolute",
+      left: space.lg,
+      right: space.lg,
+      flexDirection: "row",
+      justifyContent: "space-between",
+    },
+    footer: {
+      height: 160,
+    },
+  });
+}
+
+const sheets = { light: sheet(palettes.light), dark: sheet(palettes.dark) };
+type Sheet = ReturnType<typeof sheet>;

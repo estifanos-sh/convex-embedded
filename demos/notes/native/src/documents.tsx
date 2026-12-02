@@ -44,7 +44,7 @@ import {
 import { StatusPill } from "./pill";
 import { useProtocol } from "./protocol";
 import { documentStatus } from "./status";
-import { colors, fontSize, radius, spacing } from "./theme";
+import { palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
 
 type DocumentListItem = Pick<DocumentRowProps, "document" | "opening" | "pinned">;
 type ListState = "loading" | "ready";
@@ -72,6 +72,8 @@ function linkedDocument(url: string | null | undefined): Id<"documents"> | undef
  * toolbar on Android (the back arrow, the system back gesture).
  */
 export function DocumentsScreen() {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
@@ -193,6 +195,7 @@ export function DocumentsScreen() {
       backgroundColor: colors.background.primary,
       color: colors.content.primary,
       titleColor: colors.content.primary,
+      titleFontFamily: type.family,
       hideShadow: true,
       largeTitleHideShadow: true,
       headerRightBarButtonItems: ios
@@ -229,7 +232,7 @@ export function DocumentsScreen() {
         </>
       ),
     }),
-    [createDocument, creating, searchChanged, searchClosed],
+    [colors, createDocument, creating, searchChanged, searchClosed],
   );
 
   return (
@@ -250,11 +253,11 @@ export function DocumentsScreen() {
           search={search}
         />
         {ios ? null : (
-          <View style={[styles.fabWrap, { bottom: spacing.lg + insets.bottom }]}>
+          <View style={[styles.fabWrap, { bottom: space.lg + insets.bottom }]}>
             <Pressable
               accessibilityLabel="Create document"
               accessibilityRole="button"
-              android_ripple={{ color: colors.ripple }}
+              android_ripple={{ color: colors.background.hover }}
               disabled={creating}
               onPress={() => void createDocument()}
               style={[styles.fab, creating && styles.buttonDisabled]}
@@ -282,7 +285,7 @@ export function DocumentsScreen() {
           </QueryBoundary>
         ) : null}
         {__DEV__ || process.env.EXPO_PUBLIC_PERF_HUD === "1" ? (
-          <PerfHud bottom={ios ? insets.bottom : insets.bottom + FAB_SIZE + spacing.lg} />
+          <PerfHud bottom={ios ? insets.bottom : insets.bottom + FAB_SIZE + space.lg} />
         ) : null}
       </ScreenStackItem>
       {editorVisible && selectedDocumentId !== null && body !== undefined ? (
@@ -334,6 +337,8 @@ const DocumentList = React.memo(function DocumentList({
   openingDocumentId,
   search,
 }: DocumentListProps) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const page = usePaginatedQuery(api.documents.list, {}, { initialNumItems: PAGE_SIZE });
   const searching = search.trim();
   const found = usePaginatedQuery(
@@ -400,9 +405,9 @@ const DocumentList = React.memo(function DocumentList({
   const contentContainerStyle = React.useMemo(
     () => [
       empty ? styles.emptyContent : styles.content,
-      { paddingBottom: (ios ? spacing.xxl : 88) + bottomInset },
+      { paddingBottom: (ios ? space.xxl : 88) + bottomInset },
     ],
-    [bottomInset, empty],
+    [bottomInset, empty, styles],
   );
   const pinnedCount = searching === "" ? pinnedDocumentIds.size : 0;
   const openingElsewhere = openingDocumentId !== null && !documentRows.some((row) => row.opening);
@@ -434,7 +439,7 @@ const DocumentList = React.memo(function DocumentList({
         ) : null}
       </View>
     ),
-    [createError, openingElsewhere, pinnedCount],
+    [colors, createError, openingElsewhere, pinnedCount, styles],
   );
   const emptyState = React.useMemo(
     () =>
@@ -450,7 +455,7 @@ const DocumentList = React.memo(function DocumentList({
       ) : (
         <QueryState creating={creating} onCreate={onCreate} state={query} />
       ),
-    [creating, onCreate, query, searching],
+    [creating, onCreate, query, searching, styles],
   );
   const loadingMore = listed.status === "LoadingMore" && !empty;
   const footer = React.useMemo(
@@ -458,7 +463,7 @@ const DocumentList = React.memo(function DocumentList({
       loadingMore ? (
         <ActivityIndicator color={colors.content.secondary} style={styles.listFooter} />
       ) : undefined,
-    [loadingMore],
+    [colors, loadingMore, styles],
   );
 
   React.useEffect(() => {
@@ -533,10 +538,11 @@ function OpenFailed({
 }
 
 function PerfHud({ bottom }: { bottom: number }) {
+  const styles = sheets[useScheme()];
   const snapshot = usePerfSnapshot();
   const open = snapshot.lastOpen;
   return (
-    <View pointerEvents="none" style={[styles.perfHud, { bottom: bottom + spacing.sm }]}>
+    <View pointerEvents="none" style={[styles.perfHud, { bottom: bottom + space.sm }]}>
       <Text style={styles.perfText}>
         JS→store {snapshot.jsStartToStoreMs === null ? "…" : `${snapshot.jsStartToStoreMs}ms`} ·
         render {snapshot.jsStartToRenderMs === null ? "…" : `${snapshot.jsStartToRenderMs}ms`} ·
@@ -563,6 +569,7 @@ function usePinnedDocuments(): readonly DocumentSummary[] {
 
 /** The list's query threw: what it said, and a retry that reads it again. */
 export function DocumentsFailure({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const styles = sheets[useScheme()];
   return (
     <View style={[styles.screen, styles.state]}>
       <Text selectable style={styles.stateTitle}>
@@ -585,6 +592,8 @@ function QueryState({
   onCreate: () => Promise<void>;
   state: ListState;
 }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   if (state === "loading") {
     return (
       <View style={styles.state}>
@@ -624,10 +633,12 @@ function ActionButton({
   label: string;
   onPress: () => void;
 }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   return (
     <Pressable
       accessibilityRole="button"
-      android_ripple={{ color: colors.ripple }}
+      android_ripple={{ color: colors.background.hover }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
@@ -641,126 +652,136 @@ function ActionButton({
   );
 }
 
-const styles = StyleSheet.create({
-  perfHud: {
-    position: "absolute",
-    left: 8,
-    right: 8,
-    padding: 8,
-    backgroundColor: "rgba(0, 0, 0, 0.82)",
-    borderRadius: 8,
-    gap: 3,
-    zIndex: 1000,
-  },
-  perfText: {
-    color: "#69f0ae",
-    fontSize: 11,
-    lineHeight: 15,
-    fontVariant: ["tabular-nums"],
-  },
-  screen: {
-    flex: 1,
-    backgroundColor: colors.background.primary,
-  },
-  list: {
-    flex: 1,
-    backgroundColor: colors.background.primary,
-  },
-  content: {
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-  },
-  emptyContent: {
-    flexGrow: 1,
-    paddingHorizontal: spacing.md,
-  },
-  listHeader: {
-    gap: spacing.sm,
-    paddingTop: spacing.xs,
-    paddingBottom: spacing.xs,
-  },
-  listFooter: {
-    paddingVertical: spacing.md,
-  },
-  fabWrap: {
-    position: "absolute",
-    right: spacing.lg,
-  },
-  fab: {
-    width: FAB_SIZE,
-    height: FAB_SIZE,
-    alignItems: "center",
-    justifyContent: "center",
-    overflow: "hidden",
-    backgroundColor: colors.accent,
-    borderRadius: radius.xxl,
-    elevation: 6,
-  },
-  buttonPressed: {
-    backgroundColor: colors.accentPressed,
-  },
-  buttonDisabled: {
-    opacity: 0.55,
-  },
-  errorBanner: {
-    padding: spacing.md,
-    backgroundColor: colors.background.error,
-    borderRadius: radius.md,
-  },
-  errorText: {
-    color: colors.content.error,
-    fontSize: fontSize.caption,
-    lineHeight: 18,
-  },
-  inline: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: spacing.xs,
-  },
-  caption: {
-    color: colors.content.tertiary,
-    fontSize: fontSize.caption,
-  },
-  state: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.md,
-    paddingHorizontal: spacing.xxl,
-    paddingVertical: spacing.xxxl,
-  },
-  stateTitle: {
-    width: "100%",
-    maxWidth: 320,
-    color: colors.content.primary,
-    fontSize: fontSize.title,
-    lineHeight: 24,
-    fontWeight: "700",
-    textAlign: "center",
-  },
-  stateCopy: {
-    width: "100%",
-    maxWidth: 340,
-    color: colors.content.secondary,
-    fontSize: fontSize.body,
-    lineHeight: 22,
-    textAlign: "center",
-  },
-  actionButton: {
-    minHeight: ios ? 46 : 40,
-    marginTop: spacing.sm,
-    paddingHorizontal: spacing.xxl,
-    alignItems: "center",
-    justifyContent: "center",
-    overflow: "hidden",
-    backgroundColor: colors.accent,
-    borderRadius: ios ? radius.md : radius.full,
-    borderCurve: "continuous",
-  },
-  actionButtonLabel: {
-    color: colors.content.primary,
-    fontSize: ios ? fontSize.body : 14,
-    fontWeight: ios ? "700" : "500",
-  },
-});
+function sheet(colors: Palette) {
+  return StyleSheet.create({
+    perfHud: {
+      position: "absolute",
+      left: 8,
+      right: 8,
+      padding: 8,
+      backgroundColor: "rgba(0, 0, 0, 0.82)",
+      borderRadius: 8,
+      gap: 3,
+      zIndex: 1000,
+    },
+    perfText: {
+      fontFamily: type.family,
+      color: "#69f0ae",
+      fontSize: 11,
+      lineHeight: 15,
+      fontVariant: ["tabular-nums"],
+    },
+    screen: {
+      flex: 1,
+      backgroundColor: colors.background.primary,
+    },
+    list: {
+      flex: 1,
+      backgroundColor: colors.background.primary,
+    },
+    content: {
+      gap: space.sm,
+      paddingHorizontal: space.md,
+    },
+    emptyContent: {
+      flexGrow: 1,
+      paddingHorizontal: space.md,
+    },
+    listHeader: {
+      gap: space.sm,
+      paddingTop: space.xs,
+      paddingBottom: space.xs,
+    },
+    listFooter: {
+      paddingVertical: space.md,
+    },
+    fabWrap: {
+      position: "absolute",
+      right: space.lg,
+    },
+    fab: {
+      width: FAB_SIZE,
+      height: FAB_SIZE,
+      alignItems: "center",
+      justifyContent: "center",
+      overflow: "hidden",
+      backgroundColor: colors.accent.base,
+      borderRadius: radius.medium,
+      elevation: 6,
+    },
+    buttonPressed: {
+      backgroundColor: colors.accent.pressed,
+    },
+    buttonDisabled: {
+      opacity: 0.55,
+    },
+    errorBanner: {
+      padding: space.md,
+      backgroundColor: colors.background.error,
+      borderRadius: radius.small,
+    },
+    errorText: {
+      fontFamily: type.family,
+      color: colors.content.error,
+      fontSize: type.size.caption,
+      lineHeight: 18,
+    },
+    inline: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      paddingHorizontal: space.xs,
+    },
+    caption: {
+      fontFamily: type.family,
+      color: colors.content.tertiary,
+      fontSize: type.size.caption,
+    },
+    state: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: space.md,
+      paddingHorizontal: space.xxl,
+      paddingVertical: space.xxxl,
+    },
+    stateTitle: {
+      fontFamily: type.family,
+      width: "100%",
+      maxWidth: 320,
+      color: colors.content.primary,
+      fontSize: type.size.title,
+      lineHeight: 24,
+      fontWeight: "700",
+      textAlign: "center",
+    },
+    stateCopy: {
+      fontFamily: type.family,
+      width: "100%",
+      maxWidth: 340,
+      color: colors.content.secondary,
+      fontSize: type.size.body,
+      lineHeight: 22,
+      textAlign: "center",
+    },
+    actionButton: {
+      minHeight: ios ? 46 : 40,
+      marginTop: space.sm,
+      paddingHorizontal: space.xxl,
+      alignItems: "center",
+      justifyContent: "center",
+      overflow: "hidden",
+      backgroundColor: colors.accent.base,
+      borderRadius: ios ? radius.small : radius.pill,
+      borderCurve: "continuous",
+    },
+    actionButtonLabel: {
+      fontFamily: type.family,
+      color: colors.content.primary,
+      fontSize: ios ? type.size.body : 14,
+      fontWeight: ios ? "700" : "500",
+    },
+  });
+}
+
+const sheets = { light: sheet(palettes.light), dark: sheet(palettes.dark) };

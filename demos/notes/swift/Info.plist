@@ -4,6 +4,13 @@
 <dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Notes syncs your edits straight to your other devices on this network.</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>figtree_regular.ttf</string>
+		<string>figtree_medium.ttf</string>
+		<string>figtree_semibold.ttf</string>
+		<string>figtree_bold.ttf</string>
+	</array>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_convex-embedded._udp</string>

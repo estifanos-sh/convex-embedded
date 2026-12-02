@@ -25,7 +25,7 @@ import { client } from "./client";
 import { StatusPill } from "./pill";
 import { useProtocol } from "./protocol";
 import { documentStatus, type DocumentSaveState } from "./status";
-import { colors, fontSize, radius, spacing } from "./theme";
+import { palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
 
 import { Signal } from "../../lib/signal";
 import { rebase, Title } from "../../lib/title";
@@ -43,11 +43,12 @@ type DocumentScreenProps = {
 const ios = process.env.EXPO_OS === "ios";
 
 /** The bar over a document: the platform's back button, and the status pill where a title sits. */
-function documentHeader(center: React.ReactNode): ScreenStackHeaderConfigProps {
+function documentHeader(colors: Palette, center: React.ReactNode): ScreenStackHeaderConfigProps {
   return {
     backgroundColor: colors.background.secondary,
     color: colors.content.primary,
     titleColor: colors.content.primary,
+    titleFontFamily: type.family,
     children:
       center === null ? undefined : (
         <ScreenStackHeaderCenterView>{center}</ScreenStackHeaderCenterView>
@@ -93,12 +94,14 @@ function DocumentPill({
 }
 
 function BodyFailure({ body }: { body: Body }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const failure = useSyncExternalStore(body.failure.subscribe, body.failure.get);
   if (failure === null) return null;
   return (
     <Pressable
       accessibilityRole="button"
-      android_ripple={{ color: colors.ripple }}
+      android_ripple={{ color: colors.background.hover }}
       onPress={() => body.retry()}
       style={({ pressed }) => [styles.card, ios && pressed && styles.pressed]}
     >
@@ -121,6 +124,8 @@ export const DocumentScreen = memo(
     { body, documentId: id, onClose },
     ref,
   ) {
+    const colors = usePalette();
+    const styles = sheets[useScheme()];
     // Held as where it stands rather than as the answer, so an answer that only moves the title
     // re-renders nothing; the opener holds the query, so the cache answers it at once.
     const [read, setRead] = useState<Read>(() =>
@@ -251,9 +256,10 @@ export const DocumentScreen = memo(
     const headerConfig = useMemo(
       () =>
         documentHeader(
+          colors,
           <DocumentPill body={body} onRetry={retry} saving={saving} state={pillState} />,
         ),
-      [body, pillState, retry, saving],
+      [body, colors, pillState, retry, saving],
     );
 
     return (
@@ -284,7 +290,7 @@ export const DocumentScreen = memo(
                   placeholder="Untitled"
                   placeholderTextColor={colors.content.tertiary}
                   returnKeyType="done"
-                  selectionColor={ios ? colors.content.primary : colors.accent}
+                  selectionColor={colors.accent.base}
                   submitBehavior="blurAndSubmit"
                   style={[styles.titleInput, !editable && styles.titleDisabled]}
                   underlineColorAndroid="transparent"
@@ -293,7 +299,7 @@ export const DocumentScreen = memo(
                 {saveError !== null ? (
                   <Pressable
                     accessibilityRole="button"
-                    android_ripple={{ color: colors.ripple }}
+                    android_ripple={{ color: colors.background.hover }}
                     onPress={flushTitle}
                     style={({ pressed }) => [styles.card, ios && pressed && styles.pressed]}
                   >
@@ -324,6 +330,7 @@ function Unavailable({
   onClose: () => void;
   onRetry?: () => void;
 }) {
+  const styles = sheets[useScheme()];
   return (
     <View style={[styles.page, styles.state]}>
       <View style={styles.card}>
@@ -343,10 +350,12 @@ function Unavailable({
 }
 
 function CardButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   return (
     <Pressable
       accessibilityRole="button"
-      android_ripple={{ color: colors.ripple }}
+      android_ripple={{ color: colors.background.hover }}
       onPress={onPress}
       style={({ pressed }) => [styles.button, ios && pressed && styles.pressed]}
     >
@@ -371,10 +380,12 @@ export function DocumentFailure({
   onClose: () => void;
   onRetry: () => void;
 }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   return (
     <ScreenStackItem
       contentStyle={styles.page}
-      headerConfig={documentHeader(null)}
+      headerConfig={documentHeader(colors, null)}
       onDismissed={onClose}
       onHeaderBackButtonClicked={onClose}
       screenId={`document:${documentId}`}
@@ -384,73 +395,81 @@ export function DocumentFailure({
   );
 }
 
-const styles = StyleSheet.create({
-  page: {
-    flex: 1,
-    backgroundColor: colors.background.secondary,
-  },
-  header: {
-    gap: spacing.md,
-    paddingLeft: 22,
-    paddingBottom: spacing.sm,
-  },
-  titleInput: {
-    color: colors.content.primary,
-    fontSize: fontSize.display,
-    fontWeight: "700",
-    lineHeight: 34,
-    paddingHorizontal: 0,
-    paddingVertical: spacing.xs,
-    textAlignVertical: "top",
-  },
-  titleDisabled: {
-    opacity: 0.82,
-  },
-  state: {
-    padding: spacing.xxl,
-  },
-  card: {
-    width: "100%",
-    maxWidth: 440,
-    gap: 10,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 12,
-    borderCurve: "continuous",
-    backgroundColor: colors.background.primary,
-    padding: spacing.xl,
-  },
-  cardTitle: {
-    color: colors.content.primary,
-    fontSize: 20,
-    fontWeight: "600",
-  },
-  errorCopy: {
-    color: colors.content.error,
-    fontSize: fontSize.footnote,
-    lineHeight: 19,
-  },
-  actions: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: spacing.sm,
-    marginTop: 6,
-  },
-  button: {
-    overflow: "hidden",
-    borderRadius: ios ? radius.md : radius.full,
-    borderCurve: "continuous",
-    backgroundColor: colors.accent,
-    paddingHorizontal: ios ? 14 : spacing.xxl,
-    paddingVertical: ios ? 9 : 10,
-  },
-  pressed: {
-    opacity: 0.7,
-  },
-  buttonLabel: {
-    color: colors.content.primary,
-    fontSize: ios ? fontSize.footnote : 14,
-    fontWeight: ios ? "600" : "500",
-  },
-});
+function sheet(colors: Palette) {
+  return StyleSheet.create({
+    page: {
+      flex: 1,
+      backgroundColor: colors.background.secondary,
+    },
+    header: {
+      gap: space.md,
+      paddingLeft: 22,
+      paddingBottom: space.sm,
+    },
+    titleInput: {
+      fontFamily: type.family,
+      color: colors.content.primary,
+      fontSize: type.size.heading1,
+      fontWeight: "700",
+      lineHeight: 34,
+      paddingHorizontal: 0,
+      paddingVertical: space.xs,
+      textAlignVertical: "top",
+    },
+    titleDisabled: {
+      opacity: 0.82,
+    },
+    state: {
+      padding: space.xxl,
+    },
+    card: {
+      width: "100%",
+      maxWidth: 440,
+      gap: 10,
+      overflow: "hidden",
+      borderWidth: 1,
+      borderColor: colors.line.standard,
+      borderRadius: 12,
+      borderCurve: "continuous",
+      backgroundColor: colors.background.primary,
+      padding: space.xl,
+    },
+    cardTitle: {
+      fontFamily: type.family,
+      color: colors.content.primary,
+      fontSize: 20,
+      fontWeight: "600",
+    },
+    errorCopy: {
+      fontFamily: type.family,
+      color: colors.content.error,
+      fontSize: type.size.footnote,
+      lineHeight: 19,
+    },
+    actions: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: space.sm,
+      marginTop: 6,
+    },
+    button: {
+      overflow: "hidden",
+      borderRadius: ios ? radius.small : radius.pill,
+      borderCurve: "continuous",
+      backgroundColor: colors.accent.base,
+      paddingHorizontal: ios ? 14 : space.xxl,
+      paddingVertical: ios ? 9 : 10,
+    },
+    pressed: {
+      opacity: 0.7,
+    },
+    buttonLabel: {
+      fontFamily: type.family,
+      color: colors.content.primary,
+      fontSize: ios ? type.size.footnote : 14,
+      fontWeight: ios ? "600" : "500",
+    },
+  });
+}
+
+const sheets = { light: sheet(palettes.light), dark: sheet(palettes.dark) };

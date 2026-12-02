@@ -617,7 +617,7 @@ const SyncBadge = memo(function SyncBadge(props: {
     );
   return (
     <span
-      className={`syncStatus syncStatus--${failure || outdated ? "error" : link}`}
+      className={`syncStatus syncStatus--${failure || outdated ? "error" : link !== "offline" && syncing ? "syncing" : link}`}
       title={failure ?? label}
       aria-label={failure ? `${label}: ${failure}` : label}
       role="status"

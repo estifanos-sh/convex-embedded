@@ -47,6 +47,9 @@ android {
         compose = true
     }
 
+    // Figtree, shared with the other notes demos (`demos/notes/lib/fonts`).
+    sourceSets.getByName("main").res.directories.add("../lib/fonts/res")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

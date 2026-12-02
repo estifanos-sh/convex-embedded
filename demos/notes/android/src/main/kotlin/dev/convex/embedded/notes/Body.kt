@@ -84,7 +84,7 @@ class Body(
     var committed: ((Long) -> Unit)? = null
 
     /** How marks look: set by the editor from its theme. */
-    var styles = Styles(dark = false, link = androidx.compose.ui.graphics.Color(0xff0b57d0), code = androidx.compose.ui.graphics.Color(0x14000000))
+    var styles = Styles(Theme.light)
         set(next) {
             if (next == field) return
             field = next
