@@ -48,9 +48,14 @@ Missing:
 
 Ids:
   rule: >-
-    An action's local id argument goes as the hosted id it maps to, waiting for the commit or
-    settlement mapping it, refused `EMBEDDED_DEPENDENCY_FAILED` once no pending write can.
-  from: [principles.Typed]
+    A local id argument of an action, a mutation or a watched query of the deployment's goes as the
+    hosted id it maps to, waiting for the commit or settlement mapping it, refused
+    `EMBEDDED_DEPENDENCY_FAILED` once no pending write can. Once replication ends for good, no
+    settlement maps it until the host starts replication again, so each call or watch still waiting
+    is answered the failure replication ended by (sync/replication.yaml, Terminal), never left
+    waiting.
+  from: [sync/replication.Terminal, principles.Typed, principles.Events]
+  checked: [ended]
 
 Handoff:
   rule: >-

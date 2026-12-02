@@ -46,6 +46,8 @@
 //!   same deployment's row showing the last rewrite, a device behind it returning (`parts.rs`).
 //! - `keeps <pack> <socket> [dir]`: the `ceiling` check's `keeps` create and restore ceilings
 //!   searched over the same deployment, replication idle after each push (`keeps.rs`).
+//! - `ended <pack> <socket> [dir]`: replication ended for good by a stub's untyped failure while
+//!   calls and watches wait on the deployment, each answered that failure (`ended.rs`).
 //! - `collected <pack> <socket> [dir]`: a held field's writes ended by its row's delete, before,
 //!   between and after the device's push, over the same deployment (`collected.rs`).
 //! - `first <pack> <socket> [dir]`: a hosted watch added on a core's first connection, opened and
@@ -77,6 +79,7 @@ mod device;
 mod devtools;
 mod dormant;
 pub(crate) mod edited;
+mod ended;
 mod entered;
 mod failover;
 mod fielded;
@@ -183,6 +186,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("papers") => papers::run(&args[1..]),
         Some("parts") => parts::run(&args[1..]),
         Some("keeps") => keeps::run(&args[1..]),
+        Some("ended") => ended::run(&args[1..]),
         Some("first") => first::run(&args[1..]),
         Some("collected") => collected::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
@@ -198,7 +202,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parts | keeps | first | collected | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parts | keeps | ended | first | collected | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

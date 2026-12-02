@@ -11,6 +11,7 @@ import type { Attributes, Span } from "../../src/client/trace";
 import type { Breaks, Speaks } from "./tamper";
 import { Threaded, type Crossed, type Instruments, type Withholding } from "./threaded";
 import type { Closing, Held } from "../../../../docs/spec/sync/pages.yaml";
+import type { Terminal } from "../../../../docs/spec/sync/replication.yaml";
 
 /** What a product check's device drives: its store on a host, replicating while online. */
 export interface ReplicaPort {
@@ -61,6 +62,9 @@ export class Replica implements ReplicaPort {
     await mkdir(dirname(this.path), { recursive: true });
     const device = new Threaded(this.path, online ? this.url : undefined, this.instruments);
     device.client.trace.subscribe((span) => this.count(span));
+    device.client[handle].connection.subscribe(({ replication }) => {
+      if (replication.status !== "error") this.#ended = undefined;
+    });
     this.instruments.recorded?.watch(device.client.trace);
     await device.client.open();
     this.device = device;
@@ -122,6 +126,16 @@ export class Replica implements ReplicaPort {
 
   readonly #ticked: (() => void)[] = [];
 
+  /**
+   * Whether replication ended for good, as the core's `replication.ended` span reports it, while
+   * its state reads `error`: only the host's next start or the network coming back moves it
+   * ({@link Terminal}).
+   */
+  #ended: string | undefined;
+
+  /** The waits a report of replication's end wakes. */
+  readonly #ending: (() => void)[] = [];
+
   /** Resolves once the client's next span ends: a tick of its core, which the store acts in. */
   ticked(): Promise<void> {
     return new Promise((resolve) => this.#ticked.push(resolve));
@@ -130,6 +144,10 @@ export class Replica implements ReplicaPort {
   private count(span: Span): void {
     if (span.end === undefined) return;
     for (const resolve of this.#ticked.splice(0)) resolve();
+    if (span.name === "replication.ended") {
+      this.#ended = span.error ?? "replication ended";
+      for (const wake of this.#ending.slice()) wake();
+    }
     this.latest.set(span.name, span.attributes);
     const failed = span.attributes["push.error"];
     if (typeof failed === "string") {
@@ -467,9 +485,39 @@ export class Replica implements ReplicaPort {
     return this.client().protocol();
   }
 
-  /** Resolves once replication is online with nothing queued: every write has settled. */
+  /**
+   * Resolves once replication is online with nothing queued: every write has settled. Rejects with
+   * the code and message replication ended by once it ends for good or closes, as no event but the
+   * host's next start brings it online then ({@link Terminal}).
+   */
   idle(): Promise<void> {
-    return this.replication((state) => state.status === "online" && state.sync === "idle");
+    const { connection } = this.client()[handle];
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        const { replication } = connection.get();
+        if (replication.status === "online" && replication.sync === "idle") {
+          stop();
+          resolve();
+          return;
+        }
+        const ended =
+          replication.status === "closed"
+            ? "closed"
+            : replication.status === "error" && this.#ended !== undefined
+              ? `${replication.error.code}: ${replication.error.message}`
+              : undefined;
+        if (ended === undefined) return;
+        stop();
+        reject(new Error(`replication ended before it went idle: ${ended}`));
+      };
+      const unsubscribe = connection.subscribe(check);
+      this.#ending.push(check);
+      const stop = () => {
+        unsubscribe();
+        this.#ending.splice(this.#ending.indexOf(check), 1);
+      };
+      check();
+    });
   }
 
   /** Resolves once the client's replication state satisfies `reached`. */

@@ -486,8 +486,9 @@ impl Core {
         self.send_queries(open, deployed);
     }
 
+    /// docs/spec/sync/hosted.yaml, Ids
     fn send_actions(&mut self, open: bool, deployed: Deployed) {
-        if !open || matches!(deployed, Deployed::None) {
+        if !open || matches!(deployed, Deployed::None | Deployed::Refused) {
             for parked in std::mem::take(&mut self.hosted.awaiting).into_values() {
                 for parked in parked {
                     match parked {
@@ -512,6 +513,10 @@ impl Core {
             }
             if matches!(deployed, Deployed::None) {
                 self.outbox.settle(asked.call, undeployed());
+                continue;
+            }
+            if matches!(deployed, Deployed::Refused) {
+                self.outbox.settle(asked.call, self.refusal());
                 continue;
             }
             let Some(asked) = self.map_args(asked, Parked::Action) else {

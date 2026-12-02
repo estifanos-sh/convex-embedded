@@ -14,8 +14,10 @@
  * One JSON line in on stdin a frame the core sent (`{"frame": text}`), a mutation another client
  * sends over a session of its own (`{"other": text}`), the scheduler held (`{"hold": true}`: each
  * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
- * true}`: every waiting job run, each answered to the core's session with a transition), or a new
- * connection (`{"connect": true}`, which clears the query set as a new session's); one JSON line
+ * true}`: every waiting job run, each answered to the core's session with a transition), every
+ * later mutation of one path failed untyped (`{"fail": path}`, `{"fail": null}` to stop), as Convex
+ * fails a mutation with a deterministic error such as a transaction limit, or a new connection
+ * (`{"connect": true}`, which clears the query set as a new session's); one JSON line
  * out the frames it answers (`{"frames": [text]}`): to another client's mutation its response
  * alone; `{"ran": true}` is answered the scheduled jobs run so far by name (`{"frames": [], "ran":
  * {name: runs}}`). As Convex's sync worker
@@ -81,6 +83,8 @@ class Socket {
   #ts = 0;
   /** Whether the scheduler is held: a job a mutation schedules waits for the release. */
   #held = false;
+  /** The path every mutation of which fails untyped, run or not. */
+  #failing: string | undefined;
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<string, { runs: number; ranges: number; gets: number }>();
 
@@ -214,6 +218,10 @@ class Socket {
     const name = String(frame.udfPath);
     let response: Record<string, JSONValue>;
     try {
+      if (name === this.#failing)
+        throw new Error(
+          "Too many reads in a single function execution (limit: 4096). Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.",
+        );
       const value = await this.#registry.mutation(
         name,
         jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
@@ -256,6 +264,12 @@ class Socket {
 
   hold(): string[] {
     this.#held = true;
+    return [];
+  }
+
+  /** Fails every later mutation of `path` untyped, or none once `path` is absent. */
+  fail(path: string | undefined): string[] {
+    this.#failing = path;
     return [];
   }
 
@@ -320,6 +334,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const asked: unknown = JSON.parse(line);
   const frame: unknown = Reflect.get(Object(asked), "frame");
   const other: unknown = Reflect.get(Object(asked), "other");
+  const failing: unknown = Reflect.get(Object(asked), "fail");
   if (Reflect.get(Object(asked), "ran") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran })}\n`);
     continue;
@@ -329,11 +344,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       ? await socket.frame(frame)
       : typeof other === "string"
         ? await socket.other(other)
-        : Reflect.get(Object(asked), "hold") === true
-          ? socket.hold()
-          : Reflect.get(Object(asked), "release") === true
-            ? await socket.release()
-            : socket.connect();
+        : failing !== undefined
+          ? socket.fail(typeof failing === "string" ? failing : undefined)
+          : Reflect.get(Object(asked), "hold") === true
+            ? socket.hold()
+            : Reflect.get(Object(asked), "release") === true
+              ? await socket.release()
+              : socket.connect();
   process.stdout.write(`${JSON.stringify({ frames })}\n`);
 }
 Object.assign(console, quiet);

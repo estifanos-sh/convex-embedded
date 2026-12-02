@@ -141,8 +141,25 @@ impl Socket {
         self.answer(driven).map(drop)
     }
 
+    /// Fails every later mutation of `path` untyped, as Convex answers a mutation whose error is
+    /// deterministic (a transaction limit), or none once `path` is `None`.
+    pub(super) fn fail(&mut self, path: Option<&str>) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "fail": path }).to_string())
+            .map(drop)
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
+        self.answering(driven, &|_| false)
+    }
+
+    /// Answers as [`Self::answer`] does, but never a frame whose type `withheld` names: the
+    /// deployment has not answered it yet, as a slow one has not.
+    pub(super) fn answering(
+        &mut self,
+        driven: &mut Driven,
+        withheld: &dyn Fn(&str) -> bool,
+    ) -> Result<usize, String> {
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
@@ -159,6 +176,9 @@ impl Socket {
                         let frame: serde_json::Value =
                             serde_json::from_str(&message).map_err(|error| error.to_string())?;
                         let kind = frame["type"].as_str().unwrap_or("").to_owned();
+                        if withheld(&kind) {
+                            continue;
+                        }
                         let kinds = frame["modifications"]
                             .as_array()
                             .into_iter()
