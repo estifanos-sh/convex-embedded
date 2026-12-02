@@ -1,7 +1,7 @@
 {
   "name": "@estifanos-sh/convex-embedded-linux-x64-gnu",
   "version": "0.0.19",
-  "description": "The Linux x86-64 (glibc) Node and Bun addon and pack compiler of @estifanos-sh/convex-embedded.",
+  "description": "The Linux x86-64 (glibc) pack compiler of @estifanos-sh/convex-embedded.",
   "homepage": "https://github.com/estifanos-sh/convex-embedded#readme",
   "bugs": {
     "url": "https://github.com/estifanos-sh/convex-embedded/issues"
@@ -12,7 +12,6 @@
     "directory": "packages/platforms/linux-x64-gnu"
   },
   "files": [
-    "convex-embedded.node",
     "pack",
     "README.md",
     "LICENSE"

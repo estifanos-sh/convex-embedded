@@ -84,6 +84,8 @@
     "dist/node.mjs",
     "dist/node/application.mjs",
     "dist/node/worker.mjs",
+    "dist/peer.d.mts",
+    "dist/peer.mjs",
     "dist/metro.cjs",
     "dist/metro.d.cts",
     "dist/metro.d.mts",
@@ -153,14 +155,8 @@
       }
     },
     "./peer": {
-      "import": {
-        "types": "./dist/peer.d.mts",
-        "default": "./dist/peer.mjs"
-      },
-      "require": {
-        "types": "./dist/peer.d.cts",
-        "default": "./dist/peer.cjs"
-      }
+      "types": "./dist/peer.d.mts",
+      "import": "./dist/peer.mjs"
     },
     "./values": {
       "import": {
