@@ -463,12 +463,19 @@ impl Fingerprint {
         Self { print }
     }
 
-    /// docs/spec/sync/push.yaml, Answered: a row by its plain hash alone, as a page names a row
-    /// that holds no file or field.
+    /// docs/spec/sync/push.yaml, Answered: a row a record wrote, by the first 8 bytes of its plain
+    /// hash crossed with its [`Self::withheld`] fingerprint, as `Prints.wrote`
+    /// (`packages/embedded/src/lib/prints.ts`) computes it: no `member` digest on either side.
     #[must_use]
     pub fn row(table: &str, id: &str, plain: &str) -> Self {
-        let text = |text: &str| value::Value::String(text.to_owned()).encode();
-        Self::new(&text(table), &text(id), plain, &[])
+        let held = plain
+            .get(..16)
+            .and_then(value::Hex::array::<8>)
+            .unwrap_or_default();
+        let named = Self::withheld(table, id).print;
+        Self {
+            print: std::array::from_fn(|at| held[at] ^ named[at]),
+        }
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint: a row the page holds but does not return, by the

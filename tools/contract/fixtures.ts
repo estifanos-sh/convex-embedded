@@ -1,7 +1,7 @@
 // Prints every registered domain's digest over the fixed parts `digests.ts` derives the fixtures
 // from, a line each: its name and its hex, as the package's own `Hasher` derives it from source.
 // With a row fixture, its plain hash and fingerprint as a page names it; with `answered` and
-// `answered.json`, each pushed row's plain hash and digest as the deployment names it.
+// `answered.json`, each pushed row's print as the deployment names it.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -55,7 +55,7 @@ interface Digests {
       rowId: string,
       row: Record<string, unknown> | null,
       merged: Iterable<string>,
-    ): { plain: string; print: Uint8Array };
+    ): Uint8Array;
   };
 }
 
@@ -106,8 +106,7 @@ if (process.argv[3] === "answered" && process.argv[4] !== undefined) {
         : Object.fromEntries(
             Object.entries(row).map(([name, value]) => [name, jsonToConvex(value)]),
           );
-    const { plain, print } = digests.digest(table, rowId, fields, merge);
-    out += `ANSWERED ${at} ${plain} ${Hex.encode(print)}\n`;
+    out += `ANSWERED ${at} ${Hex.encode(digests.digest(table, rowId, fields, merge))}\n`;
   }
   process.stdout.write(out);
   process.exit(0);

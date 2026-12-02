@@ -3,6 +3,7 @@ import { Domain } from "./domain";
 import { record } from "./record";
 import { Writer } from "./writer";
 import type { Fingerprint, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 
 /**
  * {@link Fingerprint}: rows' plain hashes and fingerprints, one writer and one hash kept for every
@@ -18,11 +19,27 @@ export class Prints {
 
   /** A row's body but its system fields, under the `plain` domain, as hex. */
   plain(value: unknown, omitted: readonly string[] = []): string {
+    return Hex.encode(this.#hash(Domain.PLAIN, Prints.#body(value, omitted)));
+  }
+
+  /**
+   * {@link Answered}: a row a record wrote, `null` once deleted, by the first 8 bytes of its
+   * plain hash crossed with the row's {@link withheld} fingerprint, so it costs the body's blocks
+   * alone and no `member` digest.
+   */
+  wrote(table: string, rowId: string, value: unknown, omitted: readonly string[] = []): Uint8Array {
+    const print = this.#hash(Domain.PLAIN, Prints.#body(value, omitted)).slice(0, 8);
+    const named = this.withheld(table, rowId);
+    for (let at = 0; at < 8; at += 1) print[at] = (print[at] ?? 0) ^ (named[at] ?? 0);
+    return print;
+  }
+
+  static #body(this: void, value: unknown, omitted: readonly string[]): unknown {
     const fields = record(value);
-    if (fields === undefined) return Hex.encode(this.#hash(Domain.PLAIN, value));
+    if (fields === undefined) return value;
     const { _id: _named, _creationTime: _created, ...rest } = fields;
     for (const field of omitted) Reflect.deleteProperty(rest, field);
-    return Hex.encode(this.#hash(Domain.PLAIN, rest));
+    return rest;
   }
 
   /** The first 8 bytes of the row's `member` digest. */

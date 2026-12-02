@@ -3,8 +3,6 @@ import type { Infer } from "convex/values";
 
 import { Value } from "../client/value";
 import { Hex } from "../lib/digest";
-import { Domain } from "../lib/domain";
-import { hashValue } from "../lib/hash";
 import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
 import type { changeValidator } from "../component/model";
@@ -32,22 +30,18 @@ export class Digests {
   }
 
   /**
-   * The plain hash and digest of row `rowId` of `table` as its device names it, `null` once
-   * deleted: by the id the device minted where the call inserted it, and over each such id inside
-   * it as the device minted it, `merged`'s fields left out.
+   * The print of row `rowId` of `table` as its device names it, `null` once deleted: by the id the
+   * device minted where the call inserted it, and over each such id inside it as the device minted
+   * it, `merged`'s fields left out.
    */
   digest(
     table: string,
     rowId: string,
     row: GenericDocument | null,
     merged: Iterable<string> = [],
-  ): { plain: string; print: Uint8Array } {
-    const plain =
-      row === null
-        ? hashValue(Domain.PLAIN, null)
-        : this.#prints.plain(this.minted.size === 0 ? row : this.#local(row), [...merged]);
-    const named = this.minted.get(rowId) ?? rowId;
-    return { plain, print: this.#prints.member(table, named, plain, [], []) };
+  ): Uint8Array {
+    const body = row === null || this.minted.size === 0 ? row : this.#local(row);
+    return this.#prints.wrote(table, this.minted.get(rowId) ?? rowId, body, [...merged]);
   }
 
   /**
@@ -93,7 +87,7 @@ export class Digests {
     inserted: boolean,
   ): Change {
     const merged = mergeFields.get(table);
-    const at = this.#at.get(Hex.encode(this.digest(table, rowId, row, merged?.keys()).print));
+    const at = this.#at.get(Hex.encode(this.digest(table, rowId, row, merged?.keys())));
     if (at === undefined) {
       if (row === null) return { table, rowId };
       if (!inserted) return { table, rowId, fields: row };

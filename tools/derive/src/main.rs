@@ -9,8 +9,8 @@
 //! - `rows`: a page change's plain hash and fingerprint as the device names them, over the
 //!   fixture `tools/contract/row.json` (`tools/contract/fixtures.ts` names them as the deployment
 //!   does);
-//! - `answered`: each row's plain hash and digest as a pushing device names it from its image,
-//!   over the fixture `tools/contract/answered.json` (`tools/contract/fixtures.ts` names them as
+//! - `answered`: each row's print as a pushing device names it from its image,
+//!   over the fixture `tools/contract/answered.json` (`tools/contract/fixtures.ts` names it as
 //!   the deployment does from the row its run left, `packages/embedded/src/server/digests.ts`);
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
 //!   signed manifest's bytes (`bytecode.rs`, the `runtime` feature).
@@ -124,11 +124,7 @@ fn answered(path: Option<&String>) -> ExitCode {
         };
         let mut wrote = remote::push::Wrote::new(image);
         wrote.bind(key);
-        println!(
-            "ANSWERED {at} {} {}",
-            wrote.plain,
-            Hex::encode(&wrote.print)
-        );
+        println!("ANSWERED {at} {}", Hex::encode(&wrote.print));
     }
     ExitCode::SUCCESS
 }

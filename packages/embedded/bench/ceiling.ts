@@ -13,6 +13,7 @@ import { Limit } from "../src/lib/limit";
 import { LIMITS } from "../src/lib/limits";
 import type { Filed } from "../../../docs/spec/fields/lineage.yaml";
 import type { Answered } from "../../../docs/spec/sync/push.yaml";
+import type { Shown, Unreturned } from "../../../docs/spec/queries/watches.yaml";
 import type {
   Guarded,
   Predicted,
@@ -684,8 +685,8 @@ export class CeilingCheck {
  * Convex runs it (`controls:*`) and as a replicated function a device runs (`ceilings:*`), at `n`
  * and `m`, the replicated one at `m` less {@link PARITY_EPSILON}, inserts at {@link inserted}. A
  * write the device commits must be applied; a query must answer whole online, from the
- * deployment's page, and offline, from the device's store. Red where plain Convex completes and
- * the replicated op does not.
+ * deployment's page, and offline while the watch showing it is held. Red where plain Convex
+ * completes and the replicated op does not.
  */
 class Parity {
   constructor(private readonly setting: Setting) {}
@@ -724,20 +725,27 @@ class Parity {
       const name = getFunctionName(reference);
       return Settled.outcome(device.settled.findLast((held) => held.function === name));
     };
+    /**
+     * The watch's first answer, and its stop: an app showing the answer holds it, so its offline
+     * read answers the held result ({@link Unreturned}); dropped first, its rows are gone
+     * ({@link Shown}).
+     */
     const answered = (reference: FunctionReference<"query">, args: Record<string, Value>) =>
-      new Promise<string>((resolve) => {
+      new Promise<{ answer: string; stop: () => void }>((resolve) => {
         let stop = () => {};
+        let first = true;
+        const settle = (answer: string) => {
+          if (!first) return;
+          first = false;
+          resolve({ answer, stop: () => stop() });
+        };
         stop = device.watch(
           reference,
           args,
-          (answer: unknown) => {
-            stop();
-            resolve(String(answer));
-          },
+          (answer: unknown) => settle(String(answer)),
           (error: unknown) => {
-            stop();
             const text = String(error);
-            resolve(/Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300));
+            settle(/Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300));
           },
         );
       });
@@ -786,9 +794,11 @@ class Parity {
           row.plain = await caught(
             async () => await plain.query(control, op === "collect" ? args : { run, count: at }),
           );
-          row.online = await answered(reference, args);
+          const watched = await answered(reference, args);
+          row.online = watched.answer;
           await device.online(false);
           row.offline = await caught(async () => await device.query(reference, args));
+          watched.stop();
           await device.online(true);
         }
         const fits = (outcome: unknown, want: number) =>

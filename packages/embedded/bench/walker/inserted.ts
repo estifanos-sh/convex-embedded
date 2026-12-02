@@ -129,7 +129,7 @@ export class InsertCost {
     const digests = new Digests(undefined, new Map(ids.map((id) => [id, id])));
     const prints = new Uint8Array(rows * 8);
     ids.forEach((id, n) =>
-      prints.set(digests.digest(TABLE, id, { run: "r", n, body: "", _id: id }).print, n * 8),
+      prints.set(digests.digest(TABLE, id, { run: "r", n, body: "", _id: id }), n * 8),
     );
     return {
       replicaId: "1".repeat(32),

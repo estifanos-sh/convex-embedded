@@ -93,10 +93,16 @@ Sent:
 Answered:
   rule: >-
     A record goes with the digest of each row it wrote as its device holds it, in its images'
-    order: the row's fingerprint (sync/pages.yaml, Fingerprint) by its hosted id, or by the id the
-    device minted for a row the record inserts, over the plain hash the store keeps of its image
-    (its body but `_id`, `_creationTime` and its collaborative fields, under the `plain` domain;
-    `null` once deleted), its files and fields left out, which its claim does not name. An id
+    order: the first 8 bytes of the plain hash the store keeps of its image (its body but `_id`,
+    `_creationTime` and its collaborative fields, under the `plain` domain; `null` once deleted),
+    each crossed (xor) with the byte of the row's withheld fingerprint (sync/pages.yaml,
+    Fingerprint) at its place, of its table and its hosted id, or the id the device minted for a
+    row the record inserts; its files and fields left out, which its claim does not name. No
+    `member` digest: the deployment hashes each row it wrote once, its body's blocks alone, so a
+    replay of Convex's 16,000 inserts hashes no more than their bodies. A row answered as its
+    device holds it names the same table and id on both sides, so its bodies' plain hashes agree
+    in 64 bits, a preimage as the `member` print asked; two rows' prints collide at random, about
+    n²/2⁶⁵ among a record's n rows, and only within the device's own record. An id
     inside the image of a row the record writes is the id the device minted for a row the call's
     records inserted so far, as the deployment spells it to compare. Its answer names a row the run left as that digest names it
     by the digest's place alone, with the values the row holds of its collaborative fields, which

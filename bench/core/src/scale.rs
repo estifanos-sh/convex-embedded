@@ -42,6 +42,8 @@
 //!   (`reversed.rs`).
 //! - `papers <pack> <socket> [seeds | from-to] [inserts] [dir]`: blocks inserted online one after
 //!   another into a nested list the same deployment re-keys as they land (`papers.rs`).
+//! - `parity <pack> <socket> [dir]`: the `parity` check's collect of the rows the device wrote,
+//!   counted online by the same deployment, offline while held and once dropped (`parity.rs`).
 //! - `parts <pack> <socket> [dir]`: a list near a Convex document's bytes rewritten whole, the
 //!   same deployment's row showing the last rewrite, a device behind it returning (`parts.rs`).
 //! - `keeps <pack> <socket> [dir]`: the `ceiling` check's `keeps` create and restore ceilings
@@ -97,6 +99,7 @@ mod members;
 mod mixed;
 mod owned;
 mod papers;
+mod parity;
 mod parts;
 mod rejected;
 mod reopen;
@@ -187,6 +190,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("parts") => parts::run(&args[1..]),
         Some("keeps") => keeps::run(&args[1..]),
         Some("ended") => ended::run(&args[1..]),
+        Some("parity") => parity::run(&args[1..]),
         Some("first") => first::run(&args[1..]),
         Some("collected") => collected::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
@@ -202,7 +206,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parts | keeps | ended | first | collected | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | first | collected | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }
