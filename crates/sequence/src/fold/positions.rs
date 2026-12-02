@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::chunk::Chosen;
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
 
@@ -251,7 +252,7 @@ pub(super) struct Positions {
     rows: Handles,
     chains: BTreeMap<u32, Chain>,
     links: FxHashMap<u32, Links>,
-    slots: FxHashMap<Writer, u32>,
+    slots: Chosen<Writer, u32>,
     minted: Vec<(Writer, BTreeMap<u64, u32>)>,
     live: usize,
     order: Tree<Run>,
@@ -272,7 +273,7 @@ impl Positions {
             rows: Handles::new(NONE),
             chains: BTreeMap::from([(ROOT, root)]),
             links: FxHashMap::default(),
-            slots: FxHashMap::from_iter([(Writer([0; WRITER]), 0)]),
+            slots: Chosen::from_iter([(Writer([0; WRITER]), 0)]),
             minted: vec![(Writer([0; WRITER]), BTreeMap::new())],
             live: 0,
             order: Tree::new(),

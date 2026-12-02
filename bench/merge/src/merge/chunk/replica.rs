@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
+use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Content, Fold};
 use sequence::chunk::key::{Author, Run, Who, author, resolve};
@@ -165,7 +166,7 @@ impl Deployment {
     /// keys with their chars.
     fn cells(&self, pusher: Writer, ops: &[Op]) -> Out<Vec<(bool, Run, i64)>> {
         let own = self.writers.get(&pusher);
-        let mut read = FxHashSet::default();
+        let mut read = ChosenSet::default();
         let mut out = Vec::new();
         for op in ops {
             let insert = matches!(op, Op::Insert { .. });

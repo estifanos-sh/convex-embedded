@@ -5,7 +5,7 @@
 
 use std::cmp::Ordering;
 
-use rustc_hash::FxHashMap;
+use super::Chosen;
 use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::error::Error;
@@ -185,15 +185,15 @@ impl<F: Edge + Clone> Directory<F> {
 
 /// The chunks a fold's finish split off a directory's, seated in it once at the finish's end.
 pub struct Seats<F> {
-    made: FxHashMap<Inc, Shelf<F>>,
-    after: FxHashMap<Inc, Vec<Inc>>,
+    made: Chosen<Inc, Shelf<F>>,
+    after: Chosen<Inc, Vec<Inc>>,
 }
 
 impl<F> Default for Seats<F> {
     fn default() -> Self {
         Self {
-            made: FxHashMap::default(),
-            after: FxHashMap::default(),
+            made: Chosen::default(),
+            after: Chosen::default(),
         }
     }
 }

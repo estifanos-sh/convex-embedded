@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use super::{Chosen, ChosenSet};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::error::Error;
@@ -200,7 +200,7 @@ impl Map {
 /// pointers, never a map's entries.
 #[derive(Clone, Debug, Default)]
 pub struct Maps {
-    maps: Rc<FxHashMap<Inc, Rc<Map>>>,
+    maps: Rc<Chosen<Inc, Rc<Map>>>,
 }
 
 impl Maps {
@@ -242,7 +242,7 @@ impl Maps {
         if !self.maps.keys().any(|inc| router.holds(*inc)) {
             return self.clone();
         }
-        let maps: FxHashMap<Inc, Rc<Map>> = self
+        let maps: Chosen<Inc, Rc<Map>> = self
             .maps
             .iter()
             .filter(|(inc, _)| !router.holds(**inc))
@@ -282,7 +282,7 @@ impl Maps {
         &self,
         span: &Span,
         upto: u32,
-        read: &mut FxHashSet<Inc>,
+        read: &mut ChosenSet<Inc>,
     ) -> Result<Vec<Span>, Error> {
         if self.retiring(span, upto).is_none() {
             return Ok(vec![span.clone()]);
@@ -298,7 +298,7 @@ impl Maps {
         &self,
         span: &Span,
         upto: u32,
-        read: &mut FxHashSet<Inc>,
+        read: &mut ChosenSet<Inc>,
         out: &mut Vec<Span>,
     ) -> Result<(), Error> {
         let Some(map) = self.retiring(span, upto) else {

@@ -1,7 +1,7 @@
 //! The pieces every kind's record and op forms are written with, in the one strict codec
 //! (`crates/value`'s `Writer` and `Reader`).
 
-use rustc_hash::FxHashMap;
+use crate::chunk::Chosen;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::id::{ID, Id, SAFE, WRITER, Writer};
@@ -22,7 +22,7 @@ pub struct Writers {
     /// How many of `held` are named.
     holds: usize,
     /// Writing: each later writer's slot and the last clock spelled of it.
-    named: FxHashMap<Writer, (u64, u64)>,
+    named: Chosen<Writer, (u64, u64)>,
     /// Reading: each later slot's writer and the last clock read of it, from slot 2.
     read: Vec<(Writer, u64)>,
 }
@@ -34,7 +34,7 @@ impl Default for Writers {
         Self {
             held: [(Writer([0; WRITER]), 0); HELD],
             holds: 0,
-            named: FxHashMap::default(),
+            named: Chosen::default(),
             read: Vec::new(),
         }
     }

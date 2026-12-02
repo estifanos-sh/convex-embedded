@@ -4,8 +4,8 @@
 //! rows by key, then the unsent records in counter order after their anchors: the order the live
 //! view held.
 
-use rustc_hash::FxHashSet;
 use sequence::Writer;
+use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::{self, Chunk, Names};
 use sequence::chunk::key::Run;
 use sequence::chunk::map::Maps;
@@ -340,7 +340,7 @@ impl Chars {
             len: span.len,
         };
         self.maps
-            .current(&span, u32::MAX, &mut FxHashSet::default())
+            .current(&span, u32::MAX, &mut ChosenSet::default())
             .map_err(crate::fields::engine)
     }
 

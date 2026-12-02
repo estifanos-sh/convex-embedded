@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use crate::chunk::Chosen;
 use value::{Object, Reader, Value, Writer as Bytes};
 
 use crate::codec::Writers;
@@ -28,7 +28,7 @@ mod write;
 
 pub(super) enum Container {
     Text(Box<Text>),
-    List(List),
+    List(Box<List>),
     Map(Map),
     Set(Set),
     Count(Count),
@@ -267,8 +267,12 @@ impl Fold {
                 Some(Kind::Text | Kind::Rich) => {
                     Container::Text(Box::new(loaded(&mut rows, &mut reader, &mut ids)?))
                 }
-                Some(Kind::List(_)) => Container::List(List::decode(&mut reader, &mut ids, false)?),
-                Some(Kind::Tree(_)) => Container::List(List::decode(&mut reader, &mut ids, true)?),
+                Some(Kind::List(_)) => {
+                    Container::List(Box::new(List::decode(&mut reader, &mut ids, false)?))
+                }
+                Some(Kind::Tree(_)) => {
+                    Container::List(Box::new(List::decode(&mut reader, &mut ids, true)?))
+                }
                 Some(Kind::Set) => Container::Set(Set::decode(&mut reader)?),
                 Some(Kind::Count) => Container::Count(Count::decode(&mut reader)?),
                 Some(Kind::Cell) => Container::Cell(Register::decode(&mut reader)?),
@@ -434,7 +438,7 @@ impl Render<'_> {
             Kind::List(each) | Kind::Tree(each) => match held {
                 Some(Container::List(list)) => {
                     let overlay = list.overlay(self.rows, self.seen, self.work);
-                    let mut memo = FxHashMap::default();
+                    let mut memo = Chosen::default();
                     let mut out = Vec::new();
                     self.items(list, each, (&overlay, &mut memo), path, depth + 1, &mut out)?;
                     Value::Array(out)
@@ -473,7 +477,7 @@ impl Render<'_> {
         &mut self,
         list: &List,
         each: &Kind,
-        (overlay, memo): (&Overlay, &mut FxHashMap<Id, bool>),
+        (overlay, memo): (&Overlay, &mut Chosen<Id, bool>),
         path: &mut Path,
         depth: usize,
         out: &mut Vec<Value>,

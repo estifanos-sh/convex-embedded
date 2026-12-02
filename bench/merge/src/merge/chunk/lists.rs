@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use rustc_hash::FxHashSet;
+use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items};
@@ -519,7 +519,7 @@ impl Oracle {
                 faults.extra += 1;
                 continue;
             };
-            let mut read = FxHashSet::default();
+            let mut read = ChosenSet::default();
             let expected = list
                 .maps
                 .current(
@@ -795,7 +795,7 @@ fn apply(
             None => Ok(*id),
         }
     };
-    let mut read = FxHashSet::default();
+    let mut read = ChosenSet::default();
     match op {
         Op::Put { spans, items } => {
             let mut items = items.iter();

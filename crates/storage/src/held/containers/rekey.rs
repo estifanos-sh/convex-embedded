@@ -1090,7 +1090,7 @@ fn shared(
     maps: &Maps,
 ) -> Result<Vec<(usize, usize, usize)>, StorageError> {
     let mut held: FxHashMap<Run, Vec<(i64, usize, usize)>> = FxHashMap::default();
-    let mut through = rustc_hash::FxHashSet::default();
+    let mut through = sequence::chunk::ChosenSet::default();
     let mut at = 0;
     for seg in segs {
         let span = Span {

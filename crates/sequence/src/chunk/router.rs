@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
+use super::Chosen;
 use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::error::Error;
@@ -54,7 +54,7 @@ impl Entry {
 /// An empty one holds no map, so a router or directory taken or made empty allocates nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Ranks {
-    map: Option<Rc<FxHashMap<Inc, usize>>>,
+    map: Option<Rc<Chosen<Inc, usize>>>,
 }
 
 impl PartialEq for Ranks {
@@ -71,7 +71,7 @@ impl Eq for Ranks {}
 
 impl FromIterator<(Inc, usize)> for Ranks {
     fn from_iter<I: IntoIterator<Item = (Inc, usize)>>(iter: I) -> Self {
-        let map: FxHashMap<Inc, usize> = iter.into_iter().collect();
+        let map: Chosen<Inc, usize> = iter.into_iter().collect();
         Self {
             map: (!map.is_empty()).then(|| Rc::new(map)),
         }
@@ -90,7 +90,7 @@ impl Ranks {
     }
 
     /// The map to change, copied first when another copy shares it.
-    pub fn changed(&mut self) -> &mut FxHashMap<Inc, usize> {
+    pub fn changed(&mut self) -> &mut Chosen<Inc, usize> {
         Rc::make_mut(self.map.get_or_insert_default())
     }
 }
@@ -150,7 +150,7 @@ impl Router {
     /// where it stood by the ones made from it, a made one replaced again in turn. Seating once a
     /// finish costs the entries from the first it replaced once, however many chunks it cut.
     /// Answers the ranks it wrote.
-    pub fn seat(&mut self, made: &FxHashMap<Inc, Vec<Entry>>) -> Result<usize, Error> {
+    pub fn seat(&mut self, made: &Chosen<Inc, Vec<Entry>>) -> Result<usize, Error> {
         let mut first = usize::MAX;
         for inc in made.keys() {
             if let Some(rank) = self.ranks.get(inc) {

@@ -1,5 +1,6 @@
 //! A put, a seat and an arrival in the fold, and its finish.
 
+use super::super::Chosen;
 use super::super::codec::Chunk;
 use super::super::items::{Hung, Item, ItemId, Kept, Node, Placed, Then};
 use super::super::key::{Inc, Run};
@@ -10,7 +11,6 @@ use super::super::router::Entry;
 use super::super::text::{Chars, Seg, Span, count};
 use super::super::values::Values;
 use crate::error::Error;
-use rustc_hash::FxHashMap;
 use value::Value;
 
 use super::keyed::apply;
@@ -451,7 +451,7 @@ impl Fold<'_> {
         version: u32,
     ) -> Result<(usize, usize), Error> {
         let mut by_levels = 0;
-        let mut seats = FxHashMap::default();
+        let mut seats = Chosen::default();
         while let Some(inc) = queue.pop() {
             let Some(chunk) = self.held.remove(&inc) else {
                 continue;

@@ -1,7 +1,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, VecDeque};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use crate::chunk::{Chosen, ChosenSet};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::codec::Writers;
@@ -14,7 +14,7 @@ use super::rows::{FLOOR, Lens, NONE, Order, Rows, Scope, Seen};
 
 pub(super) type Place = (Option<Id>, Id);
 
-pub(super) type Overlay = FxHashMap<Id, Option<Place>>;
+pub(super) type Overlay = Chosen<Id, Option<Place>>;
 
 #[derive(Clone, Copy)]
 struct Placement {
@@ -58,7 +58,7 @@ pub(super) type Placing = (Id, bool, Option<Value>);
 #[derive(Default)]
 struct Stance {
     places: Overlay,
-    shifts: FxHashMap<Option<Id>, Shifts>,
+    shifts: Chosen<Option<Id>, Shifts>,
     log: Vec<Move>,
     start: Option<Order>,
 }
@@ -66,21 +66,17 @@ struct Stance {
 /// docs/spec/fields/conflicts.yaml, Placements
 pub(super) struct List {
     pub(super) tree: bool,
-    sequences: FxHashMap<Option<Id>, Positions>,
-    keys: FxHashMap<Id, Id>,
-    pub(super) items: FxHashMap<Id, Item>,
+    sequences: Chosen<Option<Id>, Positions>,
+    keys: Chosen<Id, Id>,
+    pub(super) items: Chosen<Id, Item>,
     moves: Vec<Move>,
-    current: FxHashMap<Id, Place>,
-    touched: FxHashMap<u32, Vec<Id>>,
+    current: Chosen<Id, Place>,
+    touched: Chosen<u32, Vec<Id>>,
     stances: Vec<Stance>,
-    dropped: FxHashSet<Id>,
+    dropped: ChosenSet<Id>,
 }
 
-fn look<'a>(
-    overlay: &'a Overlay,
-    current: &'a FxHashMap<Id, Place>,
-    item: &Id,
-) -> Option<&'a Place> {
+fn look<'a>(overlay: &'a Overlay, current: &'a Chosen<Id, Place>, item: &Id) -> Option<&'a Place> {
     match overlay.get(item) {
         Some(place) => place.as_ref(),
         None => current.get(item),
@@ -88,7 +84,7 @@ fn look<'a>(
 }
 
 impl Stance {
-    fn lower(&mut self, rows: &Rows, moves: &[Move], current: &FxHashMap<Id, Place>, at: usize) {
+    fn lower(&mut self, rows: &Rows, moves: &[Move], current: &Chosen<Id, Place>, at: usize) {
         let end = self.start.map_or(moves.len(), |start| {
             moves.partition_point(|held| rows.key(held.row, held.index) < start)
         });
@@ -114,7 +110,7 @@ impl Stance {
         }
     }
 
-    fn replay(&mut self, at: usize, current: &FxHashMap<Id, Place>, work: &mut Work) {
+    fn replay(&mut self, at: usize, current: &Chosen<Id, Place>, work: &mut Work) {
         for index in at..self.log.len() {
             work.replayed += 1;
             let (item, parent, key) = {
@@ -142,14 +138,14 @@ impl List {
     pub(super) fn new(tree: bool) -> Self {
         Self {
             tree,
-            sequences: FxHashMap::default(),
-            keys: FxHashMap::default(),
-            items: FxHashMap::default(),
+            sequences: Chosen::default(),
+            keys: Chosen::default(),
+            items: Chosen::default(),
             moves: Vec::new(),
-            current: FxHashMap::default(),
-            touched: FxHashMap::default(),
+            current: Chosen::default(),
+            touched: Chosen::default(),
             stances: Vec::new(),
-            dropped: FxHashSet::default(),
+            dropped: ChosenSet::default(),
         }
     }
 
@@ -480,7 +476,7 @@ impl List {
             stance.lower(rows, moves, current, lowest);
             let from = stance.position(rows, row, index);
             stance.rewind(from, work);
-            let gone: FxHashSet<u32> = leaving.iter().copied().collect();
+            let gone: ChosenSet<u32> = leaving.iter().copied().collect();
             let mut kept = stance.log.split_off(from);
             kept.retain(|held| !gone.contains(&held.row));
             for joining in entering {
@@ -1019,7 +1015,7 @@ impl List {
     /// docs/spec/fields/conflicts.yaml, Cycle
     fn cycles(
         overlay: &Overlay,
-        current: &FxHashMap<Id, Place>,
+        current: &Chosen<Id, Place>,
         item: &Id,
         parent: Option<&Id>,
         work: &mut Work,
@@ -1352,7 +1348,7 @@ impl List {
         seen: &Seen,
         overlay: &Overlay,
         item: &Id,
-        memo: &mut FxHashMap<Id, bool>,
+        memo: &mut Chosen<Id, bool>,
     ) -> bool {
         let mut chain = Vec::new();
         let mut at = Some(*item);
@@ -1410,7 +1406,7 @@ impl List {
         seen: &Seen,
         overlay: &Overlay,
         parent: Option<&Id>,
-        memo: &mut FxHashMap<Id, bool>,
+        memo: &mut Chosen<Id, bool>,
         work: &mut Work,
         each: &mut dyn FnMut(&Id) -> bool,
     ) {
@@ -1480,7 +1476,7 @@ impl List {
         let stance = lens.and_then(|at| self.stances.get(at));
         let empty = Overlay::default();
         let places = stance.map_or(&empty, |stance| &stance.places);
-        let mut memo = FxHashMap::default();
+        let mut memo = Chosen::default();
         let gone = parent.is_some_and(|parent| self.gone(rows, seen, places, parent, &mut memo));
         let left = match rank {
             0 => ROOT,
@@ -1537,7 +1533,7 @@ impl List {
 #[cfg(feature = "counters")]
 impl List {
     pub(super) fn audit(&self) -> bool {
-        let mut places: FxHashMap<Id, Place> = FxHashMap::default();
+        let mut places: Chosen<Id, Place> = Chosen::default();
         let mut work = Work::default();
         for held in &self.moves {
             let prior = places.get(&held.item).copied();

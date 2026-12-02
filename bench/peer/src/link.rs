@@ -84,8 +84,23 @@ fn member(
     signers: &[(u32, Key)],
 ) -> Result<Member, StorageError> {
     let path = dir.join(label);
-    std::fs::remove_dir_all(&path).ok();
     std::fs::create_dir_all(dir).map_err(|error| failed(&error.to_string()))?;
+    let siblings = format!("{label}-");
+    for entry in std::fs::read_dir(dir)
+        .map_err(|error| failed(&error.to_string()))?
+        .flatten()
+    {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == label || name.starts_with(&siblings) {
+            let path = entry.path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(path).ok();
+            } else {
+                std::fs::remove_file(path).ok();
+            }
+        }
+    }
     let path = path.to_string_lossy().into_owned();
     let inputs = Inputs::open(&path)?;
     let store = EmbeddedStore::open(

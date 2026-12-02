@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use super::{Chosen, ChosenSet};
 use value::{Object, Value};
 
 use crate::error::Error;
@@ -296,7 +296,7 @@ pub enum Doc {
 #[derive(Debug, Default)]
 pub(crate) struct Touched {
     #[cfg(feature = "counters")]
-    docs: FxHashSet<Doc>,
+    docs: ChosenSet<Doc>,
 }
 
 impl Touched {
@@ -473,23 +473,23 @@ impl Folded {
 /// [`Fold::reusing`] one fills them again without allocating what they already hold room for.
 #[derive(Debug, Default)]
 pub struct Scratch {
-    held: FxHashMap<Inc, Chunk>,
+    held: Chosen<Inc, Chunk>,
     touched: Vec<Inc>,
-    translated: FxHashSet<Inc>,
-    ids: FxHashMap<Inc, Ids>,
+    translated: ChosenSet<Inc>,
+    ids: Chosen<Inc, Ids>,
     shelved: Vec<Inc>,
-    changed: FxHashSet<Inc>,
-    owned: FxHashSet<ItemId>,
+    changed: ChosenSet<Inc>,
+    owned: ChosenSet<ItemId>,
     path: Vec<ItemId>,
-    slots: FxHashMap<Inc, Slots>,
+    slots: Chosen<Inc, Slots>,
     filed: Vec<Inc>,
-    restocked: FxHashSet<Inc>,
-    seen: FxHashMap<Inc, Chunk>,
-    seen_ids: FxHashMap<Inc, Ids>,
-    seen_slots: FxHashMap<Inc, Slots>,
-    trace: FxHashSet<Doc>,
+    restocked: ChosenSet<Inc>,
+    seen: Chosen<Inc, Chunk>,
+    seen_ids: Chosen<Inc, Ids>,
+    seen_slots: Chosen<Inc, Slots>,
+    trace: ChosenSet<Doc>,
     docs: Touched,
-    read: FxHashSet<Inc>,
+    read: ChosenSet<Inc>,
     batch: Vec<Item>,
     seated: Vec<ItemId>,
     pieces: Vec<Span>,
@@ -506,16 +506,16 @@ pub struct Fold<'a> {
     router: Router,
     maps: &'a Maps,
     reader: &'a mut dyn Chunks,
-    held: FxHashMap<Inc, Chunk>,
+    held: Chosen<Inc, Chunk>,
     touched: Vec<Inc>,
-    translated: FxHashSet<Inc>,
+    translated: ChosenSet<Inc>,
     reads: usize,
     walked: usize,
     index: Index,
-    ids: FxHashMap<Inc, Ids>,
+    ids: Chosen<Inc, Ids>,
     shelved: Vec<Inc>,
     /// The index chunks an op or a re-key changed: the only ones the fold writes again.
-    changed: FxHashSet<Inc>,
+    changed: ChosenSet<Inc>,
     documents: usize,
     parts: [usize; 3],
     cycles: usize,
@@ -524,30 +524,30 @@ pub struct Fold<'a> {
     /// (flat-tree.md §2.4): a climb stops at one, so a record's ops cost the ancestors it reads
     /// once, not once an op. A prune empties it, and so does the next record, whose reads its own
     /// climbs trace.
-    owned: FxHashSet<ItemId>,
+    owned: ChosenSet<ItemId>,
     path: Vec<ItemId>,
     /// A keyed container's kind, its directory, the chunks the fold read in the order it read them
     /// and those an op changed.
     kind: &'a Kind,
     directory: Directory,
-    slots: FxHashMap<Inc, Slots>,
+    slots: Chosen<Inc, Slots>,
     filed: Vec<Inc>,
-    restocked: FxHashSet<Inc>,
+    restocked: ChosenSet<Inc>,
     /// What [`Fold::view`] read that no op has: a later op takes it from here, never read twice,
     /// and the fold writes it again only once an op has.
-    seen: FxHashMap<Inc, Chunk>,
-    seen_ids: FxHashMap<Inc, Ids>,
-    seen_slots: FxHashMap<Inc, Slots>,
+    seen: Chosen<Inc, Chunk>,
+    seen_ids: Chosen<Inc, Ids>,
+    seen_slots: Chosen<Inc, Slots>,
     /// A rich text's value directory, the value chunks its ops entered values in and those
     /// [`Fold::view`] read, and the ids its chunks name counted as the fold reads and writes them,
     /// with the ids its ops gave.
     valued: Valued,
-    held_values: FxHashMap<Inc, Values>,
-    seen_values: FxHashMap<Inc, Values>,
+    held_values: Chosen<Inc, Values>,
+    seen_values: Chosen<Inc, Values>,
     counts: Counts,
     /// What the ops read since [`Fold::traced`] last took it, kept when the fold was made
     /// [`Fold::tracing`].
-    trace: FxHashSet<Doc>,
+    trace: ChosenSet<Doc>,
     tracing: bool,
     /// The names the ops touched since [`Fold::traced`] last took them, when the fold was made
     /// [`Fold::tracing`].
@@ -565,7 +565,7 @@ pub struct Fold<'a> {
     /// One op's documents, a translation's maps and pieces, a put's items and the ids it seats,
     /// and what the finish writes: each kept from one use to the next.
     docs: Touched,
-    read: FxHashSet<Inc>,
+    read: ChosenSet<Inc>,
     batch: Vec<Item>,
     seated: Vec<ItemId>,
     pieces: Vec<Span>,
@@ -584,34 +584,34 @@ impl<'a> Fold<'a> {
             router,
             maps,
             reader,
-            held: FxHashMap::default(),
+            held: Chosen::default(),
             touched: Vec::new(),
-            translated: FxHashSet::default(),
+            translated: ChosenSet::default(),
             reads: 0,
             walked: 0,
             index: Index::default(),
-            ids: FxHashMap::default(),
+            ids: Chosen::default(),
             shelved: Vec::new(),
-            changed: FxHashSet::default(),
+            changed: ChosenSet::default(),
             documents: 0,
             parts: [0; 3],
             cycles: 0,
             climbed: 0,
-            owned: FxHashSet::default(),
+            owned: ChosenSet::default(),
             path: Vec::new(),
             kind: &CELL,
             directory: Directory::default(),
-            slots: FxHashMap::default(),
+            slots: Chosen::default(),
             filed: Vec::new(),
-            restocked: FxHashSet::default(),
-            seen: FxHashMap::default(),
-            seen_ids: FxHashMap::default(),
-            seen_slots: FxHashMap::default(),
+            restocked: ChosenSet::default(),
+            seen: Chosen::default(),
+            seen_ids: Chosen::default(),
+            seen_slots: Chosen::default(),
             valued: Valued::default(),
-            held_values: FxHashMap::default(),
-            seen_values: FxHashMap::default(),
+            held_values: Chosen::default(),
+            seen_values: Chosen::default(),
             counts: Counts::default(),
-            trace: FxHashSet::default(),
+            trace: ChosenSet::default(),
             tracing: false,
             named: Names::default(),
             marked: 0,
@@ -621,7 +621,7 @@ impl<'a> Fold<'a> {
             op: 0,
             fronts: Vec::new(),
             docs: Touched::default(),
-            read: FxHashSet::default(),
+            read: ChosenSet::default(),
             batch: Vec::new(),
             seated: Vec::new(),
             pieces: Vec::new(),
@@ -787,7 +787,7 @@ impl Fold<'_> {
         for map in made {
             maps.insert(map.clone());
         }
-        let replaced: FxHashSet<Inc> = made.iter().map(|map| map.inc).collect();
+        let replaced: ChosenSet<Inc> = made.iter().map(|map| map.inc).collect();
         for number in &self.shelved {
             let Some(ids) = self.ids.get_mut(number) else {
                 continue;
@@ -804,7 +804,7 @@ impl Fold<'_> {
                     off: entry.off,
                     len: 1,
                 };
-                let mut pieces = maps.current(&span, u32::MAX, &mut FxHashSet::default())?;
+                let mut pieces = maps.current(&span, u32::MAX, &mut ChosenSet::default())?;
                 let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
                     return Err(unkeyed());
                 };
@@ -823,7 +823,7 @@ impl Fold<'_> {
 /// numbers counted from `next`; `queue` left empty.
 pub(super) fn shelve(
     index: &mut Index,
-    held: &mut FxHashMap<Inc, Ids>,
+    held: &mut Chosen<Inc, Ids>,
     queue: &mut Vec<Inc>,
     out: &mut Vec<Ids>,
     bound: &Bound,
@@ -1023,7 +1023,7 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
         .collect();
     let mut ranges: Vec<Option<(usize, usize)>> = vec![None; incs.len()];
     let (mut at, mut part) = (0, 0);
-    let mut through = FxHashSet::default();
+    let mut through = ChosenSet::default();
     let mut pieces = Vec::new();
     for seg in &chunk.text.segs {
         let span = Span {
@@ -1085,7 +1085,7 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
             off: seg.off,
             len: seg.len,
         };
-        for piece in maps.current(&span, u32::MAX, &mut FxHashSet::default())? {
+        for piece in maps.current(&span, u32::MAX, &mut ChosenSet::default())? {
             let inc = inc_of(&piece.run)?;
             let to = made
                 .iter_mut()

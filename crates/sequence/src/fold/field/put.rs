@@ -170,8 +170,8 @@ impl Fold {
             .entry(path.clone())
             .or_insert_with(|| match kind {
                 Some(Kind::Text | Kind::Rich) => Container::Text(Box::new(Text::new())),
-                Some(Kind::List(_)) => Container::List(List::new(false)),
-                Some(Kind::Tree(_)) => Container::List(List::new(true)),
+                Some(Kind::List(_)) => Container::List(Box::new(List::new(false))),
+                Some(Kind::Tree(_)) => Container::List(Box::new(List::new(true))),
                 Some(Kind::Set) => Container::Set(Set::default()),
                 Some(Kind::Count) => Container::Count(Count::default()),
                 Some(Kind::Cell) => Container::Cell(Register::default()),

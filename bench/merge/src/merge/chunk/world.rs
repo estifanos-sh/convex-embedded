@@ -8,8 +8,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use rustc_hash::FxHashSet;
 use sequence::Writer;
+use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who, levels, resolve};
@@ -423,7 +423,7 @@ impl Translated {
 }
 
 pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32, own: Option<u32>) -> Out<Translated> {
-    let mut read = FxHashSet::default();
+    let mut read = ChosenSet::default();
     let named = |span: &Span| -> Out<Span> {
         Ok(match own {
             Some(own) => Span {

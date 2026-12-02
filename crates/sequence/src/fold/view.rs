@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 
-use rustc_hash::FxHashMap;
+use crate::chunk::Chosen;
 use value::{Object, Value};
 
 use crate::diff::{Base, Prose};
@@ -203,7 +203,7 @@ impl Base for View<'_> {
             self.seen,
             overlay,
             parent,
-            &mut FxHashMap::default(),
+            &mut Chosen::default(),
             &mut self.work.borrow_mut(),
             &mut |item| {
                 each(*item);

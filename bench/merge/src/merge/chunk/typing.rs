@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use rustc_hash::FxHashSet;
+use sequence::chunk::ChosenSet;
 use sequence::chunk::fold::Bound;
 use sequence::chunk::key::{El, levels};
 use sequence::chunk::marks::Marks;
@@ -114,7 +114,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
                 .map_err(fault)?
                 .len();
                 row += bytes;
-                let mut read = FxHashSet::default();
+                let mut read = ChosenSet::default();
                 let mut own = BTreeSet::new();
                 for op in &rec.ops {
                     for span in op.spans() {

@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use rustc_hash::FxHashMap;
+use crate::chunk::Chosen;
 use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::codec::Writers;
@@ -28,11 +28,11 @@ pub(super) struct Meta {
 #[derive(Default)]
 pub(super) struct Rows {
     writers: Vec<Writer>,
-    slots: FxHashMap<Writer, u32>,
+    slots: Chosen<Writer, u32>,
     pub(super) metas: Vec<Meta>,
     counters: Vec<Counters>,
-    spent: FxHashMap<Writer, u64>,
-    answered: FxHashMap<Writer, u64>,
+    spent: Chosen<Writer, u64>,
+    answered: Chosen<Writer, u64>,
     free: Vec<u32>,
     floor: Frontier,
     ground: u64,

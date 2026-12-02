@@ -9,13 +9,13 @@
 //! keys compare by index; a check reads the writer's own entry, one point read, only until its
 //! writer has an index, and a record minted before that names it by name (`key::Who`).
 
-use rustc_hash::FxHashMap;
+use super::Chosen;
 
 use crate::id::Writer;
 
 #[derive(Clone, Debug, Default)]
 pub struct Writers {
-    index: FxHashMap<Writer, u32>,
+    index: Chosen<Writer, u32>,
     given: u32,
 }
 

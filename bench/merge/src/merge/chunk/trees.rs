@@ -561,7 +561,7 @@ impl Oracle {
                         len: 1,
                     },
                     u32::MAX,
-                    &mut rustc_hash::FxHashSet::default(),
+                    &mut sequence::chunk::ChosenSet::default(),
                 )
                 .map_err(fault)?;
             match expected.as_slice() {

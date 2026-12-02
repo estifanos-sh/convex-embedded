@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::{self, Chunk};
 use sequence::chunk::fold::{
     self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Names, Scratch, Touch, Unchanged,
@@ -1443,7 +1444,7 @@ fn rekeyed(maps: &Maps, was: &Placed, now: Option<&Placed>) -> Result<bool, Stor
         len: 1,
     };
     let pieces = maps
-        .current(&span, u32::MAX, &mut FxHashSet::default())
+        .current(&span, u32::MAX, &mut ChosenSet::default())
         .map_err(crate::fields::engine)?;
     Ok(matches!(pieces.as_slice(), [key] if key.run == now.run && key.off == now.off))
 }
@@ -1460,7 +1461,7 @@ fn reach(
     own: u32,
     reached: &mut Vec<Inc>,
 ) -> Result<(), StorageError> {
-    let mut through = FxHashSet::default();
+    let mut through = ChosenSet::default();
     let mut pieces = Vec::new();
     let add = |part: Inc, reached: &mut Vec<Inc>| {
         if incs.contains(&part) && !reached.contains(&part) {
@@ -1514,7 +1515,7 @@ fn standing_key(maps: &Maps, placed: &Placed) -> Result<Span, StorageError> {
         return Ok(span);
     }
     let mut pieces = maps
-        .current(&span, u32::MAX, &mut FxHashSet::default())
+        .current(&span, u32::MAX, &mut ChosenSet::default())
         .map_err(crate::fields::engine)?;
     match (pieces.pop(), pieces.is_empty()) {
         (Some(key), true) => Ok(key),

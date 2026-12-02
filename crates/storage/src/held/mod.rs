@@ -30,6 +30,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
+use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::key::{Author, El, Inc, Part, Run, Tie, Who, author, resolve};
@@ -529,7 +530,7 @@ impl Chars {
         self.sequence += 1;
         let first = self.view.handles();
         let mut arrived = Arrived::default();
-        let mut read = FxHashSet::default();
+        let mut read = ChosenSet::default();
         let mut landings: BTreeMap<u64, Landed> = BTreeMap::new();
         for (own, counter, ops) in records {
             let (sequence, client) = match counter.and_then(|counter| self.records.get(&counter)) {
@@ -800,7 +801,7 @@ impl Chars {
         &mut self,
         span: &Span,
         own: u32,
-        read: &mut FxHashSet<u32>,
+        read: &mut ChosenSet<u32>,
     ) -> Result<Vec<Span>, StorageError> {
         let span = Span {
             run: resolve(&span.run, &[own]).map_err(crate::fields::engine)?,
@@ -1169,7 +1170,7 @@ impl Chars {
             self.maps.insert(map);
         }
         let mut moved = Vec::new();
-        let mut read = FxHashSet::default();
+        let mut read = ChosenSet::default();
         for inc in incs {
             for (handle, run, off, len) in self.view.of(inc)? {
                 let span = Span {
