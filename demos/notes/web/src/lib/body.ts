@@ -204,12 +204,13 @@ export class Body implements Holder {
 
   constructor(
     private readonly client: ConvexEmbeddedClient,
-    readonly documentId: Id<"documents">,
+    readonly space: Id<"spaces">,
+    readonly page: Id<"pages">,
     private readonly notify: (notice: UploadNotice) => void,
   ) {}
 
   open(): void {
-    const outline = this.client.watchQuery(api.documents.outline, { id: this.documentId });
+    const outline = this.client.watchQuery(api.pages.outline, { id: this.page });
     const readOutline = (): void => {
       try {
         const order = outline.localQueryResult();
@@ -224,7 +225,7 @@ export class Body implements Holder {
     readOutline();
     const pages = new Pages<BlockRow>(
       (paginationOpts) =>
-        this.client.watchQuery(api.documents.blocks, { id: this.documentId, paginationOpts }),
+        this.client.watchQuery(api.pages.blocks, { id: this.page, paginationOpts }),
       PAGE,
     );
     const readPages = (): void => {
@@ -655,7 +656,7 @@ export class Body implements Holder {
   /**
    * The blocks whose rows this device inserted and the deployment has settled: the store refiles
    * such a row under its hosted id in one transaction (`docs/spec/storage/ids.md, Settled`), and
-   * `documents:block` answers the id a minted one is filed under now, so the block keeps its
+   * `pages:block` answers the id a minted one is filed under now, so the block keeps its
    * input, its text and its place.
    */
   #refiled(held: ReadonlySet<BlockId>): Map<BlockId, Block> {
@@ -678,7 +679,7 @@ export class Body implements Holder {
   /** Follows the block `id`, which this device made, until the id it is filed under changes. */
   #follow(id: BlockId): BlockId {
     if (!id.includes("|") || this.#made.has(id)) return id;
-    const query = this.client.watchQuery(api.documents.block, { id });
+    const query = this.client.watchQuery(api.pages.block, { id });
     const stop = query.onUpdate(() => this.#read());
     this.#made.set(id, {
       stop,
@@ -970,7 +971,8 @@ export class Body implements Holder {
     void this.#run(async () =>
       this.#follow(
         await this.client.mutation(api.blocks.insert, {
-          documentId: this.documentId,
+          space: this.space,
+          page: this.page,
           parent: this.entry(block.id)?.parent ?? null,
           after: block.id,
           type: "divider",
@@ -1162,7 +1164,8 @@ export class Body implements Holder {
     void this.#run(async () => {
       const created = this.#follow(
         await this.client.mutation(api.blocks.insert, {
-          documentId: this.documentId,
+          space: this.space,
+          page: this.page,
           parent: null,
           after: last ?? null,
           type: "paragraph",
@@ -1297,7 +1300,8 @@ export class Body implements Holder {
       for (const row of rows) {
         const created = this.#follow(
           await this.client.mutation(api.blocks.insert, {
-            documentId: this.documentId,
+            space: this.space,
+            page: this.page,
             parent,
             after: previous,
             type: row.type,
@@ -1321,7 +1325,7 @@ export class Body implements Holder {
   async upload(files: readonly File[], after: BlockId | null): Promise<void> {
     const last = after ?? this.#order?.at(-1) ?? null;
     const parent = last === null ? null : (this.entry(last)?.parent ?? null);
-    let previous: string | null = last;
+    let previous: BlockId | null = last;
     for (const file of files) {
       let width = 0;
       let height = 0;
@@ -1339,7 +1343,8 @@ export class Body implements Holder {
       }
       const upload = new Upload(
         this.client,
-        this.documentId,
+        this.space,
+        this.page,
         file,
         parent,
         previous,
@@ -1350,7 +1355,7 @@ export class Body implements Holder {
       if (preview !== undefined) this.#previews.set(upload.url, preview);
       this.uploads.write([...this.uploads.get(), upload]);
       const id = await this.store(upload);
-      if (id !== undefined) previous = id;
+      if (id !== undefined) previous = this.decode(id)?.id ?? previous;
     }
   }
 

@@ -1,28 +1,36 @@
-import { local } from "../convex/_embedded/local.js";
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
+import { local } from "../convex/_embedded/local.js";
+
+/** Pins or unpins a page on this device; answers whether it is pinned now. */
 export const toggle = local.mutation({
-  args: { documentId: v.id("documents") },
+  args: { page: v.id("pages") },
   returns: v.boolean(),
-  handler: async (ctx, args) => {
+  handler: async (ctx, { page }) => {
     const pin = await ctx.db
       .query("pins")
-      .withIndex("by_documentId", (q) => q.eq("documentId", args.documentId))
+      .withIndex("by_page", (q) => q.eq("page", page))
       .unique();
     if (pin) {
       await ctx.db.delete(pin._id);
       return false;
     }
-    await ctx.db.insert("pins", { documentId: args.documentId });
+    await ctx.db.insert("pins", { page });
     return true;
   },
 });
 
+/** This device's pinned pages that still stand, a page at a time. */
 export const pinned = local.query({
-  args: {},
-  handler: async (ctx) => {
-    const pins = await ctx.db.query("pins").collect();
-    const documents = await Promise.all(pins.map((pin) => ctx.db.get(pin.documentId)));
-    return documents.filter((document) => document !== null);
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const pins = await ctx.db.query("pins").paginate(paginationOpts);
+    const pages = [];
+    for (const pin of pins.page) {
+      const page = await ctx.db.get(pin.page);
+      if (page !== null && page.trashedAt === undefined) pages.push(page);
+    }
+    return { ...pins, page: pages };
   },
 });

@@ -20,6 +20,13 @@ export const { replicated, revisions } = new Module<typeof schema>({
   component: components.embedded,
   analysis,
   manifest: {
-    review: { get: "query", update: "mutation" },
+    comments: {
+      create: "mutation",
+      edit: "mutation",
+      list: "query",
+      react: "mutation",
+      remove: "mutation",
+      seal: "mutation",
+    },
   },
 });

@@ -35,7 +35,6 @@ import {
 } from "convex/react";
 
 import { api } from "~convex/_generated/api";
-import type { Note } from "~convex/documents";
 import type { Id } from "~convex/_generated/dataModel";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
@@ -83,36 +82,45 @@ export function App(): ReactElement {
   const [bodyStatus] = useState(() => new Signal<EditorStatus | null>(null));
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
   const sessionState = useSession(session);
+  const space = useSpace(sessionState.accepted, reportCaught);
   const [searchQuery, setSearchQuery] = useState("");
-  const documentsPage = usePaginatedQuery(api.documents.list, {}, { initialNumItems: pageSize });
+  const documentsPage = usePaginatedQuery(
+    api.pages.list,
+    space === undefined ? "skip" : { space },
+    {
+      initialNumItems: pageSize,
+    },
+  );
   const searchText = searchQuery.trim();
   const searching = searchText !== "";
   const searchPage = usePaginatedQuery(
-    api.documents.search,
-    searching ? { query: searchText } : "skip",
+    api.pages.search,
+    searching && space !== undefined ? { space, query: searchText } : "skip",
     { initialNumItems: pageSize },
   );
   const listedPage = searching ? searchPage : documentsPage;
   const documentsQuery: ListQuery =
     documentsPage.status === "LoadingFirstPage" ? "loading" : "ready";
-  const selectedDocumentRows = useQuery(
-    api.documents.read,
+  const selectedRead = useQuery(
+    api.pages.get,
     selectedDocumentId === null ? "skip" : { id: selectedDocumentId },
   );
-  const pinned = useQuery(pinnedDocumentsQuery);
-  const pinnedDocuments = useMemo(() => pinned ?? [], [pinned]);
+  const pinned = useQuery(pinnedDocumentsQuery, {
+    paginationOpts: { numItems: pageSize, cursor: null },
+  });
+  const pinnedDocuments = useMemo(() => pinned?.page ?? [], [pinned]);
   const pinnedIds = useMemo(
     () => new Set(pinnedDocuments.map((document) => document._id)),
     [pinnedDocuments],
   );
-  const togglePin = useCallback(async (documentId: Id<"documents">) => {
+  const togglePin = useCallback(async (documentId: Id<"pages">) => {
     try {
-      await client.mutation(togglePinMutation, { documentId });
+      await client.mutation(togglePinMutation, { page: documentId });
     } catch (error) {
       setAppError(errorMessage(error));
     }
   }, []);
-  const selectDocument = useCallback((documentId: Id<"documents">) => {
+  const selectDocument = useCallback((documentId: Id<"pages">) => {
     if (uploadNoticeRef.current?.phase === "queued") return;
     setSelection({ kind: "chosen", id: documentId });
     setMobilePane("document");
@@ -122,7 +130,7 @@ export function App(): ReactElement {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [selectedHistoryRevId, setSelectedHistoryRevId] = useState<string | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const titlesRef = useRef(new Map<Id<"documents">, Title>());
+  const titlesRef = useRef(new Map<Id<"pages">, Title>());
   const titleRef = useRef<Title | null>(null);
   const snapshotPendingRef = useRef(false);
   const documents = useMemo(
@@ -175,7 +183,7 @@ export function App(): ReactElement {
   // The read answers the row under the id it is filed under now: a document this device made
   // answers its minted id until its insert settles, then its hosted id
   // (`docs/spec/storage/ids.md, Settled`), which the selection follows.
-  const selectedDocument = selectedDocumentRows?.[0] ?? null;
+  const selectedDocument = selectedRead?.page ?? null;
   const selectedId = selectedDocument?._id ?? selectedDocumentId;
   // A document's revisions are read on the device while the panel is open, so it lists refused
   // writes and savepoints offline too, the ones only this device holds among them.
@@ -191,7 +199,7 @@ export function App(): ReactElement {
 
   // The list holds only the pages loaded so far, so the selected document's own read is what
   // says it is gone; the selection moves on that answer.
-  const selectedMissing = selectedDocumentRows !== undefined && selectedDocumentRows.length === 0;
+  const selectedMissing = selectedRead === null;
   useEffect(() => {
     if (selection.kind === "none") {
       const first = documents[0]?._id;
@@ -214,7 +222,7 @@ export function App(): ReactElement {
     if (held !== undefined) return held;
     const created = new Title(async (edit) => {
       const title = rebase(edit.view, edit.base, edit.next);
-      await client.mutation(api.documents.editTitle, { id, title });
+      await client.mutation(api.pages.editTitle, { id, title });
       return title;
     }, seedTitle);
     titlesRef.current.set(id, created);
@@ -228,11 +236,11 @@ export function App(): ReactElement {
   // would undo the keystrokes the save authored.
   useEffect(() => {
     if (title === null || selectedDocumentId === null) return;
-    const watch = client.watchQuery(api.documents.read, { id: selectedDocumentId });
+    const watch = client.watchQuery(api.pages.get, { id: selectedDocumentId });
     const read = (): void => {
-      let row: Note | undefined;
+      let row: { title: string } | undefined;
       try {
-        row = watch.localQueryResult()?.[0];
+        row = watch.localQueryResult()?.page;
       } catch {
         return;
       }
@@ -283,19 +291,24 @@ export function App(): ReactElement {
   }, [flushBodyCommits]);
 
   const createDocument = useCallback(async () => {
-    if (documentsQuery !== "ready") return;
+    if (documentsQuery !== "ready" || space === undefined) return;
     setAppError(null);
     setSelection(creating);
     try {
-      const created = await client.mutation(api.documents.write, {});
-      setSelection({ kind: "chosen", id: created._id });
+      const created = await client.mutation(api.pages.create, {
+        space,
+        parent: null,
+        after: null,
+        title: "Untitled",
+      });
+      setSelection({ kind: "chosen", id: created });
       setMobilePane("document");
       setSearchQuery("");
     } catch (error) {
       setSelection(none);
       setAppError(errorMessage(error));
     }
-  }, [documentsQuery]);
+  }, [documentsQuery, space]);
   const createDocumentFromEmpty = useCallback(() => void createDocument(), [createDocument]);
   const loadingDocumentEmpty = useMemo(
     () => <EmptyDocumentState query="loading" onCreate={createDocumentFromEmpty} />,
@@ -312,7 +325,7 @@ export function App(): ReactElement {
     try {
       await settleTitle();
       await closeBody();
-      await client.mutation(api.documents.del, { id: selectedDocument._id });
+      await client.mutation(api.pages.trash, { id: selectedDocument._id });
       setSelection(nextDocument === null ? none : { kind: "chosen", id: nextDocument._id });
       setMobilePane(nextDocument ? "document" : "documents");
       setHistoryOpen(false);
@@ -444,7 +457,6 @@ export function App(): ReactElement {
               <DocumentMeta
                 key={selectedDocumentId}
                 documentId={selectedDocumentId}
-                signedIn={sessionState.accepted}
                 reportError={reportCaught}
               />
             )}
@@ -452,7 +464,7 @@ export function App(): ReactElement {
             {uploadNotice ? <UploadStatus notice={uploadNotice} /> : null}
 
             <div className="documentViewport">
-              {selectedDocumentId === null ? (
+              {selectedDocumentId === null || space === undefined ? (
                 <EmptyDocumentState
                   query={selection.kind === "creating" ? "loading" : documentsQuery}
                   onCreate={createDocumentFromEmpty}
@@ -461,6 +473,7 @@ export function App(): ReactElement {
                 <EditorPane
                   ref={editorPaneRef}
                   key={selectedDocumentId}
+                  space={space}
                   documentId={selectedDocumentId}
                   empty={loadingDocumentEmpty}
                   reopenNonce={bodyReopenNonce}
@@ -497,6 +510,31 @@ export function App(): ReactElement {
       </main>
     </div>
   );
+}
+
+/**
+ * The space the list shows: the caller's first, made once the caller has none, until a sidebar
+ * chooses among them.
+ */
+function useSpace(
+  signedIn: boolean,
+  reportError: (error: unknown) => void,
+): Id<"spaces"> | undefined {
+  const spaces = useQuery(
+    api.spaces.list,
+    signedIn ? { paginationOpts: { numItems: 1, cursor: null } } : "skip",
+  );
+  const empty = spaces !== undefined && spaces.page.length === 0;
+  const making = useRef(false);
+  useEffect(() => {
+    if (!empty || making.current) return;
+    making.current = true;
+    void client.mutation(api.spaces.create, { kind: "shared", title: "Notes" }).catch((error) => {
+      making.current = false;
+      reportError(error);
+    });
+  }, [empty, reportError]);
+  return spaces?.page[0]?.space._id;
 }
 
 /**
@@ -853,7 +891,7 @@ function DeleteDialog(props: {
  * its mutation answers (the list can show it first, under its minted or its hosted id, and a pane
  * opened on that id would be swapped under the person's first click), or one chosen.
  */
-type Selection = { kind: "none" } | { kind: "creating" } | { kind: "chosen"; id: Id<"documents"> };
+type Selection = { kind: "none" } | { kind: "creating" } | { kind: "chosen"; id: Id<"pages"> };
 
 const none: Selection = { kind: "none" };
 const creating: Selection = { kind: "creating" };

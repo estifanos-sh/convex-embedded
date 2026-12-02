@@ -8,8 +8,8 @@ import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
 import { Signal } from "../../../lib/signal";
 
-/** A block's row as `documents:blocks` answers it. */
-export type BlockRow = FunctionReturnType<typeof api.documents.blocks>["page"][number];
+/** A block's row as `pages:blocks` answers it. */
+export type BlockRow = FunctionReturnType<typeof api.pages.blocks>["page"][number];
 
 /** What a block's chrome renders: its type, props and table, one object while they are unchanged. */
 export type Look = {

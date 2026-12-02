@@ -36,7 +36,7 @@ export type DocumentScreenHandle = {
 
 type DocumentScreenProps = {
   body: Body;
-  documentId: Id<"documents">;
+  documentId: Id<"pages">;
   onClose: () => void;
 };
 
@@ -59,10 +59,10 @@ function documentHeader(colors: Palette, center: React.ReactNode): ScreenStackHe
 /** Where the document's read stands: its first answer, or what the query threw. */
 type Read = "loading" | "found" | "missing" | { failed: unknown };
 
-function readOf(rows: () => readonly unknown[] | undefined): Read {
+function readOf(row: () => unknown): Read {
   try {
-    const read = rows();
-    return read === undefined ? "loading" : read.length === 0 ? "missing" : "found";
+    const read = row();
+    return read === undefined ? "loading" : read === null ? "missing" : "found";
   } catch (error) {
     return { failed: error };
   }
@@ -129,7 +129,7 @@ export const DocumentScreen = memo(
     // Held as where it stands rather than as the answer, so an answer that only moves the title
     // re-renders nothing; the opener holds the query, so the cache answers it at once.
     const [read, setRead] = useState<Read>(() =>
-      readOf(() => client.watchQuery(api.documents.read, { id }).localQueryResult()),
+      readOf(() => client.watchQuery(api.pages.get, { id }).localQueryResult()),
     );
     if (typeof read === "object") throw read.failed;
     const error = read === "missing" ? "This document is no longer available." : null;
@@ -160,13 +160,13 @@ export const DocumentScreen = memo(
     // The title is read from the watch as it delivers, never from a render's effect: a read taken
     // later than it arrived would undo the keystrokes a save still pending authored.
     useEffect(() => {
-      const watch = client.watchQuery(api.documents.read, { id });
+      const watch = client.watchQuery(api.pages.get, { id });
       const update = (): void => {
         let row: { title: string } | undefined;
         const next = readOf(() => {
-          const rows = watch.localQueryResult();
-          row = rows?.[0];
-          return rows;
+          const read = watch.localQueryResult();
+          row = read?.page;
+          return read;
         });
         setRead(next);
         if (row !== undefined) showTitle(row.title);
@@ -182,7 +182,7 @@ export const DocumentScreen = memo(
       const id = openedDocumentId;
       const title = new Title(async (edit) => {
         const next = rebase(edit.view, edit.base, edit.next);
-        await client.mutation(api.documents.editTitle, { id, title: next });
+        await client.mutation(api.pages.editTitle, { id, title: next });
         return next;
       }, titleValueRef.current);
       titleRef.current = { title };
@@ -375,7 +375,7 @@ export function DocumentFailure({
   onClose,
   onRetry,
 }: {
-  documentId: Id<"documents">;
+  documentId: Id<"pages">;
   error: unknown;
   onClose: () => void;
   onRetry: () => void;

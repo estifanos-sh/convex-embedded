@@ -1,0 +1,78 @@
+import type { FunctionReturnType } from "convex/server";
+
+import type { devices, state } from "../convex/_embedded/keys.ts";
+
+/** This device's keys as `_embedded/keys:state` answers them. Never log it: it holds the codes. */
+export type Keys = FunctionReturnType<typeof state>;
+
+/** One of the account's devices, as `_embedded/keys:devices` lists it. */
+export type Device = FunctionReturnType<typeof devices>[number];
+
+/**
+ * What a scanned or typed text is, read as `keys.unlock` reads it (docs/spec/sync/keys.yaml,
+ * Texts): a code holds a letter, a fingerprint 40 digits and nothing else. The device decides what
+ * the text does; this only tells a screen what to say while it does.
+ */
+export type Scanned =
+  | { readonly kind: "code"; readonly text: string }
+  | { readonly kind: "fingerprint"; readonly text: string };
+
+/** Crockford base32's symbols, its aliases read as the symbols they stand for. */
+const CROCKFORD = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/** The symbols of `text` with every `-` and whitespace dropped as a separator, upper case. */
+function symbols(text: string): string {
+  return text.replace(/[-\s]/g, "").toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1");
+}
+
+/** A scanned or typed text as a code or a fingerprint, or `undefined` when it is neither. */
+export function decodeScanned(text: string): Scanned | undefined {
+  const bare = symbols(text);
+  if (/^[0-9]{40}$/.test(bare))
+    return { kind: "fingerprint", text: grouped(bare, [5, 5, 5, 5, 5, 5, 5, 5], " ") };
+  if (CROCKFORD.test(bare) && /[A-Z]/.test(bare))
+    return { kind: "code", text: grouped(bare, [7, 7, 6, 6], "-") };
+  return undefined;
+}
+
+/** `bare` cut into groups of `sizes`, joined by `separator`. */
+function grouped(bare: string, sizes: readonly number[], separator: string): string {
+  const groups: string[] = [];
+  let at = 0;
+  for (const size of sizes) {
+    groups.push(bare.slice(at, at + size));
+    at += size;
+  }
+  return groups.join(separator);
+}
+
+/** What the Devices screen shows of this device's keys, without the codes themselves. */
+export type Lock =
+  | { readonly kind: "loading" }
+  | { readonly kind: "locked"; readonly fingerprint: string }
+  | {
+      readonly kind: "unlocked";
+      readonly fingerprint: string;
+      /** The recovery code still to be written down and typed back, once only. */
+      readonly recovery: string | null;
+      readonly unverified: readonly string[];
+    };
+
+/** The lock state a screen renders from `keys.state`'s answer, `undefined` while it loads. */
+export function decodeLock(keys: Keys | undefined): Lock {
+  if (keys === undefined) return { kind: "loading" };
+  if (keys.kind === "locked") return { kind: "locked", fingerprint: keys.fingerprint };
+  return {
+    kind: "unlocked",
+    fingerprint: keys.fingerprint,
+    recovery: keys.recovery,
+    unverified: keys.unverified,
+  };
+}
+
+/** The devices with this one first, then by name, as the Devices list shows them. */
+export function ordered(listed: readonly Device[]): Device[] {
+  return [...listed].sort((a, b) =>
+    a.current === b.current ? a.name.localeCompare(b.name) : a.current ? -1 : 1,
+  );
+}

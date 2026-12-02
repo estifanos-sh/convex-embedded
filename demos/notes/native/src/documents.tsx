@@ -60,10 +60,10 @@ function documentKey({ document }: DocumentListItem): string {
 }
 
 /** The document a link names: `convex-embedded-demo://document/<id>` or `…?document=<id>`. */
-function linkedDocument(url: string | null | undefined): Id<"documents"> | undefined {
+function linkedDocument(url: string | null | undefined): Id<"pages"> | undefined {
   if (url == null) return undefined;
   const match = /[/?&]document[/=]([^/?&#]+)/.exec(url);
-  return match?.[1] === undefined ? undefined : (decodeURIComponent(match[1]) as Id<"documents">);
+  return match?.[1] === undefined ? undefined : (decodeURIComponent(match[1]) as Id<"pages">);
 }
 
 /**
@@ -78,20 +78,22 @@ export function DocumentsScreen() {
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState("");
-  const [openingDocumentId, setOpeningDocumentId] = React.useState<Id<"documents"> | null>(null);
-  const [selectedDocumentId, setSelectedDocumentId] = React.useState<Id<"documents"> | null>(null);
+  const [openingDocumentId, setOpeningDocumentId] = React.useState<Id<"pages"> | null>(null);
+  const [selectedDocumentId, setSelectedDocumentId] = React.useState<Id<"pages"> | null>(null);
   const [editorVisible, setEditorVisible] = React.useState(false);
-  const selectedDocumentIdRef = React.useRef<Id<"documents"> | null>(null);
-  const readyDocumentIdRef = React.useRef<Id<"documents"> | null>(null);
-  const requestedDocumentIdRef = React.useRef<Id<"documents"> | null>(null);
+  const selectedDocumentIdRef = React.useRef<Id<"pages"> | null>(null);
+  const readyDocumentIdRef = React.useRef<Id<"pages"> | null>(null);
+  const requestedDocumentIdRef = React.useRef<Id<"pages"> | null>(null);
   const documentScreenRef = React.useRef<DocumentScreenHandle>(null);
+  const spaceId = useSpace();
   const [bodies] = React.useState(() => new Bodies());
   React.useEffect(() => () => bodies.close(), [bodies]);
   const body = selectedDocumentId === null ? undefined : bodies.get(selectedDocumentId);
 
   const openDocument = React.useCallback(
-    (id: Id<"documents">) => {
-      bodies.open(id);
+    (id: Id<"pages">) => {
+      if (spaceId === undefined) return;
+      bodies.open(spaceId, id);
       const alreadyReady =
         selectedDocumentIdRef.current === id && readyDocumentIdRef.current === id;
       selectedDocumentIdRef.current = id;
@@ -108,9 +110,9 @@ export function DocumentsScreen() {
       setOpeningDocumentId(id);
       setEditorVisible(false);
     },
-    [bodies],
+    [bodies, spaceId],
   );
-  const showReadyDocument = React.useCallback((id: Id<"documents">) => {
+  const showReadyDocument = React.useCallback((id: Id<"pages">) => {
     if (selectedDocumentIdRef.current !== id) return;
     readyDocumentIdRef.current = id;
     if (requestedDocumentIdRef.current !== id) return;
@@ -145,23 +147,29 @@ export function DocumentsScreen() {
   }, [openDocument]);
 
   const createDocument = React.useCallback(async () => {
-    if (creating) return;
+    if (creating || spaceId === undefined) return;
     setCreating(true);
     setCreateError(null);
     if (ios) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
-      const document = await client.mutation(api.documents.write, {});
-      openDocument(document._id);
+      openDocument(
+        await client.mutation(api.pages.create, {
+          space: spaceId,
+          parent: null,
+          after: null,
+          title: "Untitled",
+        }),
+      );
     } catch (error: unknown) {
       setCreateError(error instanceof Error ? error.message : "The document could not be created.");
     } finally {
       setCreating(false);
     }
-  }, [creating, openDocument]);
+  }, [creating, openDocument, spaceId]);
 
   const togglePin = React.useCallback(async (documentId: DocumentSummary["_id"]) => {
     try {
-      await client.mutation(togglePinMutation, { documentId });
+      await client.mutation(togglePinMutation, { page: documentId });
     } catch (error: unknown) {
       setCreateError(error instanceof Error ? error.message : "The pin could not be changed.");
     }
@@ -251,6 +259,7 @@ export function DocumentsScreen() {
           onTogglePin={togglePin}
           openingDocumentId={openingDocumentId}
           search={search}
+          spaceId={spaceId}
         />
         {ios ? null : (
           <View style={[styles.fabWrap, { bottom: space.lg + insets.bottom }]}>
@@ -317,10 +326,11 @@ type DocumentListProps = {
   createError: string | null;
   creating: boolean;
   onCreate: () => Promise<void>;
-  onOpen: (id: Id<"documents">) => void;
-  onTogglePin: (id: Id<"documents">) => Promise<void>;
-  openingDocumentId: Id<"documents"> | null;
+  onOpen: (id: Id<"pages">) => void;
+  onTogglePin: (id: Id<"pages">) => Promise<void>;
+  openingDocumentId: Id<"pages"> | null;
   search: string;
+  spaceId: Id<"spaces"> | undefined;
 };
 
 /**
@@ -336,14 +346,21 @@ const DocumentList = React.memo(function DocumentList({
   onTogglePin,
   openingDocumentId,
   search,
+  spaceId,
 }: DocumentListProps) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
-  const page = usePaginatedQuery(api.documents.list, {}, { initialNumItems: PAGE_SIZE });
+  const page = usePaginatedQuery(
+    api.pages.list,
+    spaceId === undefined ? "skip" : { space: spaceId },
+    {
+      initialNumItems: PAGE_SIZE,
+    },
+  );
   const searching = search.trim();
   const found = usePaginatedQuery(
-    api.documents.search,
-    searching === "" ? "skip" : { query: searching },
+    api.pages.search,
+    searching === "" || spaceId === undefined ? "skip" : { space: spaceId, query: searching },
     { initialNumItems: PAGE_SIZE },
   );
   const listed = searching === "" ? page : found;
@@ -508,13 +525,13 @@ function DocumentOpener({
   onReady,
 }: {
   body: Body;
-  id: Id<"documents">;
-  onReady: (id: Id<"documents">) => void;
+  id: Id<"pages">;
+  onReady: (id: Id<"pages">) => void;
 }) {
   const blocks = React.useSyncExternalStore(body.loaded.subscribe, body.loaded.get);
   const failed = React.useSyncExternalStore(body.refused.subscribe, body.refused.get);
   if (failed !== undefined) throw failed;
-  const loaded = useQuery(api.documents.read, { id }) !== undefined && blocks;
+  const loaded = useQuery(api.pages.get, { id }) !== undefined && blocks;
   React.useEffect(() => {
     if (!loaded) return;
     markMaterialized(id);
@@ -524,13 +541,7 @@ function DocumentOpener({
 }
 
 /** The read threw: the screen pushes anyway, to show what it said. */
-function OpenFailed({
-  id,
-  onReady,
-}: {
-  id: Id<"documents">;
-  onReady: (id: Id<"documents">) => void;
-}) {
+function OpenFailed({ id, onReady }: { id: Id<"pages">; onReady: (id: Id<"pages">) => void }) {
   React.useEffect(() => {
     onReady(id);
   }, [id, onReady]);
@@ -563,8 +574,28 @@ function PerfHud({ bottom }: { bottom: number }) {
 }
 
 function usePinnedDocuments(): readonly DocumentSummary[] {
-  const pinned = useQuery(pinnedDocumentsQuery);
-  return React.useMemo(() => pinned ?? [], [pinned]);
+  const pinned = useQuery(pinnedDocumentsQuery, {
+    paginationOpts: { numItems: PAGE_SIZE, cursor: null },
+  });
+  return React.useMemo(() => pinned?.page ?? [], [pinned]);
+}
+
+/**
+ * The space the list shows: the caller's first, made once the caller has none, until a sidebar
+ * chooses among them.
+ */
+function useSpace(): Id<"spaces"> | undefined {
+  const spaces = useQuery(api.spaces.list, { paginationOpts: { numItems: 1, cursor: null } });
+  const empty = spaces !== undefined && spaces.page.length === 0;
+  const making = React.useRef(false);
+  React.useEffect(() => {
+    if (!empty || making.current) return;
+    making.current = true;
+    void client
+      .mutation(api.spaces.create, { kind: "shared", title: "Notes" })
+      .catch(() => (making.current = false));
+  }, [empty]);
+  return spaces?.page[0]?.space._id;
 }
 
 /** The list's query threw: what it said, and a retry that reads it again. */

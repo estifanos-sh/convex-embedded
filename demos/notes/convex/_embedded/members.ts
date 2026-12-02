@@ -20,17 +20,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
   component: components.embedded,
   analysis,
   manifest: {
-    documents: {
-      block: "query",
-      blocks: "query",
-      del: "mutation",
-      editTitle: "mutation",
-      held: "internal query",
-      list: "query",
-      outline: "query",
-      read: "query",
-      search: "query",
-      write: "mutation",
-    },
+    members: { create: "mutation", list: "query", remove: "mutation", update: "mutation" },
   },
 });

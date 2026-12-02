@@ -6,80 +6,153 @@ import {
 import { v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
+export const roleValidator = v.union(v.literal("owner"), v.literal("editor"), v.literal("viewer"));
+
+/** A block's rich text as a plain value: what a private space seals where a shared one merges. */
+export const richValidator = v.object({
+  text: v.string(),
+  marks: v.array(v.object({ from: v.number(), to: v.number(), key: v.string(), value: v.any() })),
+});
+
+const blockValue = v.object({ content: richValidator, props: v.record(v.string(), v.any()) });
+
+// A private space seals what its members write to the space row's keyring; each mutation writing
+// one of these takes the same validator, and a `space` argument naming the audience
+// (docs/spec/fields/sealed.yaml). A sealed value holds plain values only, so a private block's
+// text is one value the head run decides, where a shared block's merges per character.
+export const sealedTitle = e.sealed(v.string(), "space");
+export const sealedBlock = e.sealed(blockValue, "space");
+export const sealedFile = e.sealed(v.id("_storage"), "space");
+export const sealedComment = e.sealed(v.string(), "space");
+export const sealedSaved = e.sealed(blockValue, "space");
+
 const schema = defineEmbeddedSchema({
-  attachments: replicatedTable({
-    contentType: v.string(),
-    documentId: v.id("documents"),
+  // A space is a workspace of pages: shared (its members read it plain) or private (sealed to its
+  // `readers`). Its name is its home page's title, so a private space's name is sealed with its
+  // pages. `home` is written by the mutation that creates the space, once the page it names exists.
+  spaces: replicatedTable({
+    kind: v.union(v.literal("shared"), v.literal("private")),
+    home: v.optional(v.id("pages")),
+    pages: e.tree(v.object({ page: v.id("pages") })),
+  }),
+  // Who may read and write a space, checked by every handler (principles.Authorization). `user` is
+  // the member's principal (`lib/access.ts`, `principal`), `name` how the member signed in.
+  members: replicatedTable({
+    space: v.id("spaces"),
+    user: v.string(),
     name: v.string(),
-    size: v.number(),
-    storageId: v.id("_storage"),
-    token: v.string(),
+    role: roleValidator,
   })
-    .index("by_documentId", ["documentId"])
-    .index("by_storageId", ["storageId"])
-    .index("by_token", ["token"]),
+    .index("by_user", ["user"])
+    .index("by_space_and_user", ["space", "user"]),
+  // A private space's keyring members: each row is the keyring's `Add` of its user, written beside
+  // the user's `members` row; a shared space has none, so inviting into one needs no keys.
+  readers: replicatedTable({
+    space: v.id("spaces"),
+    user: e.readers("space", { verified: true }),
+  }).index("by_space_and_user", ["space", "user"]),
+  pages: replicatedTable({
+    space: v.id("spaces"),
+    // A shared space's title; `""` in a private one, whose title is `sealed`.
+    title: e.text(),
+    sealed: v.optional(sealedTitle),
+    icon: v.optional(v.string()),
+    body: e.list(v.id("blocks")),
+    trashedAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
+    .searchIndex("search_title", { searchField: "title", filterFields: ["space"] }),
+  // A page's tags and lock, beside it so a block's write checks the lock without reading the page's
+  // row, whose body order a keystroke would otherwise read whole (57 KB a keystroke at 2,000
+  // blocks).
+  meta: replicatedTable({
+    space: v.id("spaces"),
+    page: v.id("pages"),
+    tags: e.set(v.string()),
+    locked: v.optional(v.boolean()),
+  }).index("by_page", ["page"]),
   blocks: replicatedTable({
+    space: v.id("spaces"),
+    page: v.id("pages"),
+    // The block whose children order holds this one; absent at the top level. A replay reads it
+    // as the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
+    parent: v.optional(v.id("blocks")),
+    type: v.string(),
+    // A shared space's text and props; a private one keeps `content` empty and `props` `{}`, and
+    // seals both in `sealed`.
     content: e.rich(),
+    props: v.record(v.string(), v.any()),
+    // The plain copy of `content.text` the block search reads, written with it by `blocks.ts`;
+    // `""` in a private space.
+    text: v.string(),
+    sealed: v.optional(sealedBlock),
     // `stamp` beside the order: the stamp of the text as this writer last saw it (see `stamp`).
     children: e.object({
       blocks: v.optional(e.list(v.id("blocks"))),
       stamp: v.optional(v.number()),
     }),
-    documentId: v.id("documents"),
-    // The block whose children order holds this one; absent at the top level. A replay reads it
-    // as the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
-    parent: v.optional(v.id("blocks")),
-    props: v.record(v.string(), v.any()),
     // A token of the rich text, written with it by `blocks.ts`. A replay reads this plain copy as
     // the deployment holds it and `children.stamp` as the device read it; where they part, another
     // writer changed the text the device did not see.
     stamp: v.optional(v.number()),
     table: v.optional(v.any()),
-    type: v.string(),
   })
-    .index("by_documentId", ["documentId"])
-    .index("by_parent", ["parent"]),
-  documents: replicatedTable({
-    // A document's body is its blocks, each a row with its own rich text; the document and each
-    // block hold the order of the blocks beneath them as a list of their ids, so two writers who
-    // add, drop or move blocks at once merge rather than overwrite.
-    body: e.list(v.id("blocks")),
-    // A plain field: the deployment's run of each write decides it, and a write the app's own
-    // rule refuses there (a published document is final) is kept as a revision of the document.
-    status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),
-    reviewer: v.optional(v.string()),
-    slug: v.string(),
-    title: e.text(),
-    updatedAt: v.number(),
+    .index("by_page", ["page"])
+    .index("by_parent", ["parent"])
+    .searchIndex("search_text", { searchField: "text", filterFields: ["space"] }),
+  // A stored file on a page, found by the token its block names. A shared space's row names its
+  // `file` with its name, type and size; a private one's names only its `sealed` file, whose name
+  // and type its block seals.
+  files: replicatedTable({
+    space: v.id("spaces"),
+    page: v.id("pages"),
+    token: v.string(),
+    file: v.optional(v.id("_storage")),
+    sealed: v.optional(sealedFile),
+    name: v.optional(v.string()),
+    contentType: v.optional(v.string()),
+    size: v.optional(v.number()),
   })
-    .index("by_slug", ["slug"])
-    .index("by_updatedAt", ["updatedAt"])
-    .searchIndex("search_title", { searchField: "title" }),
-  // A document's likes and tags, beside it so the document list never materializes them.
-  meta: replicatedTable({
-    documentId: v.id("documents"),
-    likes: e.count(),
-    tags: e.set(v.string()),
-  }).index("by_documentId", ["documentId"]),
-  // A savepoint's blocks, by value, under the revision of their document it was taken with.
+    .index("by_page", ["page"])
+    .index("by_token", ["token"])
+    .index("by_file", ["file"]),
+  comments: replicatedTable({
+    space: v.id("spaces"),
+    page: v.id("pages"),
+    block: v.optional(v.id("blocks")),
+    author: v.string(),
+    name: v.string(),
+    // A shared space's comment; `""` in a private one, whose comment is `sealed`.
+    body: e.text(),
+    sealed: v.optional(sealedComment),
+    reactions: e.count(),
+  }).index("by_page", ["page"]),
+  // A savepoint's blocks, by value, under the revision of their page it was taken with. A private
+  // block's envelope is copied whole into `sealed` and back on restore, never answered.
   savedBlocks: replicatedTable({
+    space: v.id("spaces"),
+    page: v.id("pages"),
     block: v.id("blocks"),
+    revId: v.string(),
+    parent: v.optional(v.id("blocks")),
+    type: v.string(),
+    content: v.any(),
+    props: v.record(v.string(), v.any()),
+    text: v.string(),
+    sealed: v.optional(sealedSaved),
     children: v.object({
       blocks: v.optional(v.array(v.id("blocks"))),
       stamp: v.optional(v.number()),
     }),
-    content: v.any(),
-    documentId: v.id("documents"),
-    parent: v.optional(v.id("blocks")),
-    props: v.record(v.string(), v.any()),
-    revId: v.string(),
     stamp: v.optional(v.number()),
     table: v.optional(v.any()),
-    type: v.string(),
   }).index("by_revId", ["revId"]),
-  pins: localTable({
-    documentId: v.id("documents"),
-  }).index("by_documentId", ["documentId"]),
+  // This device's favorites and the pages it opened last: never replicated.
+  pins: localTable({ page: v.id("pages") }).index("by_page", ["page"]),
+  recent: localTable({ page: v.id("pages"), at: v.number() })
+    .index("by_page", ["page"])
+    .index("by_at", ["at"]),
 });
 
 export default schema;

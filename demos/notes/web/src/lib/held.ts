@@ -10,48 +10,46 @@ import { PAGE } from "./body";
 const kept = (): void => {};
 
 /**
- * The reads of every document opened this session, held until the page closes so a document
- * opened again answers at once and edits offline: its row, its outline, every page of its
- * blocks, its likes and tags, its attachments, and its review. The editor's watches of the same queries share
- * these subscriptions; a document whose row is gone lets go of its own.
+ * The reads of every page opened this session, held until the browser page closes so a page
+ * opened again answers at once and edits offline: its row with its tags and lock, its outline,
+ * every page of its blocks, and its attachments. The editor's watches of the same queries share
+ * these subscriptions; a page whose row is gone lets go of its own.
  */
 export class Held {
-  readonly #stops = new Map<Id<"documents">, () => void>();
+  readonly #stops = new Map<Id<"pages">, () => void>();
 
   constructor(private readonly client: ConvexEmbeddedClient) {}
 
-  hold(id: Id<"documents">): void {
+  hold(id: Id<"pages">): void {
     if (this.#stops.has(id)) return;
     const args = { id };
-    const read = this.client.watchQuery(api.documents.read, args);
+    const read = this.client.watchQuery(api.pages.get, args);
     const pages = new Pages<BlockRow>(
-      (paginationOpts) => this.client.watchQuery(api.documents.blocks, { id, paginationOpts }),
+      (paginationOpts) => this.client.watchQuery(api.pages.blocks, { id, paginationOpts }),
       PAGE,
     );
     const stops = [
       read.onUpdate(() => {
-        let rows: readonly unknown[] | undefined;
+        let row: unknown;
         try {
-          rows = read.localQueryResult();
+          row = read.localQueryResult();
         } catch {
           return;
         }
-        if (rows?.length === 0) this.release(id);
+        if (row === null) this.release(id);
       }),
-      this.client.watchQuery(api.documents.outline, args).onUpdate(kept),
+      this.client.watchQuery(api.pages.outline, args).onUpdate(kept),
       pages.subscribe(() => {
         if (pages.snapshot.status === "CanLoadMore") pages.loadMore();
       }),
-      this.client.watchQuery(api.meta.get, args).onUpdate(kept),
-      this.client.watchQuery(api.files.list, { documentId: id }).onUpdate(kept),
-      this.client.watchQuery(api.review.get, args).onUpdate(kept),
+      this.client.watchQuery(api.files.list, { page: id }).onUpdate(kept),
     ];
     this.#stops.set(id, () => {
       for (const stop of stops) stop();
     });
   }
 
-  release(id: Id<"documents">): void {
+  release(id: Id<"pages">): void {
     const stop = this.#stops.get(id);
     this.#stops.delete(id);
     stop?.();

@@ -8,18 +8,24 @@ ranks rows with Convex's own algorithm over the rows the device holds. Its searc
 collaborative `e.text()`; a rich text (`e.rich()`) is no search field, and the schema refuses it
 `EMBEDDED_DEFINITION`:
 
-<!-- sample: demos/notes/convex/documents.ts -->
+<!-- sample: demos/notes/convex/pages.ts -->
 
 ```ts
-/** The documents whose collaborative title matches `query`, most relevant first, a page at a time. */
+/**
+ * A space's pages whose title matches `query`, most relevant first, a page at a time. A private
+ * space's titles are sealed, so its pages match nothing here: the device searches what it opened
+ * (`lib/workspace.ts`).
+ */
 export const search = replicated.query({
-  args: { query: v.string(), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(documentValidator),
-  handler: async (ctx, args) =>
-    await ctx.db
-      .query("documents")
-      .withSearchIndex("search_title", (q) => q.search("title", args.query))
-      .paginate(pageOptions(args.paginationOpts)),
+  args: { space: v.id("spaces"), query: v.string(), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(pageRow),
+  handler: async (ctx, { space, query, paginationOpts }) => {
+    await member(ctx, space, "viewer");
+    return await ctx.db
+      .query("pages")
+      .withSearchIndex("search_title", (q) => q.search("title", query).eq("space", space))
+      .paginate(paginationOpts);
+  },
 });
 ```
 

@@ -12,6 +12,7 @@ const entries = {
   blocks: {
     convert: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
+    get: { kind: "query", placement: "replicated", visibility: "public" },
     image: { kind: "mutation", placement: "replicated", visibility: "public" },
     indent: { kind: "mutation", placement: "replicated", visibility: "public" },
     insert: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -19,33 +20,55 @@ const entries = {
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     outdent: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sealedImage: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sealedMerge: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sealedSplit: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sealedWrite: { kind: "mutation", placement: "replicated", visibility: "public" },
+    search: { kind: "query", placement: "replicated", visibility: "public" },
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
     split: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
-  documents: {
-    block: { kind: "query", placement: "replicated", visibility: "public" },
-    blocks: { kind: "query", placement: "replicated", visibility: "public" },
-    del: { kind: "mutation", placement: "replicated", visibility: "public" },
-    editTitle: { kind: "mutation", placement: "replicated", visibility: "public" },
-    held: { kind: "query", placement: "replicated", visibility: "internal" },
+  comments: {
+    create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    edit: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
-    outline: { kind: "query", placement: "replicated", visibility: "public" },
-    read: { kind: "query", placement: "replicated", visibility: "public" },
-    search: { kind: "query", placement: "replicated", visibility: "public" },
-    write: { kind: "mutation", placement: "replicated", visibility: "public" },
+    react: { kind: "mutation", placement: "replicated", visibility: "public" },
+    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    seal: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   files: {
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
     generateUploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
-    read: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     resolve: { kind: "query", placement: "replicated", visibility: "public" },
   },
-  meta: {
+  members: {
+    create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    list: { kind: "query", placement: "replicated", visibility: "public" },
+    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    update: { kind: "mutation", placement: "replicated", visibility: "public" },
+  },
+  pages: {
+    block: { kind: "query", placement: "replicated", visibility: "public" },
+    blocks: { kind: "query", placement: "replicated", visibility: "public" },
+    create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    editTitle: { kind: "mutation", placement: "replicated", visibility: "public" },
+    expire: { kind: "mutation", placement: "replicated", visibility: "internal" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
-    updateLikes: { kind: "mutation", placement: "replicated", visibility: "public" },
-    updateTags: { kind: "mutation", placement: "replicated", visibility: "public" },
+    list: { kind: "query", placement: "replicated", visibility: "public" },
+    lock: { kind: "mutation", placement: "replicated", visibility: "public" },
+    move: { kind: "mutation", placement: "replicated", visibility: "public" },
+    outline: { kind: "query", placement: "replicated", visibility: "public" },
+    purge: { kind: "mutation", placement: "replicated", visibility: "public" },
+    restore: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sealTitle: { kind: "mutation", placement: "replicated", visibility: "public" },
+    search: { kind: "query", placement: "replicated", visibility: "public" },
+    sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    tag: { kind: "mutation", placement: "replicated", visibility: "public" },
+    trash: { kind: "mutation", placement: "replicated", visibility: "public" },
+    trashed: { kind: "query", placement: "replicated", visibility: "public" },
+    update: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   remote: {
     hostedUrl: { kind: "query", placement: "remote", visibility: "public" },
@@ -58,22 +81,25 @@ const entries = {
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     restore: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
-  review: {
+  spaces: {
+    create: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
-    update: { kind: "mutation", placement: "replicated", visibility: "public" },
+    list: { kind: "query", placement: "replicated", visibility: "public" },
   },
 } as const;
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "4776c9e31c48cba419893cd17801ada6e80077afdc3282929e273e911552f87f";
+export const moduleGraphHash = "7e5f26cffe7a0be8970ef5436881ccbc6d33caabb276eb2950bf778941d40212";
 
-export const schemaHash = "cbd226f48733913cc030b0ee91af278c8972473f41b478cabb305f7ccdcfd410";
+export const schemaHash = "e3946fec0988ee0e9ae608be38087704c4d78f0ccb6989476b0324e5b7c61d55";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.
 export const localModules = {
   "local/attachments": "../../local/attachments.js",
+  "local/blocks": "../../local/blocks.js",
   "local/pins": "../../local/pins.js",
+  "local/recent": "../../local/recent.js",
 };

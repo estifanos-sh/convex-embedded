@@ -3,7 +3,6 @@ import { ArrowLeft, Ban, Loader2, RotateCcw, Save, X } from "lucide-react";
 
 import type { EmbeddedRevision } from "@estifanos-sh/convex-embedded/browser";
 
-import type { Note } from "~convex/documents";
 import type { RevisionSection } from "./lib/revisions";
 
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
@@ -28,7 +27,7 @@ const ORIGINS: Record<EmbeddedRevision["origin"], string> = {
  */
 export function RevisionsPanel(props: {
   busy: boolean;
-  document: Note;
+  document: { title: string };
   error: string | null;
   preview: EmbeddedRevision | null;
   sections: readonly RevisionSection[];

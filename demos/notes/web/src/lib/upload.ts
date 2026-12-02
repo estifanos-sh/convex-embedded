@@ -22,10 +22,11 @@ export class Upload {
 
   constructor(
     private readonly client: ConvexEmbeddedClient,
-    private readonly documentId: Id<"documents">,
+    private readonly space: Id<"spaces">,
+    private readonly page: Id<"pages">,
     readonly file: File,
     public parent: Id<"blocks"> | null,
-    public after: string | null,
+    public after: Id<"blocks"> | null,
     /** The picked file's own address while it is shown, for an image. */
     readonly preview: string | undefined,
     readonly width: number,
@@ -54,7 +55,8 @@ export class Upload {
       return await this.client.action(image, {
         bytes: await this.file.arrayBuffer(),
         contentType: this.file.type || "application/octet-stream",
-        documentId: this.documentId,
+        space: this.space,
+        page: this.page,
         name: this.file.name,
         token: this.token,
         parent: this.parent,

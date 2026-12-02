@@ -11,7 +11,7 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 });
 
 export type DocumentRowDocument = {
-  _id: Id<"documents">;
+  _id: Id<"pages">;
   title: string;
   updatedAt: number;
 };
@@ -21,8 +21,8 @@ export const DocumentRow = memo(
     active: boolean;
     document: DocumentRowDocument;
     pinned: boolean;
-    onSelect(documentId: Id<"documents">): void;
-    onTogglePin(documentId: Id<"documents">): void;
+    onSelect(documentId: Id<"pages">): void;
+    onTogglePin(documentId: Id<"pages">): void;
   }): ReactElement {
     return (
       <div

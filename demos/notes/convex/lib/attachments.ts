@@ -1,10 +1,11 @@
 import type { GenericId } from "convex/values";
 
+import { member } from "./access";
 import type { MutationCtx, QueryCtx } from "../_embedded/blocks";
 
 export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token: string) {
   return await db
-    .query("attachments")
+    .query("files")
     .withIndex("by_token", (query) => query.eq("token", token))
     .unique();
 }
@@ -15,13 +16,15 @@ export async function attachmentUrl(
   token: string,
 ) {
   const attachment = await attachmentByToken(db, token);
-  return attachment ? await storage.getUrl(attachment.storageId) : null;
+  const stored = attachment?.file ?? attachment?.sealed;
+  return stored === undefined ? null : await storage.getUrl(stored);
 }
 
-/** A stored file attached to a document under a client's token. */
+/** A stored file attached to a shared page under a client's token. */
 export type Attachment = {
   contentType: string;
-  documentId: GenericId<"documents">;
+  space: GenericId<"spaces">;
+  page: GenericId<"pages">;
   name: string;
   size: number;
   storageId: GenericId<"_storage">;
@@ -34,11 +37,13 @@ export function attachmentPath(token: string): string {
 }
 
 /**
- * Attaches the stored file to its document under `token`, once its size and type are the ones
+ * Attaches the stored file to its page under `token`, once its size and type are the ones
  * uploaded; attaching the same file under the same token again is the one attachment.
  */
 export async function attach(ctx: MutationCtx, args: Attachment): Promise<string> {
-  if (!(await ctx.db.get(args.documentId))) throw new Error("Document not found.");
+  await member(ctx, args.space, "editor");
+  const page = await ctx.db.get(args.page);
+  if (page === null || page.space !== args.space) throw new Error("Page not found.");
   if (!Number.isSafeInteger(args.size) || args.size < 0 || args.size > 8 * 1024 * 1024) {
     throw new Error("Attachments must be 8 MB or smaller.");
   }
@@ -51,8 +56,8 @@ export async function attach(ctx: MutationCtx, args: Attachment): Promise<string
   const existing = await attachmentByToken(ctx.db, args.token);
   if (existing) {
     if (
-      existing.documentId === args.documentId &&
-      existing.storageId === args.storageId &&
+      existing.page === args.page &&
+      existing.file === args.storageId &&
       existing.name === args.name &&
       existing.size === args.size &&
       existing.contentType === args.contentType
@@ -62,10 +67,11 @@ export async function attach(ctx: MutationCtx, args: Attachment): Promise<string
     throw new Error("Attachment token is already in use.");
   }
   const storageAttachment = await ctx.db
-    .query("attachments")
-    .withIndex("by_storageId", (q) => q.eq("storageId", args.storageId))
+    .query("files")
+    .withIndex("by_file", (q) => q.eq("file", args.storageId))
     .unique();
   if (storageAttachment) throw new Error("The file is already attached.");
-  await ctx.db.insert("attachments", args);
+  const { storageId, ...rest } = args;
+  await ctx.db.insert("files", { ...rest, file: storageId });
   return args.token;
 }

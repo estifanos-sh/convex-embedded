@@ -9,6 +9,10 @@ export const hostedUrl = query({
   handler: async (ctx, args) => await attachmentUrl(ctx.db, ctx.storage, args.token),
 });
 
+/**
+ * A shared page's file by its token, for the HTTP route; a private page's file is ciphertext the
+ * deployment cannot serve, so its token answers nothing here.
+ */
 export const serve = internalQuery({
   args: { token: v.string() },
   returns: v.union(
@@ -20,8 +24,8 @@ export const serve = internalQuery({
   ),
   handler: async (ctx, args) => {
     const attachment = await attachmentByToken(ctx.db, args.token);
-    return attachment
-      ? { contentType: attachment.contentType, storageId: attachment.storageId }
-      : null;
+    return attachment?.file === undefined || attachment.contentType === undefined
+      ? null
+      : { contentType: attachment.contentType, storageId: attachment.file };
   },
 });

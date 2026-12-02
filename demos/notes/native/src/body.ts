@@ -16,7 +16,7 @@ import { clipped, marked, mapped, scalarAt, typed, utf16, type Rich } from "../.
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
 
-export type Row = FunctionReturnType<typeof api.documents.blocks>["page"][number];
+export type Row = FunctionReturnType<typeof api.pages.blocks>["page"][number];
 export type BlockId = Id<"blocks">;
 type Input = ComponentRef<typeof TextInput>;
 type Caret = { start: number; end: number };
@@ -244,7 +244,8 @@ export class Upload {
       id = await client.action(storeImage, {
         bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
         contentType: picked.contentType,
-        documentId: this.body.documentId,
+        space: this.body.space,
+        page: this.body.page,
         name: picked.name,
         token: picked.token,
         parent: this.parent,
@@ -302,17 +303,19 @@ export class Body {
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
 
-  private constructor(readonly documentId: Id<"documents">) {
+  private constructor(
+    readonly space: Id<"spaces">,
+    readonly page: Id<"pages">,
+  ) {
     this.#pages = new Pages(
-      (paginationOpts) =>
-        client.watchQuery(api.documents.blocks, { id: documentId, paginationOpts }),
+      (paginationOpts) => client.watchQuery(api.pages.blocks, { id: page, paginationOpts }),
       PAGE,
     );
   }
 
-  static open(documentId: Id<"documents">): Body {
-    const body = new Body(documentId);
-    const outline = client.watchQuery(api.documents.outline, { id: documentId });
+  static open(space: Id<"spaces">, page: Id<"pages">): Body {
+    const body = new Body(space, page);
+    const outline = client.watchQuery(api.pages.outline, { id: page });
     const readOutline = (): void => {
       try {
         const order = outline.localQueryResult();
@@ -324,9 +327,9 @@ export class Body {
       }
       body.#whole();
     };
-    const meta = client.watchQuery(api.meta.get, { id: documentId });
+    const row = client.watchQuery(api.pages.get, { id: page });
     body.#stops.push(
-      meta.onUpdate(() => undefined),
+      row.onUpdate(() => undefined),
       outline.onUpdate(readOutline),
       body.#pages.subscribe(() => body.#paged()),
     );
@@ -450,7 +453,7 @@ export class Body {
 
   #follow(id: BlockId): BlockId {
     if (!id.includes("|") || this.#made.has(id)) return id;
-    const query = client.watchQuery(api.documents.block, { id });
+    const query = client.watchQuery(api.pages.block, { id });
     const stop = query.onUpdate(() => this.#whole());
     this.#made.set(id, { stop, answer: () => query.localQueryResult() });
     return id;
@@ -777,7 +780,8 @@ export class Body {
       for (const row of rows) {
         previous = this.#follow(
           await client.mutation(api.blocks.insert, {
-            documentId: this.documentId,
+            space: this.space,
+            page: this.page,
             parent,
             after: previous,
             type: row.type,
@@ -855,7 +859,8 @@ export class Body {
       void this.#intent(async () => {
         this.#follow(
           await client.mutation(api.blocks.insert, {
-            documentId: this.documentId,
+            space: this.space,
+            page: this.page,
             parent: this.#entry(block.id)?.parent ?? null,
             after: block.id,
             type: "divider",
@@ -1006,7 +1011,8 @@ export class Body {
     void this.#intent(async () => {
       const created = this.#follow(
         await client.mutation(api.blocks.insert, {
-          documentId: this.documentId,
+          space: this.space,
+          page: this.page,
           parent: null,
           after: last ?? null,
           type: "paragraph",

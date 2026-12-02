@@ -9,8 +9,13 @@ const workspaceRoot = path.resolve(__dirname, "../../..");
 // Every notes demo (web, Swift, Kotlin, React Native) reads its deployment from the root
 // `.env.local`, so all of them sync through one backend.
 const rootEnv = path.join(workspaceRoot, ".env.local");
-if (fs.existsSync(rootEnv))
-  process.env.EXPO_PUBLIC_CONVEX_URL ??= parseEnv(fs.readFileSync(rootEnv, "utf8")).VITE_CONVEX_URL;
+const env = fs.existsSync(rootEnv) ? parseEnv(fs.readFileSync(rootEnv, "utf8")) : {};
+if (env.VITE_CONVEX_URL) process.env.EXPO_PUBLIC_CONVEX_URL ??= env.VITE_CONVEX_URL;
+// The schema seals a private space's content, so its device pack is signed
+// (docs/spec/fields/sealed.yaml, Signed): the key is a build secret, a PEM file `.env.local` names,
+// as the Swift and Gradle plugins read it.
+const signing =
+  process.env.CONVEX_EMBEDDED_SIGNING_KEY_FILE ?? env.CONVEX_EMBEDDED_SIGNING_KEY_FILE;
 // The memory diagnostics' build (`node packages/embedded/bench/native/diagnose.ts`) bundles the
 // bench's application under its own entry (`packages/embedded/bench/native/index.tsx`), so the
 // device runs the bench's workloads.
@@ -42,4 +47,9 @@ if (diagnostics)
 
 // The demos share the repository's `convex.json`, and the notes app's device-only functions sit
 // beside its functions rather than at the root.
-module.exports = withConvexEmbedded(config, { convexDir, local: localDir, root: workspaceRoot });
+module.exports = withConvexEmbedded(config, {
+  convexDir,
+  local: localDir,
+  root: workspaceRoot,
+  ...(signing ? { pack: { signingKey: fs.readFileSync(signing, "utf8") } } : {}),
+});

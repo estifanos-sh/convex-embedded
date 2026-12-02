@@ -8,26 +8,33 @@ They are not functions of their own: the application calls them from inside its 
 queries and mutations, after checking that the caller may reach the row, as it checks any other
 read or write.
 
-The demo keeps the revisions of its documents (`history` is `revisions("documents")`):
+The demo keeps the revisions of its pages (`history` is `revisions("pages")`):
 
 <!-- sample: demos/notes/convex/rev.ts -->
 
 ```ts
-// The demo's access rule: every document is shared, so a caller may reach the revisions of any
-// document that exists. An application with owners checks them where each handler checks this.
+/** The page's space, once the caller holds `role` in it. */
+async function reach(ctx: QueryCtx, id: GenericId<"pages">, role: "viewer" | "editor") {
+  const page = await ctx.db.get(id);
+  if (page === null) throw new ConvexError({ code: "NOT_FOUND", id });
+  await member(ctx, page.space, role);
+  return page.space;
+}
+
 export const get = replicated.query({
-  args: { id: v.id("documents"), revId: v.string() },
+  args: { id: v.id("pages"), revId: v.string() },
   returns: v.union(revisionResult, v.null()),
   handler: async (ctx, { id, revId }) => {
-    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
+    await reach(ctx, id, "viewer");
     return await history.get(ctx, id, revId);
   },
 });
 
+/** A page's revisions, newest first: its savepoints, and every write of it that was refused. */
 export const list = replicated.query({
-  args: { id: v.id("documents"), paginationOpts: paginationOptsValidator },
+  args: { id: v.id("pages"), paginationOpts: paginationOptsValidator },
   handler: async (ctx, { id, paginationOpts }) => {
-    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
+    await reach(ctx, id, "viewer");
     return await history.list(ctx, id, paginationOpts);
   },
 });

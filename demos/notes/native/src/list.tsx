@@ -7,7 +7,10 @@ import type { FunctionReturnType } from "convex/server";
 import type { api } from "$convex/_generated/api";
 import { palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
 
-export type DocumentSummary = Omit<FunctionReturnType<typeof api.documents.read>[number], "slug">;
+export type DocumentSummary = Pick<
+  FunctionReturnType<typeof api.pages.list>["page"][number],
+  "_id" | "title" | "updatedAt"
+>;
 
 export type DocumentRowProps = {
   document: DocumentSummary;

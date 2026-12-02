@@ -11,11 +11,10 @@ const $transports = new Transports($app, "files").register([
   "attach",
   "generateUploadUrl",
   "list",
-  "read",
   "remove",
   "resolve",
 ]);
 
-export const { attach, generateUploadUrl, list, read, remove, resolve } = $transports;
+export const { attach, generateUploadUrl, list, remove, resolve } = $transports;
 
 export const embeddedRun = Runs.of($app, "files");

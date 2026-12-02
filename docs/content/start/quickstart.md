@@ -43,49 +43,46 @@ export default app;
 ```
 
 **3. Define the schema** in `convex/schema.ts`, with `defineEmbeddedSchema` from
-`@estifanos-sh/convex-embedded/schema`. Each table says where its rows live. The demo's documents
-replicate, each with its likes and tags beside it:
+`@estifanos-sh/convex-embedded/schema`. Each table says where its rows live. The demo's pages
+replicate, each with its tags and lock beside it:
 
 <!-- sample: demos/notes/convex/schema.ts -->
 
 ```ts
-  documents: replicatedTable({
-    // A document's body is its blocks, each a row with its own rich text; the document and each
-    // block hold the order of the blocks beneath them as a list of their ids, so two writers who
-    // add, drop or move blocks at once merge rather than overwrite.
-    body: e.list(v.id("blocks")),
-    // A plain field: the deployment's run of each write decides it, and a write the app's own
-    // rule refuses there (a published document is final) is kept as a revision of the document.
-    status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),
-    reviewer: v.optional(v.string()),
-    slug: v.string(),
+  pages: replicatedTable({
+    space: v.id("spaces"),
+    // A shared space's title; `""` in a private one, whose title is `sealed`.
     title: e.text(),
+    sealed: v.optional(sealedTitle),
+    icon: v.optional(v.string()),
+    body: e.list(v.id("blocks")),
+    trashedAt: v.optional(v.number()),
     updatedAt: v.number(),
   })
-    .index("by_slug", ["slug"])
-    .index("by_updatedAt", ["updatedAt"])
-    .searchIndex("search_title", { searchField: "title" }),
-  // A document's likes and tags, beside it so the document list never materializes them.
+    .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
+    .searchIndex("search_title", { searchField: "title", filterFields: ["space"] }),
+  // A page's tags and lock, beside it so a block's write checks the lock without reading the page's
+  // row, whose body order a keystroke would otherwise read whole (57 KB a keystroke at 2,000
+  // blocks).
   meta: replicatedTable({
-    documentId: v.id("documents"),
-    likes: e.count(),
+    space: v.id("spaces"),
+    page: v.id("pages"),
     tags: e.set(v.string()),
-  }).index("by_documentId", ["documentId"]),
+    locked: v.optional(v.boolean()),
+  }).index("by_page", ["page"]),
 ```
 
-and the documents a device pins stay on it:
+and the pages a device pins stay on it:
 
 <!-- sample: demos/notes/convex/schema.ts -->
 
 ```ts
-  pins: localTable({
-    documentId: v.id("documents"),
-  }).index("by_documentId", ["documentId"]),
+  pins: localTable({ page: v.id("pages") }).index("by_page", ["page"]),
 ```
 
 `replicatedTable` rows live on the deployment and on every device that reads them, `localTable`
 rows never leave the device, and `defineTable` rows stay on the deployment
-([Functions](/guide/functions)). `e.text()`, `e.count()` and `e.set()` declare
+([Functions](/guide/functions)). `e.text()`, `e.list()` and `e.set()` declare
 [collaborative fields](/features/collaborative-fields).
 
 **4. Wire Embedded into the deployment** in `convex/embedded.ts`:
@@ -120,43 +117,48 @@ when the write reaches it. A module imports `replicated` (and `revisions`) from 
 builders, `convex/_embedded/<module>.ts`, which the bundler writes in step 9
 over that module's functions and the ones its handlers can call, so a change to one module leaves
 every other module's deployed bundle as it was; a module that imports `convex/embedded.ts`
-instead fails the build. In `convex/documents.ts`, which imports `./_embedded/documents`:
+instead fails the build. In `convex/pages.ts`, which imports `./_embedded/pages`:
 
-<!-- sample: demos/notes/convex/documents.ts -->
+<!-- sample: demos/notes/convex/pages.ts -->
 
 ```ts
-/** Every document, most recently updated first, a page at a time. */
+/** A space's pages outside the trash, most recently edited first, a page at a time. */
 export const list = replicated.query({
-  args: { paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(documentValidator),
-  handler: async (ctx, args) =>
-    await ctx.db
-      .query("documents")
-      .withIndex("by_updatedAt")
+  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(pageRow),
+  handler: async (ctx, { space, paginationOpts }) => {
+    await member(ctx, space, "viewer");
+    return await ctx.db
+      .query("pages")
+      .withIndex("by_space_and_trashedAt_and_updatedAt", (q) =>
+        q.eq("space", space).eq("trashedAt", undefined),
+      )
       .order("desc")
-      .paginate(pageOptions(args.paginationOpts)),
+      .paginate(paginationOpts);
+  },
 });
 ```
 
-A collaborative field is written as a plain value. In `convex/meta.ts`:
+A collaborative field is written as a plain value. In `convex/pages.ts`:
 
-<!-- sample: demos/notes/convex/meta.ts -->
+<!-- sample: demos/notes/convex/pages.ts -->
 
 ```ts
 /**
- * Adds `delta` to a document's likes. The count is written as a plain value; the engine authors
- * the difference, so likes from every device add up rather than overwrite.
+ * Adds or removes one tag. The set is written as a plain value; the engine authors the membership
+ * change, so tags added on different devices are all kept.
  */
-export const updateLikes = replicated.mutation({
-  args: { id: v.id("documents"), delta: v.union(v.literal(1), v.literal(-1)) },
+export const tag = replicated.mutation({
+  args: { id: v.id("pages"), tag: v.string(), present: v.boolean() },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const meta = await ctx.db
-      .query("meta")
-      .withIndex("by_documentId", (q) => q.eq("documentId", args.id))
-      .first();
-    if (meta === null) throw new Error("Document not found.");
-    await ctx.db.patch(meta._id, { likes: meta.likes + args.delta });
+    await reach(ctx, args.id, "editor");
+    const tag = args.tag.trim().toLowerCase();
+    if (tag.length === 0 || tag.length > TAG_LENGTH)
+      throw new ConvexError({ code: "INVALID_TAG", length: TAG_LENGTH });
+    const meta = await metaOf(ctx, args.id);
+    const tags = meta.tags.filter((held) => held !== tag);
+    await ctx.db.patch(meta._id, { tags: args.present ? [...tags, tag] : tags });
     return null;
   },
 });
@@ -181,22 +183,25 @@ read and write `localTable` rows, read replicated ones, and never reach the depl
 <!-- sample: demos/notes/local/pins.ts -->
 
 ```ts
-import { local } from "../convex/_embedded/local.js";
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
+import { local } from "../convex/_embedded/local.js";
+
+/** Pins or unpins a page on this device; answers whether it is pinned now. */
 export const toggle = local.mutation({
-  args: { documentId: v.id("documents") },
+  args: { page: v.id("pages") },
   returns: v.boolean(),
-  handler: async (ctx, args) => {
+  handler: async (ctx, { page }) => {
     const pin = await ctx.db
       .query("pins")
-      .withIndex("by_documentId", (q) => q.eq("documentId", args.documentId))
+      .withIndex("by_page", (q) => q.eq("page", page))
       .unique();
     if (pin) {
       await ctx.db.delete(pin._id);
       return false;
     }
-    await ctx.db.insert("pins", { documentId: args.documentId });
+    await ctx.db.insert("pins", { page });
     return true;
   },
 });
@@ -211,10 +216,12 @@ their directories:
 <!-- sample: demos/notes/web/vite.config.ts -->
 
 ```ts
-      convexEmbedded({ convexDir, local: localDir }),
+      convexEmbedded({ convexDir, local: localDir, pack }),
 ```
 
-Add `react()` from `@vitejs/plugin-react` to the same `plugins` array. [Browser and Vite](/platform/browser)
+Its schema seals a private space's content, so `pack` signs the device pack with the key
+`.env.local` names ([Sealed fields](/features/sealed-fields)); an application without a sealed
+field leaves it out. Add `react()` from `@vitejs/plugin-react` to the same `plugins` array. [Browser and Vite](/platform/browser)
 lists the options and what the build writes.
 
 An application of your own also needs the page that mounts it: an `index.html` with
@@ -242,30 +249,25 @@ export const held = new Held(client);
 
 The demo hands the client to `ConvexProvider` (`web/src/main.tsx`), and Convex's own hooks read
 and write through it. A query answers and every change to it re-renders, and a mutation commits on
-the device at once. The demo's document details read a document's likes and tags and write them
+the device at once. The demo's page details read a page's tags and lock and write them
 (`api` comes from `convex/_generated/api`):
 
 <!-- sample: demos/notes/web/src/document-meta.tsx -->
 
 ```ts
 /**
- * A document's likes, tags and review status. Likes and tags are collaborative values written as
- * plain ones, so every device's likes add up and tags merge; the status is a plain field changed
- * only by a signed-in reviewer.
+ * A page's tags and lock. Tags are a collaborative set written as plain values, so tags added on
+ * every device merge; a locked page refuses every block write.
  */
 export const DocumentMeta = memo(function DocumentMeta(props: {
-  documentId: Id<"documents">;
-  signedIn: boolean;
+  documentId: Id<"pages">;
   reportError: (error: unknown) => void;
 }): ReactElement {
   const { documentId, reportError } = props;
-  const held = useQuery(api.meta.get, { id: documentId }) ?? null;
-  const current = useQuery(api.review.get, { id: documentId }) ?? null;
-  const updateLikes = useMutation(api.meta.updateLikes);
-  const updateTags = useMutation(api.meta.updateTags);
-  const updateReview = useMutation(api.review.update);
+  const held = useQuery(api.pages.get, { id: documentId })?.meta ?? null;
+  const updateTags = useMutation(api.pages.tag);
+  const updateLock = useMutation(api.pages.lock);
   const [tagDraft, setTagDraft] = useState("");
-  const likes = held?.likes ?? null;
   const tags = [...(held?.tags ?? [])].sort();
 
   const run = (write: Promise<unknown>): void => void write.catch(reportError);
@@ -297,8 +299,8 @@ function RemoteStatus(props: { body: Signal<EditorStatus | null> }): ReactElemen
 ```
 
 A device-only function is a Convex function reference too, imported from its module instead of
-`api`: the demo lists its pinned documents with `useQuery(pinned)` and pins one with
-`client.mutation(toggle, { documentId })`, both imported from `local/pins`.
+`api`: the demo lists its pinned pages with `useQuery(pinned)` and pins one with
+`client.mutation(toggle, { page })`, both imported from `local/pins`.
 
 **9. Generate, deploy and run**, in this order:
 

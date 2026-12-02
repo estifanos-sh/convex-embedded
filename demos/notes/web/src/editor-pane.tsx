@@ -35,7 +35,8 @@ export interface EditorPaneHandle {
 }
 
 interface EditorPaneProps {
-  documentId: Id<"documents">;
+  space: Id<"spaces">;
+  documentId: Id<"pages">;
   empty: ReactElement;
   reopenNonce: number;
   /** Where the open body's save state is shown, outside the editor. */
@@ -82,12 +83,12 @@ function Placed(props: {
  */
 const EditorPane = memo(
   forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(props, ref): ReactElement {
-    const { documentId, onUpload, reportError, reopenNonce, status } = props;
+    const { space, documentId, onUpload, reportError, reopenNonce, status } = props;
     const [retry, setRetry] = useState(0);
     // A restored revision and a retry each open the body afresh.
     const body = useMemo(
-      () => new Body(client, documentId, onUpload),
-      [documentId, onUpload, reopenNonce, retry],
+      () => new Body(client, space, documentId, onUpload),
+      [space, documentId, onUpload, reopenNonce, retry],
     );
     const listRef = useRef<HTMLDivElement | null>(null);
     const fileRef = useRef<HTMLInputElement | null>(null);

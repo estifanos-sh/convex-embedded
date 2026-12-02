@@ -10,6 +10,7 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "blocks").register([
   "convert",
   "edit",
+  "get",
   "image",
   "indent",
   "insert",
@@ -17,11 +18,33 @@ const $transports = new Transports($app, "blocks").register([
   "move",
   "outdent",
   "remove",
+  "sealedImage",
+  "sealedMerge",
+  "sealedSplit",
+  "sealedWrite",
+  "search",
   "set",
   "split",
 ]);
 
-export const { convert, edit, image, indent, insert, merge, move, outdent, remove, set, split } =
-  $transports;
+export const {
+  convert,
+  edit,
+  get,
+  image,
+  indent,
+  insert,
+  merge,
+  move,
+  outdent,
+  remove,
+  sealedImage,
+  sealedMerge,
+  sealedSplit,
+  sealedWrite,
+  search,
+  set,
+  split,
+} = $transports;
 
 export const embeddedRun = Runs.of($app, "blocks");

@@ -116,6 +116,11 @@ export default defineConfig(async ({ mode }) => {
       `Missing Convex deployment URL. Set VITE_CONVEX_URL in ${join(repoRoot, ".env.local")} or the environment.`,
     );
   }
+  // The schema seals a private space's content, so its device pack is signed
+  // (docs/spec/fields/sealed.yaml, Signed): the key is a build secret, a PEM file
+  // `.env.local` names, as the Swift and Gradle plugins read it.
+  const signing = loadEnv(mode, repoRoot, "CONVEX_EMBEDDED_").CONVEX_EMBEDDED_SIGNING_KEY_FILE;
+  const pack = signing ? { signingKey: readFileSync(signing, "utf8") } : undefined;
   // Vite externalizes workspace packages while loading config. A plain package
   // import therefore remains in Node's ESM cache across an in-process server
   // restart, even after the package watcher replaces its hashed chunks. The
@@ -164,7 +169,7 @@ export default defineConfig(async ({ mode }) => {
           classComponents: true,
         },
       }),
-      convexEmbedded({ convexDir, local: localDir }),
+      convexEmbedded({ convexDir, local: localDir, pack }),
       preloadRuntimeAssets(),
       precompressAssets(),
     ],

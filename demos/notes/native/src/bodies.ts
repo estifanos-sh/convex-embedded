@@ -3,17 +3,17 @@ import type { Id } from "$convex/_generated/dataModel";
 import { Body } from "./body";
 
 export class Bodies {
-  readonly #held = new Map<Id<"documents">, Body>();
+  readonly #held = new Map<Id<"pages">, Body>();
 
-  open(id: Id<"documents">): Body {
+  open(space: Id<"spaces">, id: Id<"pages">): Body {
     const held = this.#held.get(id);
     if (held !== undefined) return held;
-    const body = Body.open(id);
+    const body = Body.open(space, id);
     this.#held.set(id, body);
     return body;
   }
 
-  get(id: Id<"documents">): Body | undefined {
+  get(id: Id<"pages">): Body | undefined {
     return this.#held.get(id);
   }
 

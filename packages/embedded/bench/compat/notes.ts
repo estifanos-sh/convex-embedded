@@ -1,7 +1,7 @@
 // The notes demo as the gate's V8 replay runs it (`packages/embedded/bench/compat/replay.ts`): its device
 // functions, as the embedded bundler finds them (`Bundle`, from the package's built `bundler`
-// entry), and a scenario that writes, edits, reads, pages, searches and deletes documents,
-// their bodies, likes, tags and pins.
+// entry), and a scenario that creates a space and a page, edits, reads, pages and searches it,
+// writes its blocks and tags, pins it and trashes it.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -67,7 +67,7 @@ export const notes = async (paths: Paths): Promise<Application> => {
   const local = Reflect.get(opened as object, "localModules") as Record<string, { file: string }>;
   for (const [id, module] of Object.entries(local)) modules[id] = module.file;
   // The device-only tables (`local/schema.ts`) are not in the deployed schema's export.
-  const indexes = { "pins.by_documentId": ["documentId"] };
+  const indexes = { "pins.by_page": ["page"], "recent.by_page": ["page"], "recent.by_at": ["at"] };
   return { name: "notes", dir: root, modules, schema, indexes, plugins: [server] };
 };
 
@@ -76,62 +76,51 @@ const at = (answers: unknown[], step: number, field: string): unknown => {
   return typeof answer === "object" && answer !== null ? Reflect.get(answer, field) : undefined;
 };
 
-/** The notes scenario: each step's arguments drawn from the answers before it. */
+/**
+ * The notes scenario: each step's arguments drawn from the answers before it. Every replicated
+ * handler checks its caller's membership, so under the stub core's `null` identity each refuses
+ * `UNAUTHENTICATED`, in both engines alike.
+ */
 export const scenario: Step[] = [
+  { name: "spaces:create", kind: "mutation", args: () => ({ kind: "shared", title: "Notes" }) },
   {
-    name: "documents:write",
-    kind: "mutation",
-    args: () => ({ slug: "alpha", title: "Alpha", updatedAt: 1 }),
-  },
-  {
-    name: "documents:write",
-    kind: "mutation",
-    args: () => ({ slug: "beta", title: "Beta notes", updatedAt: 2 }),
-  },
-  {
-    name: "documents:editTitle",
-    kind: "mutation",
-    args: (answers) => ({ id: at(answers, 0, "_id"), title: "Alpha prime" }),
-  },
-  {
-    name: "documents:write",
+    name: "pages:create",
     kind: "mutation",
     args: (answers) => ({
-      id: at(answers, 1, "_id"),
-      splices: [{ index: 0, delete: 4, insert: "Gamma" }],
-    }),
-  },
-  { name: "documents:read", kind: "query", args: () => ({}) },
-  { name: "documents:read", kind: "query", args: (answers) => ({ id: at(answers, 0, "_id") }) },
-  { name: "documents:read", kind: "query", args: () => ({ slug: "beta" }) },
-  { name: "documents:read", kind: "query", args: () => ({ prefix: "a", limit: 5 }) },
-  {
-    name: "documents:list",
-    kind: "query",
-    args: () => ({ paginationOpts: { numItems: 1, cursor: null } }),
-  },
-  {
-    name: "documents:search",
-    kind: "query",
-    args: () => ({ query: "prime", paginationOpts: { numItems: 5, cursor: null } }),
-  },
-  {
-    name: "blocks:insert",
-    kind: "mutation",
-    args: (answers) => ({
-      documentId: at(answers, 0, "_id"),
+      space: at(answers, 0, "space"),
       parent: null,
       after: null,
-      type: "heading",
-      props: { level: 2 },
-      text: "second",
+      title: "Alpha",
+    }),
+  },
+  {
+    name: "pages:editTitle",
+    kind: "mutation",
+    args: (answers) => ({ id: answers[1], title: "Alpha prime" }),
+  },
+  {
+    name: "pages:list",
+    kind: "query",
+    args: (answers) => ({
+      space: at(answers, 0, "space"),
+      paginationOpts: { numItems: 1, cursor: null },
+    }),
+  },
+  {
+    name: "pages:search",
+    kind: "query",
+    args: (answers) => ({
+      space: at(answers, 0, "space"),
+      query: "prime",
+      paginationOpts: { numItems: 5, cursor: null },
     }),
   },
   {
     name: "blocks:insert",
     kind: "mutation",
     args: (answers) => ({
-      documentId: at(answers, 0, "_id"),
+      space: at(answers, 0, "space"),
+      page: answers[1],
       parent: null,
       after: null,
       type: "paragraph",
@@ -139,37 +128,23 @@ export const scenario: Step[] = [
       text: "first block",
     }),
   },
-  { name: "documents:outline", kind: "query", args: (answers) => ({ id: at(answers, 0, "_id") }) },
+  { name: "pages:outline", kind: "query", args: (answers) => ({ id: answers[1] }) },
   {
-    name: "documents:blocks",
+    name: "pages:blocks",
     kind: "query",
-    args: (answers) => ({
-      id: at(answers, 0, "_id"),
-      paginationOpts: { numItems: 10, cursor: null },
-    }),
+    args: (answers) => ({ id: answers[1], paginationOpts: { numItems: 10, cursor: null } }),
   },
   {
-    name: "meta:updateLikes",
+    name: "pages:tag",
     kind: "mutation",
-    args: (answers) => ({ id: at(answers, 0, "_id"), delta: 1 }),
+    args: (answers) => ({ id: answers[1], tag: " Work ", present: true }),
   },
+  { name: "pages:get", kind: "query", args: (answers) => ({ id: answers[1] }) },
+  { name: "local/pins:toggle", kind: "mutation", args: (answers) => ({ page: answers[1] }) },
   {
-    name: "meta:updateTags",
-    kind: "mutation",
-    args: (answers) => ({ id: at(answers, 0, "_id"), tag: " Work ", present: true }),
+    name: "local/pins:pinned",
+    kind: "query",
+    args: () => ({ paginationOpts: { numItems: 5, cursor: null } }),
   },
-  { name: "meta:get", kind: "query", args: (answers) => ({ id: at(answers, 0, "_id") }) },
-  {
-    name: "local/pins:toggle",
-    kind: "mutation",
-    args: (answers) => ({ documentId: at(answers, 1, "_id") }),
-  },
-  { name: "local/pins:pinned", kind: "query", args: () => ({}) },
-  { name: "documents:del", kind: "mutation", args: (answers) => ({ id: at(answers, 1, "_id") }) },
-  { name: "documents:read", kind: "query", args: () => ({}) },
-  {
-    name: "documents:write",
-    kind: "mutation",
-    args: (answers) => ({ id: at(answers, 0, "_id"), title: "refused" }),
-  },
+  { name: "pages:trash", kind: "mutation", args: (answers) => ({ id: answers[1] }) },
 ];

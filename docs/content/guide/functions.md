@@ -44,7 +44,7 @@ on the deployment's whole data model (`QueryCtx` from `_generated/server`) refus
 ```ts
 export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token: string) {
   return await db
-    .query("attachments")
+    .query("files")
     .withIndex("by_token", (query) => query.eq("token", token))
     .unique();
 }

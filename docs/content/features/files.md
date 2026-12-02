@@ -34,23 +34,27 @@ async function store(
 }
 
 /**
- * Stores a file on this device and attaches it to a document, online or offline: the device
- * uploads the file before the attachment's replay reaches the deployment.
+ * Stores a file on this device and attaches it to a shared page, online or offline: the device
+ * uploads the file before the attachment's replay reaches the deployment. A private page's file is
+ * posted to `files:generateUploadUrl`'s URL and named by `blocks:sealedImage`, which seals it: a
+ * file stored here stays plain (docs/spec/fields/sealed.yaml, File).
  */
 export const attach = local.action({
   args: {
     bytes: v.bytes(),
     contentType: v.string(),
-    documentId: v.id("documents"),
+    space: v.id("spaces"),
+    page: v.id("pages"),
     name: v.string(),
     token: v.string(),
   },
   returns: v.string(),
-  handler: async (ctx, { bytes, contentType, documentId, name, token }) => {
+  handler: async (ctx, { bytes, contentType, space, page, name, token }) => {
     const { storageId, size } = await store(ctx, bytes, contentType);
     await ctx.runMutation(api.files.attach, {
       contentType,
-      documentId,
+      space,
+      page,
       name,
       size,
       storageId,

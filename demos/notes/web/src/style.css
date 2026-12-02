@@ -473,20 +473,6 @@
     font-size: var(--type-caption);
   }
 
-  .metaLikes {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    border: 1px solid var(--line-standard);
-    border-radius: var(--radius-pill);
-    padding: 2px 9px;
-  }
-
-  .metaLikes:hover:not(:disabled) {
-    border-color: var(--line-emphasis);
-    color: var(--stripe-red);
-  }
-
   .metaTags {
     display: flex;
     min-width: 0;
@@ -548,10 +534,6 @@
 
   .metaStatus select:disabled {
     opacity: 0.6;
-  }
-
-  .metaReviewer {
-    color: var(--content-tertiary);
   }
 
   .pinnedCount {
