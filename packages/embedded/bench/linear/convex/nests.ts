@@ -100,17 +100,17 @@ export const stamp = replicated.internalMutation({
   },
 });
 
-/** A row turned aside by the deployment's own writer: its plain column set, and its text if given. */
-export const retext = replicated.mutation({
-  args: { id: v.id("nests"), body: v.optional(v.string()) },
+/** One row's text written: the earlier record of `backed`. */
+export const text = replicated.mutation({
+  args: { id: v.id("nests"), body: v.string() },
   handler: async (ctx, { id, body }) => {
-    await ctx.db.patch(id, { spent: "turned", ...(body === undefined ? {} : { body }) });
+    await ctx.db.patch(id, { body });
   },
 });
 
 /**
- * The first row's text written unless the row was turned aside, then the last row's plain column
- * by a nested call ({@link Seated}).
+ * The first row stamped by a nested call, then read again: what it holds is written to the last
+ * row's plain column, so the deployment shows what the caller read after the call ({@link Seated}).
  */
 export const peek = replicated.mutation({
   args: { run: v.string() },
@@ -122,8 +122,9 @@ export const peek = replicated.mutation({
     const [first] = rows;
     const last = rows.at(-1);
     if (first === undefined || last === undefined) return null;
-    if (first.spent === undefined) await ctx.db.patch(first._id, { body: `${first.body}!` });
-    await ctx.runMutation(stamped, { id: last._id, n: last.n });
+    await ctx.runMutation(stamped, { id: first._id, n: first.n });
+    const after = await ctx.db.get(first._id);
+    await ctx.db.patch(last._id, { spent: { read: after?.spent ?? null } });
     return null;
   },
 });

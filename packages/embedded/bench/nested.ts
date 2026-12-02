@@ -39,7 +39,7 @@ const fifo = makeFunctionReference<"mutation">("nests:fifo");
 const siblings = makeFunctionReference<"mutation">("nests:siblings");
 const keeps = makeFunctionReference<"mutation">("nests:keeps");
 const list = makeFunctionReference<"query">("nests:list");
-const retext = makeFunctionReference<"mutation">("nests:retext");
+const text = makeFunctionReference<"mutation">("nests:text");
 const peek = makeFunctionReference<"mutation">("nests:peek");
 const get = makeFunctionReference<"query">("nests:get");
 const stored = makeFunctionReference<"query">("local/nests:held");
@@ -84,8 +84,6 @@ const LIMITED =
   "EMBEDDED_INADMISSIBLE: Too many bytes read in a single function execution (limit: 16777216 bytes)";
 /** The functions that take savepoints, whose settlements name revisions that are neither Heads nor rejections. */
 const SAVING = new Set(["nests:saves", "nests:keeps"]);
-/** The function whose run the deployment's writer turns aside, whose Heads are intended. */
-const TURNED = "nests:peek";
 /** Which of two sibling nested calls write: both, only the first, only the second. */
 const SIBLINGS = [
   [true, true],
@@ -127,11 +125,10 @@ type Called = { target: string; args: number; result: number; bytes: number; vie
  *    device holds and over rows it never read, and `nests:keeps` (`CALLS` nested calls each
  *    inserting a row and taking its revision between the caller's) land on the deployment
  *    ({@link Staged}, {@link Made}).
- * 6. `backed`: `nests:peek` from an offline device writes the first row's text, then the last
- *    row's plain column by a nested call; the deployment's writer turns the first row aside, so its
- *    run writes no text there, once leaving the text as the device read it and once moving it:
- *    the moved text, seated at the call and never written, is stored back, so that push writes
- *    more documents than the other ({@link Seated}).
+ * 6. `backed`: an offline device's record writes the first row's text, then `nests:peek` calls
+ *    `nests:stamp` on that row, which writes the text it read to a plain column, and reads the row
+ *    again: the deployment's replay holds the text at the call, the nested call read the text the
+ *    earlier record wrote, and the caller read the nested write ({@link Seated}).
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
  * It writes `PREFIX.backend.SCALE.nested.json` and exits 1 when red.
@@ -317,47 +314,34 @@ export class NestedCheck {
     };
     const ratio = (high: number, low: number) => Math.round((high / Math.max(1, low)) * 10) / 10;
 
-    const backed: { moved: boolean; written: number[] }[] = [];
-    for (const moved of [false, true]) {
-      const run = `backed-${Number(moved)}-${crypto.randomUUID().slice(0, 8)}`;
-      stage = `backed ${run}`;
-      await hosted.mutation(seed, { run, from: 0, count: 2, body: "a" });
-      const stop = await watched(run, 2);
-      await device.online(false);
-      const rows: { _id: string }[] = await hosted.query(list, { run });
-      if (rows[0] !== undefined)
-        await hosted.mutation(retext, { id: rows[0]._id, ...(moved ? { body: "b" } : {}) });
-      try {
+    const run = `backed-${crypto.randomUUID().slice(0, 8)}`;
+    stage = `backed ${run}`;
+    await hosted.mutation(seed, { run, from: 0, count: 2, body: "a" });
+    const stop = await watched(run, 2);
+    await device.online(false);
+    const [first]: { _id: string }[] = await hosted.query(list, { run });
+    try {
+      if (first !== undefined) {
+        await device.mutation(text, { id: first._id, body: "b" });
         await device.mutation(peek, { run });
-      } catch (error) {
-        failures.push(`backed ${run}: the device's run threw ${String(error).slice(0, 400)}`);
       }
-      stop();
-      const since = await marks.fence(hosted);
-      await device.online(true);
-      await device.idle();
-      await marks.fence(hosted);
-      const written = marks
-        .lines(since)
-        .filter(
-          (event) =>
-            event.identifier === "embedded:push" &&
-            !event.error &&
-            !event.occInfo &&
-            JSON.stringify(event.logLines ?? []).includes("nests:stamp"),
-        )
-        .map((event) => Number(record(event.usageStats)?.databaseWriteDocuments ?? 0));
-      backed.push({ moved, written });
+    } catch (error) {
+      failures.push(`backed ${run}: the device's run threw ${String(error).slice(0, 400)}`);
     }
-    const [still, shifted] = backed.map(({ written }) => written.reduce((sum, n) => sum + n, 0));
-    const storedBack = (shifted ?? 0) - (still ?? 0);
-    console.log(
-      `nested: backed: a push whose run read a row the deployment moved and never wrote it writes ${shifted} documents, ${still} where it did not move`,
-    );
-    if (backed.some(({ written }) => written.length !== 1) || storedBack < 1)
+    stop();
+    await device.online(true);
+    await device.idle();
+    await marks.fence(hosted);
+    const backed: { spent?: unknown }[] = await hosted.query(list, { run });
+    const stamped = JSON.stringify(backed[0]?.spent ?? null);
+    const caller = JSON.stringify(backed.at(-1)?.spent ?? null);
+    console.log(`nested: backed: the nested call stamped ${stamped}, the caller read ${caller}`);
+    if (stamped !== JSON.stringify({ n: 0, body: "b" }))
       failures.push(
-        `backed: the row a run seated and never wrote is not stored back in its own push (${JSON.stringify(backed)})`,
+        `backed: the nested call did not read the text its caller's record wrote (${stamped})`,
       );
+    if (caller !== JSON.stringify({ read: { n: 0, body: "b" } }))
+      failures.push(`backed: the caller did not read the nested call's write (${caller})`);
 
     const saved: Record<string, unknown>[] = [];
     for (const [name, reference] of [
@@ -741,13 +725,10 @@ export class NestedCheck {
       Array.isArray(revisions) ? revisions.length : 0;
     const happened = {
       heads: device.settled
-        .filter(
-          ({ outcome, function: name }) =>
-            outcome === "applied" && !SAVING.has(String(name)) && name !== TURNED,
-        )
+        .filter(({ outcome, function: name }) => outcome === "applied" && !SAVING.has(String(name)))
         .reduce((sum, event) => sum + retained(event), 0),
       rejected: device.settled
-        .filter(({ outcome, function: name }) => outcome === "rejected" && name !== TURNED)
+        .filter(({ outcome }) => outcome === "rejected")
         .reduce((sum, event) => sum + retained(event), 0),
     };
     const intended = { heads: 0, rejected: 0 };
@@ -788,7 +769,7 @@ export class NestedCheck {
         floating: floatedAt,
         fifo: fifoAt,
         saved,
-        backed: { pushes: backed, storedBack },
+        backed: { stamped, caller },
         large: { ROWS, WRITTEN, TEXT, LANDING, refused, landed },
       },
     };
