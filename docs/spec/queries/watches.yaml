@@ -363,6 +363,14 @@ Unplaced:
     it.
   from: [principles.Convex, principles.Typed]
 
+Arguments:
+  rule: >-
+    A query whose arguments its validator refuses (an id of another table or none, a missing or
+    extra field) reports `EMBEDDED_INVALID_ARGUMENT` with Convex's `ArgumentValidationError` text,
+    that query's failure alone as Convex's client fails it, never failing the call carrying it nor
+    reading as the endpoint refusing its own arguments (sync/replication.yaml, Answers).
+  from: [Unplaced, principles.Convex, principles.Typed]
+
 StoreRefused:
   rule: >-
     A page answer the store refuses (a table or shape its bundle does not place, a payload the

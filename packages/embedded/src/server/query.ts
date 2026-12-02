@@ -46,6 +46,7 @@ import { REPLICA_TABLE } from "../component/revision";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 
@@ -397,8 +398,9 @@ export async function invokeQueryCapture(
   bytes?: number;
 }> {
   const installation = componentIdentity(component);
-  const result = transported(
-    await runQuery(
+  let returned: unknown;
+  try {
+    returned = await runQuery(
       ctx,
       Transport.reference<"query">(functionName),
       withTransport(args, {
@@ -411,8 +413,13 @@ export async function invokeQueryCapture(
         ...(keys === undefined ? {} : { keys }),
       }),
       { transactionLimits: limits },
-    ),
-  );
+    );
+  } catch (thrown) {
+    const refused = argumentRefused(thrown);
+    if (refused === undefined) throw thrown;
+    return { continueCursor: null, isDone: true, reads: [], refused };
+  }
+  const result = transported(returned);
   if (result.embeddedResult === "ineligible") {
     throw ineligibleQuery(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
   }
@@ -443,6 +450,16 @@ export interface Refused {
   refusal?: string;
   /** An application's `ConvexError` data, as its Convex JSON text (`errorData`). */
   data?: string;
+}
+
+/**
+ * {@link Arguments}: Convex's validator refusing the query's arguments throws from the call before
+ * any handler runs, so no run catches it.
+ */
+function argumentRefused(thrown: unknown): Refused | undefined {
+  if (thrown instanceof ConvexError || !(thrown instanceof Error)) return undefined;
+  if (!thrown.message.includes("ArgumentValidationError")) return undefined;
+  return { message: thrown.message, code: "EMBEDDED_INVALID_ARGUMENT" };
 }
 
 /** The refusal of a run whose redacted error reads `message`, with the `errorData` it kept. */
