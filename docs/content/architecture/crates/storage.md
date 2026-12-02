@@ -23,37 +23,40 @@ not a planner ([design history](/architecture/decisions#why-the-store-is-its-own
 Two things deliberately sit beside the engine rather than in it. File bytes go to append-only
 arenas, written before the commit that names them and cleaned by copying the live records out of
 a sealed arena, so large values never pass through the engine's log and merges. And the writes a
-device has not yet sent go to the outbox, a small write-ahead file whose format is frozen for good
+device has not yet sent go to the outbox, whose format is frozen for good
 (`docs/spec/storage/outbox.md`), so a later build that cannot read the store can still replay them.
+The outbox is the engine's log as well: each commit's engine batch rides as a record in the outbox
+frame that holds the same transaction's calls, so a commit is one write and one seal, and the
+engine keeps no log file of its own.
 
 A queue in an ordered store has a classic trap: popping from the front leaves deletion markers
 that every later read of the front steps over, until a merge drops them, so K pops cost O(K²).
 Each queue here keeps its front, the first key it holds, in a record written with each push and
 pop, and every read starts there (`keyspace/fronts.rs`), as [RocksDB's queue guidance](https://github.com/facebook/rocksdb/wiki/Implement-Queue-Service-Using-RocksDB) keeps each
-queue's first sequence id. A pop steps 3 entries at 2k, 20k and 200k entries.
+queue's first sequence id, so a read and a pop each cost a seek however many entries were popped.
 
 ## Where it sits
 
 - **Depends on:** `lsm`, `sequence` (the field engine), `value`; `pack` in the browser build, where
   the store's [OPFS](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system) files also serve the pack.
-- **Used by:** `kernel`, `remote`, `binding`, `host`, `node`, `bench`.
+- **Used by:** `kernel`, `remote`, `binding`, `host`, `node`, and the bench crates and `tools/derive`.
 
 ## Main types
 
-| Type                         | Role                                                                                                                                            |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EmbeddedStore`              | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)                                          |
-| `Txn`                        | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                                                     |
-| `Driver`                     | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt                                            |
-| `Keys`                       | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`                                             |
-| `Key`, `Record`              | the order-preserving tuple key, and the fixed-order column codec                                                                                |
-| `Plan`, `PlanAnswer`         | the query executor's input (index, bounds, order, limits) and output                                                                            |
-| `query::Expression`          | Convex's filter expression, evaluated over stored rows                                                                                          |
-| `Field`, `Fields`            | the collaborative-field store over the `sequence` engine                                                                                        |
-| `Outbox`, `Frame`, `Carried` | the frozen outbox: `call`, `base`, `settled`, `bound` and `kept` index frames, the kept files' rows and chunked files, and what a reset carries |
-| `Arenas`                     | file bytes in 1 MiB sealed chunks                                                                                                               |
-| `Clock`                      | the store's creation clock, monotonic and durably floored                                                                                       |
-| `StorageError`               | the crate's error, with its lexicon `code()` and `refusal()`                                                                                    |
+| Type                 | Role                                                                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `EmbeddedStore`      | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)                                                                   |
+| `Txn`                | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                                                                              |
+| `Driver`             | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt                                                                     |
+| `Keys`               | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`                                                                      |
+| `Key`, `Record`      | the order-preserving tuple key, and the fixed-order column codec                                                                                                         |
+| `Plan`, `PlanAnswer` | the query executor's input (index, bounds, order, limits) and output                                                                                                     |
+| `query::Expression`  | Convex's filter expression, evaluated over stored rows                                                                                                                   |
+| `held`, `fields`     | collaborative fields: a field held on the `sequence` chunk core, and the device's field log on its fold                                                                  |
+| `Outbox`, `Carried`  | the frozen outbox (format 9): a commit's records (calls, bases, `settled`, `bound`, framing, the kept index) and its engine batch in one frame, and what a reset carries |
+| `Arenas`             | file bytes in 1 MiB sealed chunks                                                                                                                                        |
+| `Clock`              | the store's creation clock, monotonic and durably floored                                                                                                                |
+| `StorageError`       | the crate's error, with its lexicon `code()` and `refusal()`                                                                                                             |
 
 ## Views
 
@@ -87,10 +90,12 @@ The run of a mutation is the one long-held view: `store.run().start` holds the s
 ## Commit and durability
 
 `Txn::atomic` opens one engine transaction. At commit the store raises its creation-time floor
-and commit-sequence mark inside the same transaction, writes the transaction's staged outbox
-frames first, then commits the engine. If the commit fails, the staged calls are settled as
-cancelled. A mutation's rows, its receipt, its push record and its envelope commit together; a
-settlement's id bindings, revisions and outbox frame commit together.
+and commit-sequence mark inside the same transaction, and the engine's commit hands its batch to
+the outbox, which lays it in one frame with the transaction's staged records (a transaction that
+writes no key appends its records as a frame alone). A failed append cuts what it laid before the
+failure is answered, so the commit fails whole, nothing of it in the store or the outbox
+(`docs/spec/storage/outbox.md`, Withdrawn). A mutation's rows, its receipt, its push record and its
+envelope commit together; a settlement's id bindings, revisions and outbox records commit together.
 
 ## Opening
 
@@ -103,16 +108,19 @@ after the replay.
 
 ## Invariants
 
-- **One transaction, one engine frame**; a mutation's reply and its record settle in one store
+- **One transaction, one outbox frame**; a mutation's reply and its record settle in one store
   transaction (`docs/spec/sync/push.yaml`, Settles; `docs/engineering/shape.yaml`, Run).
-- **The outbox.** A call's frame is written ahead of its commit into zeros held past the last
-  frame, every fence orders the outbox before the log's one sync, an open zeroes any tail past the
-  frames it read, compaction rewrites the live frames when dead bytes reach the live bytes, the
-  kept rows it must write again through renames and a reserve's worth, and the format never changes (`docs/spec/storage/outbox.md`, Frozen).
+- **The outbox.** A commit's frame, its records and its batch, is appended forward into zeros held
+  past the last frame, every fence syncs the outbox (the log's one file), an open zeroes any tail
+  past the frames it read, compaction rewrites the live batches and calls when dead bytes reach the
+  live bytes, the kept rows it must write again through renames and a reserve's worth, and the call
+  format never changes (`docs/spec/storage/outbox.md`, Frozen).
 - **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
   the store (`docs/spec/storage/end.md`, Panic).
-- **A field is decoded per operation**: no decoded field is cached, so a read costs what it
-  returns, not the field's pending records (`docs/spec/storage/fields/cost.md`, Resident).
+- **A decoded field stays only while an event holds it** (a live follower, the last local write,
+  a pending row past an answer) and leaves at that event's end, never at a size or count, so a
+  read costs what it returns, not the field's history (`docs/spec/storage/fields/cost.md`,
+  Resident).
 - **Files**: the arenas hold at most about twice the live bytes, and a chunk is written before
   the commit that names it (`docs/spec/files/storage.yaml`, Publish).
 - **Queues read from a stored front**, so popped entries are never rescanned (`docs/spec/principles.yaml`,
@@ -131,9 +139,9 @@ after the replay.
 - **Search:** postings keyed by term then id; a query reads one key a term; an update moves only
   the changed terms, found by tokenizing the row it replaces.
 - **Fields:** a read costs the value it returns times a logarithm; a write touches the pages its
-  edits reach (`fields/paged.rs`, `steps.rs`).
-- **Outbox:** an append is one write; opening reads both files; compaction is linear in live bytes,
-  amortised by its trigger.
+  edits reach (`held/paged.rs`).
+- **Outbox:** a commit's append is one write; opening reads both files' headers and only the
+  current file's frames; compaction is linear in live bytes, amortised by its trigger.
 - **Maintenance:** each commit owes engine work, which the host runs between turns as bounded steps;
   arena cleaning shares them.
 - **What grows:** the engine's levels, the arenas (at most about twice the live file bytes), the

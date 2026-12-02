@@ -3,8 +3,8 @@ title: React Native and Metro
 description: Configure Metro and run the native core on iOS and Android from React Native.
 ---
 
-React Native apps on iOS and Android use `@estifanos-sh/convex-embedded/native`, with the New
-Architecture and a development or release build: a build that links native code, so a host that
+React Native apps on iOS and Android use `@estifanos-sh/convex-embedded/native`, with React
+Native 0.81 or later, the New Architecture and a development or release build: a build that links native code, so a host that
 cannot link it (such as Expo Go) cannot load the module. Native Swift and Kotlin apps use the
 [iOS](/platform/ios) and [Android](/platform/android) clients instead.
 
@@ -35,7 +35,8 @@ module.exports = withConvexEmbedded(getDefaultConfig(__dirname));
 
 An Expo app takes `getDefaultConfig` from `expo/metro-config` instead. The adapter finds the
 application as the [Vite adapter](/platform/browser) does, from Metro's `projectRoot`, and takes
-its options and `root`.
+its options (`withConvexEmbedded(config, { convexDir, local, schema, pack })`) and `root`. A
+schema with a sealed field needs `pack: { signingKey }`, or Metro fails `EMBEDDED_DEFINITION`.
 
 When Metro loads, the adapter writes the generated files every adapter writes
 ([Browser and Vite](/platform/browser)) and compiles the device pack. The development server
@@ -69,7 +70,7 @@ Android API 24.
 
 A native app ships its code in the binary and starts offline with no service worker.
 
-`Session.open(client)` from `/peer` opens a session of the store, as on every client. The core's
+`Session.open(client)` from `/peer` opens a [session](/features/peers) of the store, as on every client. The core's
 own thread runs its endpoint: on iOS it finds the user's devices through Bonjour, which needs the
 `Info.plist` keys [iOS](/platform/ios#sessions) names (Expo's `ios.infoPlist`); on Android it
 links through the relays the deployment's `CONVEX_EMBEDDED_RELAYS` environment variable names,

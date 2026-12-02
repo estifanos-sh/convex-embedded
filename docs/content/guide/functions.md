@@ -55,9 +55,12 @@ export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token
 Each module imports `replicated` and `revisions` from its generated builders,
 `convex/_embedded/<module>.ts`, over a manifest of the module's own functions and every function a reference in its imports can name
 (`api.notes.list`, `internal.notes.archive`, `makeFunctionReference("notes:list")`; a computed
-reference such as `api.notes[name]` names every function of `notes`). `convex/embedded.ts`
+reference such as `api.notes[name]` names every function of `notes`). A module that imports
+`convex/embedded.ts` or another module's generated builders fails the build. `convex/embedded.ts`
 exports the `push` and `pull` endpoints, over the whole manifest. The generated
-`convex/_embedded/local.ts` exports `local`.
+`convex/_embedded/local.ts` exports `local`, and an application with a
+[sealed field](/features/sealed-fields) also gets `convex/_embedded/keys.ts`, the device's own
+keys.
 
 | Builder                                          | Runs                                                                                                         |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
@@ -215,7 +218,7 @@ deployment's copy, and the deployment runs a mutation naming a row the device do
 device-only query naming such a row has no copy to answer: it loads until a held query returns the
 row.
 
-Three patterns are worth knowing:
+Four patterns are worth knowing:
 
 - **A check before a write reads a row too.** A mutation guarded by `ctx.db.get(parent)` needs
   `parent` held, or it refuses offline. Hold what your mutations read, not just what a screen shows.
@@ -248,7 +251,8 @@ register(t);
 ## Further reading
 
 - [Client](/guide/client), how a call reaches these functions.
-- [Collaborative fields](/features/collaborative-fields) and [revisions](/features/revisions).
+- [Collaborative fields](/features/collaborative-fields), [sealed fields](/features/sealed-fields)
+  and [revisions](/features/revisions).
 - [Shipping updates](/guide/updates), deploying a change while older builds still write.
 - Convex's [functions](https://docs.convex.dev/functions), [scheduling](https://docs.convex.dev/scheduling)
   and [pagination](https://docs.convex.dev/database/pagination), which these builders keep.

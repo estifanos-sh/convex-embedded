@@ -77,6 +77,10 @@ lands; offline, a read of it before its bytes arrive is refused `EMBEDDED_PENDIN
 answered `null`. It leaves the device once no held page names it,
 and a delete on the deployment takes it off every device.
 
+A file named by a [sealed field](/features/sealed-fields#sealed-files)
+(`e.sealed(v.id("_storage"), audience)`) is sealed on the device before it uploads, so the
+deployment stores only its envelope; `getUrl` on a member's device serves the opened bytes.
+
 The sha256 is encoded as the deployment encodes it: base64 in a `_storage` document, hex from
 `ctx.storage.getMetadata`, and base64 in `ctx.storage.store(blob, { sha256 })`, which refuses a
 blob whose digest differs.

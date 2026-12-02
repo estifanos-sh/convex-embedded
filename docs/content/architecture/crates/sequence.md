@@ -6,14 +6,16 @@ description: The merge engine for collaborative fields, its write law, ids and w
 `crates/sequence` is the engine behind collaborative fields, apart from any store. It holds two
 engines, each for the kinds the product runs on it, and what both share:
 
-- the **chunk core** (`chunk`): text, set, count, and lists and trees of plain values. A
-  container is a router of chunks, each an incarnation's live chars (or items, or keyed entries)
-  in key order with their marks, kept by a fold that applies records' ops in commit order and
+- the **chunk core** (`chunk`): text, set, count, lists and trees whose items are plain values or
+  objects whose declared keys are counts, sets, cells and maps of those, and maps whose fields are
+  cells, values or such kinds (`docs/spec/fields/merge.yaml`, Holds). A container is a router
+  of chunks, each an incarnation's live chars (or items, or keyed entries) in key order with
+  their marks, kept by a fold that applies records' ops in commit order and
   re-keys a chunk past its bound. The device holds it through `storage::held`, the deployment
   through `component/chunked`.
-- the **order-free fold** (`fold`): rich text, and lists or trees of objects with declared
-  fields. A field is the rows its writers logged; the fold of a set of rows is one value in every
-  causal order they arrive in (`docs/spec/fields/merge.yaml`, Fold), and a view at a frontier is
+- the **order-free fold** (`fold`): rich text, and lists or trees whose items nest a text, rich
+  text, list or tree. A field is the rows its writers logged; the fold of a set of rows is one
+  value in every causal order they arrive in (`docs/spec/fields/merge.yaml`, Fold), and a view at a frontier is
   that fold filtered to the rows the frontier names. The device keeps it in its field log
   (`storage::fields`), the deployment in `component/sequenced`.
 - the **write law** (`diff`): the edits a plain value written with `ctx.db.patch` authors against
@@ -44,7 +46,7 @@ What decides a conflict is not this machinery but the deployment's run of the sa
 
 - **Depends on:** `value`, `rustc-hash`.
 - **Used by:** `storage` (the device's field log and held fields), `remote` (records, writers,
-  kinds), `bench`.
+  kinds), the bench crates and `tools/derive`.
 
 ## Main types
 

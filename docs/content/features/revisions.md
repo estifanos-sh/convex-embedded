@@ -45,8 +45,10 @@ Every helper takes `ctx` first and the row's `Id<table>`:
   returns one of them or `null`.
 - `restore(ctx, id, revId)` patches a revision's values back over the row with `ctx.db.patch`,
   keeping the row as it stood as a `displaced` revision, so a collaborative field merges with
-  whatever other writers changed since and the restore is itself undoable. A revision that records
-  the row deleted (`deleted: true`) deletes it. It replicates as the mutation that called it.
+  whatever other writers changed since and the restore is itself undoable. A list item or tree
+  node dropped since comes back as a new item under a fresh `_id`; one still held is moved. A
+  revision that records the row deleted (`deleted: true`) deletes it. It replicates as the
+  mutation that called it.
 - `remove(ctx, id, revId)` deletes a retained revision; the active one stays. Nothing else
   deletes one.
 
@@ -70,9 +72,10 @@ revision stays until the application `remove`s it.
 
 Every helper throws a `ConvexError` whose `data.code` is `EMBEDDED_INVALID_ARGUMENT` for an id of
 another table. Beyond that: `create` and `restore` throw it for a missing row, `restore` also for a
-missing revision, and `get` returns `null` for a missing row or revision, `list` an empty page for
+missing revision and for a row since deleted (its revisions stay readable), and `get` returns `null` for a missing row or revision, `list` an empty page for
 a missing row, and `remove` returns `null` for an unknown revision (it throws for the active one).
-All of them work offline.
+A revision is one Convex document: one whose row's value comes within 325 bytes and twice the table's
+name of 1 MiB is refused `EMBEDDED_INADMISSIBLE` (`limitExceeded`) and writes nothing. All of them work offline.
 
 ## Further reading
 

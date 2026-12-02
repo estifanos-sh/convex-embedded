@@ -36,36 +36,39 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Coarser).
 
 ## Where it sits
 
-- **Depends on:** `storage`, `sequence`, `value`.
+- **Depends on:** `storage`, `sequence`, `seal` (keyrings and sealed fields), `endpoint` (peer
+  links), `value`.
 - **Used by:** `kernel` (which builds the driver, feeds it and supervises it), `binding` (its
-  options and tick conversions), `bench`.
+  options and tick conversions), the bench crates and `tools/derive`.
 
 ## Main types
 
-| Type                     | Role                                                                                                                                                   |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `RemoteDriver`           | `open`, `input(now, Input)`, `effects()`, `wake`, `connected`                                                                                          |
-| `Input`                  | a command, a socket's connection, frame or close, a token, an upload or download completion, the network                                               |
-| `Effect`                 | connect, send, receive (one frame of credit), close, auth, upload, download, cancel, the turn's tick, query results, a call's answer, the driver's end |
-| `Command`                | pull (push and re-run what is owed), identity, authenticate, scope, action, mutation, subscribe, unsubscribe, close                                    |
-| `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                             |
-| `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                         |
-| `PushLane`, `Settlement` | queued records out as batches; one record's answer applied in one store transaction                                                                    |
-| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, watch, let go                                                                             |
-| `Feeds`                  | one feed per collaborative field a held page discloses, and snapshot installs                                                                          |
-| `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                        |
-| `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                     |
-| `Reconnect`, `Silence`   | two of the three clocks                                                                                                                                |
-| `Store`                  | the store, fenced to the session's identity partition                                                                                                  |
-| `Claims`                 | which auth provider holds the session: ranked by whether its source is fresh or its identity served, then by the latest set (used by the core)         |
-| `RemoteError`            | the crate's error, with its lexicon code                                                                                                               |
+| Type                     | Role                                                                                                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RemoteDriver`           | `open`, `input(now, Input)`, `effects()`, `wake`, `connected`                                                                                                                 |
+| `Input`                  | a command, a socket's connection, frame or close, a token, an upload or download completion, the network                                                                      |
+| `Effect`                 | connect, send, receive (one frame of credit), close, auth, upload, download, cancel, a refusal, the turn's tick, query results, a call's answer, a log line, the driver's end |
+| `Command`                | pull (push and re-run what is owed), authenticate, scope, action, mutation, subscribe, unsubscribe, close                                                                     |
+| `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                                                    |
+| `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                                                |
+| `PushLane`, `Settlement` | queued records out as batches; one record's answer applied in one store transaction                                                                                           |
+| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, watch, let go                                                                                                    |
+| `Feeds`                  | one feed per collaborative field a held page discloses                                                                                                                        |
+| `held`                   | one writer's held collaborative fields and the one call it has on the wire (`docs/spec/sync/push.yaml`, Serial)                                                               |
+| `link`                   | the peer link machine: a session's links to its other members, inputs in and effects out like the driver (`docs/spec/sync/peers.yaml`)                                        |
+| `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                                               |
+| `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                                            |
+| `Reconnect`, `Silence`   | two of the three clocks                                                                                                                                                       |
+| `Store`                  | the store, fenced to the session's identity partition                                                                                                                         |
+| `Claims`                 | which auth provider holds the session: ranked by whether its source is fresh or its identity served, then by the latest set (used by the core)                                |
+| `RemoteError`            | the crate's error, with its lexicon code                                                                                                                                      |
 
 ## The endpoints
 
-| Endpoint        | Kind            | What the driver asks                                                                                                 |
-| --------------- | --------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation and binding; a snapshot's open and close                     |
-| `embedded:pull` | public query    | `identity` (the contract check), `open` and `rerun` of a page, its standing `rows` read, a `feed`, a `snapshot` read |
+| Endpoint        | Kind            | What the driver asks                                                                                                                                                                                               |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation (`upload`) and binding (`uploaded`); a held field's `open`; a deployment-decided mutation's `forward`; the device's `directory` row; a `reset`             |
+| `embedded:pull` | public query    | `identity` (the contract check) and `contract`; `open` and `rerun` of a page and its standing `rows` read; a held field's `chunks`, `status` and `markers`; `resolve`, `owed` and `unlogged` rows; the `directory` |
 
 They are built in `packages/embedded/src/server` (`push.ts`, `pull.ts`) and exported by
 the application. A page open is one `pull` query, whose answer lands the page under an id the
@@ -75,12 +78,13 @@ keeps no page.
 ## A turn
 
 Each input is one turn. The driver applies it, then runs its lanes in a fixed order: settle and
-dispatch the push lane, write the scope, reconcile held pages, land changed page results, then
-uploads and downloads, and finally release the turn's tick (the rows and tables it changed, the
-settlements it made) for the core's watches.
+dispatch the push lane, write the scope, reconcile held pages, land changed page results, take the
+held fields' turn, then uploads and downloads, the directory, keyrings and carried records, and
+finally release the turn's tick (the rows and tables it changed, the settlements it made) for the
+core's watches.
 
-The push lane keeps at most one batch on the wire, sends it only when no merged record awaits its
-feed, and settles in counter order. A record is re-sent on each new connection, and the
+The push lane keeps at most one call on the wire, sends the next on its answer, and settles in
+counter order (`docs/spec/sync/push.yaml`, Serial). A record is re-sent on each new connection, and the
 deployment answers one it already settled with its receipt, so it runs once.
 
 ## The clocks

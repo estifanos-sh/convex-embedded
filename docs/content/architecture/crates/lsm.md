@@ -4,9 +4,10 @@ description: The log-structured key-value engine every device store runs on, its
 ---
 
 `crates/lsm` is the storage engine under the device store: an ordered key-value engine with
-transactions, a commit log, immutable sorted segments and a two-slot manifest, each unit sealed
-under AES-256-GCM, over an abstract file interface. It knows nothing of documents, Convex or replication; `crates/storage`
-gives its keys meaning.
+transactions, immutable sorted segments and a two-slot manifest, each unit sealed under
+AES-256-GCM, over an abstract file interface, its commit log kept in a journal its owner holds (the
+store's outbox). It knows nothing of documents, Convex or replication; `crates/storage` gives its
+keys meaning.
 
 ## The idea
 
@@ -36,18 +37,17 @@ What `crates/lsm` keeps from that lineage, and where it says so:
 - **[TigerBeetle's](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig) compaction pacing.** Each commit accrues the share of owed work that its bytes
   take of the room left before the log reaches its backlog, recalculated at every commit as
   TigerBeetle's `src/lsm/compaction.zig` paces compaction (values remaining over beats remaining).
-  Before this, maintenance was paced by constants and its debt saturated; with it, a step's p99
-  went from 3.4 ms to 63 µs.
-- **A blocked [Bloom filter](https://doi.org/10.1007/978-3-540-72845-0_9)** per partition of a segment: every probe of a key falls in one 64-byte cache line.
-  A present key reads 0.94 blocks instead of 1.93, and an absent one 0.05 instead of 1.26.
+- **A blocked [Bloom filter](https://doi.org/10.1007/978-3-540-72845-0_9)** per partition of a segment: every probe of a key falls in one 64-byte cache line,
+  at 10 bits a key, so a key the partition does not hold passes about 1% of the time.
 - **[RocksDB's partitioned index and filters](https://github.com/facebook/rocksdb/wiki/Partitioned-Index-Filters).** Each run of blocks is
   followed by its partition of the block index and filter, about 4 KiB, read through the block
   cache; a segment keeps only its table of partitions resident, and a builder holds one
-  partition, never a whole segment's index and filter. At 100,000 rows the resident tables went
-  from 0.90 MiB to 7 KB.
-- **A [CLOCK](https://multicians.org/paging-experiment.pdf) cache** for blocks and partitions, the classic one-hand approximation of LRU: 200 point reads after a
-  48 MB scan read no file (133 before). Only a query's reads admit blocks; a write's admit
-  partitions, and a merge's nothing.
+  partition, never a whole segment's index and filter. At 100,000 rows of 100 bytes the resident
+  tables take 7 KB, where the whole index and filter took 0.9 MiB (`docs/spec/storage/segments.md`,
+  Partitions).
+- **A [CLOCK](https://multicians.org/paging-experiment.pdf) cache** for blocks and partitions, the classic one-hand approximation of LRU. Only a
+  query's reads admit blocks; a write's admit partitions, and a merge's nothing, so neither evicts
+  what queries keep reading (`docs/spec/storage/segments.md`, Admission).
 
 What it changes:
 
@@ -67,25 +67,30 @@ What it changes:
   then read a file, and values went back into the memtable (`a2d2f077346d`). File bytes are kept
   apart instead, in the store's arenas.
 - **Barriers, not full syncs, for maintenance** on [Apple platforms](https://developer.apple.com/documentation/xcode/reducing-disk-writes): `F_BARRIERFSYNC` orders a
-  segment before the manifest that names it at 0.7–1.2 ms against 4.0–5.3 ms for `F_FULLFSYNC`,
-  which a durability fence still uses.
+  segment before the manifest that names it, where a durability fence still uses `F_FULLFSYNC`.
+- **The outbox is the log.** The engine keeps no log file: each commit's batch rides as a record
+  in the outbox frame that holds what the same transaction wrote there, so a commit is one write
+  and one seal, and a frozen log is a span of the outbox's batches that its fold's publish leaves
+  dead for the outbox's compaction (`docs/spec/storage/outbox.md`, Batch, Recycled).
 
 Why the device store is this engine at all, and not the SQLite-based store it replaced, is told on
 [design history](/architecture/decisions).
 
 ## Where it sits
 
-- **Depends on:** `value`, only for its varint helpers (`Lax`, `Writer::varint`); `lz4_flex` for
-  block compression; `libc` on Apple platforms for the ordering barrier.
-- **Used by:** `storage` (its driver, arenas, outbox and OPFS files) and `bench`. The core reaches
-  it only through the store.
+- **Depends on:** `value`, only for its varint helpers (`Lax`, `Writer::varint`); `aes` and
+  `ghash` for the cipher; `lz4_flex` for block compression; `libc` on Apple platforms for the
+  ordering barrier.
+- **Used by:** `storage` (its driver, arenas, outbox and OPFS files) and the bench crates
+  (`bench/store`, `bench/trace`). The core reaches it only through the store.
 
 ## Main types
 
 | Type                         | Role                                                                                                                    |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `Engine`                     | `open` (recovery), `transaction`, `snapshot`, `commit`, `flush`, `close`, `maintenance`, `counters`                     |
-| `Transaction`                | `read`, `read_many`, `scan`, `visit`, `write`, `delete`, `delete_range`, `commit`, over an overlay                      |
+| `Engine`                     | `open_with` (recovery), `transaction`, `snapshot`, `commit`, `flush`, `close`, `maintenance`, `counters`                |
+| `Transaction`                | `read`, `read_many`, `scan`, `visit`, `write`, `delete`, `delete_range`, `savepoint`, `commit`, over an overlay         |
+| `Journal`                    | where the commits lie: `append`, `sync`, `order`, `replay`, `retire`; the store's outbox implements it                  |
 | `Options`                    | `backlog` (log bytes before a fold), `cache`, `files`, `reserved`, `filtered` (the keys a segment's Bloom filter holds) |
 | `Maintenance`                | the counted state machine: `wake` answers whether a step is owed and its budget; `step` does it                         |
 | `Io`, `File`                 | the file interface: `read`, `write`, `sync`, `order` (a barrier that defaults to `sync`), `truncate`                    |
@@ -95,19 +100,17 @@ Why the device store is this engine at all, and not the SQLite-based store it re
 
 ## How it works
 
-**Commit.** A transaction buffers its writes in an overlay. `commit` appends them to the log as one
-frame (`[length][sequence][synced]`, then `[salt]` on a log's first frame under it, then
-`[payload][tag]`, the payload sealed at its sequence under the salt) and
+**Commit.** A transaction buffers its writes in an overlay. `commit` hands them to the journal as
+one batch (its sequence, the first sequence no completed sync covered, and its operations), which
+the outbox lays as a record of the commit's one sealed frame, and
 inserts them into the memtable, a skip list whose readers take no lock; once it holds as many
 bytes as the log's sorted run, the commit sorts it into that run, one entry a key in a segment's
 block encoding, and a fresh memtable takes the next commits. A commit is durable only
 when it asks to be or when `flush` or `close` syncs the log; the store asks for durability on the
 commits its laws name.
 
-**Maintenance.** Past `backlog` bytes of log, the memtable is sorted into its run and frozen, and the next log begins in
-the file of the last one folded, written over from its start: an old frame left there carries an
-earlier sequence, so a replay stops at it, and no zeros are written ahead until a log outgrows the
-file.
+**Maintenance.** Past `backlog` bytes of log, the memtable is sorted into its run and frozen, and
+the next log begins at the next batch of the same journal: a freeze opens no file.
 Maintenance then folds the frozen run into a new segment, in steps of at most `STEP` bytes,
 and merges segments by a tier rule: each segment must weigh more than twice all newer segments
 together. Each step is owed by commits, never by time: commits accrue debt, and a commit pays at
@@ -120,33 +123,39 @@ segment whose range deletion hides them in the segments behind it, which scans t
 cost follows those keys, never the store, and the scans' waste pays it.
 
 **Publishing.** A new segment is ordered (a barrier, `F_BARRIERFSYNC` on Apple) before the
-manifest that names it; the manifest slot is ordered before the files it replaced are deleted.
+manifest that names it; the manifest slot is ordered before the files it replaced are deleted, and
+the journal is told to retire every batch below the first log frame the manifest names.
 
 **Reads.** A reader pins a `Version` (the live memtable and its run, the frozen run and the segment list) and
 reads without the engine's state or work locks (pinning clones one `Arc` under a mutex). Replaced segments wait until no pinned version reads them.
 
-**Recovery.** `open` deletes every file the newest manifest does not name, opens the segments it
-names, replays the frozen log if there is one, then the live log's prefix of
-consecutive frames that open, and cuts the rest. A failed frame whose successor records a sync that covered
-it is not a torn tail: the open answers `Corrupt`, and the store empties and reopens.
+**Recovery.** `open_with` deletes every file the newest manifest does not name, opens the segments
+it names, and replays the journal's batches from the frozen log's first (the live log's when no
+fold is under way), each one sequence past the one before. The journal reads no frame past its torn
+tail and cuts it; a batch out of sequence, or a store needing a batch the journal no longer holds,
+is the store's bytes lost: the open answers `Corrupt`, and the store empties and reopens.
 
 ## Formats
 
-- **Log frame**: length, sequence, the first frame no completed sync had covered, and the log's
-  salt when the frame is the first sealed under it, then write, delete and range-delete ops,
-  sealed at the frame's sequence under that salt, then the tag.
+- **Batch**: the engine's write, delete and range-delete operations, each a kind byte, the key's
+  length and the key, and for a write the value's length and the value. The outbox stores it as a
+  record (kind `0x81`) of the commit's frame: its sequence, the first sequence no completed sync
+  had covered, the operations as one LZ4 block, then their length, sealed with the frame
+  (`docs/spec/storage/outbox.md`, Records).
 - **Segment**: 4 KiB blocks with a restart every 16 entries, each stored as one [LZ4 block](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) behind
   its packed length and size, sealed at its number under the segment's salt, and its tag; each
   run of blocks followed by its partition of the block index and a blocked Bloom filter (10 bits
   a key, over the keys the owner's `Options::filtered` admits), sealed at 2^63 past its number;
   then a sealed table of the partitions, range deletions and the segment's id, then a footer
   holding the salt.
-- **Manifest**: two 4096-byte slots, each sealed and holding its version, the store's id, the
-  generation, the log ids and the segment ids; the newest slot that opens wins.
+- **Manifest**: two 4096-byte slots, each sealed and holding its version, the store's id, the live
+  log's generation and first sequence, the frozen log's while a fold is under way, and the segment
+  ids; the newest slot that opens wins.
 
 ## Files on each host
 
-Natively the store opens a `PoolIo` over 48 files beside the store's path. In the browser,
+Natively the store opens a `PoolIo` over 48 files, the store's path and 47 beside it, two of them
+reserved for the file arenas; the outbox's four files lie beside the pool. In the browser,
 `crates/storage/src/opfs.rs` implements `File` over the [OPFS sync access handles](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemSyncAccessHandle) the worker opened
 before the module started, again as a pool; there `order` is a full sync. The pool is the design of [SQLite's
 `opfs-sahpool` VFS](https://sqlite.org/wasm/doc/trunk/persistence.md): every handle is opened once, up front, so every read and write after that is
@@ -160,15 +169,16 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
 
 - Maintenance is counted, never timed; at most one step is outstanding.
 - Only `flush`, `close` or a durable commit syncs the log; maintenance only orders.
-- Log before manifest, segment before manifest, manifest before deleting.
+- Log before manifest, segment before manifest, manifest before deleting: a freeze orders the
+  outbox before the manifest that names the next log.
 - An open owns its directory: what the manifest does not name is deleted.
 - The files a store holds stay within its pool.
 
 ## Where the cost lives
 
-- **Commit:** one frame append and a skip-list insert, O(log n) in the memtable, and the sort
-  of the memtable into the run whenever it reaches the run's bytes: the sorts write about twice
-  the bytes logged.
+- **Commit:** one batch in the outbox's frame and a skip-list insert, O(log n) in the memtable,
+  and the sort of the memtable into the run whenever it reaches the run's bytes: the sorts write
+  about twice the bytes logged.
 - **Point read:** the memtables and their runs (a search of the run's restarts by their keys,
   then a walk of one restart run), then each segment newest first: a binary search of its table,
   the partition holding the key, a Bloom probe (one 64-byte line; none for a key the filters leave

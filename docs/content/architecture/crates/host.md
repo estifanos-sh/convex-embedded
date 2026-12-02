@@ -36,18 +36,18 @@ loop.
 
 ## Where it sits
 
-- **Depends on:** `kernel`, `binding`, `storage`, `pack`, `mio`; `value` with an ABI; `jni` with
-  `abi-jni`; `endpoint` (with its byte-stream relay carrier) and `libc` with `endpoint`.
+- **Depends on:** `kernel`, `binding`, `storage`, `pack`, `value`, `mio`; `jni` with `abi-jni`;
+  `endpoint` (with its byte-stream relay carrier), `seal` and `libc` with `endpoint`.
 - **Used by:** `packages/swift` (only `Sources/ConvexMobile/Core.swift` calls the C ABI),
-  `packages/kotlin` (through JNI), the React Native module in `packages/embedded` (`cpp/`, `ios/`,
-  `android/`), the Node addon (`crates/node`, for the endpoint), and `bench` under its `device`
-  and `endpoint` features.
+  `packages/kotlin` (through JNI), the React Native module in `packages/platforms/react-native`
+  (`cpp/`, `ios/`, `android/`), the Node addon (`crates/node`, for the endpoint), and `bench/core`
+  with `abi-c`.
 
 ## Main types
 
 | Item                     | Role                                                                                                                                      |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `Host`                   | a store's handle: `open`, `call`, `give`, `frame`, `chunk`, `append`, `export`, `close`                                                   |
+| `Host`                   | a store's handle: `open`, `call`, `give`, `frame`, `chunk`, `append`, `export`, `suspend`, `resume`, `close`                              |
 | `Performer`              | what a platform implements: `perform(Turn)` for a turn's effects, `failed` for a failure                                                  |
 | `Turn`                   | a turn's reply: the step, and each effect, which the platform performs or leaves for the application                                      |
 | `Answer`, `Once`         | reply channels that settle exactly once, and settle as closed if dropped unsent                                                           |
@@ -62,10 +62,12 @@ loop.
 | `cem_open_path`                                                | opens a store under its key with the platform's performer table                             |
 | `cem_store_slot`                                               | the name of the slot the store's key lives in, read or filled before the open               |
 | `cem_call`, `cem_give`, `cem_frame`, `cem_network`             | a call answered at once; inputs for a turn, numbered; a socket's frame; the network's state |
+| `cem_dial`                                                     | the deployment's sync URL and header                                                        |
+| `cem_suspend`, `cem_resume`                                    | letting the store's lease go at the process's suspension, and taking it again               |
 | `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file` | file bytes, a chunk at a time                                                               |
 | `cem_map`, `cem_place`, `cem_delete_path`, `cem_close`         | mapping or placing a pack; deleting a store; closing                                        |
-| `cem_rows_walk`                                                | walks a page's rows (`binding::rows`) into a sink                                           |
-| `cem_json_read`, `cem_json_write`, `cem_buffer_free`           | JSON to and from the value encoding; freeing a returned buffer                              |
+| `cem_rows_walk`, `cem_value_walk`                              | walks a page's rows (`binding::rows`) or one value (`binding::values`) into a sink          |
+| `cem_json_read`, `cem_buffer_free`                             | Convex JSON into the value encoding; freeing a returned buffer                              |
 | `CemPerformer`                                                 | the performer table: `perform`, `app` and `release`                                         |
 | `Java_dev_convex_embedded_host_Native_*`                       | the JNI entry points                                                                        |
 | `cem_android_*`                                                | the React Native Android platform bridge                                                    |
@@ -107,6 +109,10 @@ names, the thread's one timer. The endpoint's sockets register with that same po
 A frame's reader blocks in `Host::frame` until the core has taken that frame, so frames never pile
 up in memory faster than the driver consumes them; when nothing reads, the core lets them go.
 
+The iOS and Android libraries install `value::region::Regions` as their global allocator (set by
+`tools/build.ts` on the library alone), so a core turn's blocks come from a region its end returns
+to the system (`docs/spec/storage/arenas.md`, Regions).
+
 A store is named by the number its open answered, which is never reused. Once its thread has
 closed the store, its inbox is let go, so a completion that outlives the store (a socket reader, a
 late transfer) is refused as closed rather than reaching another store.
@@ -116,7 +122,12 @@ late transfer) is refused as closed rather than reaching another store.
 `endpoint` (the feature both ABIs and the Node addon enable) runs the sans-I/O endpoint of
 `crates/endpoint` on the loop: `net.rs` holds the UDP socket and the relay's TCP socket on the
 loop's poll, and the endpoint carries the relay's WebSocket over that byte stream itself, with TLS
-through rustls for `https`. QUIC's loss and idle deadline is the loop's one timer.
+through rustls for `https`. QUIC's loss and idle deadline is the loop's one timer. `station.rs`
+serves the endpoint and the local network's DNS-SD on one poll, which the native loop and the Node
+addon's endpoint thread each hold: mDNSResponder's `dns_sd` on Apple (`discovery.rs`), the crate's
+own Multicast DNS on Linux (`mdns.rs`, `responder.rs`), and on Android the platform's `NsdManager`,
+handed what to advertise and browse. The loop performs the session's `listen`, `dial`,
+`transmit`, `unlink` and `browse` itself (`peer.rs`) and hands the core what the station reports.
 
 A socket's read buffer is sized by what its peer may send: the UDP socket's one datagram of the
 `max_udp_payload_size` the endpoint advertises free before each read, in one buffer that makes
@@ -152,7 +163,7 @@ when bytes had already gone into it.
 - An event is one lookup of its store's inbox, O(log open stores), and a copy of its bytes.
 - A turn's reply is walked once and compacted in place as the platform takes its effects.
 - A file is read a chunk per round trip to the core's thread, reusing one buffer.
-- The bench's `scale host` gate counts the loop's allocations at n and 10n effects.
+- The bench's `scale host` gate (`bench/core`) counts the loop's allocations at n and 10n effects.
 - Every ABI entry point copies its input bytes once into the core's queue; the performer decodes
   only the effects the loop answers itself, and copies the platform's effects once into their own
   reply, the rest compacted in place.

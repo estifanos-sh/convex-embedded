@@ -3,7 +3,11 @@ title: Node and Bun
 description: Run the native core on a worker thread with the packaged addon.
 ---
 
-Node and Bun run the core (the store, replication and the QuickJS runtime the device-capable
+```sh
+npm install @estifanos-sh/convex-embedded convex
+```
+
+The package needs Node 22.12 or later. Node and Bun run the core (the store, replication and the QuickJS runtime the device-capable
 Convex functions run in) on a `worker_threads` Worker the client starts, from the packaged
 native addon. Your program's
 main thread only posts calls to it and receives their answers, as a browser page does with its
@@ -71,7 +75,7 @@ same build finds them there. A build without `compile` embeds nothing.
 Each platform's native addon and pack compiler ship in a package of their own,
 `@estifanos-sh/convex-embedded-<target>`, which the main package names as an optional dependency at
 its exact version, so an install fetches only the one for its operating system and architecture
-(`os`, `cpu` and `libc`) and the install command stays the one above. The worker loads the addon
+(`os`, `cpu` and `libc`) and the install command stays the one at the top of this page. The worker loads the addon
 from that package; an install that omits optional dependencies (`--omit=optional`,
 `--no-optional`) has none and the client refuses with `EMBEDDED_RUNTIME`, naming the package to
 add. `@estifanos-sh/convex-embedded-darwin-arm64` carries both, so the Node and Bun clients run on
@@ -83,9 +87,23 @@ addon was resolved.
 The bundler compiles an application's handlers into a bytecode pack with the pack compiler beside
 the addon (`@estifanos-sh/convex-embedded-<target>/pack`) and the device shim the main package ships
 under `dist/runtime`. Set `CONVEX_EMBEDDED_PACKER` to an
-absolute path to use a source-built compiler.
+absolute path to use a source-built compiler. A schema with a sealed field is built with the
+adapter's `pack: { signingKey }` ([Shipping updates](/guide/updates#signing-the-pack)), or the
+build fails `EMBEDDED_DEFINITION`; the worker verifies the pack under the key the generated module
+carries.
 
 Node and Bun do not use the browser's WebAssembly module, Metro, or cross-origin isolation.
+
+## Sessions
+
+`Session.open(client)` from `@estifanos-sh/convex-embedded/peer` opens a [session](/features/peers) of the store, as
+on every client: each write is shared with the signed-in user's other devices as it lands, before
+the deployment answers. The worker's endpoint finds them on the local network through DNS-SD
+(macOS's mDNSResponder, or on Linux, with a source-built addon, the addon's own Multicast DNS),
+and reaches the rest through the relays the deployment's
+`CONVEX_EMBEDDED_RELAYS` environment variable names (`npx convex env set CONVEX_EMBEDDED_RELAYS
+https://relay.example`, several comma-separated). `state()` and `subscribeToState(cb)` read where
+it stands, and `close()` ends it.
 
 ## Further reading
 

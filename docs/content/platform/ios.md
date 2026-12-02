@@ -4,7 +4,7 @@ description: The Convex Swift client's API over the device's own store, for nati
 ---
 
 `ConvexMobile`, the Swift package (iOS 15 or later), is Convex's Swift client
-(`convex-swift`) with its calls over the device's store, plus `flush()` and `close()`, the `store`
+(`convex-swift`) with its calls over the device's store, plus `flush()`, `clear()` and `close()`, the `store`
 parameter of the initializer, `EmbeddedStore`, and `ClientError.EmbeddedError` for a failure that
 carries an error code: code written against `convex-swift` compiles against it unchanged, except
 an exhaustive `switch` over `ClientError`, which needs the `EmbeddedError` case. Replicated queries
@@ -28,7 +28,8 @@ let documents = client.subscribe(to: "documents:list", with: ["paginationOpts": 
 try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1.0])
 ```
 
-`ConvexClientWithAuth` takes an `AuthProvider` and publishes its `AuthState`, as in `convex-swift`;
+`ConvexClientWithAuth(deploymentUrl:authProvider:store:)` takes an `AuthProvider` and publishes
+its `AuthState`, as in `convex-swift`;
 the device keeps each user's rows and writes apart, as the [client](/guide/client#authentication)
 describes.
 
@@ -63,7 +64,8 @@ PEM file, in the environment variable `CONVEX_EMBEDDED_SIGNING_KEY_FILE` (a path
 environment to disk, a relative one read from the package's or Xcode project's directory; the Vite and Metro adapters' `pack.signingKey` is the PEM; write CI's secret to a file),
 `PackConvexEmbedded` signs the pack's manifest and bundles the
 public half as `<name>.key` (`convex-embedded.key`), the key the device verifies every pack it installs under; a
-build without one installs its pack unverified. `EmbeddedStore.open(path:name:keychainAccessGroup:)` names the
+build without one installs its pack unverified, and a schema with a
+[sealed field](/features/sealed-fields) fails the build `EMBEDDED_DEFINITION` without one. `EmbeddedStore.open(path:name:keychainAccessGroup:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory
 unless absolute) and the pack, which must be the name the build wrote (default `convex-embedded`), which the client maps where it lies in
 the app's bundle, nothing copied. `keychainAccessGroup` (default `nil`, the app's own items) is the
@@ -76,8 +78,10 @@ app returns to the foreground. Pass a store as `ConvexClient(deploymentUrl:store
 
 Beside `convex-swift`'s API the client has:
 
-- `flush()`, which returns once every write this client made is durable on the device, and
-  `close()`, which closes the store once every write is durable and ends replication;
+- `flush()`, which returns once every write this client made is durable on the device;
+  `clear()`, which drops the signed-in user's stored rows before a sign-out and keeps the writes
+  not yet sent, which sync; and `close()`, which closes the store once every write is durable and
+  ends replication;
 - `ClientError.EmbeddedError(msg:code:refusal:)`, a failure with one of the
   [error codes](/reference/errors).
 - `watchConnectionState()`, a publisher of Convex's `ConnectionState` (convex-js's
@@ -91,9 +95,15 @@ Beside `convex-swift`'s API the client has:
 
 The core runs on its own thread; the socket and file transfers are URLSession's.
 
+The device's own key functions of [sealed fields](/features/sealed-fields#your-devices-keys) are
+called by name, as any function: `client.subscribe(to: "_embedded/keys:state", yielding:
+KeyState.self)` with a `Decodable` of the state's fields, and `client.mutation("_embedded/keys:unlock",
+with: ["value": code])`. The device's key is a Keychain item of the app, or of
+`keychainAccessGroup`, never synchronized or migrated to another device.
+
 ## Sessions
 
-`Session.open(_:)` opens a session of the client's store, which shares each write with the
+`Session.open(_:)` opens a [session](/features/peers) of the client's store, which shares each write with the
 signed-in user's other devices as it lands, before the deployment answers; `state()` and
 `watchState()` (the current value first) read where it stands, `.open(links:refused:)` with the
 links whose handshake completed and the `PeerRefusal` of the latest refused link, or `.closed`

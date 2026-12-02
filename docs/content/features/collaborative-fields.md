@@ -59,7 +59,7 @@ rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks wi
 paginated query. The list is the recommendation because concurrent offline reorders merge.
 
 Its cost is that of any Convex array field: a handler that reads the list reads all of it, so the
-cost of a mutation that does grows with the list (about 57 KB per insert at 2,000 blocks), and the
+cost of a mutation that does grows with the list, and the
 list holds at most 8,192 items ([Convex's limits](https://docs.convex.dev/production/state/limits)).
 For a collection larger than that, or one whose handlers should not read it whole, order the rows
 by a key of their own (a number or a fractional string in an indexed field) and read them with an
@@ -67,6 +67,9 @@ index; the choice is the application's, and what it gives up is the merged reord
 a plain column, so concurrent moves of one row behave as plain Convex does: each move runs again
 on the deployment in arrival order and the last one stands, and a device whose move ran on a
 different order than it showed shows the deployment's row once the move settles.
+
+A [sealed field](/features/sealed-fields) (`e.sealed`) holds a plain value and is no kind: no
+kind nests inside one.
 
 Every kind is a field of its own, and every kind nests as a key of an `e.object`, a list item or a
 tree node; a plain key beside them is replaced whole, the last write standing. Offline, a mutation runs on the device
@@ -93,16 +96,19 @@ truncates or retries the write. The code is the same on the device and on the de
 nothing of the field's history, so the application decides what to do instead: split a long paste
 into several mutations, or keep a large body in rows of its own.
 
-| Limit                                                                                                                                                                                  | Past it                                          |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| A mutation's write compiles to at most 256 changes across every field it writes, its nested `runMutation` calls' included                                                              | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
-| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                                                                                          | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
-| One write of one field is at most 1 MiB as the deployment logs it (about 1,048,000 ASCII characters of text)                                                                           | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
-| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)                                                                              | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
-| A set member matches the member validator `e.set(member)` declares                                                                                                                     | `EMBEDDED_INVALID_ARGUMENT`                      |
-| A value of the kind's shape: a string for text, `{ text, marks }` for rich text, a number changed by an integer for a count, an array for a set, list or tree, an object for an object | `EMBEDDED_INVALID_ARGUMENT`                      |
-| A list or tree `_id` the field holds, and a rich text whose insert carries no marks (`marks: []`; mark it in a later mutation)                                                         | `EMBEDDED_INVALID_ARGUMENT`                      |
-| A tree node's `parent` names a node of the write, not itself, and on no cycle                                                                                                          | `EMBEDDED_INVALID_ARGUMENT`                      |
+| Limit                                                                                                                                                                                            | Past it                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| A mutation's write compiles to at most 256 changes across every field it writes, its nested `runMutation` calls' included                                                                        | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB as Convex measures a value                                                                                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A field's value holds at most 8,192 list items and tree nodes in all, every list and tree in it together                                                                                         | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A value inside a tree node nests within Convex's 16 levels, counting the document, the field's path, the tree's array and the node                                                               | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| An op spanning more than one character or item (a range delete, a mark) applies while the field holds at most 2 MiB of live characters and items; an insert or a one-character op always applies | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| One write of one field is at most 1 MiB as the deployment logs it (about 1,048,000 ASCII characters of text)                                                                                     | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)                                                                                        | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A set member matches the member validator `e.set(member)` declares                                                                                                                               | `EMBEDDED_INVALID_ARGUMENT`                      |
+| A value of the kind's shape: a string for text, `{ text, marks }` for rich text, a number changed by an integer for a count, an array for a set, list or tree, an object for an object           | `EMBEDDED_INVALID_ARGUMENT`                      |
+| A list or tree `_id` the field holds, and a rich text whose insert carries no marks (`marks: []`; mark it in a later mutation)                                                                   | `EMBEDDED_INVALID_ARGUMENT`                      |
+| A tree node's `parent` names a node of the write, not itself, and on no cycle                                                                                                                    | `EMBEDDED_INVALID_ARGUMENT`                      |
 
 ## Further reading
 

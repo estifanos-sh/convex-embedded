@@ -173,9 +173,10 @@ Pebble line, TigerBeetle's pacing and sans-I/O protocol libraries
 
 **What it found.** On 2026-10-03 plain fields became plain Convex: the deployment's run of the
 mutation is the truth, and the refusing plain-field CAS with `EMBEDDED_CONFLICT` went away
-(`926c4c8145`). On 2026-10-11 the merge model that stands today was chosen over an explicit edit
-API and a CRDT protocol, because Convex is the specification: permission checks run on current
-data and there is no new API. Eg-walker (`9e99e22ba4`) and FugueMax (`479d891ea4`) placed text,
+(`926c4c8145`). On 2026-10-11 the merge model was chosen over an explicit edit API and a CRDT
+protocol, because Convex is the specification: permission checks run on current data and there is
+no new API. It still decides every write; what changed in November is where most fields are kept
+and which state their handler reads (below). Eg-walker (`9e99e22ba4`) and FugueMax (`479d891ea4`) placed text,
 and by 2026-10-14 the sequencer component (`8ee26ec600`) and `crates/sequence` (`d951a51cd4`)
 replaced the old engines (`81ba0f56d7`, `78a4915d4e`). On 2026-10-17 handlers moved to
 [QuickJS-ng](#why-handlers-run-in-quickjs-ng) (`04c0e75b53`); on 2026-10-19 the core took over
@@ -184,6 +185,22 @@ running every handler (`61ba8162fe`) under one native host loop (`3b73eaf987`), 
 
 **What it handed on.** The product as it stands: one Rust core, thin hosts, the CAS and revisions
 model, and a typed specification (`99d3e9f6e3`, `cd8225c65c`).
+
+**November.** The same stage went on to settle what a beta needs. From 2026-11-15 the fields the
+chunk core can hold (texts, sets, counts, lists and trees of plain values, maps of them) moved off
+the field log onto chunks, "hybrid H" (`cdc58b40a6`, `ac1296fafb`): a held field's record replays
+at the head, its handler reading the field as the writes before it left it, as Convex's queued
+mutations do, and the field log remains for rich texts and nested lists
+([the CAS model](/architecture/cas)). From 2026-11-17 devices of one principal share writes
+directly, as signed effects over an iroh-compatible endpoint with no I/O of its own
+(`7118fe26b4`, `0ec4f4e791`), on every host by 2026-11-21 (`08aa847ee7`). The same week brought
+end-to-end sealed fields: the sealing crate and its frozen layouts (`9b08e45f29`), keyrings in the
+component (`4fb48807bf`), envelopes under AES-256-GCM-SIV (`242080f3e9`) and the `e.sealed` and
+`e.readers` schema surface (`cad7410bc8`); and on 2026-11-19 every store was sealed at rest under
+AES-256-GCM (`ec008e5dd2`). On 2026-11-25 the outbox became the store's log, one file and one
+write a commit (`dd36d73ce5`); on 2026-11-26 the npm package split into a main package and its
+platform and React Native packages (`fda5038c9e`), and validation became executable models in
+Lean and one seeded whole-system oracle (`21d78473e3`, `e109b807e5`).
 
 ### The pauses, and the turn
 
@@ -231,13 +248,20 @@ keys, point reads, range scans, range deletes and atomic batches, with no query 
 | 2026-10-19 | Databases  | The core runs every handler; Swift, Kotlin, React Native on one host loop | `61ba8162fe`, `3b73eaf987`                                                                                                                                   |
 | 2026-10-22 | Databases  | The CAS model written down                                                | `532cf1a7ab`                                                                                                                                                 |
 | 2026-10-28 | Databases  | The specification as typed YAML rules                                     | `cd8225c65c`                                                                                                                                                 |
+| 2026-11-15 | Databases  | Held fields on chunks ("hybrid H")                                        | `cdc58b40a6`, `ac1296fafb`                                                                                                                                   |
+| 2026-11-17 | Databases  | The peer endpoint; the sealing crate                                      | `7118fe26b4`, `9b08e45f29`                                                                                                                                   |
+| 2026-11-19 | Databases  | Every store sealed at rest under AES-256-GCM                              | `ec008e5dd2`                                                                                                                                                 |
+| 2026-11-20 | Databases  | Sealed envelopes under AES-256-GCM-SIV; `e.sealed` and `e.readers`        | `242080f3e9`, `cad7410bc8`                                                                                                                                   |
+| 2026-11-21 | Databases  | Peer sessions on every host                                               | `08aa847ee7`                                                                                                                                                 |
+| 2026-11-25 | Databases  | The outbox is the store's log, in one file                                | `dd36d73ce5`                                                                                                                                                 |
+| 2026-11-26 | Databases  | The npm package split by platform; the Lean oracle                        | `fda5038c9e`, `21d78473e3`                                                                                                                                   |
 
 ### Convex primitives
 
 Convex's own releases made a faster Embedded possible over time, and since 2026-10-16 the rule is
 to use what Convex gives rather than hand-roll it. Each primitive below is named as convex-js's
 [changelog](https://github.com/convex/convex-js/blob/main/CHANGELOG.md) names it, dated by its npm
-release.
+release where the date is recorded.
 
 | Primitive                                                    | Convex release                                              | Adopted                                                           | What it replaced or made possible                                                                 |
 | ------------------------------------------------------------ | ----------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -253,6 +277,8 @@ release.
 | `FunctionReference_future`                                   | 1.46.0, 2026-09-16                                          | 2026-10-13 (`d38187aeb3`)                                         | typed push batch callbacks                                                                        |
 | `ctx.meta.getSnapshotTs()`                                   | 1.47.0, 2026-10-15                                          | 2026-10-16 (`15c3868cfb`)                                         | a run's snapshot on Convex's commit clock, on the device and in the sequencer                     |
 | `ctx.storage.store()` and `ctx.storage.get()` in mutations   | 1.48.0, 2026-10-22                                          | 2026-10-23 (`303713ac85`)                                         | a replicated mutation stores a file on the device, offline included                               |
+| `v.function()`                                               | 1.49.0                                                      | 2026-10-30 (`996bd4621f`)                                         | function handles validated on the device and the deployment                                       |
+| `ScheduledFunctionCancelingItself`                           | 1.50.0                                                      | 2026-11-17 (`4fbb13abc4`)                                         | a mutation cannot cancel its own scheduled function, on the device as on the deployment           |
 
 Adoption followed release closely: `transactionLimits` two weeks after it shipped, `commitTs` five
 days after, `getSnapshotTs` the next day.
@@ -321,8 +347,16 @@ Emptied).
 The engine's own measurements (its Bloom filters, block cache, compaction pacing and barriers) are
 on the [lsm page](/architecture/crates/lsm), with the designs they come from.
 
-**What it cost.** The engine is ours to keep: `crates/lsm` is about 6,800 lines and the typed
-keyspaces about 8,900. Open is 6–7 ms where IndexedDB opens in under 2. Block compression bought
+**Since.** Two later changes went through the same engine. On 2026-11-19 every unit it writes (a
+log frame, a segment block, a manifest slot, an arena record) became one AES-256-GCM message under
+a key the host keeps in its secret slot, the tag replacing the unit's checksum
+(`docs/spec/storage/cipher.md`). On 2026-11-25 the store's log moved into the outbox: each commit
+is one frame holding the calls it committed and the engine's batch, one write and one seal a
+commit, where the store had written its log and the outbox apart (`docs/spec/storage/outbox.md`,
+Batch).
+
+**What it cost.** The engine is ours to keep: `crates/lsm` was about 6,800 lines at the move and
+the typed keyspaces about 8,900; today they are about 11,200 and 14,300. Open is 6–7 ms where IndexedDB opens in under 2. Block compression bought
 space (19.9 to 7.4 MiB) but cost load time (1,028 to 1,358 ms), and was removed again in favour of
 raw blocks and fewer syncs. [LZ4](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) blocks came back once device storage was the larger cost: a
 narrow row keeps 44% of its bytes and a wide one 77%, for 0 to 15% more ingest time
@@ -361,7 +395,9 @@ Owned).
 
 **What we changed in QuickJS-ng.** The engine is QuickJS-ng 0.17.0, fetched by digest
 (`tools/sources.ts`) and patched by `crates/runtime/quickjs/convex-embedded.patch`, the ports
-below and `crates/runtime/quickjs/json.patch`. The patches make it answer as Convex's V8 does and run the core's workloads cheaply:
+below, `crates/runtime/quickjs/prototype-marks.patch`, `crates/runtime/quickjs/json.patch` and
+`crates/runtime/quickjs/lazy-atoms.patch`. The patches make it answer as Convex's V8 does and run
+the core's workloads cheaply:
 
 - V8's error messages and callee names, and code generation from strings and dynamic `import`
   refused with V8's text.
@@ -403,6 +439,14 @@ below and `crates/runtime/quickjs/json.patch`. The patches make it answer as Con
   agree with on 20 M doubles where QuickJS's own search printed 34,761 of them longer. Each
   nesting level costs no more stack than before. Measured in instructions on 2,000 handler rows:
   stringify 64.5 M to 17.0 M, parse 38.4 M to 27.2 M, `String` of a double 2,951 to 1,713.
+- `Object.prototype` and `Array.prototype` are marked as prototypes when a context is created, as
+  Bellard's QuickJS marks them, so an index property added to either takes arrays off their fast
+  path (`crates/runtime/quickjs/prototype-marks.patch`).
+- A pack's atoms are interned at first touch rather than at install
+  (`crates/runtime/quickjs/lazy-atoms.patch`): the pack carries a hash index of its atom table, and
+  an atom is interned the first time a lookup, a bytecode read or a function body names it. On a
+  returning launch's first query the atoms interned went from 9,118 to 3,915 and QuickJS's heap
+  from 2,290,144 to 2,053,200 bytes.
 
 Around the patch: application modules evaluate at their first call, as Convex loads only the
 called function's module graph, which took the engine's heap at 400 modules from 15.38 MB to
@@ -431,11 +475,16 @@ took in the engine spike. Recording each function's metadata at build time too t
 
 **The pack compiler.** The bundler runs the `pack` binary, the runtime crate built with its
 `compile` feature (`node tools/build.ts packer`), so the compiler is the same engine the device
-runs, with its parser. Because a project's CI may be Linux, `node tools/build.ts linux` builds the
-linux-x64-gnu compiler in Docker (`tools/linux.Dockerfile`, Debian bookworm, glibc 2.36); it writes
-packs byte-identical to the macOS compiler's. The bundler refuses a stale compiler.
+runs, with its parser. It ships beside the Node addon in each platform package
+(`@estifanos-sh/convex-embedded-darwin-arm64`, `@estifanos-sh/convex-embedded-linux-x64-gnu`).
+Because a project's CI may be Linux, `node tools/build.ts linux` builds the linux-x64-gnu compiler
+in Docker (`tools/linux.Dockerfile`, Debian bookworm, glibc 2.36). The bundler refuses a compiler
+built for another engine than the package's.
 
 **Verification and installation.** QuickJS reads bytecode without checking it, so a manifest
 naming another engine is refused before anything is read, and a host verifies each file once, as
 it places it ([pack](/architecture/crates/pack); `docs/spec/runtime/pack/manifest.yaml`,
-Verified).
+Verified). A build given a signing key signs the manifest with Ed25519, and the core verifies it
+under the public key the build wrote into the application's code at every open, before any byte of
+the pack runs; a schema with a sealed field requires a signed pack
+(`docs/spec/runtime/pack/signing.yaml`, Signed, Verify).

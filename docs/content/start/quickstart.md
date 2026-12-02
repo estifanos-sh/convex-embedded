@@ -319,3 +319,5 @@ when it returns.
 - [Functions](/guide/functions) and [Client](/guide/client), the two halves this page wired.
 - [Browser and Vite](/platform/browser), what the build writes and how to serve it.
 - [Shipping updates](/guide/updates), before the first release.
+- [Sealed fields](/features/sealed-fields), end-to-end encrypted fields, and [peers](/features/peers),
+  sharing writes between a user's devices before the deployment answers.

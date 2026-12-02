@@ -84,11 +84,14 @@ called.
 ## Flush, close and reset
 
 A committed write is in the store's file at once; `flush()` and `close()` also sync it to the
-disk. A failed sync rejects `EMBEDDED_COMMIT_INDETERMINATE` and reopens the store, which decides
+disk, and so does each host's lifecycle edge after which its process may be ended without a
+close: a page turning hidden, an app moving to the background. A failed sync rejects `EMBEDDED_COMMIT_INDETERMINATE` and reopens the store, which decides
 whether the commit landed; calls in the meantime answer `EMBEDDED_STORE_ENDED`.
 
 `reset()` deletes everything this device holds that the deployment may not: unsynced writes,
-local tables, revisions only this device keeps, and files not yet uploaded. Use it when `open`
+local tables, revisions only this device keeps, and files not yet uploaded, then the store's key
+and, where its host keeps it beside the store, this device's key, so the store opens again empty
+under fresh keys. Use it when `open`
 fails `EMBEDDED_STORE_INCOMPATIBLE` (an outbox an incompatible version wrote); a store another
 version laid out differently needs none, since open empties it and replays its unsent writes. It
 works at any time, and calls made while it runs wait for the fresh store.
@@ -99,11 +102,11 @@ Every client takes the deployment's URL first and its options second, as `Convex
 does: `new ConvexEmbeddedClient(url, options)`. Beside Convex's client options, each platform's
 takes its own:
 
-| Entrypoint      | Options                                                                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/browser`      | none; the bundler supplies the functions and the worker                                                                                    |
-| `/node`, `/bun` | `application` (the generated `convex/_embedded/contract.ts`, which the worker thread loads), `path?` (default `"embedded.store"`), `otel?` |
-| `/native`       | `path?` (default `"embedded.store"`), `otel?`; the Metro adapter supplies the functions                                                    |
+| Entrypoint      | Options                                                                                                                                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/browser`      | none; the bundler supplies the functions and the worker                                                                                                                                                           |
+| `/node`, `/bun` | `application` (the generated `convex/_embedded/contract.ts`, which the worker thread loads), `path?` (default `"embedded.store"`), `otel?`                                                                        |
+| `/native`       | `path?` (default `"embedded.store"`), `otel?`, `keychainAccessGroup?` (iOS: the Keychain access group the store's key and the device's key live in; Android ignores it); the Metro adapter supplies the functions |
 
 Omit the URL (`undefined`) for a device-only client: hosted calls and `client.url` then fail
 `EMBEDDED_OFFLINE`. `otel` is your `@opentelemetry/api` module; every span is mirrored into its tracer.
@@ -125,6 +128,8 @@ keeps the writes not yet sent, which sync; `reset()` erases the whole store and 
 
 - [Functions](/guide/functions), what each call runs and where.
 - [Guarantees](/features/guarantees), what a resolved write means after a crash or power cut.
+- [Peers](/features/peers), a session that shares this client's writes with the user's other
+  devices.
 - [Errors](/reference/errors), every code a call can reject with.
 - Convex's [`ConvexReactClient`](https://docs.convex.dev/api/classes/react.ConvexReactClient) and
   [authentication](https://docs.convex.dev/auth), whose surface this client keeps.

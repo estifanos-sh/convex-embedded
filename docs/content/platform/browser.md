@@ -3,6 +3,17 @@ title: Browser and Vite
 description: Build the browser worker, the WebAssembly core and the device pack, and run the store over OPFS.
 ---
 
+```sh
+npm install @estifanos-sh/convex-embedded convex
+```
+
+The browser's WebAssembly core ships in the main package. The build compiles the device pack with
+the pack compiler of the build machine's platform package, an optional dependency the install
+fetches by itself: `@estifanos-sh/convex-embedded-darwin-arm64` on macOS on Apple silicon,
+`@estifanos-sh/convex-embedded-linux-x64-gnu` on Linux x86-64 with glibc (CI). Another machine
+builds with `CONVEX_EMBEDDED_PACKER` naming a source-built compiler, or fails
+`EMBEDDED_DEFINITION` naming the package it lacks ([Node and Bun](/platform/node)).
+
 ```ts
 import { convexEmbedded } from "@estifanos-sh/convex-embedded/vite";
 import { defineConfig } from "vite";
@@ -21,11 +32,14 @@ adapter evaluates again whenever it changes, and the device-only functions are t
   module graph's hash;
 - `_embedded/local.ts`, the `local` builder device-only functions import;
 - for each module of replicated functions its builders, which it imports
-  `replicated` and `revisions` from, and under `_embedded/transport/` the internal query each
-  page runs through on the deployment and the internal mutation each device write runs through,
-  and the schema's analysis they read, `_embedded/schema.ts`. A replicated module's file also
-  exports `QueryCtx`, `MutationCtx` and `DataModel` over the replicated tables, as Convex's
-  `_generated/server` does for the whole schema.
+  `replicated` and `revisions` from, and under `_embedded/transport/` the internal functions
+  each page and each device write runs through on the deployment, with `_settle.ts`, which
+  settles them, and the schema's analysis they read, `_embedded/schema.ts`. A replicated module's
+  file also exports `QueryCtx`, `MutationCtx` and `DataModel` over the replicated tables, as
+  Convex's `_generated/server` does for the whole schema;
+- `_embedded/keyrings.ts`, the deployment's functions that hold the keyrings of
+  [sealed fields](/features/sealed-fields), and `_embedded/keys.ts`, the references to the
+  device's own key functions ([Your device's keys](/features/sealed-fields#your-devices-keys)).
 
 Commit them, and never edit them by hand. The adapter reads `convex/_generated`, so the first
 `convex dev --once` comes before the first build.
@@ -33,6 +47,8 @@ Commit them, and never edit them by hand. The adapter reads `convex/_generated`,
 Its options override what it finds: `schema` (the default export of `convex/schema.ts`), `local`
 (the device-only function directories), `convexDir` and `schemaPath`, and
 `pack.signingKey`, the key the build signs the pack with ([Shipping updates](/guide/updates#signing-the-pack)).
+A schema with a sealed field needs that key: without it the build fails `EMBEDDED_DEFINITION`,
+since a device's `local` functions read the plaintext.
 `convexEmbeddedUnplugin.vite` in `/unplugin` is the bare
 unplugin output without the worker format and chunk, function allowance, SSR externals,
 dependency pre-bundling settings and end-of-build service worker this adapter adds, so a Vite
@@ -80,8 +96,10 @@ and store. Its data tab edits and erases the rows of device tables; a replicated
 read only there, since they change through the application's mutations, and the deployment's copy
 through the Convex dashboard.
 
-`Session.open(client)` from `/peer` opens a session of the store, which shares each write with
-the signed-in user's other devices as it lands, before the deployment answers. A page has no UDP
+`Session.open(client)` from `/peer` opens a [session](/features/peers) of the store, which shares each write with
+the signed-in user's other devices as it lands, before the deployment answers; `state()` and
+`subscribeToState(cb)` read where it stands (`{ kind: "open", links, refused }` or
+`{ kind: "closed" }`), and `close()` ends it. A page has no UDP
 and no local discovery, so the worker links every member through a relay named by the deployment's
 `CONVEX_EMBEDDED_RELAYS` environment variable (`npx convex env set CONVEX_EMBEDDED_RELAYS
 https://relay.example`, several comma-separated), which the deployment's directory hands every

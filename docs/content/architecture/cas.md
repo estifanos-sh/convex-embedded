@@ -68,13 +68,18 @@ Convex that had been offline.
 **Collaborative fields.** A collaborative field's write is not its value but the change from the
 value the mutation found, its base, which the engine computes by diffing
 (`docs/spec/fields/kinds.yaml`, Diff). The device's record carries those edits and the seq `S` they
-stand on. On the deployment, the replay's reads of that field answer the base as the device read it,
-while its plain reads answer the deployment's current state; the field's change is then compiled
-against that same base (`docs/spec/fields/merge.yaml`, Reads). Then:
+stand on. The deployment keeps a field one of two ways, and the comparison reads a little
+differently for each.
 
-- **Merge.** If the run's compile of every field the record writes is the record's edits byte for
-  byte, and the run writes no field the record does not carry, the record's edits become canonical
-  as authored, merged with every other writer's entries since `S` (`docs/spec/fields/merge.yaml`, Merged).
+A field kept as a log (a rich text, a list or tree whose items nest a text, list or tree, or a map
+holding one) is compared against the base the device wrote on. The replay's reads of that field answer the base as
+the device read it, while its plain reads answer the deployment's current state
+(`docs/spec/fields/merge.yaml`, Reads). Then:
+
+- **Merge.** If the record's edits of every field it writes, folded on that base, render the value
+  the run wrote there, whatever ops spell that value, and the run writes no field the record does
+  not carry, the record's edits become canonical as authored, merged with every other writer's
+  entries since `S` (`docs/spec/fields/merge.yaml`, Merged).
 - **Head.** Otherwise the run's writes stand: they are placed as an entry of the deployment's
   making, and the device archives the version it showed as a `rejected` revision once that entry
   lands (`docs/spec/fields/merge.yaml`, Head).
@@ -82,11 +87,33 @@ against that same base (`docs/spec/fields/merge.yaml`, Reads). Then:
   writes apply, and the device archives the same way (`docs/spec/fields/merge.yaml`, None;
   `docs/spec/mutations/admission.yaml`, Empty).
 
-So the expectation being compared is the device's decision about the field, made from a base that is
-held fixed. Changes other writers made to the field since `S` do not fail the comparison; they merge,
-because an edit names the identities it touches and those identities mean the same thing on any
-state (`docs/spec/fields/merge.yaml`, Merged; `docs/spec/fields/conflicts.yaml`). What fails it is the handler
-deciding differently because something it read outside the field (a plain field, another row, the caller's
+A field the chunk core holds (a text, a set, a count, a list or tree of plain values or of objects
+whose keys are such kinds, a map of these) is kept as chunks, with no log, and replays at the head:
+its handler reads the field as it stands now, as Convex's queued mutations each read what the one
+before wrote (`docs/spec/fields/merge.yaml`, Holds, Unlogged; `docs/spec/fields/log.yaml`,
+Prepared). The deployment hands the run the device's edits applied over that head, as the field's
+declared argument where the handler takes one (`body: e.text()`), and compares what the handler
+wrote with them:
+
+- **Applied.** The handler wrote the device's edits applied at the head: they go in as authored,
+  beside every other writer's.
+- **Retracted.** The handler kept what it read: it writes nothing to the field, as Convex writes
+  nothing to a field a handler leaves, and no revision is made.
+- **Replaced.** The handler wrote something else: its write stands, the answer carries it as a
+  correction, and the device keeps the value it showed as a revision, as for a Head
+  (`docs/spec/fields/merge.yaml`, Turn; `docs/spec/mutations/revisions.yaml`, Archive).
+
+A handler that takes the field's value as an undeclared argument (`note: v.string()`) writes that
+value whole, so once another write has landed first it is replaced; until its answer arrives its
+device shows its edits over the head that landed, then the answer. That is the one place a device's
+shown value of a field swaps, and declaring the argument removes it
+(`docs/spec/fields/merge.yaml`, Both).
+
+Either way, the expectation being compared is the device's decision about the field. Changes other
+writers made to the field since `S` do not fail the comparison; they merge, because an edit names
+the identities it touches and those identities mean the same thing on any state
+(`docs/spec/fields/merge.yaml`, Merged; `docs/spec/fields/conflicts.yaml`). What fails it is the
+handler deciding differently because something it read (a plain field, another row, the caller's
 identity) is different now.
 
 ## A worked example
@@ -107,17 +134,19 @@ writes nothing on the deployment, and B keeps its `"Shopping"` as a `rejected` r
 written by the application, as an `If-Match` header is.
 
 **Both edit the body (a collaborative field).** A appends `"milk"`, B prepends `"eggs"`. Each phone
-runs `editBody`, which reads the note and patches `body` with the new text; each device's record
-carries the diff from the body it found. On replay, the handler reads the body as each device read
-it, writes the same text, and its compile is the record's edits byte for byte: both merge. Both
-phones end with `"eggs … milk"`, and no revision is made.
+runs `editBody`, whose `body` argument is declared `e.text()` and which patches the note's `body`
+with it; each device's record carries the diff from the body it found. On replay, each handler is
+handed its device's edit applied over the body as the deployment holds it, writes that, and is
+applied as authored. Both phones end with `"eggs … milk"`, and no revision is made.
 
-**The handler decides differently (Head).** Suppose `appendItem` numbers each line from a plain
-`count` on the note, and B, offline, appends `"3. eggs"` while A, online, has already raised `count`
-to 3. B's replay reads `count` as 3 on the deployment and writes `"4. eggs"`. The compile differs
-from B's edits, so the record Heads: the deployment's `"4. eggs"` lands as its own entry, merged with A's
-changes, and B keeps the body it showed, with `"3. eggs"`, as a `rejected` revision
-with no code (`docs/spec/fields/merge.yaml`, Head; `docs/spec/mutations/revisions.yaml`, Archive, Origin).
+**The handler decides differently.** Suppose `appendItem` numbers each line from a plain `count`
+on the note, and B, offline, appends `"3. eggs"` while A, online, has already raised `count` to 3.
+B's replay reads `count` as 3 on the deployment and writes `"4. eggs"`, which is not B's edit, so
+the deployment's write stands: B's answer is `replaced` with `"4. eggs"` as its correction (on a
+field kept as a log, the record Heads and the deployment's write lands as its own entry), and B
+keeps the body it showed, with `"3. eggs"`, as a `rejected` revision with no code
+(`docs/spec/fields/merge.yaml`, Head, Turn; `docs/spec/mutations/revisions.yaml`, Archive, Origin,
+Sequenced).
 
 **The handler refuses.** If A had meanwhile set `locked: true` and `appendItem` throws on a locked
 note, B's replay throws: `EMBEDDED_REJECTED`, nothing written on the deployment, B's version kept as a

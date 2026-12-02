@@ -106,6 +106,10 @@
           "slug": "/features/sealed-fields"
         },
         {
+          "title": "Peers",
+          "slug": "/features/peers"
+        },
+        {
           "title": "Revisions",
           "slug": "/features/revisions"
         },
@@ -189,6 +193,10 @@
           "slug": "/architecture/crates/sequence"
         },
         {
+          "title": "seal",
+          "slug": "/architecture/crates/seal"
+        },
+        {
           "title": "remote",
           "slug": "/architecture/crates/remote"
         },
@@ -226,7 +234,7 @@
         },
         {
           "title": "heap and bench",
-          "slug": "/architecture/bench/heap-and-bench"
+          "slug": "/architecture/crates/heap-and-bench"
         }
       ]
     }

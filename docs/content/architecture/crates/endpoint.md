@@ -27,8 +27,7 @@ key, then datagram, ping and pong frames) over one of two carriers, chosen when 
   relayed only: no UDP, no address discovery. When the worker opens its socket, at which URL
   (`relay_socket`: the relay's `/relay`, its token as the `token` query parameter, since a page
   cannot send an `Authorization` header), and when it lets it go is `socket.rs`'s `Socket`, the
-  socket's states (down, waiting out the reconnect, dialing, open) each ended by an event; the
-  bench's `endpoint trace` drives every event its host can deliver in every state.
+  socket's states (down, waiting out the reconnect, dialing, open) each ended by an event.
 
 Each of iroh's clocks is an event here: the holepunch interval is a NAT traversal round started by
 a change to the address book (`learned`) or an address the peer advertises (n0's `ADD_ADDRESS`,
@@ -39,13 +38,23 @@ after Convex's reconnect backoff (`Backoff`, on `value::Clocks`: doubled for eac
 the relay closed before serving it a frame, jittered by up to half), which a network change or,
 in the browser, the page becoming visible ends.
 
+## A link's life
+
+`peer.rs` holds a link from its dial or accept until it ends: one state union (`State`) and one
+total step (`State::step`, an `Event` in, the state and its `Effect`s out), the port of
+`lean/Embedded/Peer.lean`, whose theorems prove it. The endpoint holds the link through its
+handshake and gives its open and its end; the core's session (`crates/kernel/src/session.rs`) holds
+it from the open. Each holder performs the effects that are its own; an event a state does not take
+changes nothing.
+
 ## Where it sits
 
 - **Depends on:** `value`, `noq-proto`, `rustls` and `ring`, `blake3`, `bytes`, `getrandom`;
   `webpki-roots` with `stream`.
-- **Used by:** `host` (with `stream`, behind its `endpoint` feature: the UDP and relay sockets on
-  the loop's poll, and DNS-SD), and `node`'s browser module (the relay over the worker's WebSocket,
-  `packages/embedded/src/browser/endpoint.ts`).
+- **Used by:** `kernel` (the session's links), `remote` (the link machine, over `endpoint::peer`'s events),
+  `host` (with `stream`, behind its `endpoint` feature: the UDP and relay sockets on the loop's
+  poll, and DNS-SD), `node`'s browser module (the relay over the worker's WebSocket,
+  `packages/embedded/src/browser/endpoint.ts`), and `bench/peer`.
 
 ## Invariants
 

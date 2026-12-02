@@ -12,10 +12,10 @@ from this repository.
 | Crate                                       | What it is                                                                                                                                                                          |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`value`](/architecture/crates/value)       | The binary codec and the Convex `Value` every boundary crosses                                                                                                                      |
-| [`lsm`](/architecture/crates/lsm)           | A log-structured key-value engine, the store's: a commit log, immutable sorted segments and a two-slot manifest, each unit sealed under AES-256-GCM, over any file IO               |
+| [`lsm`](/architecture/crates/lsm)           | A log-structured key-value engine, the store's: immutable sorted segments and a two-slot manifest, each unit sealed under AES-256-GCM, over any file IO, its log the store's outbox |
 | [`storage`](/architecture/crates/storage)   | The device store: typed keyspaces over the log-structured engine, collaborative fields, search and queries                                                                          |
 | [`sequence`](/architecture/crates/sequence) | The collaborative fields' engine: the chunk core, the order-free fold, and model A's write law for every collaborative kind, held line for line to `packages/embedded/src/sequence` |
-| `seal`                                      | End-to-end sealing on the device: device keys, keyrings and their signed logs, HPKE wraps, sender records and sealed values in frozen layouts                                       |
+| [`seal`](/architecture/crates/seal)         | End-to-end sealing on the device: device keys, keyrings and their signed logs, HPKE wraps, sender records and sealed values in frozen layouts                                       |
 | [`remote`](/architecture/crates/remote)     | The replication driver: a sans-IO state machine speaking Convex's sync protocol over the local store                                                                                |
 | [`endpoint`](/architecture/crates/endpoint) | The iroh-compatible endpoint every host runs, sans-IO: noq-proto under iroh's TLS, and the relay's protocol over a byte stream or a host's WebSocket                                |
 | [`binding`](/architecture/crates/binding)   | The call protocol every host speaks to the core: one generated binary encoding of the storage port's receiver table                                                                 |
@@ -28,8 +28,8 @@ from this repository.
 
 ## What to build on
 
-An application or a Rust host builds on `kernel`, the core, over `storage`, `remote`, `runtime` and
-`value`. A native platform drives the core through `host`, whose C ABI and JNI are feature-gated
+An application or a Rust host builds on `kernel`, the core, over `storage`, `remote`, `runtime`,
+`seal`, `endpoint` and `value`. A native platform drives the core through `host`, whose C ABI and JNI are feature-gated
 modules; the Node addon and the browser module are `node`.
 
 ## What is never shipped

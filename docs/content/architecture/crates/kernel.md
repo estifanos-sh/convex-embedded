@@ -6,8 +6,9 @@ description: The core, the device runtime that owns the store, the replication c
 `crates/kernel` is the core every host drives. `Core` owns the store, the replication driver and
 its supervisor, the application's handlers (a warm [QuickJS](https://bellard.org/quickjs/) engine over the installed pack), the
 call gate and identity admission, the watches and the fan of their subscribers, the
-deployment-hosted calls on the session, the scheduler, upload URLs, schema setup, and the journal
-that replays a host's requests into a reopened store.
+deployment-hosted calls on the session, the scheduler, upload URLs, schema setup, sealed fields
+and the device's key, the peer session, and the journal that replays a host's requests into a
+reopened store.
 
 ## The idea
 
@@ -32,14 +33,15 @@ so the tree's shape is a function of its contents.
 
 ## Where it sits
 
-- **Depends on:** `storage`, `remote`, `runtime`, `pack`, `binding`, `value`.
+- **Depends on:** `storage`, `remote`, `runtime`, `pack`, `binding`, `seal`, `endpoint`, `value`.
 - **Used by:** `node` (the addon and the browser module), `host` (the native loop and its ABIs),
-  `bench`.
+  `bench/core` and `bench/peer`.
 
 ## The two entry points
 
 - **`Core::call(now, request)`** answers one call of the table at once: store operations through
-  `binding::run`, reads through `answer_reads`, and transfer chunks.
+  `binding::run`, reads through `answer_reads`, the address book's entry for a peer, and transfer
+  chunks and appends.
 - **`Core::exchange(now, inputs)`** takes one turn: it decodes the queued `CoreInput`s, applies
   them (frames go to the driver, everything else to the core), admits identities, serves calls,
   runs owed watches, wakes sleeping actions, supervises the replication client and runs its turn,
@@ -54,7 +56,7 @@ so the tree's shape is a function of its contents.
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `Core`, `Step`          | the core and what it owes after a turn                                                                           |
 | `Handlers`              | opens the pack, runs queries, mutations and actions, finishes a mutation into the store                          |
-| `Session`               | the core's half of the runtime port: `ctx.db`, ids, files, scheduling, nested calls                              |
+| `handlers::Session`     | the core's half of the runtime port: `ctx.db`, ids, files, scheduling, nested calls                              |
 | `Meter`                 | Convex's transaction limits, for replicated runs only                                                            |
 | `Calls`                 | the call gate: serve, wait for a provider, refuse offline                                                        |
 | `Identity`              | auth providers, their tokens, and which identity partition is current                                            |
@@ -67,6 +69,9 @@ so the tree's shape is a function of its contents.
 | `Schedule`              | scheduled jobs and their fenced runs; a replicated mutation's job for a hosted function is held, never leased    |
 | `Setup`                 | the schema migration of a newly installed pack, in bounded units                                                 |
 | `Journal`               | the inputs a reopened store is asked again                                                                       |
+| `Sealer`                | sealed fields: the partition's keyrings, verified once; a call's sealed arguments sealed, an answer's opened     |
+| `Slot`                  | the device's key, kept in the host's secret slot for the deployment's principal                                  |
+| `Peers`, `Session`      | the device's session members and the book, and the link machine over the store's session                         |
 
 ## A mutation
 
@@ -125,8 +130,7 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.yaml`, Judge).
 - **Sleeping actions and upload URLs** are kept in time order, so waking costs the due ones.
 - **Scheduling a hosted function** from a replicated mutation checks the name against the pack's
   list of hosted functions, stages the job with the record, and leaves it pending for the replay to
-  schedule: 668 allocations a call against 539 for a plain one (+129: the staged job, its meter
-  check, the job row and the envelope ordinal, split not measured).
+  schedule.
 - **Re-reading on an identity change** is O(watches).
 - Query rows cost what the store's executor touches (`crates/storage`).
 

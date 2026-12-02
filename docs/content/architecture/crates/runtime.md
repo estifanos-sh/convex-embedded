@@ -28,7 +28,8 @@ compares the two row by row (`docs/spec/runtime/handlers.yaml`, Engine). Why Qui
 
 - **Depends on:** `pack`, `icu`, `value`, [`temporal_rs`](https://github.com/boa-dev/temporal), RustCrypto crates, `encoding_rs`, `url`
   and `multer` (for `Request`/`Response` bodies).
-- **Used by:** `kernel`, `bench`. The `pack` binary (`src/bin/pack.rs`, the `compile` feature) is
+- **Used by:** `kernel`, `bench/core`, `bench/gate` and `tools/derive` (with `compile`). The
+  `pack` binary (`src/bin/pack.rs`, the `compile` feature) ships in the platform packages and is
   run by the bundler to compile a device pack.
 
 ## Main types
@@ -62,7 +63,8 @@ Only an action may draw the operating system's entropy (for key generation).
 - `engine.rs`: the engine, the run loop, the port's crossing.
 - `modules.rs`: the pack's sections; application modules are evaluated lazily, at the first call
   that reaches them. Every module is written against one atom table, which the engine installs
-  before any atom of its own and interns an atom from the first time it is named, so a module's
+  before any atom of its own by reserving each atom's index, interning an atom only the first time
+  a lookup, a read of bytecode or a body's operands names it, so a module's
   bytecode, line tables, call sites and source are used where the pack holds them, and each
   function's body is read at its first call
   (`docs/spec/runtime/modules.yaml`, Bodies).
@@ -71,6 +73,10 @@ Only an action may draw the operating system's entropy (for key generation).
   `Intl` (over `crates/icu`) and `Temporal` (over `temporal_rs`).
 - `walk.rs`: value bytes to and from JavaScript values without building a `value::Value`.
 - `budget.rs`: the execution budget. `sys.rs`: the hand-declared QuickJS C API.
+- `region.rs`: QuickJS's allocator hooks over the engine's own region (`value::region`), so the
+  engine's memory is returned to the system when it closes (`docs/spec/storage/arenas.md`,
+  Regions).
+- `quickjs/`: the patches applied to QuickJS-ng 0.17.0 (`tools/sources.ts` fetches it).
 
 The JavaScript half (Convex's globals and `ctx` inside the engine) is
 `packages/embedded/src/runtime`, compiled into the pack's `shim` section.

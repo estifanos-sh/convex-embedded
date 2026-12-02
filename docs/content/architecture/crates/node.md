@@ -24,9 +24,9 @@ module starts, and the module's file calls are imports over those handles
 
 ## Where it sits
 
-- **Depends on:** `kernel`, `binding`, `storage`, `pack`; `napi` and `host` (its `endpoint`) for
-  the addon; `endpoint` (relayed over the worker's WebSocket) and `bytes` for the module; `heap`
-  with the `heap` feature.
+- **Depends on:** `kernel`, `binding`, `storage`, `pack`, `value` (its `region` allocator); `napi`
+  and `host` (its `endpoint`) for the addon; `endpoint` (relayed over the worker's WebSocket) and
+  `bytes` for the module; `heap` with the `heap` feature.
 - **Used by:** no Rust crate. `packages/embedded/src/storage/artifact.ts` loads the addon;
   `packages/embedded/src/browser` loads the module.
 
@@ -34,16 +34,19 @@ module starts, and the module's file calls are imports over those handles
 
 | Addon (`addon.rs`)                       | Module (`web.rs`)                                      | Role                                      |
 | ---------------------------------------- | ------------------------------------------------------ | ----------------------------------------- |
-| `Store.open`                             | `core_open`                                            | open a store                              |
+| `Store.open`                             | `core_open`                                            | open a store under its key                |
 | `Store.call(mono, wall, request, tail?)` | `core_call`                                            | a call answered at once                   |
 | `Store.exchange(mono, wall, inputs)`     | `core_exchange`                                        | one turn                                  |
 | `Store.close`, `delete`                  | `core_close`                                           | close (both); delete a store (addon only) |
 | `bindingContractId`, `contractId`        | `binding_contract_id`, `contract_id`                   | the identities the package checks         |
-|                                          | `sync_url`, `pack_verifier_*`, `binding_alloc`/`free`  | the dial URL; pack hashing; memory        |
+| `dial`                                   | `dial`                                                 | the deployment's sync URL and header      |
+|                                          | `pack_verifier_*`, `binding_alloc`/`free`/`release`    | pack hashing; memory                      |
 | `Endpoint.open` (`endpoint.rs`)          | `endpoint_open`, `endpoint_exchange`, `endpoint_close` | the peer endpoint                         |
 
-Time arrives as monotonic and wall milliseconds on every call; entropy as 32 bytes at open. The
-module's reply is a table of runs over the buffers it was built in, so page text and rows are read
+Time arrives as monotonic and wall milliseconds on every call; entropy as 32 bytes at open, and
+the addon's store key, read from the host's secret slot, beside it. Both shapes install
+`value::region::Regions` as their allocator, so a core turn's blocks come from a region its end
+returns (a build with `heap` counts over the same regions). The module's reply is a table of runs over the buffers it was built in, so page text and rows are read
 where they lie in the module's memory rather than copied out. In the browser the module's files are
 the OPFS handles the worker opened (`crates/storage/src/opfs.rs`), and ICU is a second module.
 
@@ -68,7 +71,8 @@ header, so a relay that requires a token is not reachable from the browser.
 
 - `core_exchange` reads its inputs in place from a block the worker keeps in the module's memory.
 - An addon call with a `tail` joins request and tail into one buffer: one extra copy.
-- Opening a store finds a free slot by a scan over open stores.
+- Opening a store in the module reuses the first closed core's slot, found by a scan over the
+  open cores, so opening and closing never grows the table.
 
 ## Further reading
 

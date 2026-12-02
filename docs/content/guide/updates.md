@@ -104,8 +104,9 @@ as a `rejected` revision, never replayed. A row the new schema refuses fails the
 ## Package updates and the store
 
 The store's file layout belongs to the package version. A store another version laid out is emptied
-when it opens, and the writes it had not yet sent survive in the outbox, two small files beside the
-store whose format never changes. They are replayed into the new store: each is run on the
+when it opens, and the writes it had not yet sent survive in the outbox: files beside the store
+(the store's path plus `-outbox-0`, `-outbox-1`, `-outbox-kept-0` and `-outbox-kept-1`) in a
+format every later version reads. They are replayed into the new store: each is run on the
 deployment with its current handler, as a write of no device run, and a refusal is kept as a
 `rejected` revision with the plain values the write left (`docs/spec/storage/outbox.md`, Replay,
 Rejected).

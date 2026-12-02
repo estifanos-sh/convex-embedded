@@ -4,7 +4,7 @@ description: The Convex Android client's API over the device's own store, for na
 ---
 
 The Android library in `packages/kotlin` (package `dev.convex.android`, minimum SDK 26) is Convex's
-Android client with its calls over the device's store, plus `flush()` and `close()`,
+Android client with its calls over the device's store, plus `flush()`, `clear()` and `close()`,
 `ServerError.code` and `ServerError.refusal` for a failure that carries an error code,
 `ClientException.EmbeddedException`, and `EmbeddedStore`, which `MobileConvexClient` takes as its
 `store` parameter. Replicated queries and mutations and device-only functions run on the device,
@@ -34,7 +34,8 @@ client.subscribe<Page>("documents:list", mapOf("paginationOpts" to opts)).collec
 client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1.0))
 ```
 
-`ConvexClientWithAuth` takes an `AuthProvider` and exposes its `authState`, as in Convex's client;
+`ConvexClientWithAuth(deploymentUrl, authProvider)` takes an `AuthProvider` and exposes its
+`authState`, as in Convex's client;
 the device keeps each user's rows and writes apart, as the [client](/guide/client#authentication)
 describes.
 
@@ -60,7 +61,8 @@ it when it exists. `convexEmbedded { root.set(...); convex.set(...); local.set(.
 any of them, `name` sets the pack's name (default `convex-embedded`), and `signingKeyFile` is the developer's Ed25519
 private key, a PKCS #8 PEM file (`signingKeyFile.set(file("signing.pem"))`; write CI's secret to one): Gradle
 reruns the pack when it changes, and the pack's manifest is signed with it and its public half is bundled as `<name>.key`, the key the
-device verifies every pack it installs under; a build without one installs unverified. The tasks run the first `node`
+device verifies every pack it installs under; a build without one installs unverified, and a
+schema with a [sealed field](/features/sealed-fields) fails the build `EMBEDDED_DEFINITION` without one. The tasks run the first `node`
 they find, which must be 22.12 or later (its version is not checked), with the package's `dist/internal/platform.mjs`: each build bundles the device functions
 and compiles them with the packer the package carries, into the app's assets, one
 `packConvexEmbedded<Variant>` task for each variant. A task reruns when any file the functions
@@ -82,7 +84,8 @@ goes through its client factory:
 `ConvexClient(url) { url, id, sub -> MobileConvexClient(url, id, sub, EmbeddedStore.open(context, "other.store")) }`.
 
 Beside Convex's API the client has `flush()`, which returns once every write the client made is
-durable on the device, `close()`, which closes the store once every write is durable and ends replication, after which
+durable on the device, `clear()`, which drops the signed-in user's stored rows before a sign-out
+and keeps the writes not yet sent, which sync, `close()`, which closes the store once every write is durable and ends replication, after which
 subscriptions emit nothing more, and
 `connectionStateFlow`, a `StateFlow` of Convex's `ConnectionState` (convex-js's
 `connectionState()` and `subscribeToConnectionState()`): every write the device committed and the
@@ -95,9 +98,15 @@ contract, so the app can ask its user to [update](/guide/updates#asking-users-to
 
 The core runs on its own thread; the socket and file transfers are OkHttp's.
 
+The device's own key functions of [sealed fields](/features/sealed-fields#your-devices-keys) are
+called by name, as any function: `client.subscribe<KeyState>("_embedded/keys:state")` with a
+serializable class of the state's fields, and `client.mutation("_embedded/keys:unlock",
+mapOf("value" to code))`. The device's key is a file beside the store, sealed under a key the
+Android Keystore holds; a backup restored to another device reads it as empty.
+
 ## Sessions
 
-`Session.open(client)` opens a session of the client's store, which shares each write with the
+`Session.open(client)` opens a [session](/features/peers) of the client's store, which shares each write with the
 signed-in user's other devices as it lands, before the deployment answers; `stateFlow` is a
 `StateFlow` of where it stands, `SessionState.Open(links, refused)` with the links whose handshake
 completed and the `PeerRefusal` of the latest refused link, or `SessionState.Closed` after

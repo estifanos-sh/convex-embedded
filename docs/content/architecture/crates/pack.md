@@ -28,7 +28,7 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 
 - **Depends on:** `sha2`; `ed25519-dalek` for manifest signatures; `libc` on Unix for memory mapping.
 - **Used by:** `runtime`, `icu`, `kernel`, `storage` (in the browser, its OPFS files serve the
-  pack), `host`, `node`, `bench`.
+  pack), `host`, `node`, `bench/core`, `bench/gate` and `tools/derive`.
 
 ## Main types
 
@@ -42,6 +42,7 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 | `Mapped`, `Memory`  | a section memory-mapped (Unix) or in memory                                                                                                                           |
 | `Lease`             | bytes held in place for as long as a reader uses them                                                                                                                 |
 | `Install`, `Origin` | placing a pack (Unix): each file streamed, verified and renamed into place, the manifest last                                                                         |
+| `Verifier`          | a placed file's SHA-256, taken as it is copied in chunks: the one hash it gets before its name is trusted                                                             |
 | `Error`             | `Missing`, `Engine`, `Absent`, `Malformed`, `Unwritten`, `Unsigned`                                                                                                   |
 
 ## Sections
@@ -69,8 +70,8 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 - Natively a lease is a range of a memory map, so only the pages touched are read; resident
   memory is what the engine and ICU actually used.
 - A section is hashed once, when placed.
-- The `icu` section is the largest: Convex's whole ICU data, about 10.8 MB, of which a device reads
-  only the items `Intl` touches.
+- The `icu` section is the largest: Convex's whole ICU data, of which a device reads only the
+  items `Intl` touches.
 
 ## Further reading
 

@@ -5,8 +5,9 @@ description: The binary codec, the Convex value, the one hash, and the generated
 
 `crates/value` is the foundation every other crate stands on. It holds the binary codec every
 generated call is written with, the Convex `Value` every document, argument and result crosses a
-boundary as, the system's one hash, the host's reading of time, and the device's entropy. Its only
-dependencies are `sha2` and `serde_json`.
+boundary as, the system's one hash, the host's reading of time, the device's entropy, and the
+regions the core's memory is lent from. Its only dependencies are `sha2`, `serde_json`,
+`zeroize`, and `libc` on Unix for mapping regions.
 
 ## The idea
 
@@ -26,28 +27,33 @@ once and generated into Rust and TypeScript, which must reproduce the same fixtu
 ## Where it sits
 
 - **Depends on:** nothing in the workspace.
-- **Used by:** `lsm`, `sequence`, `storage`, `remote`, `binding`, `runtime`, `kernel`, `host`
-  and `bench`; `node` reaches it through `binding`'s re-exports. Its TypeScript counterpart is
+- **Used by:** every other product crate but `pack` and `icu`, the bench crates and
+  `tools/derive`. Its TypeScript counterpart is
   `packages/embedded/src/lib` (`Writer`, `Reader`, `Hasher`, the generated `LIMITS` and `Domain`).
 
 ## Main types
 
-| Type                        | Role                                                                                                           |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `Value`                     | Null, Int64, Float64, Boolean, String, Bytes, Array, Object, and `CommitTs` (a placeholder resolved at commit) |
-| `Writer`                    | the encoder; also a measuring mode (counts bytes) and a hashing mode (feeds SHA-256 directly)                  |
-| `Reader`                    | the strict decoder: minimal varints, tags in range, UTF-8, ascending keys, no trailing bytes                   |
-| `Refusal`, `Fault`          | what a decode refused and where: truncated, non-canonical, overflow, trailing, malformed                       |
-| `Lax`                       | a varint reader without the minimality check, for bytes a checksum already holds (`lsm`'s frames)              |
-| `Encoded`, `Entries`        | a value kept as its validated bytes, and an iterator over an encoded object's fields                           |
-| `Object`                    | sorted fields; lookup is a binary search                                                                       |
-| `Minted`                    | a device id, `<table>\|<36 hex>` (16 bytes, then a 2-byte check), encoded as the table and the 16 bytes        |
-| `Shape`, `Validator`        | a table's row encoding (presence bitmap, then values in name order); a compiled Convex validator               |
-| `Parts`, `Message`          | a reply built from the writer's bytes plus pieces moved in without copying                                     |
-| `Hasher`, `Domain`, `Keyed` | domain-separated SHA-256 and HMAC-SHA256; `Hex`                                                                |
-| `Time`                      | a host's monotonic and wall readings, validated once                                                           |
-| `Entropy`                   | draws from a keyed hash over a counter, seeded by the host's 32 bytes at open; v4 UUIDs                        |
-| `Limits`, `Clocks`          | Convex's limits and the protocol's clock constants (generated)                                                 |
+| Type                        | Role                                                                                                              |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `Value`                     | Null, Int64, Float64, Boolean, String, Bytes, Array, Object, and `CommitTs` (a placeholder resolved at commit)    |
+| `Writer`                    | the encoder; also a measuring mode (counts bytes) and a hashing mode (feeds SHA-256 directly)                     |
+| `Reader`                    | the strict decoder: minimal varints, tags in range, UTF-8, ascending keys, no trailing bytes                      |
+| `Refusal`, `Fault`          | what a decode refused and where: truncated, non-canonical, overflow, trailing, malformed                          |
+| `Lax`                       | a varint reader without the minimality check, for bytes a tag already proved (`lsm`'s blocks, runs and batches)   |
+| `Encoded`, `Entries`        | a value kept as its validated bytes, and an iterator over an encoded object's fields                              |
+| `Object`                    | sorted fields; lookup is a binary search                                                                          |
+| `Minted`                    | a device id, `<table>\|<36 hex>` (16 bytes, then a 2-byte check), encoded as the table and the 16 bytes           |
+| `Hosted`, `RowId`           | a deployment-minted id (base32 of a table number, 16 bytes and a checksum), and an id decoded as one or the other |
+| `Tag`                       | the byte each variant is encoded behind, and the one NaN a float may hold                                         |
+| `Shared`                    | a value's encoding as a range of a buffer a page's rows share, so taking rows up copies none                      |
+| `Large`                     | Convex's refusal of a value past a document's bound, in Convex's words                                            |
+| `Shape`, `Validator`        | a table's row encoding (presence bitmap, then values in name order); a compiled Convex validator                  |
+| `Parts`, `Message`          | a reply built from the writer's bytes plus pieces moved in without copying                                        |
+| `Hasher`, `Domain`, `Keyed` | domain-separated SHA-256 and HMAC-SHA256; `Hex`                                                                   |
+| `Time`                      | a host's monotonic and wall readings, validated once                                                              |
+| `Entropy`                   | draws from a keyed hash over a counter, seeded by the host's 32 bytes at open; v4 UUIDs                           |
+| `Limits`, `Clocks`          | Convex's limits and the protocol's clock constants (generated)                                                    |
+| `region`                    | the regions the core's memory is lent from: `Regions`, the global allocator a host installs, `Region`, `Turn`     |
 
 ## Generated files
 
@@ -83,6 +89,9 @@ TypeScript both reproduce. Everything else is hand-written. See
 - `Reader` refuses a count larger than the bytes left before it reserves anything, so a hostile
   length costs nothing.
 - `Object` inserts shift a vector, bounded by Convex's 1,024 fields.
+- A region lends blocks from 64 KiB spans it maps itself, one size class a span, and hands a span
+  back to the system once nothing in it is lent, so ending a turn or an engine returns its pages
+  on every host (`docs/spec/storage/arenas.md`, Regions).
 
 ## Further reading
 

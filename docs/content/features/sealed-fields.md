@@ -10,7 +10,10 @@ orders those envelopes, and authorizes writes on the row's plain fields.
 
 The audience is a row, named by an id field of the sealed field's own table. Its members are the
 rows of a **membership table**: one row per member, with its principal field declared
-`e.readers(audienceField)`.
+`e.readers(audienceField)`. A member's device turns its own insert of a membership row into the
+audience keyring's `Add` of that user, and a delete into its `Remove`; a row the deployment writes
+by itself grants no key. Each of these, and the audience field, is a top-level field of a
+`replicatedTable` declared with an object of fields; any other shape is `EMBEDDED_DEFINITION`.
 
 ```ts
 // convex/schema.ts
@@ -28,7 +31,10 @@ export default defineEmbeddedSchema({
 
 Reuse one validator in the table and in the arguments of each mutation that writes the field.
 The device seals at the call, before the handler runs, so the arguments must declare the field
-sealed too.
+sealed too. A call whose audience keys the device does not hold yet commits nothing and is never
+handed to the deployment, which would carry the plaintext: online it waits in memory until the
+keys arrive, and offline, or once the deployment answers that this device will get none, it is
+refused `EMBEDDED_PENDING`.
 
 ```ts
 // convex/notes.ts
@@ -61,7 +67,13 @@ export const save = replicated.mutation({
   envelope (`EMBEDDED_INVALID_ARGUMENT`), without quoting it. Call a sealed mutation from an
   Embedded client.
 - **`local` functions** see plaintext. That is why a schema with a sealed field must be built
-  with `pack: { signingKey }`; the bundler refuses it otherwise.
+  with `pack: { signingKey }` ([Shipping updates](/guide/updates#signing-the-pack)); the bundler
+  refuses it otherwise.
+- **The client's trace**, its OpenTelemetry spans and the devtools never record a sealed argument,
+  any argument of an action while the schema seals a field, or an `_embedded/keys` call's
+  arguments or answer: each is recorded as the text `sealed`.
+- **A [peer](/features/peers)** receives the envelope its author's store holds and opens it only
+  under the keys it holds, as it opens the deployment's copy.
 
 A value whose envelope is not one, or names no generation of its keyring, refuses the answer
 `EMBEDDED_SEALED` with `data.reason` `forged`. A plaintext its validator refuses gives `shape`. A
@@ -121,6 +133,23 @@ A file named first in a plain argument, or in a sealed argument of another audie
 refused `EMBEDDED_INVALID_ARGUMENT` when it is named next in a sealed one. A file a `local`
 action stores with `ctx.storage.store` stays plain.
 
+## Sealers
+
+A sealer is an account that seals into an audience and reads none of it, such as a kiosk that
+files reports into a team. Its table declares the principal field `e.sealers(audienceField)`:
+
+```ts
+sealers: replicatedTable({ team: v.id("teams"), kiosk: e.sealers("team") }).index("by_team", [
+  "team",
+]),
+```
+
+A member's device adds a sealer only once its own account has pinned the sealer's fingerprint
+(below), and the sealer's device seals only while its account has pinned the member that added it.
+Each value a sealer seals is sealed under a key of its own, so its device opens none of the
+audience's values, its own included. Deleting the sealers row removes it, and the audience moves to
+a fresh generation before the next seal.
+
 ## Sealing a row's identity with its value
 
 The envelope binds its audience's keyring, its table and its field. It does not bind its row. A
@@ -150,7 +179,11 @@ put it inside the sealed value too, and compare the two.
 
 ## Your device's keys
 
-A device reads sealed values only once it holds its account's keys. The bundler generates
+A device reads sealed values only once it holds its account's keys. The first device a user signs
+in on creates the account's keys itself, with a recovery code. Every later device of that user
+starts `locked`, and reads and seals nothing until a device that is already unlocked admits it:
+the user types the unlocked device's link code (or scans it as a QR code) on the new one. The
+bundler generates
 `convex/_embedded/keys.ts` beside `_embedded/keyrings.ts`: two queries and two mutations the device
 answers itself. Call them like any other function. Swift, Kotlin and React Native call them by
 name (`_embedded/keys:state`).
@@ -171,7 +204,8 @@ const remove = useMutation(keys.remove);
   that adds another device, and `recovery`, the code that starts the account over. The device that
   minted the recovery code shows it until it is typed back. `fingerprint` names the account.
   `unverified` lists the users whose fingerprints this account has not checked.
-- **`keys.devices`** lists the account's devices: `{ device, name, current }`.
+- **`keys.devices`** lists the account's devices: `{ device, name, current }`, `device` its key
+  in hex and `name` the label the device gave itself.
 - **`keys.unlock({ value })`** takes any of these texts, and the text decides what it does:
   - A link code, on a locked device, adds this device.
   - A recovery code, on a locked device, starts the account over on this device alone and shows a
@@ -181,6 +215,8 @@ const remove = useMutation(keys.remove);
   - Another user's fingerprint, read from their device, pins their account.
 
   Anything else is refused `EMBEDDED_INVALID_ARGUMENT`, and the message never quotes the value.
+  The call resolves once its act ends, the deployment having ordered it; offline it is refused
+  `EMBEDDED_PENDING`, and in an application whose schema seals no field, `EMBEDDED_DEFINITION`.
 
 - **`keys.remove({ device })`** removes a device. Removing the current device empties both of its
   slots. The device is then locked under a fresh key.
@@ -191,6 +227,14 @@ the deployment.
 
 **Never log `keys.state`.** It holds the link and recovery codes, and either one opens the account
 on a new device.
+
+**Trusting other users.** A device adds a user to an audience under the account keys the
+deployment's directory first answers for that user, and keeps them: trust on first use. A
+directory that lied at that first answer is caught only by comparing fingerprints. Typing another
+user's fingerprint into `keys.unlock` pins their account, and `keys.state.unverified` lists the
+users this account has added without one. Declare the membership field
+`e.readers(audienceField, { verified: true })` to use a member's keys only once a fingerprint was
+checked.
 
 ## What the deployment still learns
 
