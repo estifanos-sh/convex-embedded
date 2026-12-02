@@ -121,6 +121,7 @@ fn answering(dir: &Path, n: usize) -> Result<u64, String> {
     let (_, identity) = identity_read(&flight).ok_or("the session read no identity")?;
     let mut answers = Vec::new();
     let mut chunks = None;
+    let mut markers = None;
     let mut version = 0;
     let mut sent = flight;
     for effect in &sent {
@@ -159,19 +160,33 @@ fn answering(dir: &Path, n: usize) -> Result<u64, String> {
         }
         version = version.max(frame["newVersion"].as_u64().unwrap_or(0));
         for change in frame["modifications"].as_array().into_iter().flatten() {
-            if change["type"] == "Add"
-                && change["args"][0]["request"]["kind"] == "chunks"
-                && chunks.is_none()
-            {
-                chunks = change["queryId"].as_u64();
+            if change["type"] != "Add" {
+                continue;
+            }
+            match change["args"][0]["request"]["kind"].as_str() {
+                Some("chunks") if chunks.is_none() => chunks = change["queryId"].as_u64(),
+                Some("markers") if markers.is_none() => markers = change["queryId"].as_u64(),
+                _ => {}
             }
         }
     }
     let query = chunks.ok_or("no chunks read was opened")?;
+    // docs/spec/sync/reclaim.yaml, Ahead: the chunk answer is judged by the writer's markers read
+    // as it stands at the transition carrying it, and Convex answers every query the set added at
+    // that one transition, so the markers read is answered beside it.
+    let mut updates = vec![format!(
+        r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"kind":"unstarted","row":{{"digest":"0"}}}},"logLines":[]}}"#
+    )];
+    updates.extend(markers.map(|query| {
+        format!(
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"markers":[]}},"logLines":[]}}"#
+        )
+    }));
     let text = format!(
-        r#"{{"type":"Transition","startVersion":{{"querySet":{identity},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"kind":"unstarted","row":{{"digest":"0"}}}},"logLines":[]}}]}}"#,
+        r#"{{"type":"Transition","startVersion":{{"querySet":{identity},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
         timestamp(1),
         timestamp(2),
+        updates.join(","),
     );
     let before = driver.transitions();
     let (usage, ()) = HEAP.measure(|| {

@@ -4375,60 +4375,70 @@ fn as_i64(value: usize) -> i64 {
 
 pub fn run() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
-    let ran = everything(&dir);
+    let held = everything(&dir);
     std::fs::remove_dir_all(&dir).ok();
-    match ran {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            println!("driver: {error}");
-            ExitCode::FAILURE
-        }
+    if held {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
-fn everything(dir: &Path) -> Result<bool, String> {
-    let dir = dir.to_path_buf();
-    held(&dir).and_then(|held| {
-        let dispatched = dispatches(&dir)?;
-        let begun = begun(&dir)? & fenced(&dir)?;
-        let reopened = super::reopened::run(&dir)?;
-        let unlanded = super::lacked::run(&dir)?;
-        let rewatched = super::rewatch::run(&dir)?
-            & super::rewatch::handover_gate(&dir)?
-            & super::rewatch::taken_gate(&dir)?
-            & super::rewatch::deferral_gate(&dir)?;
-        let standing = super::standing::run(&dir)?;
-        let launched = super::launch::run(&dir)?;
-        let refused = super::refusal::run(&dir)?;
-        let committed = super::commits::run(&dir)?;
-        let kept = super::remoteloss::run(&dir)?;
-        let blind = super::blind::run(&dir)?;
-        let adopted = super::adopted::run(&dir)?;
-        let created = super::created::run(&dir)?;
-        let batched = super::batching::run(&dir)? & super::alone::run(&dir)?;
-        let turned = super::turns::run(&dir)?;
-        let printed = super::printed::gate(&dir)?;
-        let stranded = super::stranded::run(&dir)?;
-        Ok(authenticated(&dir, 100)?
-            && sharing(&dir)?
-            && held
-            && dispatched
-            && begun
-            && reopened
-            && unlanded
-            && rewatched
-            && standing
-            && launched
-            && refused
-            && committed
-            && kept
-            && blind
-            && adopted
-            && created
-            && batched
-            && turned
-            && printed
-            && stranded)
+/// A group of the driver's gates, run against the gates' directory.
+type Group = (&'static str, fn(&Path) -> Result<bool, String>);
+
+/// Every group runs whatever an earlier one answered, so no group's rows go missing behind
+/// another's red or early stop.
+const GROUPS: [Group; 25] = [
+    ("held", held),
+    ("dispatches", dispatches),
+    ("begun", begun),
+    ("fenced", fenced),
+    ("reopened", super::reopened::run),
+    ("lacked", super::lacked::run),
+    ("rewatch", super::rewatch::run),
+    ("rewatch handover", super::rewatch::handover_gate),
+    ("rewatch taken", super::rewatch::taken_gate),
+    ("rewatch deferral", super::rewatch::deferral_gate),
+    ("standing", super::standing::run),
+    ("launch", super::launch::run),
+    ("refusal", super::refusal::run),
+    ("commits", super::commits::run),
+    ("remoteloss", super::remoteloss::run),
+    ("blind", super::blind::run),
+    ("adopted", super::adopted::run),
+    ("created", super::created::run),
+    ("batching", super::batching::run),
+    ("alone", super::alone::run),
+    ("turns", super::turns::run),
+    ("printed", super::printed::gate),
+    ("stranded", super::stranded::run),
+    ("authenticated", |dir| authenticated(dir, 100)),
+    ("sharing", sharing),
+];
+
+fn everything(dir: &Path) -> bool {
+    GROUPS
+        .iter()
+        .fold(true, |all, (group, gates)| all & ran(group, gates(dir)))
+}
+
+/// A group that stopped before its last row prints a red gate line naming it and why, so an early
+/// stop is never a silent truncation of the gate.
+fn ran(group: &str, outcome: Result<bool, String>) -> bool {
+    outcome.unwrap_or_else(|error| {
+        println!(
+            "{}",
+            super::gate(
+                "driver",
+                &format!("{group}: ran to its last row ({error})"),
+                "early stops",
+                (1, 1),
+                (1, 1),
+                "0",
+                false
+            )
+        );
+        false
     })
 }

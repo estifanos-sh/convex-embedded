@@ -172,9 +172,9 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             && clocked;
         held &= ends;
         println!(
-            "gate held: a copy that pushed {pushed} pushes, the device's held record unsent: {} \
-             push sent on the copy's chunk answer (want 1), {} answer held back and {} still held \
-             at the end (want {waits} and 0), rotated {} (want {}), next clock {} (want >= {}): {}",
+            "stranded: a copy that pushed {pushed} pushes: {} push sent on the copy's chunk answer \
+             (want 1), {} answer held back and {} still held at the end (want {waits} and 0), \
+             rotated {} (want {}), next clock {} (want >= {})",
             strand.went,
             strand.deferred.0,
             strand.deferred.1,
@@ -182,7 +182,22 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             pushed > 0,
             strand.clock,
             if pushed < 3 { 0 } else { CLOCK },
-            if ends { "held" } else { "STRANDED" }
+        );
+        println!(
+            "{}",
+            super::gate(
+                "L2",
+                &format!(
+                    "held: a copy that pushed {pushed} pushes, the device's held record unsent"
+                ),
+                "pushes sent on the copy's chunk answer, then answers still held",
+                (pushed, pushed),
+                (strand.went, strand.deferred.1),
+                &format!(
+                    "1, then 0; {waits} held back, rotated once pushed, clock past the copy's"
+                ),
+                ends
+            )
         );
     }
     Ok(held)
