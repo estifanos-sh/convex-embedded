@@ -78,6 +78,7 @@ import {
 } from "./app";
 import { Random } from "./history";
 import { Registry } from "./registry";
+import type { Applies } from "./applies";
 import type { Hashed } from "./hashed";
 import { type Ctx, Versions } from "./store";
 import type { Failure } from "./system";
@@ -892,9 +893,10 @@ export class Replay {
    * their hosted ids where the device placed them. `filled` more hosted splits fill the order
    * between its two first blocks; where `named`, each record names the block it goes after by id, the
    * one the record before it inserted, as `papers:insert` does, so each runs alone. What crossed
-   * each function call of the device's pushes is counted.
+   * each function call of the device's pushes is counted, and the records `applies` counts their
+   * chunk fields applying.
    */
-  async split(splits: number, filled = 0, named = false): Promise<Split> {
+  async split(splits: number, filled = 0, named = false, applies?: Applies): Promise<Split> {
     return await this.#quiet(async () => {
       const key = this.#key();
       const order = (): Value =>
@@ -954,6 +956,7 @@ export class Replay {
           const before = new Map(this.#store.written);
           let left = sent;
           this.#registry.crossings = crossed;
+          applies?.open();
           try {
             for (let pushes = 0; left.length > 0; pushes += 1) {
               if (pushes >= 8) this.#fail("threw", "the device's splits never answered");
@@ -961,6 +964,7 @@ export class Replay {
               left = await this.#rekey(left.slice(answered), unstarted);
             }
           } finally {
+            applies?.close();
             this.#registry.crossings = undefined;
           }
           await this.#settle();

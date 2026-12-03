@@ -18,6 +18,7 @@
 import type { Value } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
+import { Applies } from "./applies";
 import { Carry, type Stand } from "./carry";
 import { Replay } from "./replay";
 import { Transport } from "../../src/server/transport";
@@ -48,6 +49,8 @@ export const AXES: readonly (readonly [Axis, number])[] = [
  * ids at `s`. */
 const ANSWERED = 8;
 const ORDER = 200;
+/** {@link Growth.judged}'s chain of records one call carries, at `s`. */
+const CHAINED = 8;
 /** The transports the records of {@link Growth.answered} run through: each alone, or the module's
  * run of several. */
 const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
@@ -467,6 +470,54 @@ export class Growth {
     return { pairs: 2, failed };
   }
 
+  /** {@link Respelled}, {@link Runs}: a call of a chain of {@link CHAINED} and `10x` as many
+   * records, each placing the block it inserts after the one the record before it inserted, by
+   * that block's id, so each record's write respells the one before it and the records past it
+   * stand on its correction. `applies`: the records the call's chunk fields apply, per record; a
+   * judge that replays every record before or after the one it judges applies the chain's length
+   * each record. */
+  static async judged(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const counted = async (records: number) => {
+      const applies = new Applies();
+      const left = await new Replay(SEED).split(records, 0, true, applies);
+      const calls = ANSWER.reduce((sum, name) => sum + (left.crossed.get(name)?.calls ?? 0), 0);
+      return { failure: left.failure, applies: applies.count, calls };
+    };
+    const [small, big] = [await counted(CHAINED), await counted(10 * CHAINED)];
+    for (const [n, ran] of [
+      [CHAINED, small],
+      [10 * CHAINED, big],
+    ] as const)
+      if (ran.failure !== undefined || ran.calls === 0) {
+        print(
+          `growth: RED deployment list judged: at ${n} records ${ran.failure === undefined ? "no record ran" : `${ran.failure.check}: ${ran.failure.message}`}; replay: oracle growth list judged`,
+        );
+        return { pairs: 0, failed: 1 };
+      }
+    const judged = new Judged([[small.applies, CHAINED]], [[big.applies, 10 * CHAINED]]);
+    print(
+      `growth: deployment list judged ${CHAINED} -> ${10 * CHAINED} chained records: in ${small.calls} -> ${big.calls} run(s), ${small.applies} -> ${big.applies} applies, ${(small.applies / CHAINED).toFixed(1)} -> ${(big.applies / (10 * CHAINED)).toFixed(1)} a record (${judged.growth.toFixed(2)}x)`,
+    );
+    if (!judged.red) return { pairs: 1, failed: 0 };
+    found({
+      side: "deployment",
+      kind: "list",
+      axis: "judged",
+      op: "run",
+      counter: "applies",
+      small: judged.small,
+      big: judged.big,
+      growth: judged.growth,
+      units: judged.units,
+      seed: SEED,
+    });
+    return { pairs: 1, failed: 1 };
+  }
+
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
    * kind, over the plain list's and tree's histories at `s` and `10s` items. */
   static async fielded(
@@ -599,6 +650,8 @@ export class Growth {
     if (kinds.length === KINDS.length && axes.includes("items")) {
       const answered = await Growth.answered(report, print);
       reds += answered.failed;
+      const judged = await Growth.judged(report, print);
+      reds += judged.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const carried = await Growth.carried(report);

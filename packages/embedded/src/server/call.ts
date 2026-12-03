@@ -758,7 +758,7 @@ export class Call {
         await this.#judged(record.record, replayed, ran),
       );
     }
-    this.#heads?.unrun();
+    await this.#heads?.unrun();
     const chain = new Chain(run.chain);
     for (const [k, record] of records.slice(0, done.answers.length).entries()) {
       chain.step(
@@ -797,7 +797,7 @@ export class Call {
     fields: readonly { table: string; rowId: string }[],
   ): Promise<number | "cut"> {
     if (Heads.unread(error)) throw error;
-    this.#heads?.unrun();
+    await this.#heads?.unrun();
     const missed = Missed.decode(error);
     if (missed !== undefined) return this.#miss(at, missed);
     const failing = failed ?? Runs.failed(error);

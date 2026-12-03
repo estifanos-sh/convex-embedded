@@ -875,7 +875,7 @@ export class System {
       const held = fields[at];
       if (held === undefined) continue;
       const pushed = System.#pushed(record, held);
-      if (ended && at > 0) heads.unrun();
+      if (ended && at > 0) await heads.unrun();
       stands.add(
         await heads.reads(pushed.counter, new Set(), at === 0, ROWS, async () => undefined),
       );
@@ -900,7 +900,7 @@ export class System {
         continue;
       }
       if (record.refused) {
-        heads.unrun();
+        await heads.unrun();
         outcomes.push({ record, code: "EMBEDDED_REJECTED" });
         continue;
       }

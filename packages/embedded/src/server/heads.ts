@@ -165,6 +165,10 @@ interface Held {
   /** The last of `pending` that did not run: `S` holds their ops, and the call prepares each again
    * from what it was prepared while the records before it are the call's records before it. */
   ahead: number;
+  /** {@link Respelled}: `S` holds none of `pending`'s ops, a correction of the record before them
+   * having moved it: each is admitted again at its own judge, so a run of respelled records costs
+   * each what it touches. */
+  unapplied?: true;
   pair?: Pair;
   /** The capability the call's record carried for the field, under which its push answers the
    * field's chunks. */
@@ -596,7 +600,47 @@ export class Heads {
     holding.shown = undefined;
     holding.pending.splice(0, holding.pending.length, ...kept);
     holding.ahead = 0;
+    delete holding.unapplied;
     this.#move(holding);
+  }
+
+  /** `S` with the ops of every record {@link Held.unapplied} left pending, where the call reads it
+   * past its judges. */
+  async #restore(holding: Held): Promise<void> {
+    if (holding.unapplied === undefined) return;
+    delete holding.unapplied;
+    const { head } = holding;
+    for (const { ops } of holding.pending) {
+      await head.field.need(ops, head.own);
+      await head.field.apply(ops, head.own, await head.field.judge(ops, head.own));
+    }
+    holding.shown = undefined;
+    this.#move(holding);
+  }
+
+  /** {@link Respelled}: a record of the run past an earlier record's correction, its ops admitted
+   * again on `S` as that correction left it. Refused there, its ops are dropped and its write
+   * judged as of one whose ops were ({@link Unlanded}); where `S + ops` renders, its ids spelled
+   * hosted, other than it was prepared, a write that left it as prepared is corrected to that. */
+  async #again(
+    holding: Held,
+    prepared: Held["pending"][number],
+    wrote: Left,
+    next: Value | undefined,
+    spelling: Spelling,
+  ): Promise<{ wrote: Left; ops: readonly Edited[]; next: Value | undefined }> {
+    const { ops, expected } = prepared;
+    if (wrote === "kept") return { wrote, ops, next };
+    if ((await holding.head.admit(ops)).kind !== "taken")
+      return { wrote: Admit.unkeyed(wrote), ops: [], next: next ?? expected };
+    holding.shown = undefined;
+    if (wrote === "other") return { wrote, ops, next };
+    const rendered = await holding.head.render();
+    if (Values.equal(spelling.written(rendered), spelling.written(expected)))
+      return { wrote, ops, next };
+    if (wrote === "none" && prepared.prepared.unminted !== undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a record written new moved past its correction");
+    return { wrote: "other", ops, next: next ?? expected };
   }
 
   /** {@link Respelled}: the records after a respelled one that ran in its run, a prefix of
@@ -1076,8 +1120,9 @@ export class Heads {
   /** Records prepared that did not run (a handler threw, or a run ended before them): `S` keeps
    * their ops for the call's next records, which are they in its order, and stands without them
    * once a record the call prepares or judges is not. */
-  unrun(): void {
+  async unrun(): Promise<void> {
     for (const holding of this.#fields.values()) {
+      await this.#restore(holding);
       holding.ahead = holding.pending.length;
       this.#move(holding);
     }
@@ -1116,7 +1161,6 @@ export class Heads {
       const prepared = holding.pending.shift();
       if (prepared?.counter !== held.counter)
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
-      const { ops } = prepared;
       const left = written(holding.place);
       const rewritten =
         left?.respelled === undefined ? undefined : spelling.written(prepared.expected);
@@ -1152,7 +1196,11 @@ export class Heads {
         (left?.written !== undefined &&
           Values.equal(spelling.written(prepared.expected), left.written));
       const each = Heads.#left(left, respelled);
-      const wrote = prepared.unkeyed ? Admit.unkeyed(each) : each;
+      let wrote = prepared.unkeyed ? Admit.unkeyed(each) : each;
+      let next = left?.written ?? rewritten;
+      let { ops } = prepared;
+      if (holding.unapplied !== undefined)
+        ({ wrote, ops, next } = await this.#again(holding, prepared, wrote, next, spelling));
       const effects = [...this.#step(record, { kind: "wrote", wrote }).effects];
       let minted: Edited[] | undefined;
       let kept: Held["pending"] = [];
@@ -1172,7 +1220,13 @@ export class Heads {
                 break;
               case "retracted":
                 holding.logged.push({ counter: held.counter, ops, retracted: true, ...stamped });
-                await this.#rebuild(holding);
+                if (holding.unapplied === undefined) await this.#rebuild(holding);
+                else {
+                  delete holding.unapplied;
+                  holding.pending.splice(0);
+                  holding.shown = undefined;
+                  this.#move(holding);
+                }
                 answers.push({ verdict: "replaced" });
                 break;
               case "replaced":
@@ -1189,7 +1243,11 @@ export class Heads {
             }
             break;
           case "correct": {
-            if (holding.pending.length > 0) {
+            if (holding.unapplied !== undefined) {
+              kept = respelled ? Heads.#ran(holding.pending, ran) : [];
+              delete holding.unapplied;
+              holding.pending.splice(0);
+            } else if (holding.pending.length > 0) {
               kept = respelled ? Heads.#ran(holding.pending, ran) : [];
               await this.#rebuild(holding);
               if ((await holding.head.admit(ops)).kind !== "taken")
@@ -1199,7 +1257,6 @@ export class Heads {
                 );
             }
             holding.shown = undefined;
-            const next = left?.written ?? rewritten;
             if (next === undefined)
               throw hostedError("EMBEDDED_INVARIANT", "a held record corrected unwritten");
             minted = respelled
@@ -1213,7 +1270,13 @@ export class Heads {
             throw hostedError("EMBEDDED_INVARIANT", `a held record judged to ${effect?.kind}`);
         }
       }
-      if (kept.length > 0) await this.#rebuild(holding, kept);
+      if (kept.length > 0) {
+        holding.pending.splice(0, holding.pending.length, ...kept);
+        holding.unapplied = true;
+        holding.ahead = 0;
+        holding.shown = undefined;
+        this.#move(holding);
+      } else if (holding.pending.length === 0) delete holding.unapplied;
     }
     let verdicts: HeldAnswer[] = [];
     for (const effect of this.#step(record, { kind: "answer" }).effects)
@@ -1263,6 +1326,7 @@ export class Heads {
     const logged: { holding: Held; last: number; row: Omit<Line, "wake"> }[] = [];
     let deployed: number | undefined;
     for (const holding of this.#fields.values()) {
+      await this.#restore(holding);
       const last = holding.logged[holding.logged.length - 1];
       if (last === undefined) continue;
       deployed = Math.max(deployed ?? 0, holding.head.counter);

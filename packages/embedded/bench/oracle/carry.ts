@@ -481,7 +481,7 @@ export class Carry {
           [...(reads?.(at) ?? [])].filter((row) => !own.has(row) && needed?.has(row) !== true),
         );
         if (needed !== undefined && missed.length > 0) {
-          heads.unrun();
+          await heads.unrun();
           again += 1;
           await hand(new Set([...needed, ...missed]));
         }
@@ -1423,7 +1423,7 @@ export class Carry {
         )
           throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
       }
-      heads.unrun();
+      await heads.unrun();
       const handed = await heads.reads(
         first.counter,
         new Set([first.field]),

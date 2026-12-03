@@ -134,6 +134,9 @@ export class Runs {
     const read = new Map(rows.map((held) => [Runs.#key(held), held]));
     const lefts = new Map<string, Value>();
     const taken = new Map<string, string>();
+    /** {@link Runs}: the ids an earlier record of the run minted for an insert its run did not
+     * make, which only a lookup its record's room does not hold binds. */
+    const untaken = new Set<string>();
     const hand = (logged: readonly { field: string; tail: Tailed }[]): void => {
       for (const { field, tail } of logged) {
         handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
@@ -203,6 +206,16 @@ export class Runs {
           break;
         }
         opened.room = room;
+      }
+      if (
+        untaken.size > 0 &&
+        new Lineages(this.ctx, target.installation).names(
+          [record.args, record.pushed.fields.map(({ rowId }) => rowId)],
+          untaken,
+        )
+      ) {
+        ended = { at, why: "untaken" };
+        break;
       }
       if (
         (record.heads ?? []).some(
@@ -296,6 +309,8 @@ export class Runs {
           ...took.map(({ table, id, localId }) => ({ table, id, lineage: localId })),
         ];
         for (const { id, localId } of took) taken.set(id, localId);
+        const made = new Set(took.map(({ localId }) => localId));
+        for (const id of Inserts.minted(record.pushed.inserts)) if (!made.has(id)) untaken.add(id);
         numbers = replayed.numbers;
         unmetered = Meter.more(unmetered, replayed.unmetered);
         if ("deferred" in replayed) {

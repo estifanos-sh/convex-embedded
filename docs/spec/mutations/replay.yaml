@@ -157,7 +157,9 @@ Runs:
     such a row in its arguments alone is of the run, the call leaving that id as its device minted
     it and the run binding it as its call would once the records before it ran: to the row the
     earlier record's run inserted for it, or to an id of its table naming no row where none did
-    (`lean/Embedded/Behind.lean`, `run_binds_alone`); a record a run ended before runs
+    (`lean/Embedded/Behind.lean`, `run_binds_alone`), which only a lookup binds, so the run ends
+    before a record naming an id an earlier record of it minted for an insert its run did not make
+    and that record runs first in the next, its call counting the lookup; a record a run ended before runs
     alone, and the call reads no record twice to find a run (principles.Cost): a run that ends
     short of its walk keeps the views of the records after it: each record of the next run on a
     field the run before named is handed what that field's last record of it left, the base of the

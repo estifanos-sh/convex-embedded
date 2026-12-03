@@ -800,9 +800,12 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "holds") return (await holds()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
-  if (args[0] === "growth" && (args[2] === "answered" || args[2] === "args")) {
+  if (
+    args[0] === "growth" &&
+    (args[2] === "answered" || args[2] === "args" || args[2] === "judged")
+  ) {
     let red = 0;
-    await Growth.answered(
+    await (args[2] === "judged" ? Growth.judged : Growth.answered)(
       (found) => {
         red += 1;
         process.stdout.write(`${Growth.line(found)}\n`);
