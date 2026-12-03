@@ -1028,6 +1028,7 @@ extension Wire {
     case emptied(op: UInt32, failure: HostFailure? = nil)
     case observe(peers: Bool, keys: Bool)
     case relay(down: String? = nil)
+    case visibility(provider: UInt32, visible: Bool)
   }
 
   enum CoreAnswer {
@@ -2803,11 +2804,15 @@ extension Wire {
       case .relay(let f_down):
       out.u32(48)
       try out.option(f_down) { o0 in out.str(o0) }
+      case .visibility(let f_provider, let f_visible):
+      out.u32(49)
+      out.u32(f_provider)
+      out.bool(f_visible)
     }
   }
 
   static func readCoreInput(_ input: Reader) throws -> CoreInput {
-    switch try input.tag(49) {
+    switch try input.tag(50) {
       case 0:
       let f_call = try input.u32()
       let f_options = try Wire.readRemoteOptions(input)
@@ -3007,9 +3012,13 @@ extension Wire {
       let f_peers = try input.bool()
       let f_keys = try input.bool()
       return .observe(peers: f_peers, keys: f_keys)
-      default:
+      case 48:
       let f_down = try input.option { try input.str() }
       return .relay(down: f_down)
+      default:
+      let f_provider = try input.u32()
+      let f_visible = try input.bool()
+      return .visibility(provider: f_provider, visible: f_visible)
     }
   }
 

@@ -3282,6 +3282,10 @@ pub enum CoreInput<'a> {
     Relay {
         down: Option<String>,
     },
+    Visibility {
+        provider: u32,
+        visible: bool,
+    },
 }
 
 impl<'a> CoreInput<'a> {
@@ -3336,6 +3340,7 @@ impl<'a> CoreInput<'a> {
             Self::Emptied { .. } => self.encode_emptied(out),
             Self::Observe { .. } => self.encode_observe(out),
             Self::Relay { .. } => self.encode_relay(out),
+            Self::Visibility { .. } => self.encode_visibility(out),
         }
     }
 
@@ -3937,8 +3942,18 @@ impl<'a> CoreInput<'a> {
         });
     }
 
+    #[inline(never)]
+    fn encode_visibility(&self, out: &mut Writer) {
+        let Self::Visibility { provider, visible } = self else {
+            return;
+        };
+        out.u64(49);
+        out.u32(*provider);
+        out.bool(*visible);
+    }
+
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(49)? {
+        Ok(match input.tag(50)? {
             0 => Self::decode_start(input)?,
             1 => Self::decode_stop(input)?,
             2 => Self::decode_flush(input)?,
@@ -3987,7 +4002,8 @@ impl<'a> CoreInput<'a> {
             45 => Self::decode_filled(input)?,
             46 => Self::decode_emptied(input)?,
             47 => Self::decode_observe(input)?,
-            _ => Self::decode_relay(input)?,
+            48 => Self::decode_relay(input)?,
+            _ => Self::decode_visibility(input)?,
         })
     }
 
@@ -4369,6 +4385,14 @@ impl<'a> CoreInput<'a> {
         })
     }
 
+    #[inline(never)]
+    fn decode_visibility(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Visibility {
+            provider: input.u32()?,
+            visible: input.bool()?,
+        })
+    }
+
     /// This input with what it lends copied out of the buffer it was decoded from.
     #[must_use]
     pub fn owned(self) -> CoreInput<'static> {
@@ -4521,6 +4545,7 @@ impl<'a> CoreInput<'a> {
             Self::Emptied { op, failure } => CoreInput::Emptied { op, failure },
             Self::Observe { peers, keys } => CoreInput::Observe { peers, keys },
             Self::Relay { down } => CoreInput::Relay { down },
+            Self::Visibility { provider, visible } => CoreInput::Visibility { provider, visible },
         }
     }
 }

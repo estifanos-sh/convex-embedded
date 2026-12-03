@@ -527,7 +527,8 @@ export type CoreInput =
   | { kind: "filled"; op: number; failure?: HostFailure }
   | { kind: "emptied"; op: number; failure?: HostFailure }
   | { kind: "observe"; peers: boolean; keys: boolean }
-  | { kind: "relay"; down?: string };
+  | { kind: "relay"; down?: string }
+  | { kind: "visibility"; provider: number; visible: boolean };
 export type CoreAnswer =
   | { kind: "done" }
   | { kind: "fenced"; fence: string }
@@ -2197,6 +2198,11 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         out.byte(1);
         out.str(value.down);
       }
+      return;
+    case "visibility":
+      out.u32(49);
+      out.u32(value.provider);
+      out.bool(value.visible);
       return;
   }
 }

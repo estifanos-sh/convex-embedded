@@ -365,6 +365,7 @@ sealed interface CoreInput {
   data class Emptied(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Observe(val peers: Boolean, val keys: Boolean) : CoreInput
   data class Relay(val down: String? = null) : CoreInput
+  data class Visibility(val provider: Long, val visible: Boolean) : CoreInput
 }
 
 sealed interface CoreAnswer {
@@ -2226,11 +2227,16 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(48L)
       out.option(value.down) { o0 -> out.str(o0) }
     }
+    is CoreInput.Visibility -> {
+      out.u32(49L)
+      out.u32(value.provider)
+      out.bool(value.visible)
+    }
   }
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(49)) {
+  return when (input.tag(50)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -2478,9 +2484,14 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_keys = input.bool()
       CoreInput.Observe(peers = f_peers, keys = f_keys)
     }
-    else -> {
+    48 -> {
       val f_down = input.option { input.str() }
       CoreInput.Relay(down = f_down)
+    }
+    else -> {
+      val f_provider = input.u32()
+      val f_visible = input.bool()
+      CoreInput.Visibility(provider = f_provider, visible = f_visible)
     }
   }
 }
