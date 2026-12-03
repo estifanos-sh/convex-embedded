@@ -97,19 +97,14 @@ const PARITY_EPSILON = { patches: 32, collect: 0, join: 32 } as const;
  * ({@link Filed}), only its `mints` page once a page, in the push's transaction, with the
  * replica's `minters` row the record holds back and exactly-once's admission row and receipt,
  * within what plain Convex's `at` documents written leave them. The record's settle answers each
- * from the value its insert wrote, reading none again ({@link Answered}), so only the pages, the
- * `minters` row and the record's admit and load spend index ranges.
+ * from the value its insert wrote, reading none again ({@link Answered}), and its consecutive
+ * counters reach one run of pages, read in one range, so the inserts spend no index range a row.
  */
 const inserted = (at: number): number => {
   const once = LIMITS.replayDocumentsWritten + 1;
-  const ranges = 1 + LIMITS.startIndexRanges + LIMITS.loadIndexRanges;
   const pages = (rows: number) => Math.ceil(rows / LIMITS.mintPage);
   let rows = Math.min(at, LIMITS.documentsWritten - once);
-  while (
-    rows + pages(rows) + once > LIMITS.documentsWritten ||
-    pages(rows) + ranges > LIMITS.indexRanges
-  )
-    rows -= 1;
+  while (rows + pages(rows) + once > LIMITS.documentsWritten) rows -= 1;
   return rows;
 };
 const SEEDED_ROWS = 1000;

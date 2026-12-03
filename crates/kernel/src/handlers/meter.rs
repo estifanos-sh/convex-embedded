@@ -488,7 +488,8 @@ fn missing() -> StorageError {
 /// wrote, which the push logs and holds only of the rows its record lands.
 #[derive(Default)]
 struct Replay {
-    pages: FxHashSet<(String, u64, u64)>,
+    /// The `mints` pages the record's inserts reached, by table, each its prefix and page.
+    pages: FxHashMap<String, FxHashSet<(u64, u64)>>,
     /// The id prefixes the record's inserts named, each its `minters` row.
     prefixes: FxHashSet<u64>,
     /// The rows the record's run inserted, by table and id, whose held fields the push reads
@@ -825,7 +826,9 @@ impl Meter {
     }
 
     /// An insert of `id`, a row `size` bytes long, into `table`: the prefix's `minters` row, the
-    /// `mints` page of its counter when no earlier insert reached it, and its `insertions` row
+    /// `mints` page of its counter when no earlier insert reached it, with an index range only
+    /// where no page beside it was reached, for the replay reads each run of consecutive pages in
+    /// one range (a page joining two runs starts none, a range over), and its `insertions` row
     /// where a collaborative value may name it, `named` (docs/spec/fields/lineage.yaml, Filed).
     /// The record's settle answers a row its own run inserted from the value it wrote, reading
     /// none, and reads again only one a nested call inserted (docs/spec/sync/push.yaml, Answered);
@@ -853,10 +856,16 @@ impl Meter {
             Some(&[prefix, counter]) => (u64::from_be_bytes(prefix), u64::from_be_bytes(counter)),
             _ => (0, 0),
         };
-        let reached =
-            replay
-                .pages
-                .insert((table.to_owned(), prefix, counter / Limits::MINT_PAGE as u64));
+        let page = counter / Limits::MINT_PAGE as u64;
+        let pages = slot(&mut replay.pages, table)?;
+        let reached = pages.insert((prefix, page));
+        let joined = reached
+            && (page
+                .checked_sub(1)
+                .is_some_and(|before| pages.contains(&(prefix, before)))
+                || page
+                    .checked_add(1)
+                    .is_some_and(|after| pages.contains(&(prefix, after))));
         // The device cannot see whether a record before this one filed the prefix's `minters`
         // row, so each record holds its write back.
         let minter = usize::from(replay.prefixes.insert(prefix));
@@ -880,13 +889,13 @@ impl Meter {
         if !reached {
             return Ok(());
         }
-        let page = Limits::MINT_BYTES + 2 * table.len();
+        let bytes = Limits::MINT_BYTES + 2 * table.len();
         self.predict(&[
             (Metric::DocumentsRead, 1),
-            (Metric::BytesRead, page),
-            (Metric::DatabaseQueries, 1),
+            (Metric::BytesRead, bytes),
+            (Metric::DatabaseQueries, usize::from(!joined)),
             (Metric::DocumentsWritten, 1),
-            (Metric::BytesWritten, page),
+            (Metric::BytesWritten, bytes),
         ])
     }
 

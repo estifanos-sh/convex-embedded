@@ -15,16 +15,20 @@ interface Page {
 
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
+/** A `mints` page as a settle holds it: its row, `null` while none is filed. */
+interface Held {
+  id: Id<"mints"> | null;
+  rows: Doc<"mints">["rows"];
+}
+
 /**
  * Row lineage as a replay's inserts write it, one a settle: each prefix's minter and each `mints`
- * page is read once a settle, however many of its records insert under it.
+ * page is read once a settle, however many of its records insert under it, and a record's pages
+ * of one prefix in one index range for each run of consecutive pages.
  */
 export class Insertions extends Lineage {
   readonly #minters = new Map<string, Promise<string | null>>();
-  readonly #pages = new Map<
-    string,
-    Promise<{ id: Id<"mints"> | null; rows: Doc<"mints">["rows"] }>
-  >();
+  readonly #pages = new Map<string, Held>();
 
   constructor(protected override readonly db: MutationCtx["db"]) {
     super(db);
@@ -74,10 +78,13 @@ export class Insertions extends Lineage {
       }
       last.entries.push({ counter: parts.counter, rowId: id });
     }
-    await Promise.all([...randoms].map(async (random) => await this.#mint(random, owner)));
+    await Promise.all([
+      ...[...randoms].map(async (random) => await this.#mint(random, owner)),
+      this.#read(pages.values()),
+    ]);
     await Promise.all(
       [...pages].map(async ([key, { table, prefix, page, entries }]) => {
-        const held = await this.#page(key, table, prefix, page);
+        const held = this.#pages.get(key) ?? { id: null, rows: [] };
         const taken = new Set(held.rows.map((entry) => entry.counter));
         for (const entry of entries) {
           if (taken.has(entry.counter))
@@ -90,7 +97,7 @@ export class Insertions extends Lineage {
         const id =
           held.id === null ? await this.db.insert("mints", { table, prefix, page, rows }) : held.id;
         if (held.id !== null) await this.db.patch("mints", id, { rows });
-        this.#pages.set(key, Promise.resolve({ id, rows }));
+        this.#pages.set(key, { id, rows });
       }),
     );
     for (const { table, id, ordinal, lineage } of rows)
@@ -114,22 +121,56 @@ export class Insertions extends Lineage {
       throw claimRefused(`A replay claims an id under ${random}, minted by another replica.`);
   }
 
-  async #page(
-    key: string,
-    table: string,
-    prefix: string,
-    page: number,
-  ): Promise<{ id: Id<"mints"> | null; rows: Doc<"mints">["rows"] }> {
-    const held =
-      this.#pages.get(key) ??
-      this.db
-        .query("mints")
-        .withIndex("by_table_and_prefix_and_page", (q) =>
-          q.eq("table", table).eq("prefix", prefix).eq("page", page),
-        )
-        .unique()
-        .then((row) => (row === null ? { id: null, rows: [] } : { id: row._id, rows: row.rows }));
-    this.#pages.set(key, held);
-    return await held;
+  /**
+   * Reads the `mints` pages of `pages` this settle holds none of: each run of consecutive pages of
+   * one prefix in one index range, from its first page unheld to its last, so a record's thousand
+   * ids under one prefix read their pages in one range, not one a page. A range read counts each
+   * page it returns (convex `crates/database/src/query/index_range.rs` 35d5052382, `start_next`),
+   * so a held page within a run is read again, as the device's meter counts every page a record
+   * reaches.
+   */
+  async #read(pages: Iterable<Page>): Promise<void> {
+    const prefixes = new Map<string, { table: string; prefix: string; pages: number[] }>();
+    for (const { table, prefix, page } of pages) {
+      const key = `${table}\u0000${prefix}`;
+      const held = prefixes.get(key) ?? { table, prefix, pages: [] };
+      held.pages.push(page);
+      prefixes.set(key, held);
+    }
+    const ranges: { table: string; prefix: string; first: number; last: number }[] = [];
+    for (const { table, prefix, pages } of prefixes.values()) {
+      pages.sort((a, b) => a - b);
+      let first: number | undefined;
+      let last: number | undefined;
+      let previous: number | undefined;
+      for (const page of pages) {
+        if (previous !== undefined && page !== previous + 1 && first !== undefined) {
+          ranges.push({ table, prefix, first, last: last ?? first });
+          first = undefined;
+        }
+        previous = page;
+        if (this.#pages.has(`${table}\u0000${prefix}\u0000${page}`)) continue;
+        first ??= page;
+        last = page;
+      }
+      if (first !== undefined) ranges.push({ table, prefix, first, last: last ?? first });
+    }
+    await Promise.all(
+      ranges.map(async ({ table, prefix, first, last }) => {
+        const rows = await this.db
+          .query("mints")
+          .withIndex("by_table_and_prefix_and_page", (q) =>
+            q.eq("table", table).eq("prefix", prefix).gte("page", first).lte("page", last),
+          )
+          .collect();
+        for (let page = first; page <= last; page += 1)
+          this.#pages.set(`${table}\u0000${prefix}\u0000${page}`, { id: null, rows: [] });
+        for (const row of rows)
+          this.#pages.set(`${table}\u0000${prefix}\u0000${row.page}`, {
+            id: row._id,
+            rows: row.rows,
+          });
+      }),
+    );
   }
 }

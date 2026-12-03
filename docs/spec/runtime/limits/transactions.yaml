@@ -166,7 +166,8 @@ Replay:
     once, or twice into a table a collaborative value names, a page once per 32 ids, the prefix's
     `minters` row, the receipt and the admission row; its settle reads no row the record's own run
     inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
-    inserted, so an insert spends an index range only as its `mints` page's share. A record writing fields held as chunks (fields/merge.yaml, Holds) is
+    inserted, and it reads the `mints` pages a record's inserts reach in one index range for each
+    run of consecutive pages of a prefix, so an insert spends no index range of its own. A record writing fields held as chunks (fields/merge.yaml, Holds) is
     checked on a stale read of its rows and their `S` before its handler, the one read of its
     rows: a stale answer stands only where its snapshot is the transaction's own, which Convex may
     choose older (runtime/meta.yaml, Stale), so the check reads a row in its transaction only where
