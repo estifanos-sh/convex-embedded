@@ -202,6 +202,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               left?: string;
               level?: number;
               name: string;
+              named?: {
+                index: number;
+                version: { counter: number; nonce: string };
+                writer: string;
+              };
               own?: Array<{
                 principal?: string;
                 records: ArrayBuffer;
