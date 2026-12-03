@@ -513,14 +513,15 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/keys.yaml, Held: the keyring reads the core wants held, and the appends it
-    /// signed since.
+    /// signed since, by keys `reloaded` when they were loaded afresh since they last asked.
     pub fn keyrings(
         &mut self,
         now: value::Time,
         reads: std::collections::BTreeMap<String, KeyringRead>,
         appends: Vec<KeyringAppend>,
+        reloaded: bool,
     ) {
-        if self.keyrings.want(reads, appends) {
+        if self.keyrings.want(reads, appends, reloaded) {
             self.event(now, Event::Listed);
         }
     }

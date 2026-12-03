@@ -99,8 +99,8 @@ impl Core {
         }
         client.resolve(now, self.peers.resolving(&mut self.outbox));
         client.placed(now, self.peers.pending(&mut self.outbox));
-        let (reads, appends) = self.outbox.sealer.wanted();
-        client.keyrings(now, reads, appends);
+        let (reads, appends, reloaded) = self.outbox.sealer.wanted();
+        client.keyrings(now, reads, appends, reloaded);
         client.run(now, &mut self.outbox, &mut self.watches, frames);
         self.peers.moved(client.listed());
         if let Err(error) = self

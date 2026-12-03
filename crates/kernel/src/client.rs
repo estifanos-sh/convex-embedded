@@ -203,8 +203,9 @@ impl Client {
         now: Time,
         reads: BTreeMap<String, remote::KeyringRead>,
         appends: Vec<remote::KeyringAppend>,
+        reloaded: bool,
     ) {
-        self.driver.keyrings(now, reads, appends);
+        self.driver.keyrings(now, reads, appends, reloaded);
     }
 
     pub(crate) fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {

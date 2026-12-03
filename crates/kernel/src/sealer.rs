@@ -113,6 +113,9 @@ pub(crate) struct Sealer {
     pub(crate) keying: bool,
     /// A keyring answer moved: what it lets this device append leaves in the turn this one owes.
     keyed: bool,
+    /// Keys were loaded since the driver was last told what they read, so it hands them the
+    /// answers it took before them again (docs/spec/sync/keys.yaml, Held).
+    reloaded: bool,
     waiting: Vec<Waiting>,
     /// docs/spec/fields/sealed.yaml, Pending: each watch's newest publication refused for a key,
     /// delivered again once a key moves.
@@ -328,6 +331,7 @@ impl Sealer {
             }
         }
         self.queued(store);
+        self.reloaded |= self.keys.is_some();
         self.keys.is_some()
     }
 
@@ -1179,16 +1183,19 @@ impl Sealer {
         std::mem::take(&mut self.file_waited)
     }
 
-    /// What the driver holds and sends for the keys, none while no key is held.
+    /// What the driver holds and sends for the keys, none while no key is held, and whether the
+    /// keys were loaded since it was last told.
     pub(crate) fn wanted(
         &mut self,
     ) -> (
         BTreeMap<String, remote::KeyringRead>,
         Vec<remote::KeyringAppend>,
+        bool,
     ) {
+        let reloaded = std::mem::take(&mut self.reloaded);
         match self.keys.as_mut() {
-            Some(keys) => (keys.reads(), keys.appends()),
-            None => (BTreeMap::new(), Vec::new()),
+            Some(keys) => (keys.reads(), keys.appends(), reloaded),
+            None => (BTreeMap::new(), Vec::new(), reloaded),
         }
     }
 }

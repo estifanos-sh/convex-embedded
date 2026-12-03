@@ -66,14 +66,23 @@ fn result(result: &FunctionResult) -> Result<Value, String> {
 
 impl Keyrings {
     /// The reads the core wants held now, by key: a read it no longer names is dropped, a new
-    /// one subscribed at the next turn, and one whose arguments moved subscribed afresh. Answers
-    /// whether anything moved, so the driver turns only then.
+    /// one subscribed at the next turn, and one whose arguments moved subscribed afresh. Keys
+    /// `reloaded` since they last asked were handed none of the answers taken before them, so
+    /// every read kept is answered again at the next turn. Answers whether anything moved, so the
+    /// driver turns only then.
     pub(crate) fn want(
         &mut self,
         reads: BTreeMap<String, KeyringRead>,
         appends: Vec<KeyringAppend>,
+        reloaded: bool,
     ) -> bool {
-        let unmoved = appends.is_empty()
+        if reloaded {
+            for held in self.reads.values_mut() {
+                held.taken = None;
+            }
+        }
+        let unmoved = !reloaded
+            && appends.is_empty()
             && reads.len() == self.reads.len()
             && reads
                 .iter()

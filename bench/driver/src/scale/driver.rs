@@ -1643,6 +1643,18 @@ impl Deployment {
         ))
     }
 
+    /// The keyring reads `reads` handed to the driver as the core's keys want them, `reloaded`
+    /// when those keys were loaded afresh since they last asked.
+    pub fn keyrings(&mut self, reads: BTreeMap<String, remote::KeyringRead>, reloaded: bool) {
+        self.driver
+            .keyrings(value::Time::ZERO, reads, Vec::new(), reloaded);
+    }
+
+    /// Every keyring answer the driver gave since the core last took them.
+    pub fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {
+        self.driver.keyring_answers()
+    }
+
     /// `input` given to the driver, its allocations counted as a frame's are.
     pub fn input(&mut self, input: Input<'_>) {
         self.authenticates += usize::from(matches!(
@@ -2098,6 +2110,11 @@ impl Deployment {
         self.requests.push(request.clone());
     }
 
+    /// The answer of a keyring `find` the core's keys hold: no keyring of that name.
+    fn keyring(add: &serde_json::Value, query: u64) -> Option<(u64, String)> {
+        (add["udfPath"] == "_embedded/keyrings:find").then(|| (query, "[]".to_owned()))
+    }
+
     fn answer(&mut self, frame: &serde_json::Value) -> Result<(), String> {
         match frame["type"].as_str() {
             Some("ModifyQuerySet") => {
@@ -2176,7 +2193,7 @@ impl Deployment {
                         Some("chunks" | "status") => {
                             self.held.insert(query, request.clone());
                         }
-                        _ => {}
+                        _ => updates.extend(Self::keyring(add, query)),
                     }
                 }
                 self.transition(new, &updates);
@@ -4394,7 +4411,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 25] = [
+const GROUPS: [Group; 26] = [
     ("held", held),
     ("dispatches", dispatches),
     ("begun", begun),
@@ -4411,6 +4428,7 @@ const GROUPS: [Group; 25] = [
     ("commits", super::commits::run),
     ("remoteloss", super::remoteloss::run),
     ("blind", super::blind::run),
+    ("rekeyed", super::rekeyed::run),
     ("adopted", super::adopted::run),
     ("created", super::created::run),
     ("batching", super::batching::run),

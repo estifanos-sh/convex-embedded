@@ -49,6 +49,8 @@ pub mod read;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod refusal;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod rekeyed;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod remoteloss;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reopened;
