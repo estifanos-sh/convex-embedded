@@ -4,8 +4,10 @@ import { dirname, join } from "node:path";
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { record } from "../src/lib/record";
+import { record, text } from "../src/lib/record";
+import { Transport } from "../src/server/transport";
 import { InsertsCheck } from "./inserts";
+import { Calls } from "./linear/convex/calls";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
@@ -27,11 +29,19 @@ const LINEAR = 1.5;
 const REWRITES = 7;
 const ITEMS = { count: 12, width: 8000 };
 
+/** A committed `embedded:push`: the records its runs replayed and the documents it read. */
+interface Pushed {
+  readonly records: number;
+  readonly read: number;
+}
+
 interface Measured {
   readonly records: number;
   readonly rows: number;
   readonly ms: number;
   readonly pushes: number;
+  readonly committed: readonly Pushed[];
+  readonly lost: number;
   readonly read: number;
   readonly written: number;
   readonly pushMs: number;
@@ -73,6 +83,48 @@ export class BehindCheck {
         shown();
       });
     });
+  }
+
+  /**
+   * Each `embedded:push` the log holds from `since`: those that committed, and how many attempts
+   * did not. An attempt that lost its optimistic concurrency race to a settle carries `occInfo`
+   * and Convex runs it again whole, and one that failed its device sends again, so neither is a
+   * read its records' push makes (the `grown` gate counts the same pushes, `runner/functions.ts`).
+   * A record's replay is one run line naming the bench module's transport.
+   */
+  static #pushes(this: void, marks: Marks, since: number): { committed: Pushed[]; lost: number } {
+    const committed: Pushed[] = [];
+    let lost = 0;
+    const run = `'${Calls.RUN}'`;
+    const transport = `'${Transport.MODULE}/kinds:`;
+    for (const event of marks.lines(since)) {
+      if (event.identifier !== "embedded:push") continue;
+      if (Boolean(event.occInfo) || Boolean(event.error)) {
+        lost += 1;
+        continue;
+      }
+      const lines = Array.isArray(event.logLines) ? event.logLines : [];
+      const records = lines.filter((line) => {
+        const messages: unknown = record(line)?.messages;
+        if (!Array.isArray(messages)) return false;
+        const [mark, kind, target] = messages.map((message) => text(message) ?? "");
+        return mark === run && kind === "'mutation'" && target?.startsWith(transport) === true;
+      }).length;
+      const usage = record(event.usageStats) ?? {};
+      committed.push({ records, read: Number(usage.databaseReadDocuments ?? 0) });
+    }
+    return { committed, lost };
+  }
+
+  /** The documents each further record of a committed push reads, and its call's own: the least
+   * squares line of each push's documents over its records. */
+  static #line(this: void, pushes: readonly Pushed[]): { each: number; fixed: number } {
+    const mean = (of: (pushed: Pushed) => number): number =>
+      pushes.reduce((sum, pushed) => sum + of(pushed), 0) / pushes.length;
+    const [records, read] = [mean((pushed) => pushed.records), mean((pushed) => pushed.read)];
+    const spread = mean((pushed) => (pushed.records - records) ** 2);
+    const each = mean((pushed) => (pushed.records - records) * (pushed.read - read)) / spread;
+    return { each, fixed: read - each * records };
   }
 
   static #items(this: void, row: unknown): unknown[] {
@@ -232,6 +284,7 @@ export class BehindCheck {
         await BehindCheck.#shows(client, tag, records + rows);
         const calls = await InsertsCheck.calls(marks, since, hosted);
         const pushed = calls["/embedded:push"] ?? { count: 0, read: 0, written: 0, ms: 0 };
+        const { committed, lost } = BehindCheck.#pushes(marks, since);
         const held = list(await hosted.query(get, { run: tag }));
         stage = `${tag}: the device shows them`;
         const kept = list(
@@ -252,6 +305,8 @@ export class BehindCheck {
           rows,
           ms,
           pushes: pushed.count,
+          committed,
+          lost,
           read: pushed.read,
           written: pushed.written,
           pushMs: pushed.ms,
@@ -275,10 +330,12 @@ export class BehindCheck {
     clearTimeout(guard);
     await client.close();
 
-    const read = (records: number, rows: number) =>
-      measured.find((held) => held.records === records && held.rows === rows)?.read ?? Infinity;
-    const each = (rows: number) => (read(10 * RECORDS, rows) - read(RECORDS, rows)) / (9 * RECORDS);
-    const ratio = each(10 * ROWS) / each(ROWS);
+    const line = (rows: number) =>
+      BehindCheck.#line(
+        measured.filter((held) => held.rows === rows).flatMap((held) => held.committed),
+      );
+    const [small, large] = [line(ROWS), line(10 * ROWS)];
+    const ratio = large.each / small.each;
     if (!(ratio <= LINEAR))
       failures.push(`a record reads ${ratio.toFixed(2)}x the documents at 10N rows: not linear`);
 
@@ -300,7 +357,7 @@ export class BehindCheck {
       rows: [row],
       scale,
       runs: measured,
-      each: { small: each(ROWS), large: each(10 * ROWS), ratio },
+      each: { small, large, ratio },
       costs,
       plain,
       settleMs,
@@ -315,7 +372,13 @@ export class BehindCheck {
         `check behind: k ${cost.records} n ${cost.rows}: ${cost.pushes} calls read ${cost.perCall.toFixed(0)} a call, ${cost.perRecord.toFixed(1)} a record`,
       );
     console.log(`check behind: plain ${JSON.stringify(plain)}`);
-    console.log(`check behind: a record reads ${each(ROWS)}, at 10N rows ${each(10 * ROWS)}`);
+    for (const held of measured)
+      console.log(
+        `check behind: k ${held.records} n ${held.rows}: ${held.committed.length} committed calls of ${held.committed.map((pushed) => `${pushed.records} records reading ${pushed.read}`).join(", ")}; ${held.lost} attempts lost`,
+      );
+    console.log(
+      `check behind: a further record reads ${small.each.toFixed(2)} (a call ${small.fixed.toFixed(1)}), at 10N rows ${large.each.toFixed(2)} (a call ${large.fixed.toFixed(1)})`,
+    );
     for (const failure of failures) console.error(`check behind: ${failure}`);
     const written = `${out}.backend.${scale}.behind.json`;
     mkdirSync(dirname(written), { recursive: true });
