@@ -497,8 +497,12 @@ Assigned:
     the field stays bare (fields/log.yaml, Born, Hosted), the row's one write holding them, and
     every later start, on either side, starts from that named value, keeping each `_id` it names
     (Born), so no record keyed on it meets another state (`lean/Embedded/RichBorn.lean`,
-    `named_reads`, `named_lands`). A log-kind field's ids are its rows' dots, which a later start
-    re-mints, so it starts at the insert, in the insert's transaction, a hosted run's or a push's
+    `named_reads`, `named_lands`). A value naming a row its own push inserts names it by the id
+    the device minted there and by the hosted id on the deployment (fields/lineage.yaml, Row): as
+    that push settles, a held field still the device's own seed is seeded again from its value
+    spelled as the deployment's row holds it, each unsent record keyed again onto it by item id,
+    so every later push names the deployment's seed and none runs at head. A log-kind field's ids
+    are its rows' dots, which a later start re-mints, so it starts at the insert, in the insert's transaction, a hosted run's or a push's
     alike: from the empty value by the deployment's row at counter 1, the seed a device's insert
     lays (fields/log.yaml, Born, Seeded), so the row holds what that seed renders and a device
     laying it renders the same `_id`s, its seed digest that render's, which the deployment's first
@@ -510,7 +514,8 @@ Assigned:
       fields/kinds.Opaque,
       fields/log.Born,
       fields/log.Seeded,
+      fields/lineage.Row,
       principles.OnePath,
       principles.Cost,
     ]
-  checked: [hosted]
+  checked: [hosted, spread]

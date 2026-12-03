@@ -2,7 +2,7 @@
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
  * application's own (`bench/linear/convex`: the `reads`, `ceilings`, `notes`, `history`, `joined`, `nests`,
- * `papers`, `parts` and `settled` modules, their transports and run, the settle module, `embedded:push` and
+ * `papers`, `parts`, `settled`, `spreads` and `watch` modules, their transports and run, the settle module, `embedded:push` and
  * `embedded:pull`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
@@ -45,6 +45,8 @@ import * as papers from "../linear/convex/papers";
 import * as parts from "../linear/convex/parts";
 import * as raw from "../linear/convex/raw";
 import * as reads from "../linear/convex/reads";
+import * as spreads from "../linear/convex/spreads";
+import * as watch from "../linear/convex/watch";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
 import * as joinedTransport from "../linear/convex/_embedded/transport/joined";
@@ -53,6 +55,8 @@ import * as notesTransport from "../linear/convex/_embedded/transport/notes";
 import * as papersTransport from "../linear/convex/_embedded/transport/papers";
 import * as partsTransport from "../linear/convex/_embedded/transport/parts";
 import * as readsTransport from "../linear/convex/_embedded/transport/reads";
+import * as spreadsTransport from "../linear/convex/_embedded/transport/spreads";
+import * as watchTransport from "../linear/convex/_embedded/transport/watch";
 import * as settledTransport from "../linear/convex/_embedded/transport/settled";
 import * as parented from "../linear/convex/settled";
 import * as settled from "../linear/convex/_embedded/transport/_settle";
@@ -119,6 +123,8 @@ class Socket {
       ["papers", papers, papersTransport],
       ["parts", parts, partsTransport],
       ["settled", parented, settledTransport],
+      ["spreads", spreads, spreadsTransport],
+      ["watch", watch, watchTransport],
     ] as const) {
       for (const [name, registration] of Object.entries(app))
         this.#registry.add(`${module}:${name}`, registration);

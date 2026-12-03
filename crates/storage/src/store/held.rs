@@ -740,6 +740,44 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/fields/merge.yaml, Assigned: the held fields of the rows `settled` filed under
+    /// their hosted ids, each still this device's own seed of a value naming a row the settlement
+    /// filed, seeded again from that value as the deployment's row spells it
+    /// ([`crate::held::Containers::respelled`]).
+    pub(super) fn held_respelled(
+        &self,
+        settled: &[super::refs::Settled<'_>],
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let renamed: rustc_hash::FxHashMap<&str, &str> =
+            settled.iter().map(|row| (row.minted, row.hosted)).collect();
+        let mut names = Vec::new();
+        for row in settled {
+            let runtime = match self.store().runtime(row.table) {
+                Ok(runtime) => runtime,
+                Err(StorageError::InvalidIdent(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
+                if holds(kind) {
+                    names.push(super::reference(row.table, row.hosted, &def.field));
+                }
+            }
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rename = |text: &str| renamed.get(text).map(|hosted| (*hosted).to_owned());
+        let written = self.held_with(&names, &mut |holds| {
+            for name in &names {
+                if let Some(Field::Kinds(containers)) = holds.fields.get_mut(name) {
+                    containers.respelled(&rename, name)?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(written.committed)
+    }
+
     pub(crate) fn held_renamed(&self) -> Vec<(String, String)> {
         std::mem::take(&mut self.store().held.lock().renamed)
     }

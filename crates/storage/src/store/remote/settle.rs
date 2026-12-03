@@ -89,6 +89,7 @@ impl Txn<'_> {
             self.refs_drop(&target.table, &target.local_document_id)?;
         }
         projection.committed.extend(self.rekey(&settled)?);
+        projection.committed.extend(self.held_respelled(&settled)?);
         for row in &settled {
             projection.committed.extend(self.rev_refile(
                 &settlement.mutation_id,

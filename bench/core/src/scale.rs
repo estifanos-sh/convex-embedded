@@ -54,6 +54,10 @@
 //!   between and after the device's push, over the same deployment (`collected.rs`).
 //! - `seeded <pack> <socket> [dir]`: the log-kind fields of rows a device inserts, held on the
 //!   seed every start of the unmoved row writes, over the same deployment (`seeded.rs`).
+//! - `spread <pack> <socket> [dir]`: the `spread` check's first device, a child placed offline
+//!   by a device action beside keystrokes, over the same deployment (`spread.rs`).
+//! - `refiled <pack> <socket> [dir]`: the `stored` check's held page stage, splits refused, left
+//!   unwritten and applied, each block leaving the outline by its minted id (`refiled.rs`).
 //! - `unread <pack> <socket> [dir]`: an offline write on a held field no write had started, which
 //!   another client then starts, over the same deployment (`unread.rs`).
 //! - `removed <pack> <socket> [dir]`: a held text another client removes after the device's write
@@ -111,6 +115,7 @@ mod owned;
 mod papers;
 mod parity;
 mod parts;
+mod refiled;
 mod rejected;
 mod removed;
 mod reopen;
@@ -128,6 +133,7 @@ mod siblings;
 mod sign;
 mod slid;
 mod slotted;
+mod spread;
 mod stand;
 mod taken;
 mod tick;
@@ -209,6 +215,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("forwarded") => forwarded::run(&args[1..]),
         Some("collected") => collected::run(&args[1..]),
         Some("seeded") => seeded::run(&args[1..]),
+        Some("spread") => spread::run(&args[1..]),
+        Some("refiled") => refiled::run(&args[1..]),
         Some("unread") => unread::run(&args[1..]),
         Some("removed") => removed::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
@@ -224,7 +232,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | first | foreign | forwarded | collected | seeded | unread | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | first | foreign | forwarded | collected | seeded | spread | refiled | unread | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

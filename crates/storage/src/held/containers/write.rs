@@ -369,6 +369,28 @@ impl Containers {
         Ok(unkeyed)
     }
 
+    /// docs/spec/fields/merge.yaml, Assigned: the push that inserted the row settled, filing each
+    /// row it inserted under its hosted id, while the head is still this device's own seed. The
+    /// deployment's row names those rows by their hosted ids (fields/lineage.yaml, Row), so its
+    /// first state is the seed of that spelling: the head becomes it ([`Self::reborn`]), each
+    /// unsent record keyed again onto it by item id, so its push names the seed the deployment
+    /// keys on and never runs at head. Answers the records the re-key refused.
+    pub fn respelled(
+        &mut self,
+        renamed: &dyn Fn(&str) -> Option<String>,
+        field: &str,
+    ) -> Result<Vec<Unkeyed>, StorageError> {
+        if !self.seeded() || self.raw.is_some() || self.origin.is_none_or(|origin| origin.named) {
+            return Ok(Vec::new());
+        }
+        let mut value =
+            fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?;
+        if !value.rename(renamed) {
+            return Ok(Vec::new());
+        }
+        self.reborn(&value, field, (None, None))
+    }
+
     /// docs/spec/fields/log.yaml, Unlanded: each record another member placed names this
     /// writer's items as the view held them, under `from`; the bare answer's seed holds those it
     /// carries under `index`, so each such record expects them by that id from then on, and the
