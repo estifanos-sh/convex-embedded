@@ -191,8 +191,11 @@ Runs:
     with its first error, so a handler runs at most twice in a call. A run ends where a record
     would cross the line or the call's answer bytes, the line holding back each field's fold once
     a run however many of its records log to it, and holds the records its argument's bytes, as
-    Convex measures them, admit; no count of records bounds it. A field held as chunks reaches the
-    run once a record, as the value its ops leave (fields/merge.yaml, Turn), which a declared
+    Convex measures them, admit; past a run of its call that ended before the records it was
+    handed, it holds at most twice the records that run replayed, and past one that replayed every
+    record it was handed, twice those, so however early its runs end a call hands each record a
+    bounded number of times (principles.Cost); no other count of records bounds it. A field held
+    as chunks reaches the run once a record, as the value its ops leave (fields/merge.yaml, Turn), which a declared
     argument takes, the record reading what the run's record before it on that field left, or the
     field's render handed beside the run's first record naming it, so the call hands each field's
     render a run once whatever its records after the first on it; a run whose record before one on

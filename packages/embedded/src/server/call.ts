@@ -181,6 +181,8 @@ export class Call {
   #cut = false;
   #unbounded = false;
   #bound = Number.POSITIVE_INFINITY;
+  /** {@link RunsLaw}: the most records the call hands its next run. */
+  #reach = Number.POSITIVE_INFINITY;
   #formed = 0;
   #most: Partial<Usage> = {};
   #ran: Usage | undefined;
@@ -571,7 +573,7 @@ export class Call {
     const counters = new Set<number>();
     const behind = new Set<string>();
     let unheld: Entry | undefined;
-    for (let next = at; next < this.#bound; next += 1) {
+    for (let next = at; next < Math.min(this.#bound, at + this.#reach); next += 1) {
       const record = request.records[next];
       const seen = plan.prepared.get(next)?.seen;
       if (record === undefined || seen === undefined || (next > at && plan.stale(next, at))) break;
@@ -732,6 +734,8 @@ export class Call {
       ),
     );
     this.#marks.add("run", running);
+    this.#reach =
+      done.answers.length < records.length ? 2 * Math.max(1, done.answers.length) : 2 * this.#reach;
     const after = Meter.usage(await this.#meter.metrics());
     if (this.#ran !== undefined)
       this.#most = Meter.max(

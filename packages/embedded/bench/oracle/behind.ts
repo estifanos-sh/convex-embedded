@@ -9,7 +9,8 @@
  * docs/spec/fields/log.yaml, Behind: a chunk past the check is read once a call. The check's own
  * shape over the whole push path ({@link Replay.behind}: its `grow` handler, another replica's
  * appends landed under the device's records) counts the runs a record takes and the bytes the
- * call hands them a record, held to docs/spec/mutations/replay.yaml, Runs.
+ * call hands them a record at `n` and `10n` rows and at 8 and 80 records a call, held to
+ * docs/spec/mutations/replay.yaml, Runs.
  */
 import type { Value } from "convex/values";
 
@@ -22,6 +23,8 @@ const RECORDS = 10;
 /** The device's records in the check's shape: a call the live check's halving left whole. */
 const GROWN = 20;
 const ROWS = 30;
+/** The device's records on the records axis, `FEW` and `10 * FEW`. */
+const FEW = 8;
 /** A handler writing what the record's ops render and an insert of its own near the list's end
  * (`decodeHandler`: `more`, pick 0.409, at 0.99). */
 const MORE = 0.7818;
@@ -87,12 +90,38 @@ export class Behind implements Metering {
         held = false;
         lines.push(`behind: grow: ${failed.check} at ${failed.step}: ${failed.message}`);
       }
-    for (const counter of ["calls", "runs", "handed"] as const) {
+    for (const counter of ["calls", "runs"] as const) {
       const [at, atM] = [grown[counter] / GROWN, grownM[counter] / GROWN];
       const pass = atM <= 2 * Math.max(at, 1 / GROWN);
       held &&= pass;
       lines.push(
         `behind: grow ${counter} a record ${at.toFixed(2)} at ${ROWS} rows -> ${atM.toFixed(2)} at ${10 * ROWS} (${GROWN} records; ${pass ? "held" : "red"})`,
+      );
+    }
+    // Each record's handler reads the list whole, as it would in plain Convex, so the bytes a run is
+    // handed of it grow with the rows: the axis holds the lists' worth a record is handed.
+    const [handed, handedM] = [grown.handed / GROWN, grownM.handed / GROWN];
+    const [lists, listsM] = [handed / grown.listed, handedM / grownM.listed];
+    const pass = listsM <= 2 * lists;
+    held &&= pass;
+    lines.push(
+      `behind: grow handed a record ${handed.toFixed(0)} B at ${ROWS} rows -> ${handedM.toFixed(0)} B at ${10 * ROWS}, the list ${grown.listed} B -> ${grownM.listed} B: ${lists.toFixed(2)} -> ${listsM.toFixed(2)} lists (${GROWN} records; ${pass ? "held" : "red"})`,
+    );
+    const [few, many] = [
+      await new Replay(1).behind(FEW, ROWS),
+      await new Replay(1).behind(10 * FEW, ROWS),
+    ];
+    for (const failed of [few.failure, many.failure])
+      if (failed !== undefined) {
+        held = false;
+        lines.push(`behind: records: ${failed.check} at ${failed.step}: ${failed.message}`);
+      }
+    for (const counter of ["runs", "handed"] as const) {
+      const [at, atM] = [few[counter] / FEW, many[counter] / (10 * FEW)];
+      const pass = atM <= 2 * Math.max(at, 1 / FEW);
+      held &&= pass;
+      lines.push(
+        `behind: records ${counter} a record ${at.toFixed(2)} at ${FEW} records -> ${atM.toFixed(2)} at ${10 * FEW} (${ROWS} rows; ${pass ? "held" : "red"})`,
       );
     }
     for (const counter of ["further", "calls"] as const) {

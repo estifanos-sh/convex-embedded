@@ -50,6 +50,7 @@ import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
+import { DocumentSize } from "../../src/lib/size";
 import { Id, Writer } from "../../src/sequence/id";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
@@ -263,6 +264,9 @@ export interface Behind {
   /** The module's runs, and the bytes of the arguments handed them. */
   readonly runs: number;
   readonly handed: number;
+  /** The bytes of the list the other replica landed, as Convex measures them: the row each record's
+   * handler reads. */
+  readonly listed: number;
 }
 
 /** What one push of the `large` shape spent ({@link Replay.large}): what crossed between
@@ -505,10 +509,12 @@ export class Replay {
             }),
           );
         }
+        let listed = 0;
         await this.#guard(async () => {
           const other = await this.#view(key, "items", new Map(), new Map(), OTHER);
           const items = [...Values.items(await other.field.render())];
           for (let at = 0; at < rows; at += 1) items.push({ k: `b${at}` });
+          listed = DocumentSize.value(items);
           const held = [await this.#held(other, "items", items, 0)];
           const landed = this.#sent(
             "edit",
@@ -539,9 +545,15 @@ export class Replay {
           await this.#settle();
         });
         const after = this.#registry.handed.get(App.RUN) ?? { calls: 0, bytes: 0 };
-        return { calls, runs: after.calls - before.calls, handed: after.bytes - before.bytes };
+        return {
+          calls,
+          runs: after.calls - before.calls,
+          handed: after.bytes - before.bytes,
+          listed,
+        };
       } catch (error) {
-        if (error instanceof Stop) return { failure: error.failure, calls: 0, runs: 0, handed: 0 };
+        if (error instanceof Stop)
+          return { failure: error.failure, calls: 0, runs: 0, handed: 0, listed: 0 };
         throw error;
       }
     });
