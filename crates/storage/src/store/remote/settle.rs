@@ -361,10 +361,11 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Archives the after-image of each row whose collaborative fields the queued push wrote:
-    /// those its record names, as logged or held rows or removals. An inserted row's collaborative
-    /// values no row of the record names (an empty value, nothing to log) are its plain write,
-    /// which the run applied as written (docs/spec/mutations/admission.yaml, Empty).
+    /// Archives the after-image of each row whose collaborative fields the queued push wrote. An
+    /// inserted row's collaborative values no row of the record names (an empty value, nothing to
+    /// log) are its plain write, which the run applied as written
+    /// (docs/spec/mutations/admission.yaml, Empty); a row the push did not insert keeps its
+    /// archive though its rows went with a let-go field (docs/spec/fields/log.yaml, Unlisted).
     pub(super) fn remote_push_archive(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -393,7 +394,11 @@ impl Txn<'_> {
                         || push.unset.iter().any(|unset| {
                             usize::try_from(unset.image).is_ok_and(|image| image == at)
                         });
-                if collaborative.is_empty() || !named {
+                let inserted = push
+                    .inserts
+                    .iter()
+                    .any(|insert| insert.table == *table && insert.local_id == *row_id);
+                if collaborative.is_empty() || (inserted && !named) {
                     continue;
                 }
                 retained.extend(self.archive_after_image(

@@ -4,17 +4,26 @@ Archive:
   rule: >-
     A replay settled `rejected`, whatever its code, or applied as Head or `none` keeps on its device
     one revision per row it wrote (Head or `none`: per row whose collaborative fields its record
-    names, as logged or held rows or removals (Named); an inserted row's collaborative value the
-    record names nowhere, an empty one with nothing to log, is a plain write the run applied as
-    written (mutations/admission.yaml, Empty), and keeps none); a refused write no device row carries (an
+    names, as logged or held rows or removals (Named), and per row it did not insert whose
+    collaborative fields its write changed though their rows went with a field let go
+    (fields/log.yaml, Unlisted); an inserted row's collaborative value the record names nowhere, an
+    empty one with nothing to log, is a plain write the run applied as written
+    (mutations/admission.yaml, Empty), and keeps none); a refused write no device row carries (an
     outbox replay) is archived from its after-image alone.
     A held record answered `replaced` with a correction is applied as Head: its handler ran at head
     and wrote another value than the record's ops render there (fields/log.yaml, Prepared), so
     the value its device showed is not the one that stands, and its row keeps that shown value as
     a revision. One answered retracted wrote nothing, as Convex lands a handler that writes nothing,
     and keeps none.
-  from: [principles.NoLoss, fields/merge.Head, fields/merge.Turn, fields/log.Prepared]
-  checked: [settled, plain, untyped, handles]
+  from:
+    [
+      principles.NoLoss,
+      fields/merge.Head,
+      fields/merge.Turn,
+      fields/log.Prepared,
+      fields/log.Unlisted,
+    ]
+  checked: [settled, plain, untyped, handles, held]
 
 AfterImage:
   rule: >-
