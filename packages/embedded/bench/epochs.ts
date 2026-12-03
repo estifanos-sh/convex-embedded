@@ -60,10 +60,11 @@ type Kinds = { run: string; text: string };
  *    `EMBEDDED_STORE_ENDED`, and every replicated write lands once.
  * 3. `pushed`: a fresh device's first write is sent on a socket that dies with it (`pushes`), the
  *    state is reset meanwhile, and the device's session sends that push again on its next
- *    connection, before it reads the moved epoch: the deployment refuses it
- *    `EMBEDDED_PROTOCOL_MISMATCH` (counted in the function log), and the write lands once, replayed
- *    from the reopened store's outbox; no push that writes leaves the device naming no epoch
- *    ({@link Pushed}, `tamper.ts`, `unnamed`).
+ *    connection: it is held until the session's identity read answers ({@link Pushed}, Held), so
+ *    no push of the earlier epoch reaches the deployment and none is refused
+ *    `EMBEDDED_PROTOCOL_MISMATCH` (counted in the function log); the write lands once, replayed
+ *    from the reopened store's outbox, and no push that writes leaves the device naming no epoch
+ *    (`tamper.ts`, `unnamed`).
  * 4. `closed`: the device's host closes the store while its epoch reopen waits on a device-only
  *    action, a mutation of the deployment's unanswered at its barrier behind the device's write
  *    ({@link Barrier}): the close answers, and the mutation answers a refusal ({@link Carried});
@@ -257,9 +258,9 @@ export class EpochsCheck {
     if (landedPushed !== 1)
       failures.push(`${stage}: the write landed ${landedPushed} times, not once`);
     if (unnamed > 0) failures.push(`${stage}: ${unnamed} writing pushes named no epoch`);
-    if (pushed.refused < 1)
+    if (pushed.refused > 0)
       failures.push(
-        `${stage}: no push of the earlier epoch was refused: it ran on the reset state`,
+        `${stage}: ${pushed.refused} pushes of the earlier epoch reached the deployment and were refused ${MISMATCH}, not held until the identity read answered`,
       );
 
     stage = "closed";
