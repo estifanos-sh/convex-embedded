@@ -745,8 +745,8 @@ export const joinValidator = () =>
 export type Join = Infer<ReturnType<typeof joinValidator>>;
 
 /**
- * A row a run wrote: whether it inserted it (and its insert's ordinal), deleted it, and wrote it
- * plainly.
+ * A row a run wrote: whether it inserted it (and its insert's ordinal), deleted it, wrote it
+ * plainly, and changed it so.
  */
 export const touchedValidator = () =>
   v.object({
@@ -755,6 +755,7 @@ export const touchedValidator = () =>
     inserted: v.boolean(),
     deleted: v.optional(v.literal(true)),
     plain: v.boolean(),
+    changed: v.optional(v.literal(true)),
     order: v.number(),
     insert: v.optional(v.number()),
   });

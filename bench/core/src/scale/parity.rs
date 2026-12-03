@@ -33,6 +33,15 @@
 //! own record's commit superseded (docs/spec/fields/log.yaml, Fence), each retire only the receipts
 //! its acknowledgement passed past the one before it (docs/spec/mutations/admission.yaml, Retired).
 //!
+//! Then the `same` stage: one row of `borns` patched plainly to one tag by 10 and 100 records in
+//! turn: the first changes it, and Convex writes none of the rest, so the row's one fence and one
+//! pass are the first record's (docs/spec/fields/log.yaml, Fence).
+//!
+//! Then the `twice` stage: the application's own mutation calling `ceilings:fences` twice, two
+//! hosted runs each with a call of the log, run by 10 and 100 transactions in turn with the
+//! deployment's scheduler held: each transaction fences the row once and starts one pass, and no
+//! pass conflicts with another (docs/spec/fields/log.yaml, Fence).
+//!
 //! Then the `ends` stage: `ceilings:ends`, whose last call is a `rev.create` taking its checkpoint
 //! from the join, pushed at the ceiling the device's dry runs find, applies.
 
@@ -54,6 +63,57 @@ const PATCHES: (u32, u32) = (4_000, 4_000 - 32);
 const FENCES: [u32; 2] = [1_000, 3_000];
 /// The `kept` stage: how many records in turn patch one row of `borns` plainly.
 const KEPT: [u32; 3] = [10, 100, 1_000];
+/// The `same` and `twice` stages: how many records or transactions in turn write one row.
+const TURNS: [u32; 2] = [10, 100];
+
+/// How a `kept`-shaped stage writes its row: each record a new tag (`Kept`), the same with the
+/// scheduler held (`Hot`), each record one tag (`Same`), or each transaction two hosted runs
+/// (`Twice`), its scheduler held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Kept,
+    Hot,
+    Same,
+    Twice,
+}
+
+impl Turn {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::Hot => "hot",
+            Self::Same => "same",
+            Self::Twice => "twice",
+        }
+    }
+
+    fn held(self) -> bool {
+        matches!(self, Self::Hot | Self::Twice)
+    }
+    /// One record's write of the stage's row, or one transaction's (`Twice`): whether it applied.
+    fn write(
+        self,
+        driven: &mut Driven,
+        socket: &mut Socket,
+        args: &Value,
+        put: &Value,
+        run: &str,
+    ) -> bool {
+        match self {
+            Self::Kept | Self::Hot => matches!(
+                driven.call(CallKind::Mutation, "ceilings:fences", args),
+                Ok(Some(Value::Float64(n))) if (n - 1.0).abs() < f64::EPSILON
+            ),
+            Self::Same => matches!(
+                driven.call(CallKind::Mutation, "borns:put", put),
+                Ok(Some(Value::Null))
+            ),
+            Self::Twice => socket
+                .write("raw:twice", &serde_json::json!({ "run": run, "count": 1 }))
+                .is_ok(),
+        }
+    }
+}
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -330,8 +390,9 @@ struct Kept {
 
 /// The fences row `run` keeps once `records` records in turn patched it plainly, each applied and
 /// every job it scheduled run: after its record where not `held`, else all at once after the last.
-fn kept(pack: &str, program: &str, dir: &Path, records: u32, held: bool) -> Result<Kept, String> {
-    let run = format!("{}-{records}", if held { "hot" } else { "kept" });
+fn kept(pack: &str, program: &str, dir: &Path, records: u32, turn: Turn) -> Result<Kept, String> {
+    let held = turn.held();
+    let run = format!("{}-{records}", turn.name());
     let mut driven = Driven::opened(pack, &dir.join(&run), true, &|_| Ok(()))?;
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Kept, String> {
@@ -371,12 +432,20 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32, held: bool) -> Resu
         if held {
             socket.hold()?;
         }
+        let row = match driven.call(CallKind::Query, "ceilings:fenced", &args)? {
+            Some(Value::Array(rows)) => rows.first().and_then(|row| row.get("_id")).cloned(),
+            _ => None,
+        }
+        .ok_or("parity: the run's row unread")?;
+        let put = object(&[
+            ("id", row),
+            ("field", Value::String("tag".to_owned())),
+            ("value", Value::String("same".to_owned())),
+        ]);
         let mut applied = 0;
         for _ in 0..records {
-            if matches!(
-                driven.call(CallKind::Mutation, "ceilings:fences", &args),
-                Ok(Some(Value::Float64(n))) if (n - 1.0).abs() < f64::EPSILON
-            ) {
+            let wrote = turn.write(&mut driven, &mut socket, &args, &put, &run);
+            if wrote {
                 applied += 1;
             }
             socket.answer(&mut driven)?;
@@ -553,26 +622,48 @@ fn ending(pack: &str, program: &str, dir: &Path) -> bool {
     }
 }
 
-/// The `kept` stage, or the `hot` one where `held`, at each of `KEPT`: whether the row kept one
-/// fence however many records wrote it, and, with their jobs due at once, no job conflicted with
-/// another.
-fn keeps(pack: &str, program: &str, dir: &Path, held: bool) -> bool {
+/// A `kept`-shaped stage at each of its sizes: whether the row kept one fence however many records
+/// wrote it, each that changed it (all but `Same`'s first) or each transaction (`Twice`) passing
+/// once, and, with their jobs due at once, no job conflicted with another.
+fn keeps(pack: &str, program: &str, dir: &Path, turn: Turn) -> bool {
     let mut pass = true;
-    for records in KEPT {
-        match kept(pack, program, dir, records, held) {
+    let sizes: &[u32] = if matches!(turn, Turn::Same | Turn::Twice) {
+        &TURNS
+    } else {
+        &KEPT
+    };
+    for &records in sizes {
+        match kept(pack, program, dir, records, turn) {
             Ok(kept) => {
+                let passes = match turn {
+                    Turn::Same => kept.passes == 1,
+                    Turn::Twice => kept.passes == u64::from(records),
+                    Turn::Kept | Turn::Hot => true,
+                };
                 let whole = kept.applied == records
                     && kept.fences == 1
+                    && passes
                     && kept.conflicted == 0
                     && kept.others.is_empty();
                 pass &= whole;
+                let gate = match turn {
+                    Turn::Kept => {
+                        format!("a row {records} records patch plainly in turn keeps one fence")
+                    }
+                    Turn::Hot => format!(
+                        "a row {records} records patch plainly in turn keeps one fence, their jobs due at once conflicting with none"
+                    ),
+                    Turn::Same => format!(
+                        "a row {records} records patch plainly to one tag in turn is fenced and passed by the first alone"
+                    ),
+                    Turn::Twice => format!(
+                        "a row {records} transactions each fence in two hosted runs keeps one fence, each transaction passing once, conflicting with none"
+                    ),
+                };
                 println!(
                     "gate {}",
                     serde_json::json!({
-                        "gate": format!(
-                            "a row {records} records patch plainly in turn keeps one fence{} (docs/spec/fields/log.yaml, Fence)",
-                            if held { ", their jobs due at once conflicting with none" } else { "" }
-                        ),
+                        "gate": format!("{gate} (docs/spec/fields/log.yaml, Fence)"),
                         "applied": kept.applied,
                         "fences": kept.fences,
                         "passes": kept.passes,
@@ -588,10 +679,7 @@ fn keeps(pack: &str, program: &str, dir: &Path, held: bool) -> bool {
             }
             Err(error) => {
                 pass = false;
-                eprintln!(
-                    "parity {} {records}: {error}",
-                    if held { "hot" } else { "kept" }
-                );
+                eprintln!("parity {} {records}: {error}", turn.name());
             }
         }
     }
@@ -601,7 +689,7 @@ fn keeps(pack: &str, program: &str, dir: &Path, held: bool) -> bool {
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: bench-core scale parity <pack> <socket.mjs> [dir] [collect|patches|fences|kept|hot|ends]"
+            "usage: bench-core scale parity <pack> <socket.mjs> [dir] [collect|patches|fences|kept|hot|same|twice|ends]"
         );
         return ExitCode::FAILURE;
     };
@@ -672,11 +760,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     if wants("fences") {
         pass &= fences(pack, program, &dir);
     }
-    if wants("kept") {
-        pass &= keeps(pack, program, &dir, false);
-    }
-    if wants("hot") {
-        pass &= keeps(pack, program, &dir, true);
+    for turn in [Turn::Kept, Turn::Hot, Turn::Same, Turn::Twice] {
+        if wants(turn.name()) {
+            pass &= keeps(pack, program, &dir, turn);
+        }
     }
     if wants("ends") {
         pass &= ending(pack, program, &dir);

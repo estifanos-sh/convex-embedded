@@ -8,6 +8,21 @@ import { v } from "convex/values";
 import { Large } from "../large";
 import type { Elsewhere, Raw } from "../../../../../docs/spec/sync/drift.yaml";
 
+const fenced = makeFunctionReference<"mutation", { run: string; count: number }, number>(
+  "ceilings:fences",
+);
+
+/** The `twice` parity stage's transaction: two hosted runs of `ceilings:fences`, each its own call
+ * of the log, fencing the run's first `count` rows of `borns` (docs/spec/fields/log.yaml, Fence). */
+export const twice = internalMutationGeneric({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, args) => {
+    await ctx.runMutation(fenced, args);
+    await ctx.runMutation(fenced, args);
+    return null;
+  },
+});
+
 /** A note's plain `run`, and its rich text's column when `body` is named ({@link Raw}). */
 export const patch = internalMutationGeneric({
   args: { id: v.id("notes"), run: v.string(), body: v.optional(v.string()) },

@@ -1,7 +1,7 @@
 import type { Value } from "convex/values";
 
 import type { Touched as Row } from "./batch";
-import type { Inserted } from "../../../../docs/spec/fields/log.yaml";
+import type { Fence, Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted as InsertedLaw } from "../../../../docs/spec/mutations/revisions.yaml";
 
@@ -12,6 +12,8 @@ interface Touched {
   inserted: boolean;
   deleted: boolean;
   plain: boolean;
+  /** {@link Fence}: whether a plain write of it changed it, which Convex writes and the log fences. */
+  changed: boolean;
   order: number;
   insert?: number;
   /** {@link InsertedLaw}: of the rows of its table the run itself inserted, which this was. */
@@ -80,6 +82,7 @@ export class Ledger {
       inserted: true,
       deleted: false,
       plain: true,
+      changed: true,
       order: this.#order++,
       insert: this.#inserts++,
       place,
@@ -91,13 +94,26 @@ export class Ledger {
     return this.#rows.get(id)?.place;
   }
 
-  track(table: string, id: string, plain: boolean): void {
+  /** A write of row `id`, `plain` where it names a plain field and `changed` where it changed the
+   * document ({@link Fence}). */
+  track(table: string, id: string, plain: boolean, changed = plain): void {
     const held = this.#rows.get(id);
     if (held === undefined) {
-      const row = { table, id, inserted: false, deleted: false, plain, order: this.#order++ };
+      const row = {
+        table,
+        id,
+        inserted: false,
+        deleted: false,
+        plain,
+        changed,
+        order: this.#order++,
+      };
       this.#rows.set(id, row);
       this.#count(row, 1);
-    } else if (plain && !held.plain) {
+      return;
+    }
+    held.changed ||= changed;
+    if (plain && !held.plain) {
       held.plain = true;
       this.#count(held, 1);
     }
@@ -286,15 +302,18 @@ export class Ledger {
     fields: Array<{ table: string; rowId: string; field: string; order: number }>;
   } {
     return {
-      rows: [...this.rows()].map(({ table, id, inserted, deleted, plain, order, insert }) => ({
-        table,
-        rowId: id,
-        inserted,
-        ...(deleted ? { deleted } : {}),
-        plain,
-        order,
-        ...(insert === undefined ? {} : { insert }),
-      })),
+      rows: [...this.rows()].map(
+        ({ table, id, inserted, deleted, plain, changed, order, insert }) => ({
+          table,
+          rowId: id,
+          inserted,
+          ...(deleted ? { deleted } : {}),
+          plain,
+          ...(changed ? { changed } : {}),
+          order,
+          ...(insert === undefined ? {} : { insert }),
+        }),
+      ),
       fields: [...this.#values.values()].flatMap(({ table, id, fields }) =>
         [...fields].map(([field, { order }]) => ({ table, rowId: id, field, order })),
       ),
@@ -319,6 +338,7 @@ export class Ledger {
           inserted: row.inserted,
           deleted: row.deleted === true,
           plain: row.plain,
+          changed: row.changed === true,
           order: row.order,
           ...(row.insert === undefined ? {} : { insert: row.insert }),
         };
@@ -329,6 +349,7 @@ export class Ledger {
         held.inserted ||= row.inserted;
         held.deleted ||= row.deleted === true;
         held.plain ||= row.plain;
+        held.changed ||= row.changed === true;
         held.order = Math.min(held.order, row.order);
         held.insert ??= row.insert;
         this.#count(held, 1);

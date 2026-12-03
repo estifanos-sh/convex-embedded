@@ -98,10 +98,14 @@ Deferred:
 
 Fence:
   rule: >-
-    A plain write of a row fences it: the record's log inserts a fence, a document naming the row
-    and the commit timestamp of the transaction that writes it, once a record, reading nothing, so
-    a plain write costs its log one insert and no range past plain Convex's, and the row's fences
-    stand in commit order. A patch that moves a held field's key (Removed) is a plain write however
+    A plain write of a row that changes it fences it: the record's log inserts a fence, a document
+    naming the row and the commit timestamp of the transaction that writes it, once a record,
+    reading nothing, so a plain write costs its log one insert and no range past plain Convex's,
+    and the row's fences stand in commit order. A plain write that leaves the document as its
+    transaction holds it, which Convex's `patch` and `replace` read and do not write, fences
+    nothing: it orders no later write of the row after it, so its fence would stand past a commit
+    whose snapshot predates it, superseded by none. The meters hold a fence back for it all the
+    same, the device's and the deployment's alike. A patch that moves a held field's key (Removed) is a plain write however
     few plain fields it names, and one naming collaborative fields alone, or none, is not, on the
     device and the deployment alike. The log holds each fence back before it logs, the device's
     meter and the deployment's alike (runtime/limits/transactions.yaml, Replay), so a record whose
@@ -117,10 +121,15 @@ Fence:
     which never writes the fence, conflicts with neither. The row the handler is handed is the one
     its transaction reads before the handler sees it: a stale answer stands only where its snapshot
     is its transaction's (runtime/meta.yaml, Stale), and a row read on an older one is read again in
-    the transaction, so a plain write committed past that snapshot is never handed unseen. A call
-    of the log fences a row once however many of its records wrote it, and enters the rows it
-    fenced in passes of their own (Collected), `arrayItems` rows a pass, each carrying the call's
-    snapshot. A record that fences a row wrote it, and a plain write reads the row, so Convex
+    the transaction, so a plain write committed past that snapshot is never handed unseen. A
+    transaction fences a row once however many of its records and calls of the log wrote it, and
+    its call enters the rows it fenced in passes of their own (Collected), `arrayItems` rows a
+    pass, each carrying the call's snapshot. A push's call of the log is its transaction's only
+    one, its records' nested replicated calls joining their run; the application's own function
+    may call several replicated mutations in one transaction, each a hosted run with a call of its
+    own, so a hosted run's call reads each row's newest fence first and fences only a row whose
+    newest is no earlier call's of the transaction, which reads back as the commit timestamp's
+    placeholder, never a timestamp. A record that fences a row wrote it, and a plain write reads the row, so Convex
     commits the fenced writes of a row one after another, each on a snapshot at or past the commit
     of the one before: the fences a commit supersedes are the row's newest at or before its
     snapshot, and its pass's step deletes those alone, reading the range from that snapshot down to
@@ -129,11 +138,9 @@ Fence:
     each take a different commit's fences and none conflicts with another or with a record; a push
     reads from its newest fence on, so a step deletes none a push still reads but one a fence
     committed past that push's snapshot already conflicts with; and a row keeps its newest fence and
-    those whose superseding pass has not yet stepped. Only two calls of the log in one transaction
-    that fence one row, nested replicated calls each fencing it, start passes that take the same
-    fences, the later retrying on the other's delete. A fence costs its record one insert and its
-    entry in a pass, and each pass a marker and a schedule; a step, two ranges a row and a read and
-    a delete a fence it takes.
+    those whose superseding pass has not yet stepped. A fence costs its record one insert and its
+    entry in a pass, a hosted run's a range and a document read too, and each pass a marker and a
+    schedule; a step, two ranges a row and a read and a delete a fence it takes.
   from: [Deferred, Snapshot, Removed, runtime/meta.Stale]
 
 Shown:

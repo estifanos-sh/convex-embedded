@@ -1047,7 +1047,7 @@ export const hosted = mutation({
     );
     const writing = new Writing(ctx.db, snapshot);
     const fences = new Fences(ctx);
-    await fences.bump(bump);
+    await fences.bump(await fences.unfenced(bump));
     await fences.close();
     const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
     const hosting = new Map(writes.map((write) => [write.field, write]));

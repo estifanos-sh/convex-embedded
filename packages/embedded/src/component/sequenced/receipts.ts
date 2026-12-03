@@ -38,6 +38,7 @@ export class Receipts {
   #read: Filed | null = null;
   readonly #filed: Receipt[] = [];
   #bytes = 0;
+  #acked: Promise<number> | undefined;
 
   constructor(
     private readonly db: MutationCtx["db"],
@@ -346,9 +347,24 @@ export class Receipts {
       return;
     }
     await this.#delete(filed);
+    const acked = await this.#retired();
     const packed = new Receipts(this.db, this.writer);
-    for (const entry of entries) await packed.file(entry);
+    for (const entry of entries) if (entry.counter > acked) await packed.file(entry);
     await packed.close();
+  }
+
+  /**
+   * {@link Retired}: the writer's acknowledgement, read once by a call that packs its receipts
+   * again: a receipt at or below it is retired by rule, and a document of them filed now would lie
+   * below every range a retire still reads, so none is.
+   */
+  async #retired(): Promise<number> {
+    this.#acked ??= this.db
+      .query("admissions")
+      .withIndex("by_writer", (q) => q.eq("writer", this.writer))
+      .unique()
+      .then((row) => row?.acked ?? -1);
+    return await this.#acked;
   }
 
   async #delete(filed: Filed): Promise<void> {
@@ -359,8 +375,9 @@ export class Receipts {
   /** Names `field` among the fields `counter`'s receipt answers, where it is held, moving that
    * receipt into a document of its own and halving the rest of its document around it, so the
    * receipts of a call whose records flip one by one are each written again at most a logarithmic
-   * number of times ({@link Resend}). The row the flip takes the ops of, `row`, is kept on the
-   * receipt where it named it logged. */
+   * number of times ({@link Resend}); the receipts its writer's acknowledgement passed are retired
+   * with the document, never filed again ({@link Retired}). The row the flip takes the ops of,
+   * `row`, is kept on the receipt where it named it logged. */
   async refuse(counter: number, field: string, row: ArrayBuffer): Promise<void> {
     const filed = await this.#holding(counter);
     const at = filed === null ? -1 : counter - filed.from;
@@ -378,8 +395,9 @@ export class Receipts {
     };
     if (entries.length === 1) return await this.#patch(filed, entries);
     await this.#delete(filed);
-    let low = 0;
+    let low = Math.min(entries.length, Math.max(0, (await this.#retired()) + 1 - filed.from));
     let high = entries.length;
+    if (at < low) return await this.#insert(entries.slice(low));
     while (high - low > 1) {
       const middle = (low + high) >>> 1;
       if (at < middle) {
@@ -396,8 +414,8 @@ export class Receipts {
   /**
    * {@link Retired}: the writer's receipt documents `acked` passed whole and `after` had not, as
    * many as the transaction holds short of the line at which Convex warns of it; where it stopped
-   * short, the counter the next step retires past, which repeats the last `through` it deleted, so
-   * the rest of a receipt in parts is not skipped.
+   * short with a document left, the counter the next step retires past, which repeats the last
+   * `through` it deleted, so the rest of a receipt in parts is not skipped.
    */
   static async retire(
     this: void,
@@ -408,13 +426,15 @@ export class Receipts {
   ): Promise<number | undefined> {
     const meter = new Meter(ctx);
     const line = Meter.plus(Meter.STEP, Meter.LINE);
+    let stopped: number | undefined;
     for await (const { _id, through } of ctx.db
       .query("receipts")
       .withIndex("by_writer_and_through", (q) =>
         q.eq("writer", writer).gt("through", after).lte("through", acked),
       )) {
+      if (stopped !== undefined) return stopped - 1;
       await ctx.db.delete("receipts", _id);
-      if ((await meter.shortfall(line)) !== undefined) return through - 1;
+      if ((await meter.shortfall(line)) !== undefined) stopped = through;
     }
     return undefined;
   }

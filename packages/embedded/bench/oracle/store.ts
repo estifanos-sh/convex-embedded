@@ -5,6 +5,7 @@
  * version holding the tables it did not touch by reference, so a history of a few dozen commits
  * over a few hundred documents stays a few milliseconds.
  */
+import { Value } from "../../src/client/value";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
@@ -403,6 +404,7 @@ class Txn {
       for (const [key, next] of Object.entries(value))
         if (next === undefined) Reflect.deleteProperty(doc, key);
         else doc[key] = next;
+      if (Value.equal(doc, held)) return;
       const refused = this.versions.validator?.(table, doc);
       if (refused !== undefined) throw new EmbeddedInvariantError(refused);
       this.versions.stored(table, doc);
@@ -421,6 +423,7 @@ class Txn {
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
       for (const [key, next] of Object.entries(doc))
         if (next === undefined) Reflect.deleteProperty(doc, key);
+      if (Value.equal(doc, held)) return;
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
       this.#wrote(table, doc);
@@ -449,7 +452,8 @@ class Txn {
 
   /** A patch, replace or delete's read of the row `id` it rewrites, `held`: its `_id` interval and
    * the document whole, as a `get` reads them (convex-backend `database/src/transaction.rs`,
-   * `patch_inner`, `replace_inner` and `delete_inner` each `get_inner`). */
+   * `patch_inner`, `replace_inner` and `delete_inner` each `get_inner`). A patch or replace leaving
+   * the document as `held` is, then writes nothing, as theirs returns. */
   #rewrites(table: string, id: string, held: Doc): void {
     this.interval(`${table}\0_id\0${id}`);
     this.reads.push({ table, id });

@@ -307,7 +307,7 @@ export class Capture implements HostedWriter {
       this.ledger.track(table, id, false);
       return;
     }
-    this.ledger.track(table, id, true);
+    this.ledger.track(table, id, true, false);
     const plain = this.plainValue(table, value);
     this.#keep(table, plain, current, (field) => Object.hasOwn(plain, root(field)));
     for (const [field, held] of presence) assignField(plain, field, held);
@@ -315,10 +315,28 @@ export class Capture implements HostedWriter {
     for (const [field, held] of Object.entries(plain))
       if (held === undefined) delete patched[field];
       else patched[field] = held;
+    if (this.#changes(table, id, current, patched)) this.ledger.track(table, id, true, true);
     bounded(patched, id.length);
     this.#move(table, current, patched);
     await this.writer().patch(table, id, plain);
     this.#wrote(table, id, current === null ? undefined : patched);
+  }
+
+  /**
+   * {@link Fence}: whether a plain write leaving row `id` as `next` changes it: Convex's `patch`
+   * and `replace` write nothing where the document they leave equals the one the transaction
+   * holds (convex-backend `database/src/transaction.rs`, `patch_inner`, `replace_inner`), so only
+   * a row read in the transaction, which `current` is, answers that it does not.
+   */
+  #changes(
+    table: string,
+    id: string,
+    current: GenericDocument | null,
+    next: GenericDocument,
+  ): boolean {
+    return (
+      current === null || this.#snapshot.has(memberKey(table, id)) || !Value.equal(current, next)
+    );
   }
 
   /**
@@ -368,7 +386,7 @@ export class Capture implements HostedWriter {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     if (this.#hosted.has(table)) return await this.writer().replace(table, id, value);
     this.collaborative(table, id, value, true);
-    this.ledger.track(table, id, true);
+    this.ledger.track(table, id, true, false);
     this.#replaced.add(memberKey(table, id));
     const next: GenericDocument = this.plainValue(table, value);
     const current = await this.row(table, id);
@@ -376,6 +394,17 @@ export class Capture implements HostedWriter {
     this.#unkeyed(table, id, current, presence);
     this.#keep(table, next, current, (field) => !presence.has(field));
     for (const [field, held] of presence) if (held !== undefined) assignField(next, field, held);
+    if (
+      this.#changes(
+        table,
+        id,
+        current,
+        current === null
+          ? next
+          : { ...next, _id: current._id, _creationTime: current._creationTime },
+      )
+    )
+      this.ledger.track(table, id, true, true);
     bounded(next, id.length);
     this.#move(table, current, next);
     await this.writer().replace(table, id, next);
@@ -828,8 +857,10 @@ export class Capture implements HostedWriter {
 
   /** {@link Fence} */
   fenced(): { table: string; rowId: string }[] {
-    return [...this.ledger.rows()].flatMap(({ table, id, plain, inserted }) =>
-      plain && !inserted && this.installation.mergeFields.has(table) ? [{ table, rowId: id }] : [],
+    return [...this.ledger.rows()].flatMap(({ table, id, changed, inserted }) =>
+      changed && !inserted && this.installation.mergeFields.has(table)
+        ? [{ table, rowId: id }]
+        : [],
     );
   }
 

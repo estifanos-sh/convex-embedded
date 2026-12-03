@@ -254,6 +254,16 @@ export class Meter {
     scheduledFunctionArgsBytes: LIMITS.stepArgumentBytes,
   };
 
+  /**
+   * {@link Fence}: what a hosted run's log reads of a row it fences past {@link FENCE}, the row's
+   * newest fence, which names whether an earlier call of the log in its transaction fenced it.
+   */
+  static readonly UNFENCED: Partial<Usage> = {
+    databaseQueries: 1,
+    documentsRead: 1,
+    bytesRead: LIMITS.componentRowBytes,
+  };
+
   /** {@link Replay}: what a record's log spends fencing `rows` rows ({@link FENCE}, {@link FENCES}). */
   static fences(this: void, rows: number): Partial<Usage> {
     return Meter.plus(

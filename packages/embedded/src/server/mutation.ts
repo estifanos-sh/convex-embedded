@@ -147,7 +147,7 @@ export class Mutation {
           await ctx.meta.getTransactionMetrics(),
           Meter.plus(
             this.installation.loads.of(component.fields.hosted),
-            Meter.fences(bump.length),
+            Meter.plus(Meter.fences(bump.length), Meter.times(Meter.UNFENCED, bump.length)),
           ),
         );
       const appended =

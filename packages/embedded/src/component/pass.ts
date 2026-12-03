@@ -46,8 +46,8 @@ export type Work = Infer<ReturnType<typeof workValidator>>;
  * rows or a call of the log that fences them spends one insert and one schedule for all of them.
  * The fence passes of a row its records wrote one after another each delete another commit's
  * fences ({@link Fence}); two passes over one row conflict only where both delete the same
- * documents, as a refusal's find and a fold's find of the same gone row, or two calls of the log
- * in one transaction fencing it, start them, a step of one retrying on the other's deletes.
+ * documents, as a refusal's find and a fold's find of the same gone row start them, a step of one
+ * retrying on the other's deletes.
  */
 export class Pass {
   constructor(private readonly ctx: MutationCtx) {}

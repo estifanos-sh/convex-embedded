@@ -25,6 +25,27 @@ export class Fences {
     }
   }
 
+  /**
+   * {@link Fence}: of `rows`, those no earlier call of the log in this transaction fenced, which a
+   * hosted run's call, one of several a transaction may make, fences alone: a fence the
+   * transaction inserted is its row's newest and reads back as its commit timestamp's
+   * placeholder, never a timestamp.
+   */
+  async unfenced(
+    rows: readonly { table: string; rowId: string }[],
+  ): Promise<{ table: string; rowId: string }[]> {
+    const out: { table: string; rowId: string }[] = [];
+    for (const row of rows) {
+      const newest = await this.ctx.db
+        .query("fieldFences")
+        .withIndex("by_row", (q) => q.eq("table", row.table).eq("rowId", row.rowId))
+        .order("desc")
+        .first();
+      if (newest === null || typeof newest.at === "bigint") out.push(row);
+    }
+    return out;
+  }
+
   /** {@link Fence}: the passes that delete the fences the call's own superseded. */
   async close(): Promise<void> {
     await new Collect(this.ctx).fenced(new Pass(this.ctx), [...this.#rows.values()]);

@@ -570,8 +570,8 @@ export const fenced = replicated.query({
 
 /**
  * The `fences` stage's patches: the run's first `count` rows of `borns`, a table with
- * collaborative fields, each written plainly, so the record's log inserts each row's fence
- * (docs/spec/fields/log.yaml, Fence).
+ * collaborative fields, each written plainly to a tag it did not hold, so the record's log inserts
+ * each row's fence (docs/spec/fields/log.yaml, Fence).
  */
 export const fences = replicated.mutation({
   args: { run: v.string(), count: v.number() },
@@ -580,7 +580,8 @@ export const fences = replicated.mutation({
       .query("borns")
       .withIndex("by_run", (q) => q.eq("run", run))
       .take(count);
-    for (const row of rows) await ctx.db.patch(row._id, { tag: "fenced" });
+    for (const row of rows)
+      await ctx.db.patch(row._id, { tag: row.tag === "fenced" ? "refenced" : "fenced" });
     return rows.length;
   },
 });
