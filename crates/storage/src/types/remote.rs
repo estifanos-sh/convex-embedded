@@ -664,6 +664,18 @@ pub struct RemoteHeldUnit {
     pub written: Option<HeldWritten>,
 }
 
+/// docs/spec/fields/log.yaml, Prepared: the verdicts of the held records a settled push carried,
+/// which the commit settling it answers, so no store holds the push settled and its records
+/// unanswered.
+pub trait RemoteVerdicts {
+    /// The held fields the verdicts move, under the names the store files them by once
+    /// `refiled`, each held field the store refiled under its row's hosted id since the driver
+    /// last took them, as `(minted, hosted)`, which the driver takes up here.
+    fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String>;
+    /// Answers the verdicts over the held fields.
+    fn answer(&mut self, holds: &mut crate::store::Holds) -> Result<(), StorageError>;
+}
+
 /// The entries a turn takes up, in order, each reached by its place.
 pub trait RemoteHeldUnits {
     fn unit(&mut self, at: usize) -> Option<&mut RemoteHeldUnit>;

@@ -40,9 +40,9 @@ struct Call {
     answers: Option<VecDeque<RecordAnswer>>,
     /// docs/spec/sync/pages.yaml, Echo
     born: Option<Born>,
-    /// The verdicts of the held records the call carries, as its records' answers settle; none
-    /// for a call that carries none (`arch/writers/wcutover-wire.md`, Push).
-    held: Option<Vec<Verdict>>,
+    /// Whether it carries held records (`arch/writers/wcutover-wire.md`, Push), each answered in
+    /// the commit that settles its push ([`Verdicts`]).
+    held: bool,
     /// Whether its held member asked the check to read every chunk, as an unread call goes again.
     whole: bool,
     /// The chunks of each held field the call folded in its write, by wire reference.
@@ -83,7 +83,7 @@ impl Call {
             result: None,
             sent_at,
             answers: None,
-            held: held.filter(|_| holds).map(|_| Vec::new()),
+            held: held.is_some() && holds,
             whole: held.is_some_and(|held| held.whole),
             landed: Vec::new(),
             retired,
@@ -787,7 +787,7 @@ impl PushLane {
         session.base.forget(call.request);
         session.ops.answered(call.request);
         self.failure.state.halve(&call.sent, true);
-        match self.held_answer(session, call.held.is_some(), Answer::Kept) {
+        match self.held_answer(session, call.held, Answer::Kept) {
             Ok(taken) => told(&mut self.carried, taken),
             Err(error) => self.carried.push_error(error.to_string()),
         }
@@ -827,7 +827,7 @@ impl PushLane {
         } else {
             session.base.forget(call.request);
         }
-        match self.held_answer(session, call.held.is_some(), Answer::Kept) {
+        match self.held_answer(session, call.held, Answer::Kept) {
             Ok(taken) => told(&mut self.carried, taken),
             Err(error) => self.carried.push_error(error.to_string()),
         }
@@ -1275,6 +1275,18 @@ impl PushLane {
                     Effect::Forget => return Err(RemoteError::Epoch),
                     _ => continue,
                 };
+                let mut verdicts = self
+                    .held
+                    .as_mut()
+                    .filter(|held| call.held && held.busy() && !sent.held.is_empty())
+                    .map(|held| Verdicts {
+                        held,
+                        ts: committed_at
+                            .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0)),
+                        pending: held_verdicts(sent, &answer, settled.err()),
+                        refiled: Vec::new(),
+                        settled: Vec::new(),
+                    });
                 let written = Settlement {
                     envelope: sent,
                     answer: &answer,
@@ -1282,14 +1294,24 @@ impl PushLane {
                     hosted_ms,
                     committed_at,
                 }
-                .write(session);
+                .write(
+                    session,
+                    verdicts
+                        .as_mut()
+                        .map(|verdicts| verdicts as &mut dyn storage::RemoteVerdicts),
+                );
+                let verdicts = verdicts.map(|verdicts| (verdicts.refiled, verdicts.settled));
+                if let Some((refiled, _)) = &verdicts {
+                    self.watch.renamed(refiled);
+                }
                 match written {
-                    Ok(written) => {
+                    Ok((written, answered)) => {
                         self.answered = self.answered.wrapping_add(1);
                         tick.merge(written);
-                        if let Some(verdicts) = call.held.as_mut() {
-                            verdicts.extend(held_verdicts(sent, &answer, settled.err()));
-                        }
+                        told(
+                            &mut tick,
+                            (verdicts.map_or_default(|(_, settled)| settled), answered),
+                        );
                     }
                     Err(error) => {
                         call.answers
@@ -1316,6 +1338,11 @@ impl PushLane {
         // split at a record boundary.
         stopped |= !call.sent.is_empty();
         self.remainder |= stopped;
+        #[cfg(feature = "counters")]
+        if call.held && crate::CUT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.call = None;
+            return Ok(tick);
+        }
         match self.ended(session, &mut tick, reclaimed) {
             Ok(()) => Ok(tick),
             Err(error) => self.failed(tick, error),
@@ -1334,12 +1361,13 @@ impl PushLane {
         }
         let mut call = self.call.take();
         if let Some(call) = &mut call
-            && let Some(verdicts) = &call.held
+            && call.held
         {
-            let mut verdicts = verdicts.clone();
-            for envelope in &call.sent {
-                verdicts.extend(envelope.held.iter().map(|_| Verdict::NotRun));
-            }
+            let verdicts = call
+                .sent
+                .iter()
+                .flat_map(|envelope| envelope.held.iter().map(|_| Verdict::NotRun))
+                .collect();
             let ts = self
                 .committed_at
                 .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0));
@@ -1407,7 +1435,7 @@ impl PushLane {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
         };
-        let carried = call.held.is_some();
+        let carried = call.held;
         // docs/spec/fields/log.yaml, Behind: a call its check read whole that is unread again
         // fails untyped, its records ending as their stubs rather than going whole forever.
         if carried && !call.whole && unread(failed) {
@@ -2202,6 +2230,32 @@ fn past<'a>(
         _ => entry,
     });
     (past.entry().unwrap_or(went), entry)
+}
+
+/// docs/spec/fields/log.yaml, Prepared: the verdicts of one settled push's held records, answered
+/// at its call's commit `ts` in the commit that settles the push, the held state taking up first
+/// each field the store refiled; what they settled, and what refiled.
+struct Verdicts<'h> {
+    held: &'h mut Held,
+    ts: u64,
+    pending: Vec<Verdict>,
+    refiled: Vec<(String, String)>,
+    settled: Vec<Settled>,
+}
+
+impl storage::RemoteVerdicts for Verdicts<'_> {
+    fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String> {
+        self.held.renamed(refiled.clone());
+        self.refiled = refiled;
+        self.held.answering(self.pending.len())
+    }
+
+    fn answer(&mut self, holds: &mut storage::Holds) -> Result<(), storage::StorageError> {
+        let verdicts = std::mem::take(&mut self.pending);
+        self.settled = self.held.verdicts(&mut holds.fields, self.ts, verdicts)?;
+        super::held::reject(holds, &self.settled);
+        Ok(())
+    }
 }
 
 /// The verdicts of `envelope`'s held records its answer names, in the record's order: a refused

@@ -1550,7 +1550,12 @@ Prepared:
     one decision that releases them (sync/pages.yaml, Quiet), whatever the scope, so a row it wrote
     moves from its device's write to the deployment's answer whole; its store keeps it answered
     retracted, so a reopen between the answer and that release takes it out at the reopened
-    session's first release, never at a fold (`lean/Embedded/Kept.lean`). A record that reads a held field it does not name
+    session's first release, never at a fold (`lean/Embedded/Kept.lean`). Each verdict of a
+    push's held records is answered in the one commit that settles the push and takes it from the
+    outbox (storage/durability.md, Atomicity): a store that no longer queues the push, which a
+    reopen reads as its records answered (Removed), holds each record retracted, refused or
+    answered as its verdict says, and a kill between commits leaves none answered other than as
+    the deployment ran it. A record that reads a held field it does not name
     of a row it names (its held fields' and its fields' rows, the rows it writes) reads the same `S`
     a record naming it would, the head on the push's snapshot as the call's records before it left
     it, the first record included, under the same rule: the row is the settle's render and holds

@@ -799,6 +799,18 @@ impl Txn<'_> {
         Ok((written, refused))
     }
 
+    /// docs/spec/fields/log.yaml, Prepared: `verdicts` answered in the transaction under way, the
+    /// one settling the push that carried their records, each held field it refiled taken up by
+    /// them first.
+    pub(crate) fn held_verdicts(
+        &self,
+        verdicts: &mut dyn crate::types::RemoteVerdicts,
+    ) -> Result<Written, StorageError> {
+        let refiled = std::mem::take(&mut self.store().held.lock().renamed);
+        let names = verdicts.names(refiled);
+        self.held_with(&names, &mut |holds| verdicts.answer(holds))
+    }
+
     /// docs/spec/fields/merge.yaml, Assigned: each unsent record a respelling refused since this
     /// last answered, as its field's reference and counter.
     pub(crate) fn held_refused(&self) -> Vec<(String, i64)> {

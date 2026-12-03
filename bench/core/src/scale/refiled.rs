@@ -23,7 +23,10 @@
 //! core publishes shows each block's `stamp` and its children's alike. The refiled cases split, with
 //! the unwritten gate, the block the last split created once it refiled, so a record answered
 //! retracted waits on the release under the block's hosted id. The reopened cases close the core
-//! once the unwritten split's push is answered, before its transition, and the relaunched cases
+//! once the unwritten split's push is answered, before its transition, the cut case killing it as
+//! that answer settles, before its call's end (`remote::CUT`), so the reopened store holds each of
+//! its records answered retracted exactly as a close leaves them (docs/spec/fields/log.yaml,
+//! Prepared), and the relaunched cases
 //! before it is sent, its answer landing before the app subscribes again, then split again before
 //! it does: either way the record leaves its view only with its rows. A block still named, or a
 //! forwarded one never named, once the core and the deployment quiet waits on an event that never
@@ -222,6 +225,9 @@ enum Reopen {
     /// Once it ran and before its push is sent: the push is answered before the app watches
     /// anything again, and the next split runs before it does.
     Unsent,
+    /// Killed as its push's answer settles, once its records settled and before the call's own
+    /// end ([`remote::CUT`]): a store reopened from what that turn committed.
+    Cut,
 }
 
 /// A run of the stage: the deployment's scheduler held until a release or not, each mutation's
@@ -374,7 +380,11 @@ fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled
             if std::mem::take(&mut unwatched) {
                 rewatch(&mut socket, &mut driven, &paper, &mut out.torn)?;
             }
-            if case.reopen == Reopen::Answered && write == "unwritten" {
+            if matches!(case.reopen, Reopen::Answered | Reopen::Cut) && write == "unwritten" {
+                remote::CUT.store(
+                    case.reopen == Reopen::Cut,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 reopen(&mut socket, &mut driven, &paper, answer.as_ref(), &mut out)?;
             }
             let created = match answer {
@@ -536,6 +546,9 @@ fn reopen(
     if !socket.framed_answer(driven)? {
         return Err("the unwritten split's push was never answered".to_owned());
     }
+    if remote::CUT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return Err("the unwritten split's answer settled no held record".to_owned());
+    }
     let minted = match answer {
         Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
         _ => None,
@@ -548,6 +561,15 @@ fn reopen(
     }
     socket.drop_queued();
     driven.reopen()?;
+    let (answered, retracted) = driven
+        .core
+        .held_answered()
+        .map_err(|error| error.to_string())?;
+    if retracted < answered {
+        out.failures.push(format!(
+            "of the unwritten split's {answered} records answered retracted, {retracted} reopened so"
+        ));
+    }
     driven.heard = Some(Vec::new());
     online(driven, socket)?;
     watched(driven, paper)?;
@@ -634,7 +656,7 @@ fn deployed(socket: &mut Socket, paper: &str) -> Result<usize, String> {
 /// core is answered, whether an unheld block's split comes between, when the core reopens around
 /// the unwritten split, and whether a refiled block's split under its gate follows the first later
 /// split.
-const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 29] = [
+const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 30] = [
     (
         "inline",
         false,
@@ -858,6 +880,15 @@ const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 29] = [
         Answered::Stepped,
         false,
         Reopen::Answered,
+        false,
+    ),
+    (
+        "framed rewritten cut",
+        false,
+        false,
+        Answered::Framed,
+        false,
+        Reopen::Cut,
         false,
     ),
     (

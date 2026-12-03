@@ -5,11 +5,11 @@ use crate::store::{
     AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
     RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
     RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn,
+    RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn, Written,
 };
 use crate::types::{
     HeldWritten, Holding, IdMapping, IdMappingContent, Membership, Origin, OriginKind,
-    RemoteHeldUnits, RemoteHeldWrite,
+    RemoteHeldUnits, RemoteHeldWrite, RemoteVerdicts,
 };
 
 /// What a write that moves no row answers.
@@ -674,10 +674,36 @@ impl Settlement<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
+        Ok(self.settle(settlement, None)?.0)
+    }
+
+    /// [`Self::write`], with `verdicts`, those of the held records the push carried, answered in
+    /// its commit (docs/spec/fields/log.yaml, Prepared): what the verdicts wrote beside.
+    pub fn answer(
+        &self,
+        settlement: &RemoteSettlementWrite,
+        verdicts: &mut dyn RemoteVerdicts,
+    ) -> Result<(RemoteSettlementWriteResult, Written), StorageError> {
+        self.settle(settlement, Some(verdicts))
+    }
+
+    #[inline(never)]
+    fn settle(
+        &self,
+        settlement: &RemoteSettlementWrite,
+        verdicts: Option<&mut dyn RemoteVerdicts>,
+    ) -> Result<(RemoteSettlementWriteResult, Written), StorageError> {
         self.store.read(|txn| {
             txn.store().validate_remote_push_settlement(settlement)?;
-            let result = txn
-                .atomic(|| txn.remote_settlement_write(settlement))
+            let (result, written) = txn
+                .atomic(|| {
+                    let result = txn.remote_settlement_write(settlement)?;
+                    let written = match verdicts {
+                        Some(verdicts) => txn.held_verdicts(verdicts)?,
+                        None => Written::default(),
+                    };
+                    Ok((result, written))
+                })
                 .inspect_err(|_| txn.fields_forget())?;
             txn.store()
                 .observe_commit_results(&result.projection.committed);
@@ -686,7 +712,7 @@ impl Settlement<'_> {
                 | RemoteSettlementOutcome::Rejected { projections, .. } => projections,
             };
             txn.store().observe_authoritative_clocks(projections);
-            Ok(result)
+            Ok((result, written))
         })
     }
 }

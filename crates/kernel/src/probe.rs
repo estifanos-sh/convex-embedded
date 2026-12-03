@@ -70,6 +70,23 @@ impl Core {
         self.store.fields().rendered()
     }
 
+    /// Of the held records the store holds answered, as a reopen reads them in, how many and how
+    /// many of them answered retracted (docs/spec/fields/log.yaml, Prepared), for the bench's gates.
+    #[cfg(feature = "counters")]
+    pub fn held_answered(&self) -> Result<(usize, usize), storage::StorageError> {
+        let (counts, _) = self.store.fields().held(&[], |holds| {
+            let mut counts = (0, 0);
+            for record in holds.fields.values().flat_map(|field| field.recorded()) {
+                if record.answered {
+                    counts.0 += 1;
+                    counts.1 += usize::from(record.retracted);
+                }
+            }
+            Ok(counts)
+        })?;
+        Ok(counts)
+    }
+
     /// The key buffers the store keeps between operations, and the bytes they hold, which the
     /// scale gates count.
     #[cfg(feature = "counters")]

@@ -30,20 +30,26 @@ pub(super) struct Settlement<'a> {
 }
 
 impl Settlement<'_> {
-    /// Settle the mutation and its record. A counter the deployment retired before the device
-    /// held its answer settles as reclaimed: its outcome is not known here, and the rows the
-    /// next pull carries are the deployment's.
-    pub(super) fn write(&self, session: &Session) -> RemoteResult<RemoteTick> {
+    /// Settle the mutation and its record, with `verdicts`, those of the held records it carried,
+    /// answered in its commit (docs/spec/fields/log.yaml, Prepared): what the verdicts wrote
+    /// beside. A counter the deployment retired before the device held its answer settles as
+    /// reclaimed: its outcome is not known here, and the rows the next pull carries are the
+    /// deployment's.
+    pub(super) fn write(
+        &self,
+        session: &Session,
+        verdicts: Option<&mut dyn storage::RemoteVerdicts>,
+    ) -> RemoteResult<(RemoteTick, storage::Written)> {
         #[cfg(feature = "counters")]
         let _settle = storage::Phase::enter("settle");
         let now = session.clock.now_ms();
         let answer = self.answer;
-        let committed_at = self.committed_at;
         let observed = session.observed();
         let mut tick = RemoteTick::default();
-        let settled = session.store.write(|store| {
+        let (settled, answered) = session.store.write(|store| {
             let queued = self.envelope;
-            let projections = authoritative_projections(store, queued, answer, now, committed_at)?;
+            let projections =
+                authoritative_projections(store, queued, answer, now, self.committed_at)?;
             let (outcome, rows) = match self.settled {
                 Ok(verdict) => {
                     let (ids, dropped) = inserts(queued, answer)?;
@@ -54,7 +60,7 @@ impl Settlement<'_> {
                         schedules: schedules(queued, answer)?,
                         projections,
                         revisions: std::sync::Arc::clone(&answer.revisions),
-                        committed_at: committed_at.map(i64::from),
+                        committed_at: self.committed_at.map(i64::from),
                     };
                     let rows = storage::SettledRows::Stamped {
                         stamp: answer.stamp.unwrap_or(0),
@@ -82,21 +88,12 @@ impl Settlement<'_> {
             };
             #[cfg(feature = "counters")]
             let _store = storage::Phase::enter("store settle");
-            let settled = store
-                .remote()
-                .settlement()
-                .write(&storage::RemoteSettlementWrite {
-                    mutation_id: queued.mutation_id.clone(),
-                    expected_commit_seq: queued.commit_seq,
-                    now_ms: now,
-                    outcome,
-                    rows: Some(rows),
-                    observed,
-                })?;
+            let (settled, answered) =
+                settle(store, queued, (now, observed), (outcome, rows), verdicts)?;
             tick.projected(&settled.projection, false);
             respelled(&mut tick, &settled.refused);
             ended(store, queued, &mut tick)?;
-            Ok(settled)
+            Ok((settled, answered))
         })?;
         let cause = self.answer.reason.as_deref().map(|reason| {
             match self.answer.data.as_deref().and_then(described) {
@@ -133,7 +130,7 @@ impl Settlement<'_> {
             rows: self.answer.rows(),
             mapped,
         });
-        Ok(tick)
+        Ok((tick, answered))
     }
 
     /// Each row an `applied` answer maps, by table, the local id its insert was allocated and the
@@ -147,6 +144,30 @@ impl Settlement<'_> {
                 Some((settled.table.clone(), local.clone(), settled.id.clone()))
             })
             .collect()
+    }
+}
+
+/// Writes the settlement of `queued`, and `verdicts`, those of the held records it carried, in its
+/// commit.
+fn settle(
+    store: &EmbeddedStore,
+    queued: &PushEnvelope,
+    (now_ms, observed): (i64, Option<i64>),
+    (outcome, rows): (storage::RemoteSettlementOutcome, storage::SettledRows),
+    verdicts: Option<&mut dyn storage::RemoteVerdicts>,
+) -> Result<(storage::RemoteSettlementWriteResult, storage::Written), storage::StorageError> {
+    let write = storage::RemoteSettlementWrite {
+        mutation_id: queued.mutation_id.clone(),
+        expected_commit_seq: queued.commit_seq,
+        now_ms,
+        outcome,
+        rows: Some(rows),
+        observed,
+    };
+    let settlement = store.remote().settlement();
+    match verdicts {
+        Some(verdicts) => settlement.answer(&write, verdicts),
+        None => Ok((settlement.write(&write)?, storage::Written::default())),
     }
 }
 

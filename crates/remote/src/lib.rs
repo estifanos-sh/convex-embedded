@@ -44,5 +44,11 @@ pub use tick::{
     RemotePending, RemoteTick, TickEvent, Wedged,
 };
 
+/// For the bench alone: the next answer of a call carrying held records ends the driver once its
+/// records settled, before the call's own end, as a process killed there ends
+/// (docs/spec/storage/durability.md, Atomicity): what that turn committed is all a reopen finds.
+#[cfg(feature = "counters")]
+pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) type ConvexArgs = ::value::Object;
 pub type RemoteResult<T> = Result<T, RemoteError>;

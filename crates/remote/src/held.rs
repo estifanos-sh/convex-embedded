@@ -728,6 +728,13 @@ pub struct Held {
     /// rows its record wrote are released, so a row it wrote moves from its device's write to the
     /// deployment's answer whole (docs/spec/sync/pages.yaml, Applied).
     retracting: Vec<(String, i64, u64)>,
+    /// docs/spec/fields/log.yaml, Prepared: the records leading the call on the wire whose
+    /// verdicts the commits settling their pushes took ([`Self::verdicts`]), the fields those
+    /// verdicts may have folded, and how many of them its transaction did not run, which its
+    /// answer ([`Self::answer`]) takes up with the rest.
+    verdicted: usize,
+    done: BTreeSet<String>,
+    tail: usize,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -759,6 +766,9 @@ impl Held {
             heard: None,
             admitted: BTreeMap::new(),
             retracting: Vec::new(),
+            verdicted: 0,
+            done: BTreeSet::new(),
+            tail: 0,
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -1506,24 +1516,121 @@ impl Held {
         Ok(call)
     }
 
-    /// The deployment answered the call on the wire.
+    /// The held fields the verdicts of the next `records` records of the call on the wire move:
+    /// those the commit settling their push answers ([`Self::verdicts`]).
+    #[must_use]
+    pub fn answering(&self, records: usize) -> Vec<String> {
+        let names: BTreeSet<&String> = self
+            .flight
+            .iter()
+            .flatten()
+            .skip(self.verdicted)
+            .take(records)
+            .map(|(_, name, _)| name)
+            .collect();
+        names.into_iter().cloned().collect()
+    }
+
+    /// The verdicts of the next records of the call on the wire, in its order, answered at its
+    /// commit `ts` in the commit that settles their push, so a store that reopens holds each
+    /// verdict's answer exactly when it no longer queues the push: a record answered retracted
+    /// keeps its retracted bit, a refused one has left its field (docs/spec/fields/log.yaml,
+    /// Prepared). The call's answer takes up the rest ([`Self::answer`]).
+    pub fn verdicts(
+        &mut self,
+        fields: &mut Fields,
+        ts: u64,
+        verdicts: Vec<Verdict>,
+    ) -> Out<Vec<Settled>> {
+        let from = self.verdicted;
+        let records = self
+            .flight
+            .as_ref()
+            .and_then(|flight| flight.get(from..from + verdicts.len()))
+            .ok_or_else(|| broken("a verdict a record"))?
+            .to_vec();
+        let mut settled = Vec::new();
+        for (record, verdict) in records.iter().zip(verdicts) {
+            self.verdict(fields, ts, record, verdict, &mut settled)?;
+        }
+        self.verdicted = from + records.len();
+        Ok(settled)
+    }
+
+    /// The verdict of the flown record `(seq, name, counter)`, answered at `ts`.
+    fn verdict(
+        &mut self,
+        fields: &mut Fields,
+        ts: u64,
+        (seq, name, counter): &(u64, String, i64),
+        verdict: Verdict,
+        settled: &mut Vec<Settled>,
+    ) -> Out<()> {
+        let writer = self.flown;
+        match verdict {
+            Verdict::NotRun => {
+                self.tail += 1;
+                field(fields, name)?.keep(*counter);
+            }
+            verdict @ (Verdict::Applied | Verdict::Replaced) => {
+                self.order.remove(seq);
+                if let Some(code) = self.flip(name, *counter) {
+                    settled.extend(refused(fields, name, *counter, code)?);
+                    return Ok(());
+                }
+                if verdict == Verdict::Replaced {
+                    settled.extend(replaced(fields, name, *counter)?);
+                }
+                field(fields, name)?.answered(*counter);
+                let holding = self.holding(name)?;
+                let landed = holding.landed.is_some_and(|(asked, landed, status)| {
+                    asked == writer && ts <= landed && folds(status.as_ref(), *counter)
+                });
+                let folded = landed.then_some(holding.chunked);
+                holding
+                    .pending
+                    .insert(Dot::own(*counter), Pending::own(writer, ts, folded));
+                if landed {
+                    self.done.insert(name.clone());
+                }
+            }
+            Verdict::Retracted => {
+                self.order.remove(seq);
+                self.flip(name, *counter);
+                self.retracted_answer(fields, name, *counter, (writer, ts))?;
+            }
+            Verdict::Refused(code) => {
+                self.order.remove(seq);
+                self.flip(name, *counter);
+                settled.extend(refused(fields, name, *counter, code)?);
+                if code == Code::Rejected {
+                    self.holding(name)?.ask = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The deployment answered the call on the wire: of its records, those whose verdicts the
+    /// commits settling their pushes took ([`Self::verdicts`]) are answered already.
     pub fn answer(&mut self, fields: &mut Fields, answer: Answer) -> Out<Vec<Settled>> {
         let flight = self
             .flight
             .take()
             .ok_or_else(|| broken("an answer with no call"))?;
+        let verdicted = std::mem::take(&mut self.verdicted);
         let part = self.parts.pop_front();
         let mut settled = Vec::new();
         match answer {
             Answer::Unread => {
-                for (_, name, counter) in &flight {
+                for (_, name, counter) in flight.iter().skip(verdicted) {
                     field(fields, name)?.keep(*counter);
                 }
                 self.whole = true;
                 self.parts.push_front(part.unwrap_or(flight.len()));
             }
             kept @ (Answer::Kept | Answer::Reclaimed) => {
-                for (_, name, counter) in &flight {
+                for (_, name, counter) in flight.iter().skip(verdicted) {
                     field(fields, name)?.keep(*counter);
                 }
                 if let (Answer::Reclaimed, Some(part)) = (kept, part) {
@@ -1535,66 +1642,28 @@ impl Held {
                 verdicts,
                 chunks,
             } => {
-                if verdicts.len() != flight.len() {
+                let rest = flight.get(verdicted..).unwrap_or_default();
+                if verdicts.len() != rest.len() {
                     return Err(broken("a verdict a record"));
                 }
-                let writer = self.flown;
-                let mut tail = 0usize;
-                let mut done = BTreeSet::new();
-                for ((seq, name, counter), verdict) in flight.iter().zip(verdicts) {
-                    match verdict {
-                        Verdict::NotRun => {
-                            tail += 1;
-                            field(fields, name)?.keep(*counter);
-                        }
-                        verdict @ (Verdict::Applied | Verdict::Replaced) => {
-                            self.order.remove(seq);
-                            if let Some(code) = self.flip(name, *counter) {
-                                settled.extend(refused(fields, name, *counter, code)?);
-                                continue;
-                            }
-                            if verdict == Verdict::Replaced {
-                                settled.extend(replaced(fields, name, *counter)?);
-                            }
-                            field(fields, name)?.answered(*counter);
-                            let holding = self.holding(name)?;
-                            let landed = holding.landed.is_some_and(|(asked, landed, status)| {
-                                asked == writer && ts <= landed && folds(status.as_ref(), *counter)
-                            });
-                            let folded = landed.then_some(holding.chunked);
-                            holding
-                                .pending
-                                .insert(Dot::own(*counter), Pending::own(writer, ts, folded));
-                            if landed {
-                                done.insert(name.clone());
-                            }
-                        }
-                        Verdict::Retracted => {
-                            self.order.remove(seq);
-                            self.flip(name, *counter);
-                            self.retracted_answer(fields, name, *counter, (writer, ts))?;
-                        }
-                        Verdict::Refused(code) => {
-                            self.order.remove(seq);
-                            self.flip(name, *counter);
-                            settled.extend(refused(fields, name, *counter, code)?);
-                            if code == Code::Rejected {
-                                self.holding(name)?.ask = true;
-                            }
-                        }
-                    }
+                for (record, verdict) in rest.iter().zip(verdicts) {
+                    self.verdict(fields, ts, record, verdict, &mut settled)?;
                 }
+                let mut done = std::mem::take(&mut self.done);
                 settled.extend(self.answered(fields, ts, chunks, &mut done)?);
                 for name in done {
                     let holding = self.holding(&name)?;
                     settled.extend(forget_folded(&name, holding, field(fields, &name)?)?);
                 }
+                let tail = std::mem::take(&mut self.tail);
                 if tail > 0 {
                     self.counts.kept += tail as u64;
                     self.parts.push_front(tail);
                 }
             }
         }
+        self.done.clear();
+        self.tail = 0;
         settled.extend(self.release(fields)?);
         Ok(settled)
     }
