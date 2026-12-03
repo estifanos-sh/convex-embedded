@@ -270,6 +270,8 @@ export interface Reset {
   readonly failure?: Failure;
   readonly left: ReadonlyMap<string, number>;
   readonly body: string;
+  /** The row's rich text, which the sequenced log holds (docs/spec/sync/reset.md, Folded). */
+  readonly rich: string;
 }
 
 /** What the `unwritten` shape answered ({@link Replay.unwritten}): each record's outcome and code,
@@ -981,7 +983,10 @@ export class Replay {
    * device's push, whose view logs its adoption of the plain write (docs/spec/fields/log.yaml,
    * Adopted), and the stamp rotated and the reset run before the settle the push scheduled, which
    * the reset waits for, so the device's answered write stands in the row
-   * (docs/spec/sync/reset.md, Folded). The reset leaves no document of any table a
+   * (docs/spec/sync/reset.md, Folded), as does its answered write of the row's rich text, which the
+   * sequenced log holds; a second row's rich text, written by the device and the row deleted by a plain
+   * mutation before its settle, is collected, its write going with the row, and holds the reset
+   * no longer than that collection. The reset leaves no document of any table a
    * field keys; after it the text starts again from the row's value, and two more plain writes,
    * each adopted by a device's push in one window, settle to what plain Convex holds, the field
    * rendering the row's value.
@@ -994,7 +999,12 @@ export class Replay {
       const typing = async (text: string): Promise<void> => {
         const pos = body().length;
         await this.#registry.mutation("notes:type", { key, pos, text });
-        this.#model.set(key, { ...EMPTY, key, body: typed(body(), pos, text) });
+        this.#model.set(key, {
+          ...EMPTY,
+          ...this.#model.get(key),
+          key,
+          body: typed(body(), pos, text),
+        });
         this.#say(`hosted type ${key} at ${pos}: ${text}`);
       };
       // A plain write appends to what the row holds, which an unfolded edit has not reached yet:
@@ -1006,7 +1016,7 @@ export class Replay {
         await this.#store.write(async (ctx) => {
           await ctx.db.patch(App.TABLE, id, { body: value });
         });
-        this.#model.set(key, { ...EMPTY, key, body: `${body()}${text}` });
+        this.#model.set(key, { ...EMPTY, ...this.#model.get(key), key, body: `${body()}${text}` });
         this.#say(`plain write ${key}: ${JSON.stringify(value)}`);
       };
       const counters = new Map<string, number>();
@@ -1034,10 +1044,43 @@ export class Replay {
           const { answered, unstarted } = await this.#push(sent, replica);
           sent = await this.#rekey(sent.slice(answered), unstarted);
         }
-        this.#model.set(key, { ...EMPTY, key, body: merged(body()) });
+        this.#model.set(key, { ...EMPTY, ...this.#model.get(key), key, body: merged(body()) });
         this.#say(
           `device ${replica.slice(0, 2)} edit ${key} over ${JSON.stringify(view)}: ${JSON.stringify(value)}`,
         );
+      };
+      const rich = (of: string): string =>
+        Values.text(Values.get(this.#model.get(of)?.rich ?? null, "text"));
+      // A rich text is held by the sequenced log (fieldLog), apart from the text's chunks.
+      const append = async (of: string, text: string): Promise<void> => {
+        const counter = (counters.get(REPLICA) ?? -1) + 1;
+        counters.set(REPLICA, counter);
+        const view = Values.text(Values.get(this.#rowValue(of, "rich"), "text"));
+        const value = { marks: [], text: `${view}${text}` };
+        let sent = [
+          this.#sent(
+            "edit",
+            { key: of, field: "rich", value },
+            counter,
+            of,
+            false,
+            [],
+            undefined,
+            () => undefined,
+          ),
+        ];
+        for (let pushes = 0; sent.length > 0; pushes += 1) {
+          if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+          const { answered, unstarted } = await this.#push(sent, REPLICA);
+          sent = await this.#rekey(sent.slice(answered), unstarted);
+        }
+        this.#model.set(of, {
+          ...EMPTY,
+          ...this.#model.get(of),
+          key: of,
+          rich: { marks: [], text: `${rich(of)}${text}` },
+        });
+        this.#say(`device edit ${of}'s rich text over ${JSON.stringify(view)}: appends ${text}`);
       };
       try {
         await this.#guard(async () => {
@@ -1050,6 +1093,20 @@ export class Replay {
           await this.#settle();
           await plain("b");
           await edit((row) => `c${row}`);
+          await append(key, "x");
+          const gone = this.#key();
+          await this.#registry.mutation("notes:note", { key: gone, insert: true });
+          const inserted = this.#store.docs(App.TABLE).find((each) => each.key === gone);
+          if (inserted === undefined)
+            this.#fail("threw", `the hosted insert of ${gone} wrote no row`);
+          this.#ids.set(gone, String(inserted._id));
+          this.#model.set(gone, { ...EMPTY, key: gone });
+          await append(gone, "y");
+          await this.#store.write(async (ctx) => {
+            await ctx.db.delete(App.TABLE, this.#ids.get(gone) ?? "");
+          });
+          this.#model.delete(gone);
+          this.#say(`plain delete ${gone}, its rich text's write unfolded`);
           this.#say(`adoptions logged before the rotation: ${this.#store.count("chunkAdoptions")}`);
           await this.#store.write(async (ctx) => {
             const stamp = await ctx.db.query("contracts").first();
@@ -1074,7 +1131,12 @@ export class Replay {
           this.#say(
             `reset ran before the settle the push scheduled: ${typeof waits === "string" ? `its slice waits on ${waits}` : "no slice waits"}, ${this.#store.count("chunkAdoptions")} adoption(s) left`,
           );
+          const ran = (name: string): number => this.#registry.ran.get(name) ?? 0;
+          const [slices, passes] = [ran("steps:reset"), ran("steps:pass")];
           await this.#settle();
+          this.#say(
+            `the settles ran ${ran("steps:reset") - slices} more slice(s) and ${ran("steps:pass") - passes} pass step(s)`,
+          );
           const stamp = this.#store.docs("contracts")[0];
           if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
           this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
@@ -1105,9 +1167,10 @@ export class Replay {
               `the field renders ${JSON.stringify(render)}, the row holds ${JSON.stringify(body())}`,
             );
         });
-        return { left, body: body() };
+        return { left, body: body(), rich: rich(key) };
       } catch (error) {
-        if (error instanceof Stop) return { failure: error.failure, left, body: body() };
+        if (error instanceof Stop)
+          return { failure: error.failure, left, body: body(), rich: rich(key) };
         throw error;
       }
     });

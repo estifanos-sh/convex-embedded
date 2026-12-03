@@ -54,7 +54,7 @@ no state of the component, and spends what a plain Convex query of those rows sp
 stamp says, as a plain client or a server function expects of Convex. A hosted write is the same
 write: an insert writes no state of the component (fields/log.yaml, Hosted), save the start of a
 log-kind field whose items take their `_id`s at its commit (fields/merge.yaml, Assigned), a delete starts a pass
-that waits for the reset's end and that the reset clears with the rest (Passes), and any other write
+that runs until the reset's clearing begins and that the reset clears with the rest (Passes), and any other write
 reaches that state through the stamp alone. Finding the state of another contract it begins the
 reset in its own transaction, as a device's `reset` does, for a mutation may write; finding it empty
 it stamps it (Current). While a reset runs, its own or another's, it writes its rows and no state of
@@ -81,18 +81,23 @@ so no two slices run together and none waits on another's conflict.
 ## Folded
 
 A write a push answered applied stands in its field's log until a settle folds it into its row
-(fields/log.yaml, Settled), and the log is state the reset clears, so the reset clears nothing while
-a row of a chunked field's log lies past its field's cursor: its first slices read the log by
-creation time from where the one before stopped (Slices), and a slice meeting such a row ends
-naming that row and its field and schedules none. The settle's fold of that field, or its narrowing,
-schedules the next slice, which reads that row again, so the wait ends on the settle's commit, never
-on elapsed time, and the reset reads each row once and once more a wait. Only rows logged before the
-reset began are waited on, since no push logs one while it runs (Refused) and no hosted write does
-(Hosted), and each has a settle that ends in a fold or a wedge (fields/log.yaml, Settled, Wedged):
-so a settle folds under any stamp until the reset's clearing begins, and folds nothing after. A
-wedged field's rows are not waited on: its fold met a failure no record ends, a bug reported on its
-control (fields/log.yaml, Wedged), and only a write, which the reset refuses, wakes its settle. A
-reset waiting on a settle is not stalled (Identity).
+(fields/log.yaml, Settled, Deferred), and the log is state the reset clears, so the reset clears
+nothing while a row of a field's log, its chunks' or its sequenced log's, lies past its field's
+cursor: its first slices read the chunk log and then the sequenced log by creation time from where
+the one before stopped (Slices), and a slice meeting such a row ends naming that row and its field
+and schedules none. The settle's fold of that field, its narrowing or its wedge, or a step of the
+pass collecting the field's row, schedules the next slice, which reads that row again, so the wait
+ends on that commit, never on elapsed time, and the reset reads each row once and once more a wake.
+Only rows logged before the reset began are waited on, since no push logs one while it runs
+(Refused) and no hosted write does (Hosted), and each has a settle that ends in a fold, a wedge or
+a collection (fields/log.yaml, Settled, Wedged, Collected): so a settle, and a pass collecting a
+deleted row's fields, runs under any stamp until the reset's clearing begins, and does nothing
+after. A row of a field no control holds is not waited on: nothing folds it, and a collection
+deletes the control after the field's log, its write going with the row (fields/log.yaml,
+Collected). A wedged field's rows are not waited on: its fold met a failure no record ends, a bug
+reported on its control (fields/log.yaml, Wedged), and only a write, which the reset refuses, wakes
+its settle; so the reset clears them unfolded, an open loss its devices are not yet told of. A reset
+waiting on a settle is not stalled (Identity).
 
 ## Cleared
 
@@ -268,8 +273,9 @@ end, since Convex sends a failed mutation's answer, untimestamped, apart from th
 
 ## Passes
 
-The background passes (batches, floors, sweeps, detached and page passes) wait for the reset's end.
-A settle is no pass: the reset waits for it (Folded).
+The background passes (batches, floors, sweeps, detached and page passes) wait for the reset's end,
+save the pass collecting a deleted row's fields, which runs until the clearing begins, as a settle
+does, the reset waiting for it (Folded).
 
 ## Ended
 

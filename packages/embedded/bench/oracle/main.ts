@@ -586,7 +586,7 @@ const reset = async (): Promise<boolean> => {
   const replay = new Replay(1);
   const ran = await replay.reset();
   process.stdout.write(
-    `reset: the reset left ${ran.left.size === 0 ? "no document a field keys" : [...ran.left].map(([table, docs]) => `${docs} ${table}`).join(", ")}, the text ${JSON.stringify(ran.body)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+    `reset: the reset left ${ran.left.size === 0 ? "no document a field keys" : [...ran.left].map(([table, docs]) => `${docs} ${table}`).join(", ")}, the text ${JSON.stringify(ran.body)}, the rich text ${JSON.stringify(ran.rich)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
   );
   if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
   return ran.failure === undefined;

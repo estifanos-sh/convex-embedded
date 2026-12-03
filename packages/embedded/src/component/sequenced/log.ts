@@ -64,6 +64,9 @@ export interface Past {
 
 const OWN = 9_223_372_036_854_775_807n;
 
+/** The cursor of a field no fold has passed a row of. */
+export const ORIGIN: Past = { ts: 0n, seq: 0 };
+
 /** {@link Cursor} */
 export class Log {
   static readonly OWN = OWN;

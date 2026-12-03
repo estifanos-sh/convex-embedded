@@ -1,4 +1,4 @@
-import { ConvexError, type Infer, v, type Value } from "convex/values";
+import { ConvexError, type Infer, type ObjectType, v, type Value } from "convex/values";
 
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
@@ -18,6 +18,7 @@ import {
 } from "./server";
 import { internal } from "./_generated/api";
 import { Pass } from "./pass";
+import { Reset } from "./reset";
 import { Paged, pagedValidator } from "../server/paged";
 import { Stamp } from "./stamp";
 import {
@@ -102,6 +103,7 @@ import type { Admitted, Calls, Held, Runs } from "../../../../docs/spec/mutation
 import type { Admission, Asked, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Folded } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
@@ -1276,54 +1278,65 @@ const foldedValidator = () =>
     shows: v.optional(v.literal(true)),
   });
 
-/** {@link Slice}, {@link Split}, {@link Control}, {@link Idle}, {@link Adopted}, {@link Rendered} */
+const foldArgs = () => ({
+  field: v.string(),
+  kind: v.any(),
+  seen: v.string(),
+  job: v.optional(v.string()),
+  limit: v.optional(v.number()),
+  held: v.object({ value: v.optional(v.any()), heads: v.array(positionsValidator()) }),
+});
+
+/** {@link Slice}, {@link Split}, {@link Control}, {@link Idle}, {@link Adopted}, {@link Rendered},
+ * {@link Folded}: none once a reset's clearing began. */
 export const fold = mutation({
   get args() {
-    return {
-      field: v.string(),
-      kind: v.any(),
-      seen: v.string(),
-      job: v.optional(v.string()),
-      limit: v.optional(v.number()),
-      held: v.object({ value: v.optional(v.any()), heads: v.array(positionsValidator()) }),
-    };
+    return foldArgs();
   },
   get returns() {
     return foldedValidator();
   },
-  handler: async (
-    ctx,
-    { field, kind, seen, job, limit, held },
-  ): Promise<Infer<ReturnType<typeof foldedValidator>>> => {
-    const [stamp, control] = await Promise.all([new Stamp(ctx.db).read(), controlled(ctx, field)]);
-    if (stamp !== "current" || control === null)
-      return { cuts: [], more: false, term: 0, named: [] };
-    const snapshot = ctx.meta.getSnapshotTs();
-    const upTo =
-      job !== undefined && control.job === job && typeof control.bound === "bigint"
-        ? control.bound
-        : snapshot;
-    const opened = await Field.settle(ctx.db, field, kind, snapshot);
-    if (opened.rendered === null) return { cuts: [], more: false, term: control.term, named: [] };
-    if ((opened.digest ?? NOTHING) === seen)
-      return await folding(ctx, opened, control, upTo, limit);
-    await Secret.open(ctx.db);
-    const owner = { table: control.table, rowId: control.rowId, name: control.name };
-    const tail = new Tail();
-    await new Writing(ctx.db, snapshot).adopt(
-      { field, owner, kind, started: false },
-      await lineaged(ctx.db, opened, held.value, Lineage.placed(held.value, held.heads), seen),
-      seen,
-      tail,
-    );
-    const adopted = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail.delta));
-    const folded =
-      adopted.rendered === null
-        ? { cuts: [], more: false, term: control.term, named: [] }
-        : await folding(ctx, adopted, control, upTo, limit);
-    return { ...folded, more: true, adopted: true };
+  handler: async (ctx, args): Promise<Infer<ReturnType<typeof foldedValidator>>> => {
+    const [reset, control] = await Promise.all([
+      Reset.settles(ctx.db, args.field),
+      controlled(ctx, args.field),
+    ]);
+    if (!reset.folds || control === null) return { cuts: [], more: false, term: 0, named: [] };
+    const answer = await settled(ctx, args, control);
+    await Reset.wake(ctx, reset.waits);
+    return answer;
   },
 });
+
+const settled = async (
+  ctx: MutationCtx,
+  { field, kind, seen, job, limit, held }: ObjectType<ReturnType<typeof foldArgs>>,
+  control: Doc<"fieldControl">,
+): Promise<Infer<ReturnType<typeof foldedValidator>>> => {
+  const snapshot = ctx.meta.getSnapshotTs();
+  const upTo =
+    job !== undefined && control.job === job && typeof control.bound === "bigint"
+      ? control.bound
+      : snapshot;
+  const opened = await Field.settle(ctx.db, field, kind, snapshot);
+  if (opened.rendered === null) return { cuts: [], more: false, term: control.term, named: [] };
+  if ((opened.digest ?? NOTHING) === seen) return await folding(ctx, opened, control, upTo, limit);
+  await Secret.open(ctx.db);
+  const owner = { table: control.table, rowId: control.rowId, name: control.name };
+  const tail = new Tail();
+  await new Writing(ctx.db, snapshot).adopt(
+    { field, owner, kind, started: false },
+    await lineaged(ctx.db, opened, held.value, Lineage.placed(held.value, held.heads), seen),
+    seen,
+    tail,
+  );
+  const adopted = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail.delta));
+  const folded =
+    adopted.rendered === null
+      ? { cuts: [], more: false, term: control.term, named: [] }
+      : await folding(ctx, adopted, control, upTo, limit);
+  return { ...folded, more: true, adopted: true };
+};
 
 const folding = async (
   ctx: MutationCtx,
@@ -1396,6 +1409,7 @@ export const flip = mutation({
     return v.boolean();
   },
   handler: async (ctx, { field, kind, term }) => {
+    if (!(await Reset.settles(ctx.db, field)).folds) return false;
     if ((await controlled(ctx, field))?.term !== term) return false;
     const opened = await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs());
     if (opened.moving) return false;
@@ -1432,7 +1446,8 @@ export const collect = mutation({
   },
 });
 
-/** {@link Wedged} */
+/** {@link Wedged}; {@link Folded}: none once a reset's clearing began, the slice waiting on the
+ * field woken to pass its rows. */
 export const wedge = mutation({
   get args() {
     return { field: v.string(), message: v.string() };
@@ -1441,12 +1456,15 @@ export const wedge = mutation({
     return v.null();
   },
   handler: async (ctx, { field, message }) => {
+    const reset = await Reset.settles(ctx.db, field);
+    if (!reset.folds) return null;
     const held = await controlled(ctx, field);
     if (held !== null)
       await ctx.db.replace("fieldControl", held._id, {
         ...cleared(held, held.term),
         failure: { code: "EMBEDDED_INVARIANT", message },
       });
+    await Reset.wake(ctx, reset.waits);
     return null;
   },
 });

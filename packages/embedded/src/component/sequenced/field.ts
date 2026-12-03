@@ -14,7 +14,7 @@ import { type Cut, Cuts } from "./cut";
 import { Ids } from "./ids";
 import { Registers, type Write } from "./keyed";
 import { Lists, type Read } from "./lists";
-import { Log, type Logged, type Past } from "./log";
+import { Log, type Logged, ORIGIN, type Past } from "./log";
 import { Newest } from "./newest";
 import { PAGE_SCALARS, Placing, type Unit } from "./placing";
 import { Ranks } from "./ranks";
@@ -52,8 +52,6 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor as FloorLaw } from "../../../../../docs/spec/fields/merge.yaml";
-
-const ORIGIN: Past = { ts: 0n, seq: 0 };
 
 /** {@link Control} */
 export interface Owner {
