@@ -247,8 +247,9 @@ pub(crate) struct Session {
     pub silence: Silence,
     pub last_close_reason: String,
     /// docs/spec/sync/push.yaml, Closed: the transaction-limit code the deployment closed the
-    /// session's last open socket with, which only a deterministic failure of a call on it names.
-    pub(crate) lost: Option<String>,
+    /// session's last open socket with, which only a deterministic failure of a call on it names,
+    /// and the one request on that socket the close can be laid on.
+    pub(crate) lost: Option<(String, SessionRequestSeqNumber)>,
     /// The session's failed attempts in a row, none while a socket the deployment answered stands,
     /// nor a transfer's wait on the shared clock (docs/spec/mutations/online.yaml, Offline).
     drops: u32,
@@ -488,7 +489,8 @@ impl Session {
         match self.link {
             Link::Open { socket: held } | Link::Connecting { socket: held } if held == socket => {
                 if matches!(self.link, Link::Open { .. }) {
-                    self.lost = lost(&reason, code);
+                    self.lost = lost(&reason, code)
+                        .and_then(|limit| self.base.running().map(|request| (limit, request)));
                 }
                 let end = End::closed(&reason, code);
                 let reason = match code {

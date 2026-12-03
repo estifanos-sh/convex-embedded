@@ -105,7 +105,12 @@ Answered:
     SHA-256 block and no `member` digest: the deployment encodes each row it wrote once and hashes
     its id's and body's 8-byte words, so a replay of Convex's 16,000 inserts costs their encodings
     and a SipHash round each word. The guarantee rests on the key: the seed is drawn by the device
-    from its entropy and travels only in its own push, so no other party can aim a row its data
+    from its entropy and is secret from every other party: it travels in its device's own push and
+    in the receipt the deployment keeps of the record (mutations/admission.yaml, Resend), which the
+    component's functions alone read and answer only to a push under the record's writer; and a replay's
+    `Math.random` and `crypto` draws, which may land in rows others read, come from a generator
+    whose state is a 32-bit FNV-1a fold of the seed, so they show at most those 32 bits, never the
+    seed the key is a digest of. So no other party can aim a row its data
     shapes at another device's digest, against which SipHash is a PRF and a run's row unlike the
     image matches it with probability 2⁻⁶⁴; the device itself can, and fools only its own copy,
     which the next page holding the row answers again by its plain hash (sync/pages.yaml,
@@ -234,9 +239,18 @@ Closed:
     Convex's transaction limits is none of these: Convex fails a nested call that crosses a limit
     as it starts, before its handler can catch it, by upgrading the limit's deterministic error to
     a system error, which closes the socket with 1011 and the limit's code (`TooManyReads`) as its
-    reason, and its replay crosses it again on every socket. The call on a socket so closed failed
-    as an untyped failure's does (Untyped): its records halved, one record going as its stub, which
-    the deployment refuses `EMBEDDED_REJECTED` unrun, never sent again as it was.
+    reason, and its replay crosses it again on every socket. The close names no request, so it is
+    laid on a call only by what Convex runs on a socket: its mutations one at a time in the order
+    they arrived, and its actions beside them, each failure of which closes it too (a nested
+    query's is retried, never closed on). A close so named is the call's when the call is the
+    first mutation handed to that socket still unanswered and no action handed to it is
+    unanswered; that call failed as an untyped failure's does (Untyped): its records halved, one
+    record going as its stub, which the deployment refuses `EMBEDDED_REJECTED` unrun, never sent
+    again as it was, and a stub so closed ends replication. Any other call goes again as a close
+    sends it, as Convex's client sends its own: refusing a record the close may not be about
+    would refuse a write nothing was wrong with, and the doubt does not recur, since a mutation
+    ahead of the call never let it start and an action handed to a socket is never sent again,
+    so the next close on its own replay is laid on it.
   from: [Batch, Serial, Lost, Untyped, principles.Convex, principles.OnePath, principles.NoLoss]
   source:
     - name: Convex nested calls and close frames
@@ -250,6 +264,13 @@ Closed:
         as a system error (`retry_mutation`), which `mutation_udf` rethrows rather than answer,
         and the sync worker's mutation stream propagates it (`m?`), ending the socket
       url: https://github.com/get-convex/convex-backend/blob/main/crates/application/src/application_function_runner/mod.rs
+    - name: Convex sync worker
+      what: >-
+        a socket's mutations run one at a time in arrival order (`buffered(1)`), its actions
+        beside them (`action_futures`), either's system error ending the socket with
+        `close_frame`, which carries a code and a short message and no request id; a query's
+        operational error is retried in the worker (`is_retriable_sync_worker_error`)
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
 
 Forward:
   rule: >-

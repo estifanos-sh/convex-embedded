@@ -62,6 +62,10 @@ pub struct SyncClient {
     mutations: BTreeMap<SessionRequestSeqNumber, (ClientMessage, f64)>,
     /// The mutations handed to a socket: one of them may have run on the deployment.
     handed: BTreeSet<SessionRequestSeqNumber>,
+    /// The mutations handed to the open connection, in the order handed, from the first of them
+    /// unanswered: Convex's sync worker runs a connection's mutations one at a time in that order
+    /// (convex-backend `sync/src/worker.rs`, `buffered(1)`).
+    taken: VecDeque<SessionRequestSeqNumber>,
     /// Each mutation the deployment committed, until a transition reaches its timestamp, with the
     /// wall instant it was requested at: Convex's `Completed` requests, which stay in flight so
     /// the client reads its own writes.
@@ -129,6 +133,7 @@ impl SyncClient {
             version: StateVersion::initial(),
             mutations: BTreeMap::new(),
             handed: BTreeSet::new(),
+            taken: VecDeque::new(),
             committed: BTreeMap::new(),
             landing: BTreeSet::new(),
             own: BTreeSet::new(),
@@ -420,6 +425,7 @@ impl SyncClient {
     pub fn forget(&mut self, request: SessionRequestSeqNumber) {
         self.mutations.remove(&request);
         self.handed.remove(&request);
+        self.trim();
         self.own.remove(&request);
         self.withheld.remove(&request);
         self.older_mutations.remove(&request);
@@ -553,6 +559,7 @@ impl SyncClient {
     /// name that connection's chains.
     pub fn restart(&mut self, token: Option<AuthenticationToken>) {
         self.outgoing.clear();
+        self.taken.clear();
         self.parting.clear();
         self.parted.clear();
         self.identity_version = 0;
@@ -697,10 +704,37 @@ impl SyncClient {
             }
             ClientMessage::Mutation { request_id, .. } => {
                 self.handed.insert(*request_id);
+                self.taken.push_back(*request_id);
             }
             _ => {}
         }
         Some(message)
+    }
+
+    /// The one request a failure the deployment closed the open connection with can be laid on:
+    /// the first mutation handed to it unanswered, the one of its mutations Convex was running,
+    /// and none while an action is handed over unanswered, which Convex runs beside it and whose
+    /// failure closes the connection too (docs/spec/sync/push.yaml, Closed).
+    #[must_use]
+    pub fn running(&self) -> Option<SessionRequestSeqNumber> {
+        if self.actions.values().any(|action| action.sent) {
+            return None;
+        }
+        self.taken
+            .iter()
+            .copied()
+            .find(|request| self.mutations.contains_key(request))
+    }
+
+    /// Drops the answered or forgotten mutations at the front of `taken`.
+    fn trim(&mut self) {
+        while self
+            .taken
+            .front()
+            .is_some_and(|request| !self.mutations.contains_key(request))
+        {
+            self.taken.pop_front();
+        }
     }
 
     /// Whether the mutation `request`, unanswered, was ever handed to a socket, so the deployment
@@ -781,6 +815,7 @@ impl SyncClient {
                     self.refused.insert(request_id, (udf_path, args));
                 }
                 self.handed.remove(&request_id);
+                self.trim();
                 if let Some(ts) = ts {
                     self.committed.insert(request_id, (ts, at));
                     self.landing.insert((ts, request_id));

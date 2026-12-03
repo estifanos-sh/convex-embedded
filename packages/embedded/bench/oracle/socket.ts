@@ -18,7 +18,10 @@
  * later mutation of one path failed untyped (`{"fail": path}`, `{"fail": null}` to stop), as Convex
  * fails a mutation with a deterministic error such as a transaction limit, the transaction of
  * every later mutation calling one path lost (`{"lose": path}`, `{"lose": null}` to stop), as a
- * nested call crossing a limit as its module loads loses it, or a new connection
+ * nested call crossing a limit as its module loads loses it, the core's socket closed at its next
+ * mutation, which never runs, with 1011 and a limit's code (`{"close": reason}`), as Convex closes it
+ * when another call on it (an action whose nested mutation crossed a limit) lost its transaction
+ * while that mutation waited, or a new connection
  * (`{"connect": true}`, which clears the query set as a new session's); one JSON line
  * out the frames it answers (`{"frames": [text]}`), and the close a lost transaction ends the
  * core's socket with (`"closed": {code, reason}`, Convex's 1011 and the error's short code, its
@@ -106,6 +109,8 @@ class Socket {
   #held = false;
   /** The path every mutation of which fails untyped, run or not. */
   #failing: string | undefined;
+  /** The limit's code the core's socket closes with at its next mutation, which never runs. */
+  #closing: string | undefined;
   /** The scheduled jobs run so far, and the documents they read and wrote. */
   readonly #ran = { runs: 0, read: 0, written: 0 };
   /** Each pull kind's runs and the index ranges and point reads they spent. */
@@ -245,6 +250,12 @@ class Socket {
     const requestId = counted(frame, "requestId");
     const args: unknown = frame.args;
     const name = String(frame.udfPath);
+    const closing = this.#closing;
+    if (closing !== undefined && own) {
+      this.#closing = undefined;
+      this.closed = { code: Socket.INTERNAL, reason: closing };
+      return [];
+    }
     this.#store.lost = undefined;
     let response: Record<string, JSONValue>;
     try {
@@ -316,6 +327,12 @@ class Socket {
    * absent ({@link Registry.losing}). */
   lose(path: string | undefined): string[] {
     this.#registry.losing = path;
+    return [];
+  }
+
+  /** Closes the core's socket with 1011 and `reason` at its next mutation, which never runs. */
+  close(reason: string | undefined): string[] {
+    this.#closing = reason;
     return [];
   }
 
@@ -398,6 +415,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const other: unknown = Reflect.get(Object(asked), "other");
   const failing: unknown = Reflect.get(Object(asked), "fail");
   const losing: unknown = Reflect.get(Object(asked), "lose");
+  const closing: unknown = Reflect.get(Object(asked), "close");
   if (Reflect.get(Object(asked), "ran") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
     continue;
@@ -415,11 +433,13 @@ for await (const line of createInterface({ input: process.stdin })) {
           ? socket.fail(typeof failing === "string" ? failing : undefined)
           : losing !== undefined
             ? socket.lose(typeof losing === "string" ? losing : undefined)
-            : Reflect.get(Object(asked), "hold") === true
-              ? socket.hold()
-              : Reflect.get(Object(asked), "release") === true
-                ? await socket.release()
-                : socket.connect();
+            : closing !== undefined
+              ? socket.close(typeof closing === "string" ? closing : undefined)
+              : Reflect.get(Object(asked), "hold") === true
+                ? socket.hold()
+                : Reflect.get(Object(asked), "release") === true
+                  ? await socket.release()
+                  : socket.connect();
   const closed = socket.closed;
   socket.closed = undefined;
   process.stdout.write(

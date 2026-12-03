@@ -206,6 +206,13 @@ impl Socket {
             .map(drop)
     }
 
+    /// Closes the core's socket with 1011 and `reason` at its next mutation, which never runs, as
+    /// Convex closes it when another call on it lost its transaction while that mutation waited.
+    pub(super) fn closing(&mut self, reason: &str) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "close": reason }).to_string())
+            .map(drop)
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         self.answering(driven, &|_| false)

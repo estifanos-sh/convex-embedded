@@ -762,8 +762,8 @@ impl PushLane {
         {
             self.crossed.get_or_insert_with(Born::default).join(born);
         }
-        if let Some(lost) = session.lost.take() {
-            self.lost(session, &lost);
+        if let Some((limit, request)) = session.lost.take() {
+            self.lost(session, &limit, request);
         }
         let Some(call) = self.call.take_if(|call| {
             call.went.front().is_some_and(|&entry| {
@@ -789,40 +789,24 @@ impl PushLane {
         }
     }
 
-    /// docs/spec/sync/push.yaml, Closed: the call on a socket the deployment closed naming a
-    /// limit `lost` failed as an untyped failure does, its records halved or its one record's stub
-    /// sent next, since its replay would cross the limit on every socket.
-    fn lost(&mut self, session: &mut Session, lost: &str) {
-        let Some(call) = self.call.take_if(|call| {
-            call.result.is_none() && call.answers.is_none() && session.base.handed(call.request)
+    /// docs/spec/sync/push.yaml, Closed: the call `request` on a socket the deployment closed
+    /// naming a limit is answered as failed untyped, so the failure path takes it up: its records
+    /// halved or its one record's stub sent next, since its replay would cross the limit on every
+    /// socket.
+    fn lost(&mut self, session: &mut Session, limit: &str, request: SessionRequestSeqNumber) {
+        let Some(call) = self.call.as_mut().filter(|call| {
+            call.request == request && call.result.is_none() && call.answers.is_none()
         }) else {
             return;
         };
-        let Some(&entry) = call.went.front() else {
-            self.call = Some(call);
-            return;
-        };
-        session.base.forget(call.request);
-        session.ops.answered(call.request);
-        let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Fail {
-            alone: call.sent.len() == 1,
-        });
-        let reason = crate::tick::bounded_cause(&format!(
-            "{lost}: the deployment closed the socket as the call crossed a Convex limit"
+        session.base.forget(request);
+        session.ops.answered(request);
+        call.result = Some((
+            FunctionResult::ErrorMessage(format!(
+                "{limit}: the deployment closed the socket as the call crossed a Convex limit"
+            )),
+            None,
         ));
-        for effect in effects.iter() {
-            match effect {
-                Effect::Stubbed => self.failure.state.refuse(&call.sent, reason.clone()),
-                Effect::Halve => self.failure.state.halve(&call.sent, false),
-                _ => {}
-            }
-        }
-        self.carried
-            .push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-        match self.held_answer(session, call.held.is_some(), Answer::Kept) {
-            Ok(taken) => told(&mut self.carried, taken),
-            Err(error) => self.carried.push_error(error.to_string()),
-        }
     }
 
     /// docs/spec/sync/replication.yaml, Waiting
