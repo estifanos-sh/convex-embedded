@@ -230,6 +230,7 @@ impl Minting {
                 .born
                 .get(&entry.table)
                 .is_some_and(|rows| rows.contains(&entry.row_id));
+            held.begin();
             let keyed = fields.minted(&entry.held, |holds| {
                 let minted = holds
                     .fields
@@ -241,8 +242,9 @@ impl Minting {
                 }
                 held.keys(&mut holds.fields, &entry.held, Some(envelope.counter), born)
                     .map_err(storage::StorageError::from)
-            })?;
-            if !keyed {
+            });
+            held.end(keyed.is_ok());
+            if !keyed? {
                 return Ok(false);
             }
         }
@@ -313,20 +315,22 @@ impl Minting {
                 entry.row_id = hosted;
             }
             let mut at = self.cursors.get(&entry.held).copied();
-            let (ops, pair, stamp, fence, (writer, emptied)) =
-                fields.minted(&entry.held, |holds| {
-                    let (ops, pair, stamp, fence) = held
-                        .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
-                        .map_err(storage::StorageError::from)?;
-                    let field = holds.fields.get(&entry.held);
-                    let writer = field
-                        .and_then(|field| field.writer_of(entry.counter))
-                        .unwrap_or(held.writer);
-                    let emptied = field
-                        .and_then(|field| field.record(entry.counter))
-                        .is_some_and(|record| record.emptied);
-                    Ok((ops, pair, stamp, fence, (writer, emptied)))
-                })?;
+            held.begin();
+            let minted = fields.minted(&entry.held, |holds| {
+                let (ops, pair, stamp, fence) = held
+                    .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
+                    .map_err(storage::StorageError::from)?;
+                let field = holds.fields.get(&entry.held);
+                let writer = field
+                    .and_then(|field| field.writer_of(entry.counter))
+                    .unwrap_or(held.writer);
+                let emptied = field
+                    .and_then(|field| field.record(entry.counter))
+                    .is_some_and(|record| record.emptied);
+                Ok((ops, pair, stamp, fence, (writer, emptied)))
+            });
+            held.end(minted.is_ok());
+            let (ops, pair, stamp, fence, (writer, emptied)) = minted?;
             self.fence |= fence;
             if let Some(at) = at {
                 self.cursors.insert(entry.held.clone(), at);
@@ -2023,10 +2027,13 @@ impl PushLane {
                     )
                 })
         } else {
-            let (call, _) = fields.held(&[], |holds| {
+            held.begin();
+            let flown = fields.held(&[], |holds| {
                 held.fly(&mut holds.fields, &minting.entries, minting.fence)
                     .map_err(storage::StorageError::from)
-            })?;
+            });
+            held.end(flown.is_ok());
+            let (call, _) = flown?;
             Some((carried(&call), call.forget))
         };
         Ok(Next::Send { ready, cut, held })

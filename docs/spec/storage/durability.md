@@ -81,9 +81,12 @@ views and landings, and the refilings, refusals and fallen rows the replication 
 what the driver holds beside them, moves only with that transaction's commit: a transaction, or a
 savepoint of it, taken back takes back what it moved there. Each held field it touched is read again
 from the store as the rollback leaves it, at its next touch, and the driver's held state stands as
-the pass over those fields began. So a commit that fails leaves memory as the store holds it, and its
-work, run again, runs as if it never ran: a refused record is still held, and kept as a `rejected`
-revision when its refusal runs again, and no change a flush wrote is lost with the flush.
+the pass over those fields began, a mint's and a call's alike. The read answers and page pairs a
+transition takes up leave the driver's reads only with its commit: one that fails transiently leaves
+them to be taken up whole at the driver's next turn, as an answer whose commit failed is settled
+again. So a commit that fails leaves memory as the store holds it, and its work, run again, runs as
+if it never ran: a refused record is still held, and kept as a `rejected` revision when its refusal
+runs again, and no change a flush wrote is lost with the flush.
 
 ## Order
 

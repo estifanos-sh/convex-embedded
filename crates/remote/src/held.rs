@@ -908,13 +908,15 @@ pub struct Held {
 /// What a store pass moved of the held state beside the holdings ([`Holdings`]), each part kept as
 /// it first moved it, so a pass copies only what it touches (principles.Cost): the order's and the
 /// costs' entries it took out, the call on the wire and the closed call's parts
-/// once it took them up, the records answered retracted once it took them out (else how many it
-/// held, for it only appends), the markers it revised, each admission it raised as it stood, how
-/// many writers were retired, and the scalars as they stood.
+/// once it took them up, the markers a fenced call made durable once it replaced them, the records
+/// answered retracted once it took them out (else how many it held, for it only appends), the
+/// markers it revised, each admission it raised as it stood, how many writers were retired, and
+/// the scalars as they stood.
 struct Undo {
     order: Vec<(u64, (String, i64))>,
     cost: Vec<((String, i64), u64)>,
     flight: Option<(Option<Flight>, VecDeque<usize>)>,
+    durable: Option<BTreeSet<u64>>,
     retracting: Option<Vec<(String, i64, u64)>>,
     retracted: usize,
     revised: Vec<u64>,
@@ -981,6 +983,7 @@ impl Held {
             order: Vec::new(),
             cost: Vec::new(),
             flight: None,
+            durable: None,
             retracting: None,
             retracted: self.retracting.len(),
             revised: Vec::new(),
@@ -1014,6 +1017,7 @@ impl Held {
             order,
             cost,
             flight,
+            durable,
             retracting,
             retracted,
             revised,
@@ -1026,6 +1030,9 @@ impl Held {
         if let Some((flight, parts)) = flight {
             self.flight = flight;
             self.parts = parts;
+        }
+        if let Some(durable) = durable {
+            self.durable = durable;
         }
         match retracting {
             Some(retracting) => self.retracting = retracting,
@@ -1083,6 +1090,17 @@ impl Held {
                 std::sync::atomic::Ordering::Relaxed,
             );
             undo.flight = Some((self.flight.clone(), self.parts.clone()));
+        }
+    }
+
+    /// A fenced call makes every revised marker durable: those durable before stand should the
+    /// pass's commit fail.
+    fn harden(&mut self) {
+        let before = std::mem::replace(&mut self.durable, self.revised.clone());
+        if let Some(undo) = &mut self.undo
+            && undo.durable.is_none()
+        {
+            undo.durable = Some(before);
         }
     }
 
@@ -1256,7 +1274,7 @@ impl Held {
         let held = field(fields, name)?;
         let holding = self
             .fields
-            .get_mut(name)
+            .get(name)
             .ok_or_else(|| broken("a held field"))?;
         let decided = holding
             .deferred
@@ -1278,13 +1296,14 @@ impl Held {
                 }
                 true
             }
-            Some((Some(_), _)) => {
-                holding.answered = None;
-                mark(&mut self.dirty, name);
-                false
-            }
-            None | Some((None, _)) => false,
+            None | Some(_) => false,
         };
+        if !keyed && matches!(holding.answered, Some((Some(_), _))) {
+            if let Some(holding) = self.fields.get_mut(name) {
+                holding.answered = None;
+            }
+            mark(&mut self.dirty, name);
+        }
         self.waiting |= !keyed;
         Ok(keyed)
     }
@@ -1684,7 +1703,12 @@ impl Held {
         };
         *cursor = Some((counter, limit));
         let writer = held.writer_of(counter).unwrap_or(self.writer);
-        let pair = self.holding(name)?.pair(held);
+        mark(&mut self.dirty, name);
+        let pair = self
+            .fields
+            .get(name)
+            .ok_or_else(|| broken("field"))?
+            .pair(held);
         let minted = held.mint(limit, writer, pair)?;
         let (pair, stamp) = held
             .record(counter)
@@ -1827,12 +1851,13 @@ impl Held {
             records.push((name.clone(), *counter, row));
         }
         if fence {
-            self.durable.clone_from(&self.revised);
+            self.harden();
         }
         let forget: Vec<u64> = self.durable.iter().copied().collect();
         self.counts.calls += 1;
         self.counts.fenced += u64::from(fence);
         self.counts.records += records.len() as u64;
+        self.flying_up();
         let whole = std::mem::take(&mut self.whole);
         let mut members = BTreeSet::new();
         for holding in self.fields.values() {

@@ -63,9 +63,11 @@ pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What such a failed commit left moved of its unnamed field's holding, which its rollback was to
-/// take back: the refusal flag, and the value its page answer named.
+/// take back: the refusal flag, and the value its page answer named; and how many of the read
+/// answers and page pairs the failed transition took up the next transition did not take up again.
 #[cfg(feature = "counters")]
-pub static STUCK: [std::sync::atomic::AtomicU64; 2] = [
+pub static STUCK: [std::sync::atomic::AtomicU64; 3] = [
+    std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];

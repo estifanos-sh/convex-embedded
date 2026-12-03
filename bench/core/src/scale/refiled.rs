@@ -33,7 +33,8 @@
 //! (docs/spec/storage/durability.md, Cached), the failed case also failing the commit of the first
 //! later transition that leaves a held field unnamed, carrying that field besides, its chunk read
 //! refused and its page answer naming another value (`remote::REFUSE`), whose rollback leaves the
-//! field's holding as it stood (`remote::STUCK`), and the relaunched cases
+//! field's holding as it stood and whose page pairs and read answers the next transition takes up
+//! again (`remote::STUCK`), and the relaunched cases
 //! before it is sent, its answer landing before the app subscribes again, then split again before
 //! it does: either way the record leaves its view only with its rows. A block still named, or a
 //! forwarded one never named, once the core and the deployment quiet waits on an event that never
@@ -525,6 +526,12 @@ fn ended(
                 "{stuck} failed transitions left an unnamed field's {moved} moved"
             ));
         }
+    }
+    let untaken = remote::STUCK[2].swap(0, std::sync::atomic::Ordering::Relaxed);
+    if untaken > 0 {
+        out.failures.push(format!(
+            "{untaken} page pairs and read answers a failed transition took up were not taken up again"
+        ));
     }
     out.outline = shown(driven, 1).map_or_default(|value| ids(&value).len());
     out.page = match shown(driven, 2) {
