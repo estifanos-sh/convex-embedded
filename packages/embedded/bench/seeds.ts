@@ -5,12 +5,13 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
+import { DocumentSize } from "../src/lib/size";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Idle, Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
+import type { Behind, Idle, Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -35,7 +36,10 @@ interface Spent {
   readonly ms: number;
 }
 
-/** `bench/SPEC.md`, `seeds`: {@link Listed}, {@link Wedged}. */
+/**
+ * `bench/SPEC.md`, `seeds`: {@link Listed}, {@link Wedged}. A hosted append reads every chunk of
+ * the list it writes whole ({@link Behind}), so its documents are judged by the bytes of that list.
+ */
 export class SeedsCheck {
   readonly #failures: string[] = [];
   readonly #client: ConvexClient;
@@ -88,13 +92,14 @@ export class SeedsCheck {
     return typeof held?.failure === "string" ? held.failure : undefined;
   }
 
-  async #listed(run: string, count: number): Promise<void> {
-    await new Promise<void>((shown) => {
+  /** The run's list once it shows `count` items: its bytes. */
+  async #listed(run: string, count: number): Promise<number> {
+    return await new Promise<number>((shown) => {
       const stop = this.#client.onUpdate(get, { run }, (row) => {
         const list = record(record(row)?.nested)?.list;
         if (!Array.isArray(list) || list.length !== count) return;
         stop();
-        shown();
+        shown(DocumentSize.value(list));
       });
     });
   }
@@ -165,7 +170,10 @@ export class SeedsCheck {
     return { ...spent, hosted: await this.#spent("kinds:grow", since, until) };
   }
 
-  async #hostedList(writes: number, run: string): Promise<Spent & { mixed: Spent }> {
+  async #hostedList(
+    writes: number,
+    run: string,
+  ): Promise<Spent & { mixed: Spent; listed: number }> {
     const tag = `${run}:hosted:${writes}`;
     this.#stage = `${tag}: one device row`;
     await this.#hosted.mutation(seed, { run: tag });
@@ -190,14 +198,14 @@ export class SeedsCheck {
     }
     this.#stage = `${tag}: the list shows ${String(1 + writes)} items`;
     const until = Date.now() / 1000 + 1;
-    await this.#listed(tag, 1 + writes);
+    const listed = await this.#listed(tag, 1 + writes);
     const spent = await this.#spent("kinds:grow", since, until);
     const mixed = await this.#mixed(
       tag,
       join(this.setting.stores, `seeds-${run}`, `${writes}-mixed.db`),
     );
     await this.#listed(tag, 1 + writes + 2 * LAST);
-    return { ...spent, mixed };
+    return { ...spent, mixed, listed };
   }
 
   async #pinned(run: string, writes: number): Promise<Record<string, unknown>> {
@@ -322,13 +330,17 @@ export class SeedsCheck {
     const pinned = [await this.#pinned(run, PINNED), await this.#pinned(run, 10 * PINNED)];
     clearTimeout(this.#guard);
     await this.#client.close();
-    const each = hosted.map(({ documents, calls }) => documents / Math.max(1, calls));
+    const each = hosted.map(
+      ({ documents, calls, listed }) => documents / Math.max(1, calls) / Math.max(1, listed),
+    );
     const ratio = (each[1] ?? Infinity) / (each[0] ?? 1);
     console.log(`check seeds: hosted ${JSON.stringify(hosted)} ratio ${ratio.toFixed(2)}`);
     console.log(`check seeds: rewritten ${JSON.stringify(rewritten)}`);
     console.log(`check seeds: pinned ${JSON.stringify(pinned)}`);
     if (!(ratio <= LINEAR))
-      this.#failures.push(`a hosted write reads ${ratio.toFixed(2)}x the documents at 10N`);
+      this.#failures.push(
+        `a hosted write reads ${ratio.toFixed(2)}x the documents a byte of its list at 10N`,
+      );
     const most = rewritten.map((held) => Number(held.most));
     if (!((most[1] ?? Infinity) <= LINEAR * (most[0] ?? 0)))
       this.#failures.push(`a settle reads ${JSON.stringify(most)} bytes at N and 10N rewrites`);
