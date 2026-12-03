@@ -184,7 +184,7 @@ export class Call {
   #formed = 0;
   #most: Partial<Usage> = {};
   #ran: Usage | undefined;
-  #lookedMost = 0;
+  #lookedMost = Meter.record([]);
   #unmetered = Meter.UNREAD;
 
   constructor(
@@ -260,7 +260,10 @@ export class Call {
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
       return {
         answers: request.records.map(() => encodeAnswer(Call.#unbound(), undefined)),
-        room: await Call.#room(this.#meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
+        room: await Call.#room(this.#meter, {}, undefined, {}, Meter.record([]), {
+          bytes: 0,
+          largest: 0,
+        }),
       };
     if (!(await this.#admit()))
       return {
@@ -268,7 +271,10 @@ export class Call {
           ...(request.asked ?? []).map(() => encodeAnswer(Call.#unbound(), undefined)),
           ...request.records.map(() => encodeAnswer(Call.#unbound(), undefined)),
         ],
-        room: await Call.#room(this.#meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
+        room: await Call.#room(this.#meter, {}, undefined, {}, Meter.record([]), {
+          bytes: 0,
+          largest: 0,
+        }),
       };
     if ((request.retired ?? []).length > 0)
       await this.#guarded.runMutation(this.installation.component.fields.seal, {
@@ -420,9 +426,9 @@ export class Call {
     const { args, reads: _reads, unfolded: _unfolded, ...rest } = pushed;
     lineages.clear();
     const ids = [args, pushed.fields.map(({ rowId }) => rowId)];
-    const looked = lineages.asked(ids, pushed.inserts);
-    this.#lookedMost = Math.max(this.#lookedMost, looked);
-    const need = Meter.plus(reserve, Meter.record(looked));
+    const looked = Meter.record(lineages.asked(ids, pushed.inserts));
+    this.#lookedMost = Meter.max(this.#lookedMost, looked);
+    const need = Meter.plus(reserve, looked);
     const short = Meter.short(await this.#meter.metrics(), need);
     if (short !== undefined) {
       // The lookup a bound claim needs is the cost the record is short of, so it claims raw.
@@ -594,7 +600,7 @@ export class Call {
             Meter.plus(Call.#LATER, this.#reserve),
             Meter.plus(rows, Call.#stands(record)),
           ),
-          Meter.record(0),
+          Meter.record([]),
         ),
         rows,
         seen: [...seen],
@@ -1275,13 +1281,13 @@ export class Call {
     most: Partial<Usage>,
     ran: Usage | undefined,
     held: Partial<Usage>,
-    looked: number,
+    looked: Partial<Usage>,
     result: { readonly bytes: number; readonly largest: number },
   ): Promise<number> {
     const metrics = await meter.metrics();
     const each = ran === undefined ? most : Meter.most(most, ran, Meter.usage(metrics));
     const line = Meter.plus(Call.#LATER, held);
-    const need = Meter.max(Meter.plus(line, Meter.record(looked)), Meter.plus(line, each));
+    const need = Meter.max(Meter.plus(line, looked), Meter.plus(line, each));
     if (Meter.short(metrics, need) !== undefined) return 0;
     const answered =
       result.largest === 0

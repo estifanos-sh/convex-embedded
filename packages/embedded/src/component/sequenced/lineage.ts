@@ -8,7 +8,13 @@ import { Pointer } from "../../lib/pointer";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, QueryCtx } from "../server";
 import type { Cut } from "./cut";
-import type { Filed, Rendered, Row, Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
+import type {
+  Filed,
+  Rendered,
+  Row,
+  Shared,
+  Unhosted,
+} from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Calls } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md";
 
@@ -22,8 +28,8 @@ import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md"
  * it, which a reclaim's fresh replica keeps, so the records it moves still insert there.
  */
 export class Lineage {
-  /** The documents `hosted` reads for a minted id at most: a page of two between a range's ends. */
-  static readonly DOCS = 2;
+  /** The documents `hosted` reads for a minted id at most: its page, within one range of a run. */
+  static readonly DOCS = 1;
 
   constructor(protected readonly db: QueryCtx["db"]) {}
 
@@ -163,50 +169,27 @@ export class Lineage {
   }
 
   /**
-   * The hosted id each lineage id names, or `null` for one no replay has inserted yet. Each insert
-   * of a minted id files its row in the `mints` page of its counter, so that page alone answers for
-   * it, found or not: a value naming a thousand rows reads a page per 32 counters, not a row each.
+   * The hosted id each lineage id of `rows` names, or `null` for one no replay has inserted yet.
+   * Each insert of a minted id files its row in the `mints` page of its counter, so that page alone
+   * answers for it, found or not, and the pages are read as {@link spans} reads them: a value naming
+   * a thousand rows reads a page per 32 counters, in one index range a run of pages. `held`, ids the
+   * caller already knows, only joins runs.
    */
-  async hosted(rows: readonly { table: string; lineage: string }[]): Promise<(string | null)[]> {
+  async hosted(
+    rows: readonly { table: string; lineage: string }[],
+    held: readonly { table: string; lineage: string }[] = [],
+  ): Promise<(string | null)[]> {
     const found = new Map<string, string>();
-    const prefixes = new Map<string, { table: string; prefix: string; pages: Set<number> }>();
-    for (const { table, lineage } of rows) {
-      const parts = Lineage.minted(lineage);
-      if (parts === undefined) continue;
-      const key = `${table}\u0000${parts.prefix}`;
-      const held = prefixes.get(key) ?? { table, prefix: parts.prefix, pages: new Set<number>() };
-      held.pages.add(Math.floor(parts.counter / LIMITS.mintPage));
-      prefixes.set(key, held);
-    }
-    const file = (table: string, prefix: string, held: Doc<"mints"> | null) => {
-      for (const { counter, rowId } of held?.rows ?? [])
-        found.set(`${table}\u0000${prefix}\u0000${counter}`, rowId);
-    };
     await Promise.all(
-      [...prefixes.values()].map(async ({ table, prefix, pages }) => {
-        // A prefix's pages are read as one range when they lie close together, else one by one.
-        const [first, last] = [Math.min(...pages), Math.max(...pages)];
-        if (last - first < 2 * pages.size + 2) {
-          for (const held of await this.db
-            .query("mints")
-            .withIndex("by_table_and_prefix_and_page", (q) =>
-              q.eq("table", table).eq("prefix", prefix).gte("page", first).lte("page", last),
-            )
-            .collect())
-            file(table, prefix, held);
-          return;
-        }
-        await Promise.all(
-          [...pages].map(async (page) => {
-            const held = await this.db
-              .query("mints")
-              .withIndex("by_table_and_prefix_and_page", (q) =>
-                q.eq("table", table).eq("prefix", prefix).eq("page", page),
-              )
-              .unique();
-            file(table, prefix, held);
-          }),
-        );
+      Lineage.spans(rows, held).map(async ({ table, prefix, first, last }) => {
+        for (const page of await this.db
+          .query("mints")
+          .withIndex("by_table_and_prefix_and_page", (q) =>
+            q.eq("table", table).eq("prefix", prefix).gte("page", first).lte("page", last),
+          )
+          .collect())
+          for (const { counter, rowId } of page.rows)
+            found.set(`${table}\u0000${prefix}\u0000${counter}`, rowId);
       }),
     );
     return rows.map(({ table, lineage }) => {
@@ -215,6 +198,71 @@ export class Lineage {
         ? null
         : (found.get(`${table}\u0000${parts.prefix}\u0000${parts.counter}`) ?? null);
     });
+  }
+
+  /**
+   * {@link Shared}: the index ranges a lookup of `rows` reads, one for each run of consecutive
+   * `mints` pages `rows` and `held` reach under one prefix, from the first page a row of `rows`
+   * reaches to the last, and none for a run only `held` reaches. A page only `held` reaches within a
+   * run is read again, so ids a call found before never split a record's run, as the device's meter
+   * counts a range for each run its record's ids reach.
+   */
+  static spans(
+    this: void,
+    rows: readonly { table: string; lineage: string }[],
+    held: readonly { table: string; lineage: string }[] = [],
+  ): Span[] {
+    const prefixes = new Map<
+      string,
+      { table: string; prefix: string; pages: Map<number, boolean> }
+    >();
+    const reach = (listed: readonly { table: string; lineage: string }[], asked: boolean) => {
+      for (const { table, lineage } of listed) {
+        const parts = Lineage.minted(lineage);
+        if (parts === undefined) continue;
+        const key = `${table}\u0000${parts.prefix}`;
+        const entry = prefixes.get(key) ?? { table, prefix: parts.prefix, pages: new Map() };
+        const page = Math.floor(parts.counter / LIMITS.mintPage);
+        entry.pages.set(page, asked || entry.pages.get(page) === true);
+        prefixes.set(key, entry);
+      }
+    };
+    reach(held, false);
+    reach(rows, true);
+    return [...prefixes.values()].flatMap(({ table, prefix, pages }) =>
+      Lineage.runs([...pages.keys()], (page) => pages.get(page) === true).map((run) => ({
+        table,
+        prefix,
+        ...run,
+      })),
+    );
+  }
+
+  /**
+   * The runs of consecutive pages of `pages`, each from the first page `read` keeps to the last,
+   * and none for a run it keeps none of.
+   */
+  protected static runs(
+    this: void,
+    pages: readonly number[],
+    read: (page: number) => boolean,
+  ): { first: number; last: number }[] {
+    const runs: { first: number; last: number }[] = [];
+    let first: number | undefined;
+    let last = 0;
+    let previous: number | undefined;
+    for (const page of [...pages].sort((a, b) => a - b)) {
+      if (previous !== undefined && page !== previous + 1 && first !== undefined) {
+        runs.push({ first, last });
+        first = undefined;
+      }
+      previous = page;
+      if (!read(page)) continue;
+      first ??= page;
+      last = page;
+    }
+    if (first !== undefined) runs.push({ first, last });
+    return runs;
   }
 
   /** {@link Rendered}: the values `cuts` place, where a lineage id can sit; a text or presence cut places none. */
@@ -266,6 +314,14 @@ export class Lineage {
       return typeof id === "string" ? [{ table, id, lineage }] : [];
     });
   }
+}
+
+/** A run of one prefix's consecutive `mints` pages a lookup reads in one index range. */
+export interface Span {
+  table: string;
+  prefix: string;
+  first: number;
+  last: number;
 }
 
 /** A pair a feed answer or an opened snapshot names: a hosted id and its row's minted lineage. */

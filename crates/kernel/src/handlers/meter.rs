@@ -677,8 +677,8 @@ impl Meter {
 
     /// The lookup a push's binding makes, by the component's `fields/named`, of each id a replica
     /// minted that the record's arguments hold or whose row's collaborative fields it writes, as
-    /// `reach` adds them: its load once, and each `mints` page the ids reach, one range apiece and,
-    /// read as one range, the pages between.
+    /// `reach` adds them: its load once, and each `mints` page the ids reach, in one index range
+    /// for each run of consecutive pages of a prefix (docs/spec/fields/lineage.yaml, Shared).
     fn bound(&mut self, reach: &mut Reach<'_>) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
@@ -721,8 +721,10 @@ impl Meter {
         Ok(())
     }
 
-    /// The page of minted id `text` the binding's lookup reaches, and what reaching it adds: a
-    /// range, and two documents of its table's range besides the two that bound a prefix's first.
+    /// The page of minted id `text` the binding's lookup reaches, and what reaching it adds: the
+    /// page, and an index range only where no page beside it was reached, as the lookup reads
+    /// each run of consecutive pages in one range (a page joining two runs starts none, a range
+    /// over).
     fn minted(text: &str, pages: &mut Pages, added: &mut Added) -> Result<(), StorageError> {
         let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
             return Ok(());
@@ -734,17 +736,18 @@ impl Meter {
             return Ok(());
         };
         let [prefix, counter] = [prefix, counter].map(u64::from_be_bytes);
-        let prefixes = slot(pages, table)?;
-        let first = !prefixes.contains_key(&prefix);
-        if prefixes
-            .entry(prefix)
-            .or_default()
-            .insert(counter / Limits::MINT_PAGE as u64)
-        {
-            let read = if first { 4 } else { 2 };
-            added[0] += 1;
-            added[1] += read;
-            added[2] += read * (Limits::MINT_BYTES + 2 * table.len());
+        let page = counter / Limits::MINT_PAGE as u64;
+        let reached = slot(pages, table)?.entry(prefix).or_default();
+        if reached.insert(page) {
+            let joined = page
+                .checked_sub(1)
+                .is_some_and(|before| reached.contains(&before))
+                || page
+                    .checked_add(1)
+                    .is_some_and(|after| reached.contains(&after));
+            added[0] += usize::from(!joined);
+            added[1] += 1;
+            added[2] += Limits::MINT_BYTES + 2 * table.len();
         }
         Ok(())
     }
@@ -1404,6 +1407,43 @@ impl Meter {
             spent(Metric::BytesRead),
             spent(Metric::DocumentsWritten),
         ])
+    }
+
+    /// What a fresh replay's binding is predicted to read, its lookup's load among it, once its
+    /// record's arguments named `ids` ids minted under one prefix, the `at`th with counter
+    /// `at * step`, as `[index ranges, documents read, bytes read]`, for the scale gates.
+    #[cfg(feature = "counters")]
+    pub(crate) fn binding(ids: usize, step: u64) -> Result<[u64; 3], StorageError> {
+        const TABLE: &str = "ceilings";
+        let held = || Held {
+            epoch: true,
+            answered: true,
+        };
+        let spent = |args: &Value| -> Result<[u64; 3], StorageError> {
+            let mut replay = Self::new(true);
+            replay.replays(args, held(), [0, 0, 0])?;
+            Ok([
+                Metric::DatabaseQueries,
+                Metric::DocumentsRead,
+                Metric::BytesRead,
+            ]
+            .map(|metric| replay.predicted[metric.at()]))
+        };
+        let named = (0..ids as u64)
+            .map(|at| {
+                let mut bits = [7u8; 16];
+                bits[8..].copy_from_slice(&(at * step).to_be_bytes());
+                let minted = Minted { table: TABLE, bits };
+                let check = minted.check_digits();
+                Value::String(format!(
+                    "{TABLE}|{}{}",
+                    value::Hex::encode(&bits),
+                    std::str::from_utf8(&check).map_or("", |check| check)
+                ))
+            })
+            .collect();
+        let [base, bound] = [spent(&Value::Null)?, spent(&Value::Array(named))?];
+        Ok([0, 1, 2].map(|at| bound[at].saturating_sub(base[at])))
     }
 
     /// What a fresh replay is predicted to spend, its index ranges with those its run read, once

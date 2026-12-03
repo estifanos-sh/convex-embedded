@@ -1621,12 +1621,13 @@ const proving = async (
 
 export const named = query({
   get args() {
-    return { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) };
+    const rows = v.array(v.object({ table: v.string(), lineage: v.string() }));
+    return { rows, held: v.optional(rows) };
   },
   get returns() {
     return v.array(v.union(v.string(), v.null()));
   },
-  handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
+  handler: async (ctx, { rows, held }) => await new Lineage(ctx.db).hosted(rows, held),
 });
 
 /**

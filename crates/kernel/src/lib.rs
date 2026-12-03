@@ -185,6 +185,17 @@ pub fn meter_inserted(rows: usize, size: usize) -> Result<[u64; 4], String> {
     handlers::meter_inserted(rows, size).map_err(|error| error.to_string())
 }
 
+/// What the device's meter predicts the binding of a record reads whose arguments name `ids` ids
+/// minted under one prefix, the `at`th with counter `at * step`, its lookup's load among it, as
+/// `[index ranges, documents read, bytes read]`, for the scale gates.
+///
+/// # Errors
+/// The meter's refusal, in Convex's words, where the prediction crosses a limit.
+#[cfg(feature = "counters")]
+pub fn meter_bound(ids: usize, step: u64) -> Result<[u64; 3], String> {
+    handlers::meter_bound(ids, step).map_err(|error| error.to_string())
+}
+
 /// What a record's replay is predicted to spend, and what a page's run reserves beside its
 /// handler, each as `[index ranges, documents read, bytes read, documents written]`.
 #[cfg(feature = "counters")]

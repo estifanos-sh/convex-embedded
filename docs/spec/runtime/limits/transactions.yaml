@@ -307,8 +307,9 @@ Started:
     A push starts a record only while its transaction holds back, past a refusal's settling cost and
     the fold of the fields it names (fields/log.yaml, Born), what it can spend before the record's
     handler runs that no guard holds: the load of the record's own call (`callIndexRanges`) and, when
-    the record names ids a replica minted, the load of their lookup, an index range and three
-    `mints` pages (`mintBytes`) for each id, the most a lookup reads. The record's call is handed
+    the record names ids a replica minted, the load of their lookup and what it reads, an index
+    range for each run of consecutive `mints` pages it reads and each page within (`mintBytes`,
+    besides two copies of its table's name) (fields/lineage.yaml, Shared). The record's call is handed
     what the transaction has left past the settling cost and the fold once the lookup ran, so no
     later step spends what the lookup took. Every later call starts only while a call's load is free
     (Guarded) and a crossing within a handler is refused typed, so no call crosses a limit as its

@@ -128,7 +128,11 @@ Shared:
     or looked up either way) beyond those it was handed, a row a device insert took by the record's
     inserts and its answer's hosted ids alone (mutations/replay.yaml, Inserts), which the call hands each later record that
     holds those ids, so a run's answer carries what it learned, not the call's every pair. So the call reads an id's `mints` page or
-    `insertions` row (Filed) once, not once a record, and a record rewriting a list the call's earlier
+    `insertions` row (Filed) once, not once a record, but within a run: a record's lookup reads one
+    index range for each run of consecutive `mints` pages of a prefix its record's minted ids reach,
+    from the first page an id it looks up reaches to the last, so a page only ids the call found
+    before or the record inserts reach is read again inside a run and never splits it, as the device counts a range for
+    each run (runtime/limits/transactions.yaml, Started); and a record rewriting a list the call's earlier
     records wrote looks up only the members they did not name. A pair Behind fabricated
     (storage/ids.md, Behind) goes to the run too, so a handler writing the id it was handed stores
     the device's bytes; an id no lookup found is looked up again, since a later record may insert it.

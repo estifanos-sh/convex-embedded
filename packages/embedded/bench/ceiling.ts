@@ -901,7 +901,7 @@ class Start {
       { databaseQueries: LIMITS.startIndexRanges + LIMITS.stampIndexRanges },
       Meter.SETTLE,
       Meter.born(fields, 0, 0),
-      Meter.record(0),
+      Meter.record([]),
     ].reduce((sum, usage) => sum + (usage.databaseQueries ?? 0), 0);
     return need <= LIMITS.indexRanges;
   }

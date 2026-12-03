@@ -17,6 +17,7 @@ import type {
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import type { Loads } from "./loads";
+import type { Span } from "./sequenced/lineage";
 import type {
   Adopted,
   Behind,
@@ -230,13 +231,19 @@ export class Meter {
     bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
   };
 
-  /** {@link Started}, of a record whose lookup names `looked` minted ids. */
-  static record(this: void, looked: number): Partial<Usage> {
-    if (looked === 0) return { databaseQueries: LIMITS.callIndexRanges };
+  /** {@link Started}, of a record whose lookup reads `spans`: a range each, and each page within. */
+  static record(this: void, spans: readonly Span[]): Partial<Usage> {
+    if (spans.length === 0) return { databaseQueries: LIMITS.callIndexRanges };
+    let pages = 0;
+    let bytes = 0;
+    for (const { table, first, last } of spans) {
+      pages += last - first + 1;
+      bytes += (last - first + 1) * (LIMITS.mintBytes + 2 * table.length);
+    }
     return {
-      databaseQueries: 2 * LIMITS.callIndexRanges + looked,
-      documentsRead: 3 * looked,
-      bytesRead: 3 * looked * LIMITS.mintBytes,
+      databaseQueries: 2 * LIMITS.callIndexRanges + spans.length,
+      documentsRead: pages,
+      bytesRead: bytes,
     };
   }
 

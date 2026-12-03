@@ -137,24 +137,11 @@ export class Insertions extends Lineage {
       held.pages.push(page);
       prefixes.set(key, held);
     }
-    const ranges: { table: string; prefix: string; first: number; last: number }[] = [];
-    for (const { table, prefix, pages } of prefixes.values()) {
-      pages.sort((a, b) => a - b);
-      let first: number | undefined;
-      let last: number | undefined;
-      let previous: number | undefined;
-      for (const page of pages) {
-        if (previous !== undefined && page !== previous + 1 && first !== undefined) {
-          ranges.push({ table, prefix, first, last: last ?? first });
-          first = undefined;
-        }
-        previous = page;
-        if (this.#pages.has(`${table}\u0000${prefix}\u0000${page}`)) continue;
-        first ??= page;
-        last = page;
-      }
-      if (first !== undefined) ranges.push({ table, prefix, first, last: last ?? first });
-    }
+    const ranges = [...prefixes.values()].flatMap(({ table, prefix, pages }) =>
+      Lineage.runs(pages, (page) => !this.#pages.has(`${table}\u0000${prefix}\u0000${page}`)).map(
+        (run) => ({ table, prefix, ...run }),
+      ),
+    );
     await Promise.all(
       ranges.map(async ({ table, prefix, first, last }) => {
         const rows = await this.db

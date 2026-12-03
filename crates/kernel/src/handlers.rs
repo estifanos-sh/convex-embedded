@@ -47,6 +47,12 @@ pub(crate) fn meter_nested(
 pub(crate) fn meter_inserted(rows: usize, size: usize) -> Result<[u64; 4], storage::StorageError> {
     meter::Meter::inserting(rows, size)
 }
+
+/// `meter_bound` in `lib.rs`.
+#[cfg(feature = "counters")]
+pub(crate) fn meter_bound(ids: usize, step: u64) -> Result<[u64; 3], storage::StorageError> {
+    meter::Meter::binding(ids, step)
+}
 mod nest;
 mod query;
 pub(crate) mod registry;
