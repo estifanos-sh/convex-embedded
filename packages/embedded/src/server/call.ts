@@ -1228,26 +1228,9 @@ export class Call {
   }
 
   /** What settling `pushed` refused reads of the rows its fields name ({@link Meter.gone}). */
-  /**
-   * {@link Replay}: what the first settle of a call that made no admit reads and writes before its
-   * own work, the admit's terms as the device's meter predicts them: the state's stamp row and the
-   * replica's admission row, its root's last ancestry row, and the stamp itself while the push
-   * names no epoch. Once a settle answered, the call holds the row ({@link HeldLaw}).
-   */
+  /** {@link Meter.admits}: none once a settle answered, the call holding the row ({@link HeldLaw}). */
   get #admits(): Partial<Usage> {
-    if (this.#admission !== undefined) return {};
-    const stamping = this.request.epoch === null;
-    return {
-      documentsRead: LIMITS.replayDocumentsRead + LIMITS.settleDocumentsRead,
-      bytesRead: LIMITS.replayBytesRead + LIMITS.settleBytesRead,
-      databaseQueries: LIMITS.startIndexRanges + (stamping ? LIMITS.stampIndexRanges : 0),
-      ...(stamping
-        ? {
-            documentsWritten: LIMITS.stampDocumentsWritten,
-            bytesWritten: LIMITS.stampBytesWritten,
-          }
-        : {}),
-    };
+    return this.#admission === undefined ? Meter.admits(this.request.epoch === null) : {};
   }
 
   /** {@link Replay}: what the call holds back for its log and hold of the held fields its records

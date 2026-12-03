@@ -42,6 +42,7 @@ import type {
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Deferred, Walk } from "../../../../docs/spec/fields/log.yaml";
+import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -106,6 +107,10 @@ export class Runs {
     const answers: Replayed[] = [];
     const pending: Pending[] = [];
     let { named, numbers, unmetered, admission } = common;
+    const load = first === undefined ? {} : loads.of(first.installation.component.fields.push);
+    /** {@link Replay}: what the run's log of `records` records spends, which it makes last. */
+    const logging = (records: number): Partial<Usage> =>
+      Meter.log(load, admission === undefined ? Meter.admits(common.epoch === null) : {}, records);
     const written = new Set(common.written.map((row) => Runs.#key(row)));
     const woken = new Map(common.woken.map(({ field, job }) => [field, job]));
     const stood = new Stands();
@@ -176,7 +181,13 @@ export class Runs {
       const metered = marks.now();
       const metrics = await meter.metrics();
       marks.add("meter", metered);
-      if (at > 0 && Meter.short(metrics, Meter.plus(record.need, owed)) !== undefined) {
+      if (
+        at > 0 &&
+        Meter.short(
+          metrics,
+          Meter.plus(Meter.plus(record.need, owed), logging(pending.length + 1)),
+        ) !== undefined
+      ) {
         ended = { at, why: "line" };
         break;
       }
@@ -256,6 +267,7 @@ export class Runs {
             },
           },
           opened,
+          logging(pending.length + 1),
           log,
           marks,
           lefts,
@@ -328,6 +340,16 @@ export class Runs {
     await stood.restore(this.ctx.db, true);
     // The last push is the run's, not a record's: a record that spent the room still logs, or the run fails whole.
     delete opened.room;
+    // Each record's run held the log back past its handler: one whose handler read past it is the
+    // record the run fails at, its call running those before it again.
+    const short =
+      pending.length === 0
+        ? undefined
+        : Meter.short(await meter.metrics(), logging(pending.length));
+    if (short !== undefined)
+      throw new ConvexError({
+        [Transport.RUN]: { at: refused?.at ?? ran - 1, error: Runs.limited(short), limit: short },
+      });
     await log();
     marks.add("run", began);
     marks.line("timed", "run", ran);

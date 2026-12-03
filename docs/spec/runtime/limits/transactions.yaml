@@ -191,10 +191,17 @@ Replay:
     where the call's check read the row on its transaction's snapshot, holds the read back always. The hold's
     read of a row is the one interval its check reads the row by in the transaction and its
     handler patches it by, Convex counting a document once a transaction: the handler runs under
-    the limits the record holds back less that read of each held row, and its replay, alone or in a
-    run, refuses the record `limitExceeded`, writing nothing, where a held row neither its run nor a
-    record of its call before it wrote leaves no room for it; the device, whose meter charged its run's patch of the row, holds back
-    no more for it. A field the call's
+    the limits the record holds back less that read of each held row, its metrics leaving what the
+    record still spends in its transaction past it: that read of each held row neither its run nor
+    a record of its call before it wrote, and its log, a call of the component's module that loads
+    it as it starts free (Guarded) and pays the admit where the call made none and each record's
+    settle, the record's own alone and in a run the run's last of it and the records it defers
+    before it; and its replay, alone or in a run, refuses the record `limitExceeded`, writing
+    nothing, where its handler read past them, before its log starts or it defers, and again for
+    that read once it logged, and a run whose last log finds no room fails at the record whose
+    handler read past it, so no log crosses a limit as its module loads, which fails the
+    transaction uncatchably; the device, whose meter charged its run's patch of the row and holds
+    the settle back from the start, holds back no more for them. A field the call's
     check read started writing no start and reading its control alone, its row's adoption log only
     where the control counts one (fields/log.yaml, Adopted), and the writer's dictionary entry not
     at all where the control stands at the version the check read it beside, never the first

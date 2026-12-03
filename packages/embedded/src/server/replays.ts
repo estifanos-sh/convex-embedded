@@ -16,7 +16,7 @@ import { Tail, type Tailed } from "../component/sequenced/tail";
 import { wireContractId } from "../contract/wire";
 import { Domain } from "../lib/domain";
 import { hostedError, inadmissible } from "../lib/error";
-import { Limit } from "../lib/limit";
+import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
@@ -183,6 +183,11 @@ export class Replays {
         stood,
       },
       opened,
+      Meter.log(
+        installation.loads.of(installation.component.fields.push),
+        replay.admission === undefined ? Meter.admits(replay.epoch === null) : {},
+        1,
+      ),
     );
     await stood.restore(guarded.db, true);
     return replayed;
@@ -280,6 +285,7 @@ export class Replays {
     authored: Record<string, unknown>,
     replay: Replaying,
     opened: Opened,
+    logging: Partial<Usage>,
     log?: (record?: Logging) => Promise<Logs>,
     marks?: Marks,
     lefts?: Map<string, Value>,
@@ -308,6 +314,7 @@ export class Replays {
       {
         replay,
         files,
+        logging,
         source: (capture) =>
           new Bases(
             ctx,
@@ -568,10 +575,8 @@ export class Replays {
       unmetered: run.unmetered,
       contexts: opened.count,
     });
-    if (prepared?.defers === true && !rendering) {
-      await Replays.#unread(ctx, replay, capture);
-      return { deferred, ...(await left()) };
-    }
+    await run.owe(false);
+    if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
     const logged =
       log === undefined
         ? (
@@ -593,37 +598,8 @@ export class Replays {
       seats = capture.seats;
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
-    await Replays.#unread(ctx, replay, capture);
+    await run.owe(true);
     return Replays.logged({ deferred, ...(await left()) }, logged, digests);
-  }
-
-  /** {@link Replay}: a replay, alone or a run's, ran under limits that left the call's hold the
-   * reads of its record's held rows only past those its run wrote, which the hold reads again at no
-   * cost, Convex counting a document once a transaction (`Meter.written`), as it does a row a record
-   * of the call wrote before it; any other held row needs room left for that read, else the record
-   * is refused `limitExceeded` and writes nothing. */
-  static async #unread(this: void, ctx: Ctx, replay: Replaying, capture: Capture): Promise<void> {
-    const { held = [], inserts } = replay.pushed;
-    if (held.length === 0) return;
-    const inserted = new Set(
-      Inserts.decode(inserts).map(({ table, localId }) => memberKey(table, localId)),
-    );
-    const wrote = new Set(
-      [...capture.ledger.rows()].flatMap(({ table, id, inserted: born }) =>
-        born ? [] : [memberKey(table, id)],
-      ),
-    );
-    const unread = new Set(
-      held.flatMap(({ table, rowId }) => {
-        const row = memberKey(table, rowId);
-        return inserted.has(row) || wrote.has(row) || replay.written.has(row) ? [] : [row];
-      }),
-    );
-    if (unread.size === 0) return;
-    const short = Meter.short(await new Meter(ctx).metrics(), {
-      databaseQueries: unread.size * LIMITS.heldRowIndexRanges,
-    });
-    if (short !== undefined) throw inadmissible("limitExceeded", short);
   }
 
   /** {@link Needed}: a handler that read a row outside those it was handed ends its replay, with

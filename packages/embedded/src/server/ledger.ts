@@ -102,6 +102,11 @@ export class Ledger {
     else if (plain) held.plain = true;
   }
 
+  /** Whether the run wrote row `id`, which it did not insert. */
+  wrote(table: string, id: string): boolean {
+    return this.#rows.get(key(table, id))?.inserted === false;
+  }
+
   plain(table: string, id: string): boolean {
     return this.#rows.get(key(table, id))?.plain === true;
   }

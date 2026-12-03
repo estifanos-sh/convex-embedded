@@ -8,6 +8,7 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
+import type { Usage } from "../lib/limit";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
 import type { Bases } from "./bases";
@@ -22,7 +23,8 @@ import {
   type Replaying,
 } from "./batch";
 import { Crossed } from "./crossed";
-import { Capture } from "./capture";
+import { Capture, memberKey } from "./capture";
+import { Inserts } from "./inserts";
 import { Views } from "./views";
 import { applicationName, componentPath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
@@ -42,7 +44,7 @@ import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nes
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Carried } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/runtime/meta.yaml";
-import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Guarded, Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
@@ -52,6 +54,8 @@ export interface Replayed {
   /** Each file the record carries as its device's run stored it, by ordinal. */
   readonly files: readonly Filed[];
   readonly source: (capture: () => Capture) => Bases;
+  /** {@link Replay}: what the record's log spends in its transaction past its handler ({@link Meter.log}). */
+  readonly logging: Partial<Usage>;
 }
 
 /** {@link RunLaw} */
@@ -70,6 +74,9 @@ export class Run {
   readonly #before: Read;
   #calls: Read = Meter.UNREAD;
   readonly #handed: readonly Named[];
+  /** {@link Replay}: the record's held rows the hold reads again unless its run wrote them: those
+   * it does not insert, which no record of its call before it wrote. */
+  readonly #holds: readonly { table: string; rowId: string }[];
   #settling = false;
   #late: Error | undefined;
   #joined = false;
@@ -120,6 +127,21 @@ export class Run {
     this.#handed = joining?.named ?? [];
     this.capture.lineages.hand(this.#handed, joining?.numbers ?? []);
     const pushed = replay?.pushed;
+    const inserted = new Set(
+      pushed === undefined || (pushed.held ?? []).length === 0
+        ? []
+        : Inserts.decode(pushed.inserts).map(({ table, localId }) => memberKey(table, localId)),
+    );
+    this.#holds = [
+      ...new Map(
+        (pushed?.held ?? []).flatMap(({ table, rowId }) => {
+          const row = memberKey(table, rowId);
+          return inserted.has(row) || replay?.written.has(row) === true
+            ? []
+            : [[row, { table, rowId }] as const];
+        }),
+      ).values(),
+    ];
     this.schedules = new Allocations(
       pushed?.schedules ?? [],
       "Mutation produced missing, reordered, or unexpected scheduled functions.",
@@ -237,6 +259,28 @@ export class Run {
     return Meter.more(this.#before, this.unmetered);
   }
 
+  /** {@link Replay}: what the record still spends in its transaction past its handler, which its
+   * handler's metrics leave: its log, unless `logged`, and the hold's read of each held row its run
+   * has not written, which a write of the row spends, Convex counting a document once a
+   * transaction. */
+  #owing(logged = false): Partial<Usage> {
+    const logging = this.replayed?.logging;
+    if (logging === undefined) return {};
+    const unread = this.#holds.filter(
+      ({ table, rowId }) => !this.capture.ledger.wrote(table, rowId),
+    ).length;
+    return Meter.plus(logged ? {} : logging, {
+      databaseQueries: unread * LIMITS.heldRowIndexRanges,
+    });
+  }
+
+  /** {@link Replay}: refuses the record `limitExceeded`, writing nothing, unless its transaction
+   * holds back what it still spends ({@link #owing}), so its log never crosses a limit as its
+   * module loads, which fails the transaction uncatchably. */
+  async owe(logged: boolean): Promise<void> {
+    Meter.held(await this.ctx.meta.getTransactionMetrics(), this.#owing(logged));
+  }
+
   /**
    * {@link Guarded}: each call the handler makes starts only while its metrics hold back what the
    * module it reaches adds, for every call spends its module's context again as it starts. `called`
@@ -245,8 +289,21 @@ export class Run {
    */
   async #guard(called: unknown): Promise<void> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
-    Meter.held(Meter.spent(metrics, this.#standing), this.installation.loads.of(called));
+    Meter.held(
+      Meter.spent(metrics, this.#standing),
+      Meter.plus(this.installation.loads.of(called), this.#owing()),
+    );
     this.opened.covered?.add(Meter.module(called));
+  }
+
+  /** {@link Replay}: of what a record still spends, what a nested call's run holds as read, its
+   * metrics leaving it as the record's own do. */
+  static #read(this: void, owing: Partial<Usage>): Read {
+    return {
+      databaseQueries: owing.databaseQueries ?? 0,
+      documentsRead: owing.documentsRead ?? 0,
+      bytesRead: owing.bytesRead ?? 0,
+    };
   }
 
   /** {@link Snapshot} */
@@ -294,7 +351,10 @@ export class Run {
         },
         getTransactionMetrics: () =>
           turn.after(async () =>
-            Meter.spent(await ctx.meta.getTransactionMetrics(), this.#standing),
+            Meter.less(
+              Meter.spent(await ctx.meta.getTransactionMetrics(), this.#standing),
+              this.#owing(),
+            ),
           ),
       },
       runQuery: queryCall((reference, args, options) => {
@@ -402,7 +462,7 @@ export class Run {
           counters: { ...this.counters, contexts: this.opened.count + 1 },
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
-          unmetered: this.#standing,
+          unmetered: Meter.more(this.#standing, Run.#read(this.#owing())),
           ...(this.opened.room === undefined ? {} : { room: this.opened.room }),
           named: this.capture.lineages.given(args),
           numbers: this.capture.lineages.numbers,

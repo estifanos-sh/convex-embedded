@@ -592,9 +592,9 @@ const reset = async (): Promise<boolean> => {
   return ran.failure === undefined;
 };
 
-/** `unwritten`: a record holding its row's text that reads until its transaction has no index
- * range left, its handler writing the text and not, first in a shared run before a plain edit and
- * alone ({@link Replay.unwritten}). */
+/** `unwritten`: a record holding its row's text that reads until its metrics leave no index range,
+ * its handler writing the text and not, first in a shared run before a plain edit and alone: each
+ * applies ({@link Replay.unwritten}). */
 const unwritten = async (): Promise<boolean> => {
   let held = true;
   for (const shared of [true, false])
@@ -819,6 +819,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     (await planted("device", "blocks"));
   const splits = await split();
   const rotated = await reset();
+  const unwrote = await unwritten();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
@@ -830,6 +831,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     plant &&
     splits &&
     rotated &&
+    unwrote &&
     grown
     ? 0
     : 1;

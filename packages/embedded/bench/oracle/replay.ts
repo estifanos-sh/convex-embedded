@@ -735,11 +735,12 @@ export class Replay {
   /**
    * A shared run whose first record holds its row's text and reads until its transaction has no
    * index range left, a plain edit of another row after it where `shared`, else the record alone
-   * (docs/spec/runtime/limits/transactions.yaml, Replay). `write`, its handler writes the text,
-   * which the call's hold then
-   * reads again at no cost, Convex counting a document once a transaction: it applies. Otherwise
-   * the hold's read of the row finds no room, and the record is refused `limitExceeded`, writing
-   * nothing, never failing the call untyped; the edit after it applies either way.
+   * (docs/spec/runtime/limits/transactions.yaml, Replay). Its handler's metrics leave what the
+   * record still spends past it: its log, the run's log of it where `shared`, and, unless `write`
+   * (its handler writing the text, which the call's hold then reads again at no cost, Convex
+   * counting a document once a transaction), the hold's read of its row. It applies either way,
+   * its log never crossing a limit as its module loads, which would fail the call untyped; the edit
+   * after it applies too.
    */
   async unwritten(write: boolean, shared: boolean): Promise<Unwritten> {
     return await this.#quiet(async () => {
@@ -778,12 +779,12 @@ export class Replay {
             { key: first, value, write },
             this.#counter,
             first,
-            !write,
+            false,
             held,
             undefined,
             (model) => {
               const row = model.get(first);
-              if (row !== undefined) model.set(first, { ...row, body: value });
+              if (write && row !== undefined) model.set(first, { ...row, body: value });
             },
           );
           this.#counter += 1;
@@ -809,10 +810,10 @@ export class Replay {
             left = await this.#rekey(left.slice(answered), unstarted);
           }
           for (const record of sent) answers.push(this.#answers.get(record.counter) ?? "none");
-          if (!write && !(answers[0] ?? "").endsWith("EMBEDDED_INADMISSIBLE limitExceeded"))
+          if ((answers[0] ?? "").includes("EMBEDDED_"))
             this.#fail(
               "refused",
-              `the record whose hold finds no room answered ${answers[0] ?? "nothing"}, not EMBEDDED_INADMISSIBLE limitExceeded`,
+              `the record whose handler read until its metrics left nothing answered ${answers[0] ?? "nothing"}`,
             );
           await this.#settle();
         });

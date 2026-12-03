@@ -182,6 +182,42 @@ export class Meter {
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
 
   /**
+   * {@link Replay}: what the first settle of a call that made no admit reads and writes before its
+   * own work, the admit's terms as the device's meter predicts them: the component's load, the
+   * state's stamp row and the replica's admission row, its root's last ancestry row, and the stamp
+   * itself while the push names no epoch (`stamping`).
+   */
+  static admits(this: void, stamping: boolean): Partial<Usage> {
+    return {
+      documentsRead: LIMITS.replayDocumentsRead + LIMITS.settleDocumentsRead,
+      bytesRead: LIMITS.replayBytesRead + LIMITS.settleBytesRead,
+      databaseQueries: LIMITS.startIndexRanges + (stamping ? LIMITS.stampIndexRanges : 0),
+      ...(stamping
+        ? {
+            documentsWritten: LIMITS.stampDocumentsWritten,
+            bytesWritten: LIMITS.stampBytesWritten,
+          }
+        : {}),
+    };
+  }
+
+  /**
+   * {@link Replay}: what a log of `records` records spends in the transaction of the replay that
+   * makes it, a call of the component's module that adds `load` as it starts ({@link Guarded}): the
+   * admit where the call made none (`admits`, the component's load among its terms) and each
+   * record's settle. A record's run holds it back past its handler, for a replay's log starts on
+   * what its transaction has left, not on what the push holds back outside it.
+   */
+  static log(
+    this: void,
+    load: Partial<Usage>,
+    admits: Partial<Usage>,
+    records: number,
+  ): Partial<Usage> {
+    return Meter.plus(Meter.max(load, admits), Meter.times(Meter.SETTLE, records));
+  }
+
+  /**
    * {@link Owed}: what `embedded:pull` `owed` reads of one named row at most: its log row and a
    * flagged row, each as large as a document may be, the field's live and shown marks, its
    * field's control and its replica's admission row.
@@ -269,9 +305,9 @@ export class Meter {
 
   /** {@link Replay}: of {@link chunks}, the hold's read of each of `read`'s rows, which a record
    * whose handler writes the row reads first, Convex counting a document once a transaction: the
-   * handler runs under limits that leave it these, and its replay refuses the record where a held
-   * row neither it nor a record of its call before it wrote leaves no room for that read
-   * (`server/replays.ts`). */
+   * handler runs under limits that leave it these, its metrics leaving that read of each held row
+   * neither it nor a record of its call before it wrote, and its replay refuses the record where
+   * its handler read past it (`server/run.ts`, `owe`). */
   static written(this: void, read: Counted): Partial<Usage> {
     return read.rows === 0 ? {} : { databaseQueries: read.rows * LIMITS.heldRowIndexRanges };
   }
@@ -393,6 +429,20 @@ export class Meter {
       documentsRead: a.documentsRead + b.documentsRead,
       bytesRead: a.bytesRead + b.bytesRead,
     };
+  }
+
+  /** `metrics` with `reserve` held back of what each metric has left, never below none. */
+  static less(
+    this: void,
+    metrics: TransactionMetrics,
+    reserve: Partial<Usage>,
+  ): TransactionMetrics {
+    const out = { ...metrics };
+    for (const metric of Limit.METRICS) {
+      const { used, remaining } = metrics[metric];
+      out[metric] = { used, remaining: Math.max(0, remaining - (reserve[metric] ?? 0)) };
+    }
+    return out;
   }
 
   /** {@link Snapshot} */
