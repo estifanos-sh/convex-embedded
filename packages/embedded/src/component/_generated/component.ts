@@ -504,8 +504,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       denied: FunctionReference<
         "query",
         "internal",
-        { writer: string },
-        Array<{ code: string; counter: number; field: string }>,
+        { writers: Array<string> },
+        Array<{ code: string; counter: number; field: string; writer: string }>,
         Name
       >;
       epoch: FunctionReference<
