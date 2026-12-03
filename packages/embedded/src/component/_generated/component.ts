@@ -197,6 +197,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               };
               entry?: { counter: number; nonce: string };
               field: string;
+              framed?: { absent?: true; base: number; row: string };
               job?: string;
               kind: any;
               left?: string;
@@ -222,6 +223,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               value?: any;
             }>
           >;
+          keep: { bytes: number; documents: number };
         },
         Array<
           Array<{
