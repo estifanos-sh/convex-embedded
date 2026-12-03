@@ -1,7 +1,8 @@
 # Reset
 
 A `wire` rotation resets the deployment's state: nothing a component holds is read across contracts
-but each collaborative field's value, which is the application's data and no write loses.
+but each collaborative field's value, which is the application's data and no write loses, and the
+writes answered into it its settle has not yet rendered (Folded).
 
 ## Stamp
 
@@ -26,7 +27,7 @@ which no read but a write ends.
 A refused call rolls back and so begins nothing: the identity read (`embedded:pull` `identity`)
 answers `resetting` while the state is not current or the deployment holds no secret, whose `reset`
 stamps it (sync/pages.yaml, Sealed), and `stalled` once the stamp's slice has failed, been canceled
-or gone, rerunning as that job's state moves.
+or gone and waits on no settle (Folded), rerunning as that job's state moves.
 
 ## Begin
 
@@ -66,15 +67,32 @@ device waits on a reset's end (Begin).
 
 ## Slices
 
-The reset is metered mutations, each deleting what its meter allows and scheduling the next until no
-cleared table holds a row. Each slice resumes where the one before it stopped: the slice's row
-names the cleared table it was deleting and the creation time of the last row it deleted there, and
+The reset is metered mutations, each reading the log (Folded) or deleting what its meter allows and
+scheduling the next until no cleared table holds a row. Each slice resumes where the one before it
+stopped: the slice's row names the cleared table it was deleting and the creation time of the last
+row it deleted there, and
 the next reads that table's `by_creation_time` index from that time on, so no slice walks again
 the rows an earlier one deleted, which Convex's index keeps as tombstones until its retention passes
 them (convex-backend `crates/common/src/knobs.rs`, `INDEX_RETENTION_DELAY`). One slice runs at a
 time: the slice scheduled last is named by its stamp's row and a count (Job), and a slice no longer
 named, scheduled under a stamp since written again (an operator's import), ends having done nothing,
 so no two slices run together and none waits on another's conflict.
+
+## Folded
+
+A write a push answered applied stands in its field's log until a settle folds it into its row
+(fields/log.yaml, Settled), and the log is state the reset clears, so the reset clears nothing while
+a row of a chunked field's log lies past its field's cursor: its first slices read the log by
+creation time from where the one before stopped (Slices), and a slice meeting such a row ends
+naming that row and its field and schedules none. The settle's fold of that field, or its narrowing,
+schedules the next slice, which reads that row again, so the wait ends on the settle's commit, never
+on elapsed time, and the reset reads each row once and once more a wait. Only rows logged before the
+reset began are waited on, since no push logs one while it runs (Refused) and no hosted write does
+(Hosted), and each has a settle that ends in a fold or a wedge (fields/log.yaml, Settled, Wedged):
+so a settle folds under any stamp until the reset's clearing begins, and folds nothing after. A
+wedged field's rows are not waited on: its fold met a failure no record ends, a bug reported on its
+control (fields/log.yaml, Wedged), and only a write, which the reset refuses, wakes its settle. A
+reset waiting on a settle is not stalled (Identity).
 
 ## Cleared
 
@@ -106,14 +124,16 @@ Every step of a slice starts only while the slice holds back, past the writes of
 reset's row and the slice's (Job) it reads to end the slice, under the line at which Convex warns of a
 transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), each row a delete
 takes read again as Convex reads it (convex-backend `Transaction::delete_inner` reads the document
-whole). So a slice's cost is what it deletes, and a reset's is the state it clears.
+whole). So a slice's cost is what it reads and deletes, and a reset's is the state it clears, its
+log read once more beside each field's control (Folded).
 
 ## Job
 
-A row beside the stamp names the scheduled slice (`job`) and its count, telling a stalled reset
-apart, so the stamp changes only as the reset begins, starts restoring and ends: a call reading only
-the stamp (Refused, Hosted) runs again at those, never once a slice; an identity read, which reads the job,
-reruns as that job's state moves (Identity).
+A row beside the stamp names the scheduled slice (`job`) and its count, and the field whose settle
+the last slice waits on (Folded), telling a stalled reset apart, so the stamp changes only as the
+reset begins, starts restoring and ends: a call reading only the stamp (Refused, Hosted) runs again
+at those, never once a slice; an identity read, which reads the job, reruns as that job's state
+moves (Identity).
 
 ## Refused
 
@@ -249,6 +269,7 @@ end, since Convex sends a failed mutation's answer, untimestamped, apart from th
 ## Passes
 
 The background passes (batches, floors, sweeps, detached and page passes) wait for the reset's end.
+A settle is no pass: the reset waits for it (Folded).
 
 ## Ended
 

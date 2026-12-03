@@ -31,6 +31,7 @@ import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
 import { Meter } from "./meter";
+import { Reset } from "./reset";
 import { Stamp } from "./stamp";
 import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
 import type {
@@ -42,7 +43,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
-import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
+import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
@@ -378,7 +379,7 @@ const heldValidator = () =>
 type Held = Infer<ReturnType<typeof heldValidator>>;
 
 /** {@link Isolated}: a slice of one record folds in a nested call of its own, and an invariant it
- * breaks there flips the record in this one. */
+ * breaks there flips the record in this one. {@link Folded}: none once a reset's clearing began. */
 export const fold = mutation({
   get args() {
     return askedValidator();
@@ -387,18 +388,24 @@ export const fold = mutation({
     return foldedValidator();
   },
   handler: async (ctx, args): Promise<Answer> => {
+    const reset = await Reset.settles(ctx.db, args.field);
+    if (!reset.folds) return { kind: "idle" };
     const asked = { ...args, kind: ensureKind(args.kind) };
     const store = new ConvexStore(ctx);
     const control = await store.head(asked.field);
     const folding = new Folding(store);
-    if (control?.narrowed !== 1) return await folding.run(asked, control);
-    const attempted: Answer | undefined = await ctx
-      .runMutation(internal.chunks.attempt, args)
-      .catch((error: unknown) => {
-        if (Folding.broken(error) === undefined) throw error;
-        return undefined;
-      });
-    return attempted ?? (await folding.run(asked, control, "invariant"));
+    let answer: Answer;
+    if (control?.narrowed === 1) {
+      const attempted: Answer | undefined = await ctx
+        .runMutation(internal.chunks.attempt, args)
+        .catch((error: unknown) => {
+          if (Folding.broken(error) === undefined) throw error;
+          return undefined;
+        });
+      answer = attempted ?? (await folding.run(asked, control, "invariant"));
+    } else answer = await folding.run(asked, control);
+    await Reset.wake(ctx, reset.waits);
+    return answer;
   },
 });
 
@@ -545,7 +552,7 @@ export const hold = mutation({
 
 /** A fold that failed narrows the field's next slice by half, down to one record, which the next
  * fold then flips `limitExceeded` (build4.md §4, build5.md §8); one no record ends wedges the
- * field under the deployment's pair, answered `null`. */
+ * field under the deployment's pair, answered `null`; none once a reset's clearing began ({@link Folded}). */
 export const narrow = mutation({
   get args() {
     return { ...askedValidator(), code: v.string(), digest: v.string() };
@@ -553,11 +560,16 @@ export const narrow = mutation({
   get returns() {
     return v.union(v.null(), v.number());
   },
-  handler: (ctx, { code, digest, ...asked }) =>
-    new Folding(new ConvexStore(ctx)).narrow(
+  handler: async (ctx, { code, digest, ...asked }) => {
+    const reset = await Reset.settles(ctx.db, asked.field);
+    if (!reset.folds) return null;
+    const narrowed = await new Folding(new ConvexStore(ctx)).narrow(
       { ...asked, kind: ensureKind(asked.kind) },
       { code, digest },
-    ),
+    );
+    await Reset.wake(ctx, reset.waits);
+    return narrowed;
+  },
 });
 
 /** A hosted (c) run's write of one field: `S` read stale inside (build3.md §6); `unchanged` when

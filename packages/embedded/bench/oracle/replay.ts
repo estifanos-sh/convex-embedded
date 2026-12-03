@@ -270,9 +270,6 @@ export interface Reset {
   readonly failure?: Failure;
   readonly left: ReadonlyMap<string, number>;
   readonly body: string;
-  /** Where the reset's slice outran the settle of the device's write, what that write's row lost:
-   * the reset clears the unfolded log (docs/spec/sync/reset.md, Cleared). */
-  readonly dropped: string | undefined;
 }
 
 /** What the `unwritten` shape answered ({@link Replay.unwritten}): each record's outcome and code,
@@ -981,7 +978,9 @@ export class Replay {
    * A contract rotation over a window holding an adoption (docs/spec/sync/reset.md, Cleared): a
    * row's text started by a hosted run and settled, written by a plain mutation, then edited by a
    * device's push, whose view logs its adoption of the plain write (docs/spec/fields/log.yaml,
-   * Adopted), and the stamp rotated and the reset run before the settle the push scheduled. The reset leaves no document of any table a
+   * Adopted), and the stamp rotated and the reset run before the settle the push scheduled, which
+   * the reset waits for, so the device's answered write stands in the row
+   * (docs/spec/sync/reset.md, Folded). The reset leaves no document of any table a
    * field keys; after it the text starts again from the row's value, and two more plain writes,
    * each adopted by a device's push in one window, settle to what plain Convex holds, the field
    * rendering the row's value.
@@ -990,7 +989,6 @@ export class Replay {
     return await this.#quiet(async () => {
       const key = this.#key();
       const left = new Map<string, number>();
-      let dropped: string | undefined;
       const body = (): string => Values.text(this.#model.get(key)?.body ?? "");
       const typing = async (text: string): Promise<void> => {
         const pos = body().length;
@@ -1071,17 +1069,13 @@ export class Replay {
             if (next?.slice === slice.slice) break;
             slice = next;
           }
+          const waits = this.#store.docs("slices")[0]?.waits;
           this.#say(
-            `reset ran ahead of the settle the push scheduled: ${this.#store.count("chunkAdoptions")} adoption(s) left`,
+            `reset ran before the settle the push scheduled: ${typeof waits === "string" ? `its slice waits on ${waits}` : "no slice waits"}, ${this.#store.count("chunkAdoptions")} adoption(s) left`,
           );
-          const row = this.#store.docs(App.TABLE).find((each) => each.key === key);
-          const stood = Values.text(Registry.value(row?.body ?? ""));
-          if (stood !== body()) {
-            dropped = `the row holds ${JSON.stringify(stood)}, the device's write answered merge ${JSON.stringify(body())}`;
-            this.#model.set(key, { ...EMPTY, key, body: stood });
-          }
           await this.#settle();
           const stamp = this.#store.docs("contracts")[0];
+          if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
           this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
           counters.clear();
           for (const [table, definition] of Object.entries(schema.tables))
@@ -1110,9 +1104,9 @@ export class Replay {
               `the field renders ${JSON.stringify(render)}, the row holds ${JSON.stringify(body())}`,
             );
         });
-        return { left, body: body(), dropped };
+        return { left, body: body() };
       } catch (error) {
-        if (error instanceof Stop) return { failure: error.failure, left, body: body(), dropped };
+        if (error instanceof Stop) return { failure: error.failure, left, body: body() };
         throw error;
       }
     });

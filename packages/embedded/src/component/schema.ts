@@ -254,13 +254,18 @@ export default defineSchema({
    * The reset's progress, one document beside the `stamp` it runs under (`Stamp.start`): its next
    * slice `job`, the `slice` it counted, the one that runs, and where that slice `resume`s: the
    * cleared table the slice before it was deleting and the creation time of the last row it
-   * deleted there.
+   * deleted there, or, where it `read` the log for rows no settle folded yet, the log and the row
+   * it stopped at; and the field whose settle it `waits` on there, whose fold schedules the next
+   * (docs/spec/sync/reset.md, Folded).
    */
   slices: defineTable({
     stamp: v.id("contracts"),
     job: v.id("_scheduled_functions"),
     slice: v.number(),
-    resume: v.optional(v.object({ table: v.string(), after: v.number() })),
+    resume: v.optional(
+      v.object({ table: v.string(), after: v.number(), read: v.optional(v.literal(true)) }),
+    ),
+    waits: v.optional(v.string()),
   }),
 
   /**

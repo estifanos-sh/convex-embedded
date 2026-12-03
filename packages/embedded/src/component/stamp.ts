@@ -12,6 +12,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Adopted,
   Epoch,
+  Folded,
   Hosted,
   Job,
   Pushed,
@@ -24,6 +25,8 @@ import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 export interface Resume {
   readonly table: string;
   readonly after: number;
+  /** The slice reads `table`, a log, for a row no settle folded yet, deleting nothing. */
+  readonly read?: true;
 }
 
 export const CLEARED = [
@@ -205,12 +208,14 @@ export class Stamp {
 
   /**
    * Whether the reset runs with no slice to run next: the one named beside the stamp failed, was
-   * canceled, or is gone. A query reading it is run again when that slice's state moves.
+   * canceled, or is gone, and waits on no settle ({@link Folded}). A query reading it is run again
+   * when that slice's state moves.
    */
   static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
     const row = await Stamp.row(db);
     if (row === null || !row.resetting) return false;
     const progress = await Stamp.progress(db, row._id);
+    if (progress?.waits !== undefined) return false;
     const job = progress === null ? null : await db.system.get(progress.job);
     return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
   }
