@@ -87,6 +87,10 @@ pub struct Holds {
     /// docs/spec/storage/ids.md, Settled: each field a settlement refiled, as `(minted, hosted)`
     /// references, since the driver last took them.
     renamed: Vec<(String, String)>,
+    /// docs/spec/fields/merge.yaml, Assigned: each unsent record a settlement's respelling refused,
+    /// as its field's reference and counter, kept as a `rejected` revision in that settlement and
+    /// left the order unsent once the driver takes it.
+    unkeyed: Vec<(String, i64)>,
 }
 
 impl Holds {
@@ -744,10 +748,13 @@ impl Txn<'_> {
     /// their hosted ids, each still this device's own seed of a value naming a row the settlement
     /// filed, seeded again from that value as the deployment's row spells it
     /// ([`crate::held::Containers::respelled`]).
+    /// Each record the re-key refuses is kept as a `rejected` revision in the settlement's
+    /// transaction, as a landing's re-key keeps one (docs/spec/fields/log.yaml, Unlanded),
+    /// answered beside what it wrote.
     pub(super) fn held_respelled(
         &self,
         settled: &[super::refs::Settled<'_>],
-    ) -> Result<Vec<CommitResult>, StorageError> {
+    ) -> Result<(Written, Vec<Rejection>), StorageError> {
         let renamed: rustc_hash::FxHashMap<&str, &str> =
             settled.iter().map(|row| (row.minted, row.hosted)).collect();
         let mut names = Vec::new();
@@ -764,18 +771,37 @@ impl Txn<'_> {
             }
         }
         if names.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Written::default(), Vec::new()));
         }
         let rename = |text: &str| renamed.get(text).map(|hosted| (*hosted).to_owned());
+        let mut refused = Vec::new();
         let written = self.held_with(&names, &mut |holds| {
             for name in &names {
-                if let Some(Field::Kinds(containers)) = holds.fields.get_mut(name) {
-                    containers.respelled(&rename, name)?;
+                let Some(Field::Kinds(containers)) = holds.fields.get_mut(name) else {
+                    continue;
+                };
+                for unkeyed in containers.respelled(&rename, name)? {
+                    let rejection = refusing(&unkeyed.refusal);
+                    holds.unkeyed.push((name.clone(), unkeyed.counter));
+                    holds.reject(Rejected {
+                        field: name.clone(),
+                        shown: unkeyed.shown,
+                        mutation_id: unkeyed.mutation.id,
+                        time: unkeyed.mutation.time,
+                        rejection: Some(rejection),
+                    });
+                    refused.push(rejection);
                 }
             }
             Ok(())
         })?;
-        Ok(written.committed)
+        Ok((written, refused))
+    }
+
+    /// docs/spec/fields/merge.yaml, Assigned: each unsent record a respelling refused since this
+    /// last answered, as its field's reference and counter.
+    pub(crate) fn held_refused(&self) -> Vec<(String, i64)> {
+        std::mem::take(&mut self.store().held.lock().unkeyed)
     }
 
     pub(crate) fn held_renamed(&self) -> Vec<(String, String)> {
@@ -1163,4 +1189,15 @@ fn by_field(held: &[(String, String, String, i64, Vec<u8>)]) -> BTreeMap<String,
             .push(*counter);
     }
     fields
+}
+
+/// The rejection a held record the store refused keeps: a field's limit by the code it names,
+/// any other refusal as rejected.
+const fn refusing(refusal: &StorageError) -> Rejection {
+    match refusal {
+        StorageError::Inadmissible(crate::Refusal::LimitExceeded, _) => {
+            Rejection::Inadmissible(crate::Refusal::LimitExceeded)
+        }
+        _ => Rejection::Rejected,
+    }
 }

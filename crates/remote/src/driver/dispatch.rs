@@ -883,15 +883,20 @@ impl PushLane {
     }
 
     /// docs/spec/storage/ids.md, Settled: the held fields the store refiled since the held state
-    /// last took them, taken up by it and by its reads' wire references before either names one.
+    /// last took them, taken up by it and by its reads' wire references before either names one,
+    /// and the unsent records their respelling refused (docs/spec/fields/merge.yaml, Assigned).
     fn refiled(
         held: &mut Held,
         watch: &mut super::held::Watch,
         session: &Session,
     ) -> RemoteResult<()> {
-        let renamed = session.store.read(|store| Ok(store.fields().renamed()?))?;
+        let (renamed, refused) = session.store.read(|store| {
+            let fields = store.fields();
+            Ok((fields.renamed()?, fields.refused()?))
+        })?;
         watch.renamed(&renamed);
         held.renamed(renamed);
+        held.respelled(refused);
         Ok(())
     }
 

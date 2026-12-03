@@ -361,6 +361,14 @@ impl Fields<'_> {
             .read(|txn| Ok::<_, StorageError>(txn.held_renamed()))
     }
 
+    /// docs/spec/fields/merge.yaml, Assigned: each unsent record a settlement's respelling
+    /// refused since this last answered, as its field's reference and counter, which the
+    /// settlement kept as a `rejected` revision.
+    pub fn refused(&self) -> Result<Vec<(String, i64)>, StorageError> {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.held_refused()))
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag: the held fields whose row a commit deleted, or a
     /// refusal put back, since this last answered.
     pub fn fallen(&self) -> Result<Vec<String>, StorageError> {

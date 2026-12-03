@@ -156,6 +156,17 @@ impl Code {
         }
     }
 
+    /// The code a held record the store kept as a `rejected` revision under `rejection` names.
+    #[must_use]
+    pub const fn rejecting(rejection: storage::Rejection) -> Self {
+        match rejection {
+            storage::Rejection::Inadmissible(storage::Refusal::LimitExceeded) => {
+                Self::LimitExceeded
+            }
+            _ => Self::Rejected,
+        }
+    }
+
     /// The code a refusal names on the wire, if it is one a held record is refused with.
     #[must_use]
     pub fn decode(code: &str) -> Option<Self> {
@@ -1646,13 +1657,7 @@ impl Held {
             return Vec::new();
         }
         let counters: BTreeSet<i64> = unkeyed.iter().map(|record| record.counter).collect();
-        for counter in &counters {
-            self.flip(name, *counter);
-        }
-        self.order
-            .retain(|_, (field, counter)| field != name || !counters.contains(counter));
-        self.cost
-            .retain(|(field, counter), _| field != name || !counters.contains(counter));
+        self.unsent(name, &counters);
         unkeyed
             .into_iter()
             .map(|record| Settled::Refused {
@@ -1663,6 +1668,31 @@ impl Held {
                 mutation: record.mutation,
             })
             .collect()
+    }
+
+    /// The records `counters` of `name` leave the order unsent.
+    fn unsent(&mut self, name: &str, counters: &BTreeSet<i64>) {
+        for counter in counters {
+            self.flip(name, *counter);
+        }
+        self.order
+            .retain(|_, (field, counter)| field != name || !counters.contains(counter));
+        self.cost
+            .retain(|(field, counter), _| field != name || !counters.contains(counter));
+    }
+
+    /// docs/spec/fields/merge.yaml, Assigned: the unsent records a settlement's respelling
+    /// refused, each by its field's reference and counter, which that settlement kept as a
+    /// `rejected` revision, leave the order unsent.
+    pub fn respelled(&mut self, refused: Vec<(String, i64)>) {
+        let mut by: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+        for (name, counter) in refused {
+            by.entry(name).or_default().insert(counter);
+        }
+        for (name, counters) in by {
+            mark(&mut self.dirty, &name);
+            self.unsent(&name, &counters);
+        }
     }
 
     /// The markers of this writer's records refuse each record they name, pending or, before its

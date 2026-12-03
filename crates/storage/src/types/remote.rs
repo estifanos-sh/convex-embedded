@@ -1014,8 +1014,12 @@ impl Rejection {
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
     /// docs/spec/fields/log.yaml, Flipped: the revisions this push's own rows kept when its answer
-    /// named them refused at head.
+    /// named them refused at head, and those of the unsent records its respelling refused
+    /// (docs/spec/fields/merge.yaml, Assigned).
     pub flipped: Vec<RetainedRevision>,
+    /// docs/spec/fields/merge.yaml, Assigned: the rejection of each unsent record the respelling
+    /// of a held field of a row this push inserted refused.
+    pub refused: Vec<Rejection>,
 }
 
 impl SettledRows {

@@ -14,6 +14,7 @@ use super::{
 use crate::{
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
+    held::Code,
     push::{AuthoritativeChange, PushEnvelope, RecordAnswer, RejectionCode},
     sync::{Timestamp, Value},
 };
@@ -93,6 +94,7 @@ impl Settlement<'_> {
                     observed,
                 })?;
             tick.projected(&settled.projection, false);
+            respelled(&mut tick, &settled.refused);
             ended(store, queued, &mut tick)?;
             Ok(settled)
         })?;
@@ -145,6 +147,15 @@ impl Settlement<'_> {
                 Some((settled.table.clone(), local.clone(), settled.id.clone()))
             })
             .collect()
+    }
+}
+
+/// Each unsent record the settlement's respelling refused, told as a push error, as a held
+/// record's refusal is (docs/spec/fields/merge.yaml, Assigned).
+fn respelled(tick: &mut RemoteTick, refused: &[storage::Rejection]) {
+    for rejection in refused {
+        tick.push_failed += 1;
+        tick.push_error(Code::rejecting(*rejection).stated().to_owned());
     }
 }
 

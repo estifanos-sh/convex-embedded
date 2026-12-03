@@ -89,7 +89,8 @@ impl Txn<'_> {
             self.refs_drop(&target.table, &target.local_document_id)?;
         }
         projection.committed.extend(self.rekey(&settled)?);
-        projection.committed.extend(self.held_respelled(&settled)?);
+        let (respelled, refused) = self.held_respelled(&settled)?;
+        projection.committed.extend(respelled.committed);
         for row in &settled {
             projection.committed.extend(self.rev_refile(
                 &settlement.mutation_id,
@@ -99,7 +100,7 @@ impl Txn<'_> {
                 &mut projection.reroots,
             )?);
         }
-        let mut flipped = Vec::new();
+        let mut flipped = respelled.kept;
         if let (Some(rows), Some(push)) = (&settlement.rows, &queued) {
             projection
                 .committed
@@ -108,6 +109,7 @@ impl Txn<'_> {
         Ok(RemoteSettlementWriteResult {
             projection,
             flipped,
+            refused,
         })
     }
 
