@@ -26,7 +26,7 @@ export const LIMITS = {
   searchFilters: 8,
   settleDocumentsRead: 1,
   settleBytesRead: 256,
-  settleIndexRanges: 1,
+  settleIndexRanges: 6,
   staleIndexRanges: 3,
   callIndexRanges: 17,
   pageDocumentsRead: 2,

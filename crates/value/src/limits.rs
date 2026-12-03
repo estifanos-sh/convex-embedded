@@ -30,7 +30,7 @@ impl Limits {
     pub const SEARCH_FILTERS: usize = 8;
     pub const SETTLE_DOCUMENTS_READ: usize = 1;
     pub const SETTLE_BYTES_READ: usize = 256;
-    pub const SETTLE_INDEX_RANGES: usize = 1;
+    pub const SETTLE_INDEX_RANGES: usize = 6;
     pub const STALE_INDEX_RANGES: usize = 3;
     pub const CALL_INDEX_RANGES: usize = 17;
     pub const PAGE_DOCUMENTS_READ: usize = 2;

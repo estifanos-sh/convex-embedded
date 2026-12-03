@@ -30,7 +30,7 @@ internal object Limits {
   const val searchFilters: Long = 8L
   const val settleDocumentsRead: Long = 1L
   const val settleBytesRead: Long = 256L
-  const val settleIndexRanges: Long = 1L
+  const val settleIndexRanges: Long = 6L
   const val staleIndexRanges: Long = 3L
   const val callIndexRanges: Long = 17L
   const val pageDocumentsRead: Long = 2L

@@ -27,7 +27,7 @@ extension Wire {
     static let searchFilters: Int = 8
     static let settleDocumentsRead: Int = 1
     static let settleBytesRead: Int = 256
-    static let settleIndexRanges: Int = 1
+    static let settleIndexRanges: Int = 6
     static let staleIndexRanges: Int = 3
     static let callIndexRanges: Int = 17
     static let pageDocumentsRead: Int = 2
