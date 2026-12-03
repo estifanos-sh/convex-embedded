@@ -1039,6 +1039,33 @@ impl PushLane {
         })
     }
 
+    /// [`crate::held::Held::scoped`], as the rows lane states it each turn.
+    pub(super) fn scope(&mut self, scoped: bool) {
+        if let Some(held) = self.held.as_mut() {
+            held.scoped = scoped;
+        }
+    }
+
+    /// Takes each record answered retracted out of its field's view once every held page has
+    /// answered at or after its commit, `through`, the turn the rows its record wrote are released
+    /// (docs/spec/sync/pages.yaml, Applied).
+    pub(super) fn held_retract(&mut self, session: &Session, through: u64) -> RemoteResult<Taken> {
+        let Some(held) = self.held.as_mut() else {
+            return Ok(Taken::default());
+        };
+        let names = held.retracted(through);
+        if names.is_empty() {
+            return Ok(Taken::default());
+        }
+        session.store.write(|store| {
+            Ok(store.fields().held(&names, |holds| {
+                held.retract(&mut holds.fields, through)
+                    .map_err(storage::StorageError::from)?;
+                Ok(Vec::new())
+            })?)
+        })
+    }
+
     /// docs/spec/sync/reclaim.yaml, Wait: a call that carried no held record was answered, which
     /// moves the newest push the device holds an answer for, or the held state took over the
     /// writer the store rotated to: those whose wait that ended land, for no held call or
@@ -2257,7 +2284,7 @@ fn member(
 /// What held records settled, on `tick`: the commits that showed the views they moved, and each
 /// refusal as a push error, so a watch shows the field it moved and the host learns the refusal.
 /// docs/spec/principles.yaml, `NoLoss`; docs/spec/principles.yaml, Typed
-fn told(tick: &mut RemoteTick, (settled, written): Taken) {
+pub(super) fn told(tick: &mut RemoteTick, (settled, written): Taken) {
     for commit in &written.committed {
         tick.committed(commit);
     }

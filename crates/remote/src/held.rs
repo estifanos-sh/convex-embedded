@@ -276,8 +276,8 @@ pub enum Verdict {
     /// chunks the answer carries hold.
     Replaced,
     /// Its handler kept what it read: logged with its ops retracted, a no-op as Convex lands a
-    /// handler that writes nothing, so the record leaves the view at once
-    /// (docs/spec/fields/log.yaml, Prepared).
+    /// handler that writes nothing, so the record leaves the view once the rows it wrote are
+    /// released (docs/spec/fields/log.yaml, Prepared).
     Retracted,
     Refused(Code),
     /// Room ended the call before it, or a resend's receipts ended before it: it goes first in
@@ -376,6 +376,9 @@ struct Pending {
     /// The frames its author's earlier writers took, its own rotations among them: its frame is
     /// `record + moved + 1` (docs/spec/sync/peers.yaml, Stamp, Moved).
     moved: u64,
+    /// An own record answered retracted, which leaves the view at [`Held::retract`], never at a
+    /// fold.
+    retracted: bool,
 }
 
 impl Pending {
@@ -389,6 +392,7 @@ impl Pending {
             folded,
             record: 0,
             moved: 0,
+            retracted: false,
         }
     }
 
@@ -717,6 +721,14 @@ pub struct Held {
     /// docs/spec/sync/reclaim.yaml, Owners: the push through which a status read admitted each
     /// retired writer of the store's.
     admitted: BTreeMap<Writer, u64>,
+    /// Each own record answered retracted, by its field, counter and its push's commit: it stays
+    /// in its field's view until every held page has answered at or after that commit, when the
+    /// rows its record wrote are released, so a row it wrote moves from its device's write to the
+    /// deployment's answer whole (docs/spec/sync/pages.yaml, Applied).
+    retracting: Vec<(String, i64, u64)>,
+    /// Whether a held page is named, so a record answered retracted waits for its rows' release
+    /// rather than leaving the view at its answer (docs/spec/sync/pages.yaml, `CatchUp`).
+    pub scoped: bool,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -747,6 +759,8 @@ impl Held {
             behind: None,
             heard: None,
             admitted: BTreeMap::new(),
+            retracting: Vec::new(),
+            scoped: false,
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -1073,6 +1087,7 @@ impl Held {
                     folded: None,
                     record: placed.record,
                     moved,
+                    retracted: false,
                 });
             }
         }
@@ -1095,7 +1110,64 @@ impl Held {
         self.flight.is_some()
     }
 
-    /// Records not yet answered, and records answered but not yet folded.
+    /// The own record `counter` of `name` answered retracted at `ts` under `writer`: out of the
+    /// view at once while no held page is named, else answered and kept in it until
+    /// [`Self::retract`] (docs/spec/fields/log.yaml, Prepared).
+    fn retracted_answer(
+        &mut self,
+        fields: &mut Fields,
+        name: &str,
+        counter: i64,
+        (writer, ts): (Writer, u64),
+    ) -> Out<()> {
+        if !self.scoped {
+            field(fields, name)?.refuse(counter)?;
+            mark(&mut self.dirty, name);
+            return Ok(());
+        }
+        field(fields, name)?.answered(counter);
+        self.holding(name)?.pending.insert(
+            Dot::own(counter),
+            Pending {
+                retracted: true,
+                ..Pending::own(writer, ts, None)
+            },
+        );
+        self.retracting.push((name.to_owned(), counter, ts));
+        Ok(())
+    }
+
+    /// The fields holding a record answered retracted whose commit every held page has
+    /// answered at or after by `through`.
+    #[must_use]
+    pub fn retracted(&self, through: u64) -> Vec<String> {
+        let names: BTreeSet<&String> = self
+            .retracting
+            .iter()
+            .filter(|(_, _, ts)| *ts <= through)
+            .map(|(name, _, _)| name)
+            .collect();
+        names.into_iter().cloned().collect()
+    }
+
+    /// Takes each record answered retracted whose commit every held page has answered at or
+    /// after by `through` out of its field's view, in the turn its rows are released.
+    pub fn retract(&mut self, fields: &mut Fields, through: u64) -> Out<()> {
+        let (due, kept) = std::mem::take(&mut self.retracting)
+            .into_iter()
+            .partition(|(_, _, ts)| *ts <= through);
+        self.retracting = kept;
+        for (name, counter, _) in due {
+            if let Some(holding) = self.fields.get_mut(&name) {
+                holding.pending.remove(&Dot::own(counter));
+            }
+            field(fields, &name)?.refuse(counter)?;
+            mark(&mut self.dirty, &name);
+        }
+        Ok(())
+    }
+
+    /// Records not yet answered, and records answered but not yet folded or retracted.
     #[must_use]
     pub fn unsettled(&self) -> usize {
         self.order.len()
@@ -1485,8 +1557,7 @@ impl Held {
                         Verdict::Retracted => {
                             self.order.remove(seq);
                             self.flip(name, *counter);
-                            field(fields, name)?.refuse(*counter)?;
-                            mark(&mut self.dirty, name);
+                            self.retracted_answer(fields, name, *counter, (writer, ts))?;
                         }
                         Verdict::Refused(code) => {
                             self.order.remove(seq);
@@ -2470,9 +2541,10 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
         .pending
         .iter()
         .filter(|(_, pending)| {
-            pending
-                .folded
-                .is_some_and(|folded| folded <= holding.chunked)
+            !pending.retracted
+                && pending
+                    .folded
+                    .is_some_and(|folded| folded <= holding.chunked)
         })
         .map(|(dot, _)| *dot)
         .collect();

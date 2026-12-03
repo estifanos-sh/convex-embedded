@@ -1910,6 +1910,10 @@ impl RemoteDriver {
             self.settled_waiting = true;
         }
         if !self.authenticating {
+            if let Some(through) = self.retracting() {
+                let retracted = self.pushes.held_retract(&self.session, through)?;
+                dispatch::told(tick, retracted);
+            }
             self.settled_release(tick)?;
         }
         tick.pending = Some(self.pending_read()?);
@@ -1995,6 +1999,23 @@ impl RemoteDriver {
         }
     }
 
+    /// The commit through which a record answered retracted leaves its field's view: with no held
+    /// page named, at its answer, as no page waits on a write then (docs/spec/sync/pages.yaml,
+    /// `CatchUp`); while a mismatch stops the pages, at the transition; else once every held page
+    /// has answered at or after it, the turn the rows it wrote are released
+    /// (docs/spec/sync/pages.yaml, Applied).
+    fn retracting(&self) -> Option<u64> {
+        if !self.rows.scoped() {
+            return Some(u64::MAX);
+        }
+        let through = if self.session.ops.mismatched {
+            self.session.results_ts
+        } else {
+            self.through()
+        };
+        through.map(u64::from)
+    }
+
     /// The deployment time every held page has landed an answer read at or after in the store,
     /// with nothing to land, open or take up: `None` until then (docs/spec/sync/pages.yaml, Quiet).
     fn through(&self) -> Option<Timestamp> {
@@ -2026,6 +2047,7 @@ impl RemoteDriver {
     /// Settle what the socket delivered, take up the feeds' answers and install what they could
     /// not continue, then let the push lane send its next batch.
     fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+        self.pushes.scope(self.rows.scoped());
         let answered = self.pushes.answered;
         let pushed = self.pushes.settle(&mut self.session)?;
         tick.merge(pushed);

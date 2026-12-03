@@ -47,6 +47,10 @@ pub(super) struct Socket {
     /// Convex's sync worker sends one when a query the commit invalidated reran before the
     /// mutation's own answer reached it.
     pub(super) early: bool,
+    /// What the deployment answered that [`Self::framed`] has not handed the core yet.
+    queued: std::collections::VecDeque<CoreInput<'static>>,
+    /// Whether the last frame [`Self::framed`] handed was a mutation's response.
+    responded: bool,
 }
 
 impl Socket {
@@ -70,6 +74,8 @@ impl Socket {
             closed: None,
             closes: Vec::new(),
             early: false,
+            queued: std::collections::VecDeque::new(),
+            responded: false,
         })
     }
 
@@ -319,6 +325,9 @@ impl Socket {
         withheld: &dyn Fn(&str) -> bool,
         mut late: Option<Late<'_>>,
     ) -> Result<usize, String> {
+        if !self.queued.is_empty() {
+            driven.drive(self.queued.drain(..).collect())?;
+        }
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
@@ -350,6 +359,45 @@ impl Socket {
             driven.drive(replies)?;
         }
         Ok(true)
+    }
+
+    /// Hands the core one frame the deployment answered, each in a run of its own as a socket's
+    /// messages arrive apart, answering the first socket or frame the core asked for once none is
+    /// left: whether there was anything to hand.
+    pub(super) fn framed(&mut self, driven: &mut Driven) -> Result<bool, String> {
+        if self.queued.is_empty() {
+            if driven.wire.is_empty() {
+                return Ok(false);
+            }
+            let effect = driven.wire.remove(0);
+            let mut replies = Vec::new();
+            self.reply(effect, &|_| false, None, &mut replies)?;
+            self.queued.extend(replies);
+        }
+        if let Some(input) = self.queued.pop_front() {
+            if let CoreInput::Frame { text, .. } = &input {
+                self.responded = text.starts_with(r#"{"type":"MutationResponse""#);
+            }
+            driven.drive(vec![input])?;
+        }
+        Ok(true)
+    }
+
+    /// Hands the core one frame at a time ([`Self::framed`]) until a mutation's response was the
+    /// last, the frames after it still unhanded: whether one was.
+    pub(super) fn framed_answer(&mut self, driven: &mut Driven) -> Result<bool, String> {
+        self.responded = false;
+        while !self.responded {
+            if !self.framed(driven)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Drops what the deployment answered that the core was not handed, as a closed socket does.
+    pub(super) fn drop_queued(&mut self) {
+        self.queued.clear();
     }
 
     /// Answers every frame the core sent at once, as Convex's sync worker takes up every message
