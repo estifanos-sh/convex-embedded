@@ -111,7 +111,8 @@ interface Sent {
     | "large"
     | "type"
     | "note"
-    | "split";
+    | "split"
+    | "skim";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -274,6 +275,15 @@ export interface Reset {
   readonly dropped: string | undefined;
 }
 
+/** What the `unwritten` shape answered ({@link Replay.unwritten}): each record's outcome and code,
+ * in order, and the runs its pushes formed. */
+export interface Unwritten {
+  readonly failure?: Failure;
+  readonly answers: readonly string[];
+  readonly runs: number;
+  readonly body: string;
+}
+
 /** What the `planted` shape left ({@link Replay.planted}): the row's tree. */
 export interface Planted {
   readonly failure?: Failure;
@@ -307,6 +317,8 @@ export class Replay {
   readonly #origins = new Map<number, string>();
   /** Each answered record's held verdicts, by counter: none where every one applied. */
   readonly #verdicts = new Map<number, string[]>();
+  /** Each answered record's outcome, code and refusal, by counter. */
+  readonly #answers = new Map<number, string>();
   /** The last counter the device spent: a replica's first record is its push 0. */
   #counter = -1;
   #acked = -1;
@@ -718,6 +730,99 @@ export class Replay {
       } catch (error) {
         if (error instanceof Stop)
           return { failure: error.failure, verdicts, order: order(), written };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A shared run whose first record holds its row's text and reads until its transaction has no
+   * index range left, a plain edit of another row after it where `shared`, else the record alone
+   * (docs/spec/runtime/limits/transactions.yaml, Replay). `write`, its handler writes the text,
+   * which the call's hold then
+   * reads again at no cost, Convex counting a document once a transaction: it applies. Otherwise
+   * the hold's read of the row finds no room, and the record is refused `limitExceeded`, writing
+   * nothing, never failing the call untyped; the edit after it applies either way.
+   */
+  async unwritten(write: boolean, shared: boolean): Promise<Unwritten> {
+    return await this.#quiet(async () => {
+      const answers: string[] = [];
+      const first = this.#key();
+      const second = this.#key();
+      const body = (): string =>
+        Values.text(
+          Registry.value(
+            this.#store.docs(App.TABLE).find((each) => each.key === first)?.body ?? "",
+          ),
+        );
+      let before: number | undefined;
+      const runs = (): number =>
+        before === undefined ? 0 : (this.#registry.handed.get(App.RUN)?.calls ?? 0) - before;
+      try {
+        await this.#guard(async () => {
+          const inserts: Sent[] = [];
+          for (const key of [first, second]) {
+            const local = this.#local();
+            this.#counter += 1;
+            inserts.push(
+              this.#sent("insert", { key }, this.#counter, key, false, [], local, (model) => {
+                model.set(key, { ...EMPTY, key });
+              }),
+            );
+          }
+          await this.#push(inserts);
+          await this.#settle();
+          const viewed = await this.#view(first, "body", new Map(), new Map());
+          const value = `${Values.text(await viewed.field.render())}!`;
+          this.#counter += 1;
+          const held = [await this.#held(viewed, "body", value, this.#counter)];
+          const skim = this.#sent(
+            "skim",
+            { key: first, value, write },
+            this.#counter,
+            first,
+            !write,
+            held,
+            undefined,
+            (model) => {
+              const row = model.get(first);
+              if (row !== undefined) model.set(first, { ...row, body: value });
+            },
+          );
+          this.#counter += 1;
+          const edit = this.#sent(
+            "edit",
+            { key: second, field: "n", value: 1 },
+            this.#counter,
+            second,
+            false,
+            [],
+            undefined,
+            (model) => {
+              const row = model.get(second);
+              if (row !== undefined) model.set(second, { ...row, n: 1 });
+            },
+          );
+          before = this.#registry.handed.get(App.RUN)?.calls ?? 0;
+          const sent = shared ? [skim, edit] : [skim];
+          let left = sent;
+          for (let pushes = 0; left.length > 0; pushes += 1) {
+            if (pushes >= sent.length) this.#fail("threw", "the device's records never answered");
+            const { answered, unstarted } = await this.#push(left);
+            left = await this.#rekey(left.slice(answered), unstarted);
+          }
+          for (const record of sent) answers.push(this.#answers.get(record.counter) ?? "none");
+          if (!write && !(answers[0] ?? "").endsWith("EMBEDDED_INADMISSIBLE limitExceeded"))
+            this.#fail(
+              "refused",
+              `the record whose hold finds no room answered ${answers[0] ?? "nothing"}, not EMBEDDED_INADMISSIBLE limitExceeded`,
+            );
+          await this.#settle();
+        });
+        return { answers, runs: runs(), body: body() };
+      } catch (error) {
+        if (error instanceof Stop)
+          return { failure: error.failure, answers, runs: runs(), body: body() };
         throw error;
       }
     });
@@ -1408,6 +1513,11 @@ export class Replay {
     const outcome = Values.text(Values.get(answer, "outcome"));
     const code = Values.text(Values.get(Values.get(answer, "error") ?? null, "code"));
     this.#outcomes[outcome] = (this.#outcomes[outcome] ?? 0) + 1;
+    const refusal = Values.text(Values.get(Values.get(answer, "error") ?? null, "refusal"));
+    this.#answers.set(
+      record.counter,
+      [outcome, code, refusal].filter((each) => each !== "").join(" "),
+    );
     this.#acked = Math.max(this.#acked, record.counter);
     this.#say(
       `#${record.counter} ${record.name} ${record.key} ${JSON.stringify(record.args).slice(0, 80)}: ${outcome}${code === "" ? "" : ` ${code}`}`,

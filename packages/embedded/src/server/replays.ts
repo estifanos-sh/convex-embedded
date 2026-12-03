@@ -597,13 +597,14 @@ export class Replays {
     return Replays.logged({ deferred, ...(await left()) }, logged, digests);
   }
 
-  /** {@link Replay}: a replay run alone ran under limits that left the call's hold the reads of its
-   * record's held rows only past those its run wrote, which the hold reads again at no cost, Convex
-   * counting a document once a transaction (`Meter.written`); a held row it did not write needs
-   * room left for that read, else the record is refused `limitExceeded` and writes nothing. */
+  /** {@link Replay}: a replay, alone or a run's, ran under limits that left the call's hold the
+   * reads of its record's held rows only past those its run wrote, which the hold reads again at no
+   * cost, Convex counting a document once a transaction (`Meter.written`), as it does a row a record
+   * of the call wrote before it; any other held row needs room left for that read, else the record
+   * is refused `limitExceeded` and writes nothing. */
   static async #unread(this: void, ctx: Ctx, replay: Replaying, capture: Capture): Promise<void> {
     const { held = [], inserts } = replay.pushed;
-    if (replay.run !== undefined || held.length === 0) return;
+    if (held.length === 0) return;
     const inserted = new Set(
       Inserts.decode(inserts).map(({ table, localId }) => memberKey(table, localId)),
     );
@@ -615,7 +616,7 @@ export class Replays {
     const unread = new Set(
       held.flatMap(({ table, rowId }) => {
         const row = memberKey(table, rowId);
-        return inserted.has(row) || wrote.has(row) ? [] : [row];
+        return inserted.has(row) || wrote.has(row) || replay.written.has(row) ? [] : [row];
       }),
     );
     if (unread.size === 0) return;

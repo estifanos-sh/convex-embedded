@@ -270,7 +270,8 @@ export class Meter {
   /** {@link Replay}: of {@link chunks}, the hold's read of each of `read`'s rows, which a record
    * whose handler writes the row reads first, Convex counting a document once a transaction: the
    * handler runs under limits that leave it these, and its replay refuses the record where a held
-   * row it did not write leaves no room for that read (`server/replays.ts`). */
+   * row neither it nor a record of its call before it wrote leaves no room for that read
+   * (`server/replays.ts`). */
   static written(this: void, read: Counted): Partial<Usage> {
     return read.rows === 0 ? {} : { databaseQueries: read.rows * LIMITS.heldRowIndexRanges };
   }

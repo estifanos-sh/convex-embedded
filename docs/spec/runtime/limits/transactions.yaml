@@ -191,9 +191,9 @@ Replay:
     where the call's check read the row on its transaction's snapshot, holds the read back always. The hold's
     read of a row is the one interval its check reads the row by in the transaction and its
     handler patches it by, Convex counting a document once a transaction: the handler runs under
-    the limits the record holds back less that read of each held row, and its replay, run alone,
-    refuses the record `limitExceeded`, writing nothing, where a held row its run did not write
-    leaves no room for it; the device, whose meter charged its run's patch of the row, holds back
+    the limits the record holds back less that read of each held row, and its replay, alone or in a
+    run, refuses the record `limitExceeded`, writing nothing, where a held row neither its run nor a
+    record of its call before it wrote leaves no room for it; the device, whose meter charged its run's patch of the row, holds back
     no more for it. A field the call's
     check read started writing no start and reading its control alone, its row's adoption log only
     where the control counts one (fields/log.yaml, Adopted), and the writer's dictionary entry not

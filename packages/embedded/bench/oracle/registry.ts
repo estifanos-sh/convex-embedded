@@ -4,8 +4,8 @@
  * application registers beside them (its push endpoint, its replicated functions, their
  * transports, its run and settle modules). A function's `ctx` answers `runQuery` and
  * `runMutation` in the caller's transaction, a nested mutation behind a savepoint its throw drops
- * (Convex's subtransaction), a query capped where its `transactionLimits` hand it fewer index
- * ranges than the transaction has left, and one asked `useStaleSnapshot` on the newest committed
+ * (Convex's subtransaction), a query or mutation capped where its `transactionLimits` hand it
+ * fewer index ranges than the transaction has left, and one asked `useStaleSnapshot` on the newest committed
  * version;
  * values cross every call as Convex's JSON carries them. `scheduler.runAfter` and `runAt` insert a
  * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
@@ -206,7 +206,11 @@ export class Registry {
         );
         return answered;
       },
-      runMutation: async (reference: unknown, args?: unknown) => {
+      runMutation: async (
+        reference: unknown,
+        args?: unknown,
+        options?: { transactionLimits?: { databaseQueries?: number } },
+      ) => {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
         const { name: called, run } = this.#handler(reference);
         const given = crossed(args ?? {});
@@ -215,9 +219,12 @@ export class Registry {
         handed.calls += 1;
         handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;
         this.handed.set(called, handed);
+        const ranges = options?.transactionLimits?.databaseQueries;
+        const nested = async (): Promise<unknown> =>
+          crossed(await run(this.ctx(ctx, called, true, job), given));
         const restore = ctx.mark();
         try {
-          const answered = crossed(await run(this.ctx(ctx, called, true, job), given));
+          const answered = ranges === undefined ? await nested() : await ctx.bound(ranges, nested);
           this.#cross(called, given, answered);
           return answered;
         } catch (error) {

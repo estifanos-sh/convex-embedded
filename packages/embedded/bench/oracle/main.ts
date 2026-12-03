@@ -592,6 +592,26 @@ const reset = async (): Promise<boolean> => {
   return ran.failure === undefined;
 };
 
+/** `unwritten`: a record holding its row's text that reads until its transaction has no index
+ * range left, its handler writing the text and not, first in a shared run before a plain edit and
+ * alone ({@link Replay.unwritten}). */
+const unwritten = async (): Promise<boolean> => {
+  let held = true;
+  for (const shared of [true, false])
+    for (const write of [true, false]) {
+      const replay = new Replay(1);
+      const ran = await replay.unwritten(write, shared);
+      const formed = ran.runs > 0 === shared;
+      held &&= ran.failure === undefined && formed;
+      process.stdout.write(
+        `unwritten ${shared ? "shared" : "alone"} ${write ? "written" : "unwritten"}: ${ran.runs} run(s)${formed ? "" : shared ? " (NO shared run)" : " (a run formed)"}, answers ${ran.answers.join(", ")}, the text ${JSON.stringify(ran.body)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+      );
+      if (ran.failure !== undefined)
+        for (const line of replay.lines) process.stdout.write(`${line}\n`);
+    }
+  return held;
+};
+
 /** `planted [device] [blocks]`: a tree a hosted run inserts, its parents named by index, read
  * back by `_id` and written under by a device ({@link Replay.planted}); `device`, the device
  * inserting it; `blocks`, a list the field log holds, read back by `_id`. */
@@ -656,6 +676,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
   if (args[0] === "reset") return (await reset()) ? 0 : 1;
+  if (args[0] === "unwritten") return (await unwritten()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
       args.includes("device") ? "device" : "hosted",

@@ -14,7 +14,8 @@
  * `unread` check's `notes:edit`), and `note`: an optional held text inserted with the row or set
  * and removed by a patch (the `removed` shape), and `block` and `split`: a `blocks` row inserted, by
  * `split` with its id placed after a block's in another block's held `order`, or at its end, as an
- * editor's Enter does (the `split` shape). Each
+ * editor's Enter does (the `split` shape), and `skim`: the row's text written or not, then reads
+ * until its transaction has no index range left (the `unwritten` shape). Each
  * is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
@@ -33,6 +34,7 @@ import { Settle } from "../../src/server/settle";
 import { Transport } from "../../src/server/transport";
 import { Transports } from "../../src/server/transports";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { LIMITS } from "../../src/lib/limits";
 import type { Kind } from "../../src/sequence/schema";
 import type { Registry } from "./registry";
 
@@ -93,6 +95,7 @@ const NAMES = [
   "note",
   "block",
   "split",
+  "skim",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -329,6 +332,28 @@ const notes = {
         .unique();
       if (row === null) throw new ConvexError("oracle: no note");
       await ctx.db.patch("notes", row._id, { body: typed(row.body, pos, text) });
+      return null;
+    },
+  }),
+  skim: replicated.mutation({
+    args: { key: v.string(), value: v.string(), write: v.boolean() },
+    handler: async (ctx, { key, value, write }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      if (write) await ctx.db.patch("notes", row._id, { body: value });
+      for (
+        let at = 0;
+        at < LIMITS.indexRanges &&
+        (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining > 0;
+        at += 1
+      )
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `skim${at}`))
+          .first();
       return null;
     },
   }),
