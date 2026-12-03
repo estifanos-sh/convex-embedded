@@ -328,9 +328,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           entry?: { counter: number; nonce: string };
           field: string;
+          handles?: { remint: string; run: string; settle: string };
           kind: any;
           name: string;
-          remint?: string;
           rest: number;
           rowId: string;
           seen?: number;
@@ -595,7 +595,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       reset: FunctionReference<
         "mutation",
         "internal",
-        { remint?: string },
+        { handles?: { remint: string; run: string; settle: string } },
         null,
         Name
       >;
@@ -827,7 +827,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           bump: Array<{ rowId: string; table: string }>;
-          remint?: string;
+          handles?: { remint: string; run: string; settle: string };
           writes: Array<{
             digest: string;
             field: string;

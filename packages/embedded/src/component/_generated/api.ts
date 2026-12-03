@@ -44,6 +44,7 @@ import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
 import type * as directory from "../directory.js";
 import type * as fields from "../fields.js";
+import type * as handles from "../handles.js";
 import type * as joined from "../joined.js";
 import type * as keyring from "../keyring.js";
 import type * as keyrings from "../keyrings.js";
@@ -163,6 +164,7 @@ const fullApi: ApiFromModules<{
   definitions: typeof definitions;
   directory: typeof directory;
   fields: typeof fields;
+  handles: typeof handles;
   joined: typeof joined;
   keyring: typeof keyring;
   keyrings: typeof keyrings;
