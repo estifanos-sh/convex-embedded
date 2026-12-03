@@ -1005,7 +1005,9 @@ export class Replay {
    * (docs/spec/sync/reset.md, Folded), as does its answered write of the row's rich text, which the
    * sequenced log holds; a second row's rich text, written by the device and the row deleted by a plain
    * mutation before its settle, is collected, its write going with the row, and holds the reset
-   * no longer than that collection. The reset leaves no document of any table a
+   * no longer than that collection. A third row's text, written by a hosted run while the reset
+   * runs, holds what the run wrote, which the field starts from after it
+   * (docs/spec/sync/reset.md, Hosted). The reset leaves no document of any table a
    * field keys; after it the text starts again from the row's value, and two more plain writes,
    * each adopted by a device's push in one window, settle to what plain Convex holds, the field
    * rendering the row's value.
@@ -1014,17 +1016,17 @@ export class Replay {
     return await this.#quiet(async () => {
       const key = this.#key();
       const left = new Map<string, number>();
-      const body = (): string => Values.text(this.#model.get(key)?.body ?? "");
-      const typing = async (text: string): Promise<void> => {
-        const pos = body().length;
-        await this.#registry.mutation("notes:type", { key, pos, text });
-        this.#model.set(key, {
+      const body = (of = key): string => Values.text(this.#model.get(of)?.body ?? "");
+      const typing = async (text: string, of = key): Promise<void> => {
+        const pos = body(of).length;
+        await this.#registry.mutation("notes:type", { key: of, pos, text });
+        this.#model.set(of, {
           ...EMPTY,
-          ...this.#model.get(key),
-          key,
-          body: typed(body(), pos, text),
+          ...this.#model.get(of),
+          key: of,
+          body: typed(body(of), pos, text),
         });
-        this.#say(`hosted type ${key} at ${pos}: ${text}`);
+        this.#say(`hosted type ${of} at ${pos}: ${text}`);
       };
       // A plain write appends to what the row holds, which an unfolded edit has not reached yet:
       // the edit merges with it, so plain Convex's row is the model's with the same append.
@@ -1109,6 +1111,14 @@ export class Replay {
           this.#ids.set(key, String(doc._id));
           this.#model.set(key, { ...EMPTY, key });
           await typing("a");
+          const during = this.#key();
+          await this.#registry.mutation("notes:note", { key: during, insert: true });
+          const opened = this.#store.docs(App.TABLE).find((each) => each.key === during);
+          if (opened === undefined)
+            this.#fail("threw", `the hosted insert of ${during} wrote no row`);
+          this.#ids.set(during, String(opened._id));
+          this.#model.set(during, { ...EMPTY, key: during });
+          await typing("a", during);
           await this.#settle();
           await plain("b");
           await edit((row) => `c${row}`);
@@ -1142,6 +1152,7 @@ export class Replay {
             await ctx.db.patch("contracts", stamp._id, { wire: "rotated" });
           });
           await this.#registry.mutation("contracts:reset", {});
+          await typing("z", during);
           for (let slice = this.#store.docs("slices")[0]; slice?.job !== undefined;) {
             const job = this.#store
               .docs("_scheduled_functions")
@@ -1177,6 +1188,14 @@ export class Replay {
               "lost",
               `the reset left ${[...left].map(([table, docs]) => `${docs} ${table}`).join(", ")}`,
             );
+          const written = this.#store.docs(App.TABLE).find((each) => each.key === during);
+          const hosted = Values.text(Registry.value(written?.body ?? ""));
+          if (hosted !== body(during))
+            this.#fail(
+              "lost",
+              `the hosted write made during the reset left ${JSON.stringify(hosted)}, not ${JSON.stringify(body(during))}`,
+            );
+          await typing("q", during);
           const held = this.#store.docs(App.TABLE).find((each) => each.key === key);
           const folded = Values.text(Values.get(Registry.value(held?.rich ?? null), "text"));
           if (folded !== rich(key))
@@ -1191,16 +1210,18 @@ export class Replay {
           await plain("g");
           await edit((row) => row.replace("abd", "abhd"), OTHER);
           await this.#settle();
-          const ref = Lineage.ref(App.TABLE, this.#ids.get(key) ?? "", "body");
-          const render = await this.#store.read(this.#store.now, async (ctx) => {
-            const field = await Field.open(queried(ctx), ref, this.#kind("body"));
-            return field === undefined ? undefined : await field.render();
-          });
-          if (render !== body())
-            this.#fail(
-              "lost",
-              `the field renders ${JSON.stringify(render)}, the row holds ${JSON.stringify(body())}`,
-            );
+          for (const of of [key, during]) {
+            const ref = Lineage.ref(App.TABLE, this.#ids.get(of) ?? "", "body");
+            const render = await this.#store.read(this.#store.now, async (ctx) => {
+              const field = await Field.open(queried(ctx), ref, this.#kind("body"));
+              return field === undefined ? undefined : await field.render();
+            });
+            if (render !== body(of))
+              this.#fail(
+                "lost",
+                `${of}'s field renders ${JSON.stringify(render)}, the row holds ${JSON.stringify(body(of))}`,
+              );
+          }
         });
         return { left, body: body(), rich: rich(key) };
       } catch (error) {

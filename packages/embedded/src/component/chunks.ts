@@ -576,8 +576,8 @@ export const narrow = mutation({
  * it writes what `S` renders. Its row is folded in this transaction by the field's fold, which
  * starts a field not started, as a push's hold folds its own ({@link Holding}), and answers the
  * folded value for the run to render; where that fold does not take it the row is logged for the
- * settle ({@link HostedLaw}). It reaches the state through the stamp alone: `unchanged` while a
- * reset runs, the row holding what the run wrote ({@link HostedReset}). */
+ * settle ({@link HostedLaw}). It reaches the state through the stamp alone: `resetting` while a
+ * reset runs, for the run to store what it wrote in its row ({@link HostedReset}). */
 export const hosted = mutation({
   get args() {
     return {
@@ -596,6 +596,7 @@ export const hosted = mutation({
   get returns() {
     return v.union(
       v.literal("unchanged"),
+      v.literal("resetting"),
       v.id("chunkRows"),
       v.object({ folded: heldValidator() }),
     );
@@ -603,8 +604,8 @@ export const hosted = mutation({
   handler: async (
     ctx,
     { rest, ...args },
-  ): Promise<Id<"chunkRows"> | "unchanged" | { folded: Held }> => {
-    if (!(await Stamp.stands(ctx))) return "unchanged";
+  ): Promise<Id<"chunkRows"> | "unchanged" | "resetting" | { folded: Held }> => {
+    if (!(await Stamp.stands(ctx))) return "resetting";
     const snap: Snap = await ctx.runQuery(
       internal.chunks.hostedState,
       { field: args.field, kind: args.kind, value: args.value },

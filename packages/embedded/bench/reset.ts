@@ -67,7 +67,7 @@ const LISTED_PAGE = 8;
 /** The searched rows behind the page a device opens mid-reset, written `TAILED_WRITES` at a time. */
 const TAILED = 768;
 const TAILED_WRITES = 64;
-/** What the bulk rows' logs weigh together, as a device writes them: past what a slice reads (16 MiB). */
+/** What the bulk rows' started texts weigh together: past what a slice reads (16 MiB). */
 const BULK_BYTES = 24 << 20;
 const WORD = "zebra";
 /** The items the long list holds: past what one record's commands place, and past 2,000. */
@@ -303,7 +303,11 @@ export class ResetCheck {
     await writer.idle();
     const size = Math.min(1 << 20, Math.ceil(BULK_BYTES / scale));
     for (let n = 0; n < scale; n += 1)
-      await writer.mutation(seed, { run: `${run}:bulk`, n, text: "x".repeat(size) });
+      await writer.mutation(seed, { run: `${run}:bulk:${n}`, n, text: "x".repeat(size) });
+    // An insert starts no field (fields/log.yaml, Born): each bulk text's first later write starts
+    // it, so its state holds the text for the reset to clear.
+    for (let n = 0; n < scale; n += 1)
+      await writer.mutation(edit, { run: `${run}:bulk:${n}`, suffix: "y" });
     await writer.idle();
     // The bulk rows' 24 MiB, a rich text's log and pages beside it (fields/log.yaml, Spelled),
     // pass what a cloud deployment writes in a second: the seeds after them wait out its limit.
@@ -589,21 +593,23 @@ export class ResetCheck {
     diagnose = () => `: the survivor ${JSON.stringify(survivor.state())}`;
     await survivor.online(true);
     survivor.watch(whole, { run: survived }, () => undefined);
-    const survivorRejected = await survivor.until<{ origin: string; code: string | null }[]>(
-      rejected,
-      { run: survived },
-      (answer) => answer.length > 0,
-    );
-    const survivorItems = await survivor.until<{ _id: string; v: number }[]>(
-      items,
-      { run: survived },
-      (answer) => same(answer, restoredItems),
-    );
     await survivor.idle();
     const replayedItems = (await hosted.query(items, { run: survived })) as {
       _id: string;
       v: number;
     }[];
+    // Whatever the replay's verdict, the device converges on the deployment's list and holds the
+    // revisions it kept by then: a wait on the expected verdict alone would never end on another.
+    const survivorItems = await survivor.until<{ _id: string; v: number }[]>(
+      items,
+      { run: survived },
+      (answer) => same(answer, replayedItems),
+    );
+    const survivorRejected = await survivor.until<{ origin: string; code: string | null }[]>(
+      rejected,
+      { run: survived },
+      () => true,
+    );
     diagnose = () => "";
     await survivor.destroy();
 

@@ -1053,7 +1053,10 @@ export class System {
     );
     const resolved = this.#model.ids(intent);
     const owner: Hosted = {};
-    const row = typeof logged === "string" && logged !== "unchanged" ? logged : undefined;
+    const row =
+      typeof logged === "string" && logged !== "unchanged" && logged !== "resetting"
+        ? logged
+        : undefined;
     if (row !== undefined) this.#hostings.set(row, owner);
     if (row !== undefined) this.#stood(this.#store.now);
     this.#change((model) => model.apply(resolved), owner);

@@ -31,6 +31,7 @@ import { type Entry, Writes } from "./writes";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Hosted, Removed, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
+import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -177,7 +178,8 @@ export class Mutation {
    * field not started ({@link Hosted}), whose value and version entry it answers to render now; its
    * row's settle woken where that fold does not take it and the log does. A removal's write is
    * diffed from what the row held before the run took its key, and its fold renders only where a
-   * row beside it left a value ({@link Removed}).
+   * row beside it left a value ({@link Removed}). While a reset runs the row takes what the run
+   * wrote, and the field reads it once the reset ends ({@link HostedReset}).
    */
   async hold(ctx: Ctx, capture: Capture, writes: readonly Entry[]): Promise<Render[]> {
     const { component } = this.installation;
@@ -204,7 +206,8 @@ export class Mutation {
         ...(seen === undefined ? {} : { seen }),
       });
       const key = `${table}\u0000${rowId}`;
-      if (typeof hosted === "object") {
+      if (hosted === "resetting") renders.push({ table, rowId, field, value });
+      else if (typeof hosted === "object") {
         const { folded } = hosted;
         if (folded.kind !== "folded" || !folded.shown) continue;
         if (
