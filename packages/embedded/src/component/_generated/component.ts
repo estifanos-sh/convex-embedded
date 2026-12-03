@@ -574,7 +574,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       reminted: FunctionReference<
         "mutation",
         "internal",
-        { after: number; slice: number; table?: string },
+        { after: number; id?: string; slice: number; table?: string },
         null,
         Name
       >;
@@ -582,7 +582,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { slice: number },
-        null | { after: number; index: number; table: string },
+        null | { after: number; id?: string; index: number; table: string },
         Name
       >;
       reset: FunctionReference<
