@@ -228,9 +228,9 @@ impl Txn<'_> {
     }
 
     /// A fresh id for this identity's replica, under the root it keeps, in one transaction with
-    /// the replica's records going again under the fresh id's writer (`fields_rotate`); the id it
-    /// leaves retires sealed, named while a field holds a row of it (docs/spec/sync/reclaim.yaml,
-    /// Sealed).
+    /// the replica's records going again under the fresh id's writer (`fields_rotate`) and its held
+    /// fields taking that writer over (`held_retake`); the id it leaves retires sealed, named while
+    /// a field holds a row of it (docs/spec/sync/reclaim.yaml, Sealed).
     pub(super) fn replica_rotate(&self) -> Result<super::views::replica::Rotated, StorageError> {
         let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
@@ -258,11 +258,22 @@ impl Txn<'_> {
             };
             self.write_replica_for_identity(&identity_key, &replica)?;
             let fresh = Writer::replica(&Hex::encode(&id));
-            let held: Vec<String> = self.fields_rotate(fresh)?.into_iter().collect();
-            self.held_rotate(&held, fresh)
+            self.fields_rotate(fresh)?;
+            #[cfg(feature = "counters")]
+            if crate::UNTAKEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                return Ok(Vec::new());
+            }
+            self.held_retake(fresh)
         })?;
         *self.store().replica_id.lock() = Some(id);
         Ok(super::views::replica::Rotated { id, released })
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: the held fields take the current writer over from every
+    /// writer a rotation retired ([`Txn::held_retake`]), in one transaction.
+    pub(super) fn replica_retake(&self) -> Result<Vec<(String, i64)>, StorageError> {
+        let own = Writer::replica(&Hex::encode(&self.replica_id()?));
+        self.atomic(|| self.held_retake(own))
     }
 
     /// What a clear of `identity` keeps for its queue to settle under the replica it holds, none

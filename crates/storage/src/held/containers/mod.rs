@@ -64,6 +64,7 @@ mod stored;
 mod write;
 
 pub use write::Unkeyed;
+pub(crate) use write::again;
 
 /// A hashed table as allocated: the items it holds without growing, and the bytes of a slot.
 #[cfg(feature = "counters")]

@@ -841,7 +841,9 @@ impl PushLane {
     /// The replica's held state under `writer`, and the most a call's held member measures. The
     /// lane's own rotation took the state over as it rotated (docs/spec/sync/reclaim.yaml,
     /// Rotate); any other writer stands on a cleared or rotated store: its held state is resumed
-    /// from the store, whose rotation moved its fields in its own transaction.
+    /// from the store, whose rotation moved its fields in its own transaction, once the store's
+    /// held fields took the writer over from any writer a rotation retired that one still holds
+    /// unanswered records of (a store before its rotation moved them retired them so).
     fn held_of<'h>(
         slot: &'h mut Option<Held>,
         watch: &mut super::held::Watch,
@@ -853,7 +855,10 @@ impl PushLane {
         }
         let held = match slot.take() {
             Some(held) if held.writer == writer => held,
-            _ => Self::resumed(session, writer)?,
+            _ => {
+                session.store.write(|store| Ok(store.replica().retake()?))?;
+                Self::resumed(session, writer)?
+            }
         };
         let bound = HeldCall::new(
             value::Hex::encode(&writer.0),

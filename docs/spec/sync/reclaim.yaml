@@ -46,13 +46,24 @@ Rotate:
     retired writer with the last of its rows the feed passed, while a held or refused row at or
     below that counter remains; a later rotation keeps every retired writer and moves the counter to its own
     last. The rotation keeps every page the store holds and opens none again, for no open names a
-    replica (sync/pages.yaml, Stateless). Every held field a queued record writes takes the fresh writer
-    over in that transaction, each minted record of it no answer reached going back to its anchors
-    to be minted again under the fresh writer, so no push goes under the fresh writer while a field
-    holds one of its records under the retired one, and every call's held member names the writer
-    of the replica it pushes as (Owners); a field the store opens still writing under a writer a
-    rotation retired, holding records of it no answer reached, takes the current writer over so as
-    it opens. A held field's moved records take the fresh writer's
+    replica (sync/pages.yaml, Stateless). Every held field still writing under the retired writer
+    takes the fresh writer over in that transaction, each minted record of it no answer reached
+    going back to its anchors to be minted again under the fresh writer, so no push goes under the
+    fresh writer while a field holds one of its records under the retired one, and every call's held
+    member names the writer of the replica it pushes as (Owners). A driver's first send takes the
+    current writer over the same way in every held field still writing under a writer a rotation
+    retired, which a field the store opens keeps until then, and in every field holding records no
+    answer reached under such a writer retired before them (a store whose rotation left its fields
+    retired them so as it opened): their writer's range ends at its last answered record and they
+    go on under the current writer, keyed again from where the head holds the retired writer's
+    items. The rotation never depends on one field: a field whose take-over refuses (no index left
+    to retire its writer under, a re-key that refuses a record, a later retired writer holding the
+    counters past the range) keeps its records answered under their writers, and each record it was
+    to move leaves the field refused, kept as a `rejected` revision, its push going as its stub, as
+    a landing's refused re-key leaves one (fields/log.yaml, Unlanded). A record under such a writer
+    that no queued push carries was answered, as a sent one whose push left the queue is
+    (fields/log.yaml, Removed): a carrier's push the store asked the answer of settled it, and it is
+    never moved. A held field's moved records take the fresh writer's
     tie: every key they minted under the device's own name moves to it, and the field folds every
     pending record again under it, never renaming in place, so at a position two writers tie the
     order the view showed under the retired writer's tie can change, as the deployment orders the

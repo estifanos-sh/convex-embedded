@@ -139,18 +139,24 @@ impl Containers {
             self.whole();
         }
         let held = self.own_index();
-        self.rekeyed(heads, own, (foreign, None), held)
+        self.rekeyed(heads, own, (foreign, None), &|_| held)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: the own records go on under a fresh writer of tie
     /// `fresh`, each unsent record's keys minted again on the head under its name as a landing
     /// re-keys them, so each stands where it was written (fields/log.yaml, Unlanded), and each
     /// item id one minted under the retired writer's index put under the name. Over its own head
-    /// the map is the identity, so a re-key that refuses a record is a broken field.
+    /// the map is the identity; a record the re-key still refuses leaves the field and is
+    /// answered, the others keyed without it, as a landing's re-key leaves one.
     ///
     /// The records its push answered stay the current writer's, which retires with them
     /// (docs/spec/sync/reclaim.yaml, Owners): their rows await their status under it.
-    pub fn rotate(&mut self, fresh: Writer) -> Result<(), StorageError> {
+    ///
+    /// # Errors
+    ///
+    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where no index is left to hold the retired writer
+    /// under, nothing moved.
+    pub fn rotate(&mut self, fresh: Writer) -> Result<Vec<Unkeyed>, StorageError> {
         let mut held = self.own_index();
         let answered = self
             .records
@@ -188,23 +194,63 @@ impl Containers {
             .values()
             .any(|record| record.phase == Phase::Local)
         {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        match self.rekeyed(Vec::new(), None, (false, None), held)?.pop() {
-            Some(unkeyed) => Err(unkeyed.refusal),
-            None => Ok(()),
+        self.rekeyed(Vec::new(), None, (false, None), &|_| held)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: the last retired writer's records past `through`, which
+    /// no answer reached, go on under the current writer as a rotation moves them: a store that
+    /// took the current writer over before its rotation moved them retired them with the writer
+    /// they were written under, whose replica the deployment reclaimed. Each is keyed again from
+    /// the index the head holds the retired writer's items under, each item id one minted under
+    /// its dictionary index put under the current writer's name first.
+    pub fn retake(&mut self, through: i64) -> Result<Vec<Unkeyed>, StorageError> {
+        let Some(retired) = self.owners.retired.last_mut() else {
+            return Ok(Vec::new());
+        };
+        let (last, from, index) = (retired.through, retired.holds(), retired.index);
+        retired.through = through;
+        self.unsaved_owners = true;
+        if let Some(index) = index {
+            self.unname(index, through);
         }
+        if !self
+            .records
+            .range(through.saturating_add(1)..=last)
+            .any(|(_, record)| record.phase == Phase::Local)
+        {
+            return Ok(Vec::new());
+        }
+        let own = self.own_index();
+        let held = |counter: i64| {
+            if counter > through && counter <= last {
+                from
+            } else {
+                own
+            }
+        };
+        self.rekeyed(Vec::new(), None, (false, None), &held)
+    }
+
+    /// The index the head holds own record `counter`'s writer's cells under: a retired writer's
+    /// own, else `held`'s.
+    fn holding(&self, counter: i64, held: &dyn Fn(i64) -> u32) -> u32 {
+        self.owners
+            .of(counter)
+            .map_or_else(|| held(counter), Retired::holds)
     }
 
     /// [`Containers::reseed`]; `bare`, the index the view holds this writer's items under and
-    /// the one a bare hold named them under, which the log's ids spell; `held`, the index the
-    /// head holds this writer's cells under, which its records' keys name by its name.
+    /// the one a bare hold named them under, which the log's ids spell; `held`, by a record's
+    /// counter, the index the head holds its writer's cells under, which its keys name by its
+    /// name.
     fn rekeyed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
         (foreign, bare): (bool, Option<(u32, u32)>),
-        held: u32,
+        held: &dyn Fn(i64) -> u32,
     ) -> Result<Vec<Unkeyed>, StorageError> {
         let unsent: Vec<i64> = self
             .records
@@ -226,7 +272,7 @@ impl Containers {
             .iter()
             .map(|counter| {
                 let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
-                let held = self.owners.of(*counter).map_or(held, Retired::holds);
+                let held = self.holding(*counter, held);
                 Ok((record, held, self.author_of(*counter)))
             })
             .collect::<Result<Vec<(&Draft, u32, (Author, Tie))>, StorageError>>()?;
@@ -361,7 +407,7 @@ impl Containers {
         let heads = first.answered(addresses, maps)?;
         let held = self.own_index();
         self.stand();
-        let unkeyed = self.rekeyed(heads, own, (false, bare), held)?;
+        let unkeyed = self.rekeyed(heads, own, (false, bare), &|_| held)?;
         if let Some(bare) = bare {
             self.respell(bare);
         }
@@ -862,7 +908,7 @@ fn folded(fold: Result<Option<StorageError>, StorageError>) -> Result<(), Storag
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn again(refusal: &StorageError) -> StorageError {
+pub(crate) fn again(refusal: &StorageError) -> StorageError {
     match refusal {
         StorageError::Inadmissible(code, message) => {
             StorageError::Inadmissible(*code, message.clone())

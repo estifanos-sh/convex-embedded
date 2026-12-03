@@ -86,6 +86,15 @@ pub static HELD_SHOWN: [std::sync::atomic::AtomicU64; 2] = [
 /// its transaction back and ending the driver (docs/spec/storage/outbox.md, Withdrawn).
 #[cfg(feature = "counters")]
 pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// For the bench alone: the next held field's take-over of a rotation's fresh writer refuses, as
+/// one no index is left to retire its writer under does (docs/spec/sync/reclaim.yaml, Rotate).
+#[cfg(feature = "counters")]
+pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// For the bench alone: the next rotation leaves the held fields under the writer it retires, as
+/// a store before its rotation took its held fields over did (docs/spec/sync/reclaim.yaml,
+/// Rotate).
+#[cfg(feature = "counters")]
+pub static UNTAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();

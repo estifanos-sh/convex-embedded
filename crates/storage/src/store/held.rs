@@ -16,7 +16,7 @@ use super::Txn;
 use super::batch::BatchRows;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Mutation, Phase};
+use crate::held::{Field, Mutation, Phase, Unkeyed};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::Turn;
 use crate::push::HeldRow;
@@ -1123,7 +1123,7 @@ impl Txn<'_> {
     /// push the outbox queues no more was answered, the deployment having run it
     /// (docs/spec/fields/log.yaml, Removed). It takes the writer the store writes as before any
     /// frame spells its own records against that writer's tie (docs/spec/sync/peers.yaml,
-    /// Indexed).
+    /// Indexed), but from a writer a rotation retired.
     fn held_opened(
         &self,
         identity: &str,
@@ -1165,57 +1165,112 @@ impl Txn<'_> {
         let own = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
         field.frame_as(principal(identity), own, 0);
         if let Some(own) = own {
-            if self.held_rotated(&field, own)? {
-                field.rotate(own)?;
-            } else {
+            // docs/spec/sync/reclaim.yaml, Rotate: a field still writing under a writer a
+            // rotation retired is taken over by `held_retake`, never succeeded here.
+            let sealed = match field.owners().writer {
+                Some(writer) if writer != own => self.held_sealed()?.contains(&writer),
+                _ => false,
+            };
+            if !sealed {
                 field.write_as(own)?;
             }
         }
         Ok(Some(field))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: whether `field` still writes under a writer the
-    /// replica retired by a rotation, holding records of it no answer reached, as a store a
-    /// rotation committed before its held fields were taken over holds it: they move to `own` as
-    /// the rotation moves them. A writer a fresh open retired is sealed only once none of its
-    /// records is queued, so a sealed writer the field holds unanswered records of is a rotation's.
-    fn held_rotated(&self, field: &Field, own: sequence::Writer) -> Result<bool, StorageError> {
-        let Some(writer) = field.owners().writer.filter(|writer| *writer != own) else {
-            return Ok(false);
-        };
-        if !field.unanswered() {
-            return Ok(false);
-        }
+    /// docs/spec/sync/reclaim.yaml, Rotate: the writers the replica retired sealed, whose
+    /// replica the deployment holds no more.
+    fn held_sealed(&self) -> Result<Vec<sequence::Writer>, StorageError> {
         Ok(self
             .replica_record()?
             .retired
             .iter()
-            .any(|retired| retired.sealed && own_writer(&retired.id) == writer))
+            .filter(|retired| retired.sealed)
+            .map(|retired| own_writer(&retired.id))
+            .collect())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the held fields `names` take the fresh writer over in
-    /// the rotation's transaction, so no record a queued push carries stands under the retired
-    /// writer once the replica names the fresh one: each field's released records, by name.
-    pub(crate) fn held_rotate(
+    /// docs/spec/sync/reclaim.yaml, Rotate: every held field takes `own`, the replica's current
+    /// writer, over from each writer the replica retired sealed, in the transaction under way (a
+    /// rotation's, or the first send's of a driver), so no record a queued push carries stands
+    /// under a writer whose replica the deployment holds no more: a field still writing under one
+    /// rotates to `own`, and one whose retired writer still holds records no answer reached (a
+    /// store before the rotation took its fields over retired them so as it opened) moves them
+    /// to `own` as the rotation would have. A field's take-over that refuses leaves the store's
+    /// rotation standing: each record it was to move leaves the field refused, kept as a
+    /// `rejected` revision, and its push goes as its stub, as a re-key's refusal does
+    /// (docs/spec/fields/log.yaml, Unlanded). A record no queued push names was answered
+    /// ([`retaken`]). Each field's released records, by name.
+    // docs/spec/principles.yaml, NoLoss
+    pub(crate) fn held_retake(
         &self,
-        names: &[String],
-        fresh: sequence::Writer,
+        own: sequence::Writer,
     ) -> Result<Vec<(String, i64)>, StorageError> {
+        let sealed = self.held_sealed()?;
+        if sealed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names: Vec<String> = self
+            .holds()?
+            .fields
+            .iter()
+            .filter(|(_, field)| {
+                field
+                    .owners()
+                    .writer
+                    .is_some_and(|writer| writer != own && sealed.contains(&writer))
+                    || !field.stranded(&sealed).is_empty()
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let queued = self.held_queued()?;
         let mut released = Vec::new();
-        self.held_with(names, &mut |holds| {
-            for name in names {
-                if let Some(field) = holds.fields.get_mut(name) {
-                    released.extend(
-                        field
-                            .rotate(fresh)?
-                            .into_iter()
-                            .map(|counter| (name.clone(), counter)),
-                    );
+        self.held_with(&names, &mut |holds| {
+            for name in &names {
+                let Some(field) = holds.fields.get_mut(name) else {
+                    continue;
+                };
+                let carried = queued.get(name);
+                let (moved, refused) = retaken(field, own, &sealed, &|counter| {
+                    carried.is_some_and(|carried| carried.contains(&counter))
+                })?;
+                released.extend(moved.into_iter().map(|counter| (name.clone(), counter)));
+                for unkeyed in refused {
+                    holds.unkeyed.push((name.clone(), unkeyed.counter));
+                    holds.reject(Rejected {
+                        field: name.clone(),
+                        shown: unkeyed.shown,
+                        mutation_id: unkeyed.mutation.id,
+                        time: unkeyed.mutation.time,
+                        rejection: Some(refusing(&unkeyed.refusal)),
+                    });
                 }
             }
             Ok(())
         })?;
         Ok(released)
+    }
+
+    /// The held records the queued pushes carry, by field.
+    fn held_queued(&self) -> Result<BTreeMap<String, BTreeSet<i64>>, StorageError> {
+        let identity = self.identity_key.read();
+        let queue = self
+            .driver
+            .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?;
+        drop(identity);
+        let mut queued: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+        for (_, id) in queue {
+            let Some(push) = self.queued_push_held(&id)? else {
+                continue;
+            };
+            for row in push.held {
+                queued.entry(row.field).or_default().insert(row.counter);
+            }
+        }
+        Ok(queued)
     }
 
     /// Each of `rows`, the held records a frame of member `me` names, as the frame carries it:
@@ -1546,6 +1601,86 @@ fn by_field(held: &[(String, String, String, i64, Vec<u8>)]) -> BTreeMap<String,
             .push(*counter);
     }
     fields
+}
+
+/// docs/spec/sync/reclaim.yaml, Rotate: `field` takes `own` over from the writers `sealed`
+/// ([`Txn::held_retake`]): the records released, and those that left it refused. A record no
+/// queued push carries was answered, as a sent one whose push left the queue is
+/// (docs/spec/fields/log.yaml, Removed): a carrier's push this store asked the answer of settled
+/// it, and it awaits its status under the writer it was written under. Once the take-over ends,
+/// no record no answer reached stands under a sealed writer: one the take-over refused, or left
+/// below a record answered under that writer, leaves the field refused.
+fn retaken(
+    field: &mut Field,
+    own: sequence::Writer,
+    sealed: &[sequence::Writer],
+    queued: &dyn Fn(i64) -> bool,
+) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
+    for counter in field.stranded(sealed) {
+        if !queued(counter) {
+            field.answered(counter);
+        }
+    }
+    let moving = field.stranded(sealed);
+    let (released, mut refused, left, refusal) = match take(field, own, sealed) {
+        Ok((released, unkeyed)) => (released, unkeyed, field.stranded(sealed), unmoved()),
+        Err(refusal) => (Vec::new(), Vec::new(), moving, refusal),
+    };
+    for counter in left {
+        refused.extend(field.unkey(counter, &refusal)?);
+    }
+    Ok((released, refused))
+}
+
+/// [`retaken`]'s moves: each sealed retired writer's records no answer reached, then the field's
+/// own writer where it is sealed.
+fn take(
+    field: &mut Field,
+    own: sequence::Writer,
+    sealed: &[sequence::Writer],
+) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
+    #[cfg(feature = "counters")]
+    if crate::REFUSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return Err(StorageError::Invariant(
+            "the bench refused a held field's take-over".to_owned(),
+        ));
+    }
+    let mut released = Vec::new();
+    let mut refused = Vec::new();
+    let retired: Vec<sequence::Writer> = field
+        .owners()
+        .retired
+        .iter()
+        .map(|retired| retired.writer)
+        .filter(|writer| sealed.contains(writer))
+        .collect();
+    for writer in retired {
+        if field.stranded(&[writer]).is_empty() {
+            continue;
+        }
+        let (moved, unkeyed) = field.retake(writer)?;
+        released.extend(moved);
+        refused.extend(unkeyed);
+    }
+    if field
+        .owners()
+        .writer
+        .is_some_and(|writer| writer != own && sealed.contains(&writer))
+    {
+        let (moved, unkeyed) = field.rotate(own)?;
+        released.extend(moved);
+        refused.extend(unkeyed);
+    }
+    Ok((released, refused))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unmoved() -> StorageError {
+    StorageError::Invariant(
+        "a held record no answer reached stands under a writer whose replica is retired".to_owned(),
+    )
 }
 
 /// The rejection a held record the store refused keeps: a field's limit by the code it names,

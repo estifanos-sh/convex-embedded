@@ -128,6 +128,21 @@ impl Owners {
         Ok(Some(retired))
     }
 
+    /// Whether the current writer can retire: an index is left to hold it under.
+    ///
+    /// # Errors
+    ///
+    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where every index of the space is held.
+    pub fn retirable(&self) -> Result<(), StorageError> {
+        if self.writer.is_none() {
+            return Ok(());
+        }
+        self.taken
+            .highest(RETIRED, 0)
+            .map(drop)
+            .ok_or_else(exhausted)
+    }
+
     /// The held indexes taken, retired writers' and session writers' alike.
     #[must_use]
     pub const fn taken(&self) -> &Runs {

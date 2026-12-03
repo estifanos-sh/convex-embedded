@@ -29,11 +29,20 @@ impl Replica<'_> {
     /// fresh id's writer, counted from 0 on the wire, and it holds no pin. A record its push
     /// answered stays the retired writer's (docs/spec/sync/reclaim.yaml, Rotate), which the
     /// replica names, sealed, while a field holds a row of it (docs/spec/sync/reclaim.yaml,
-    /// Sealed). The held fields its queued records write take the fresh writer over in the same
-    /// transaction; it answers the fresh id and each held record released, by field and counter,
-    /// to be minted again under the fresh writer's tie.
+    /// Sealed). The held fields take the fresh writer over in the same transaction ([`Self::retake`]);
+    /// it answers the fresh id and each held record released, by field and counter, to be minted
+    /// again under the fresh writer's tie.
     pub fn rotate(&self) -> Result<Rotated, StorageError> {
         self.store.lock().replica_rotate()
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: the held fields take the current writer over from each
+    /// writer a rotation retired that a field still writes under, or whose records no answer
+    /// reached it still holds, as a rotation takes them; a record that cannot go under it leaves
+    /// its field refused, kept as a `rejected` revision. The records released to be minted again
+    /// under the current writer's tie, by field and counter.
+    pub fn retake(&self) -> Result<Vec<(String, i64)>, StorageError> {
+        self.store.lock().replica_retake()
     }
 
     /// docs/spec/storage/durability.md, Marker: before the first send of a stretch, a push or a

@@ -9,6 +9,7 @@ use sequence::{Kind, Writer};
 use value::{Domain, Hasher, Value};
 
 use super::containers::Origin;
+use super::containers::{Unkeyed, again};
 use super::flush::{Flush, Stored, Writing};
 use super::record::{Dot, Emptied, Mutation, Pair, Phase};
 use super::{Chars, Containers, Saved};
@@ -193,34 +194,120 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: a restored copy's collision moves every record no
-    /// answer reached to `fresh`; the dictionary names it apart.
-    pub fn disown(&mut self, fresh: Writer) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.disown(fresh),
-            Self::Kinds(containers) => containers.rotate(fresh),
-        }
-    }
-
     /// docs/spec/sync/reclaim.yaml, Rotate: the store rotated to `fresh`, and every record no
     /// answer reached moves to it, each minted one going back to its anchors to be minted again
-    /// under the fresh writer's tie: the counters released.
+    /// under the fresh writer's tie: the counters released, and the records the re-key refused,
+    /// which left the field.
     ///
     /// # Errors
     ///
     /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where no index is left to hold the retired writer
-    /// under.
-    pub fn rotate(&mut self, fresh: Writer) -> Result<Vec<i64>, StorageError> {
-        let minted: Vec<i64> = self
-            .recorded()
-            .filter(|record| record.phase == Phase::Minted && !record.answered)
-            .map(|record| record.counter)
-            .collect();
+    /// under, checked before anything moves.
+    pub fn rotate(&mut self, fresh: Writer) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
+        if self.owners().writer != Some(fresh) {
+            self.owners().retirable()?;
+        }
+        let minted = self.unanswered_minted(i64::MIN, i64::MAX);
         for counter in &minted {
             self.release(*counter)?;
         }
-        self.disown(fresh)?;
-        Ok(minted)
+        let unkeyed = match self {
+            Self::Text(chars) => {
+                chars.disown(fresh)?;
+                Vec::new()
+            }
+            Self::Kinds(containers) => containers.rotate(fresh)?,
+        };
+        Ok((minted, unkeyed))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: the records of the retired writer `sealed`, whose
+    /// replica a rotation retired, that no answer reached go on under the current writer, as the
+    /// rotation would have moved them had the field not taken the current writer over before it
+    /// (a store before the rotation moved its held fields kept them retired so): its range ends at
+    /// the last of its records an answer reached, each minted one released first. The counters
+    /// released, and the records the re-key refused.
+    ///
+    /// # Errors
+    ///
+    /// A retired writer after `sealed`'s holds the counters past its range, so none can move to
+    /// the current writer.
+    pub fn retake(&mut self, sealed: Writer) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
+        let retired = &self.owners().retired;
+        let Some(at) = retired.iter().position(|retired| retired.writer == sealed) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        if at + 1 != retired.len() {
+            return Err(unretaken());
+        }
+        let floor = at
+            .checked_sub(1)
+            .and_then(|before| retired.get(before))
+            .map_or(i64::MIN, |before| before.through);
+        let last = retired.get(at).map_or(floor, |retired| retired.through);
+        let through = self
+            .recorded()
+            .filter(|record| record.counter > floor && record.counter <= last)
+            .filter(|record| record.phase == Phase::Sent || record.answered)
+            .map(|record| record.counter)
+            .max()
+            .unwrap_or(floor);
+        let minted = self.unanswered_minted(through, last);
+        for counter in &minted {
+            self.release(*counter)?;
+        }
+        let unkeyed = match self {
+            Self::Text(chars) => {
+                chars.retake(through);
+                Vec::new()
+            }
+            Self::Kinds(containers) => containers.retake(through)?,
+        };
+        Ok((minted, unkeyed))
+    }
+
+    /// The minted records past `from` through `to` no answer reached.
+    fn unanswered_minted(&self, from: i64, to: i64) -> Vec<i64> {
+        self.recorded()
+            .filter(|record| record.counter > from && record.counter <= to)
+            .filter(|record| record.phase == Phase::Minted && !record.answered)
+            .map(|record| record.counter)
+            .collect()
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: each record no answer reached that stands under one
+    /// of `sealed`, writers whose replica the deployment holds no more, which no call can carry.
+    #[must_use]
+    pub fn stranded(&self, sealed: &[Writer]) -> Vec<i64> {
+        self.recorded()
+            .filter(|record| record.phase != Phase::Sent && !record.answered)
+            .filter(|record| {
+                self.owners()
+                    .writer_of(record.counter)
+                    .is_some_and(|writer| sealed.contains(&writer))
+            })
+            .map(|record| record.counter)
+            .collect()
+    }
+
+    /// Record `counter` leaves the field refused by `refusal`, as it showed once written: its
+    /// revision is the caller's to keep (docs/spec/mutations/revisions.yaml).
+    pub fn unkey(
+        &mut self,
+        counter: i64,
+        refusal: &StorageError,
+    ) -> Result<Option<Unkeyed>, StorageError> {
+        let Some(mutation) = self.record(counter).map(|record| record.mutation.clone()) else {
+            return Ok(None);
+        };
+        let shown = self.image(counter)?;
+        self.refuse(counter)?;
+        Ok(Some(Unkeyed {
+            counter,
+            mutation,
+            shown,
+            refusal: again(refusal),
+        }))
     }
 
     /// Whether the field holds a record of its current writer no answer reached and no call
@@ -1060,4 +1147,14 @@ fn texts(value: &Value, out: &mut FxHashSet<String>) {
         }
         _ => {}
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unretaken() -> StorageError {
+    StorageError::Invariant(
+        "a rotation's retired writer holds records no answer reached under a later retired writer"
+            .to_owned(),
+    )
 }

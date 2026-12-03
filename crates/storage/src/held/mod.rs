@@ -438,6 +438,15 @@ impl Chars {
         Ok(())
     }
 
+    /// docs/spec/sync/reclaim.yaml, Rotate: the last retired writer's records past `through`, which
+    /// no answer reached, go on under the current writer as a rotation moves them ([`Self::disown`]).
+    pub fn retake(&mut self, through: i64) {
+        if let Some(retired) = self.owners.retired.last_mut() {
+            retired.through = through;
+            self.unsaved.owned();
+        }
+    }
+
     /// The retired writers none of whose records the field holds leave it (Containers'
     /// `retire_spent`).
     pub(super) fn retire_spent(&mut self) {
