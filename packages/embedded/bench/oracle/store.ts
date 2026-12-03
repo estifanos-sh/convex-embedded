@@ -492,6 +492,8 @@ export interface Ctx {
  * inserts takes the hosted id its device minted. */
 export class Versions {
   readonly #versions: Tables[] = [new Map()];
+  /** What each version's commit wrote, by the version's index. */
+  readonly #writes: (readonly Write[])[] = [[]];
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads. */
   readonly counted = { ranges: 0, gets: 0 };
@@ -512,6 +514,8 @@ export class Versions {
     reads: [],
     writes: [],
   };
+  /** What the last query read, as a subscription's read set holds it. */
+  queried: readonly Read[] = [];
 
   /** What the deployment's mutations spent (`growth.ts`): every count of {@link counted}, and the
    * documents they read and wrote, the bytes written and the further reads of a push, outside any
@@ -668,7 +672,9 @@ export class Versions {
     if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
     const at = Math.max(0, Math.min(version, this.now));
     const txn = new Txn(base, this, false, at);
-    return await body(this.#ctx(txn, at));
+    const out = await body(this.#ctx(txn, at));
+    this.queried = txn.reads;
+    return out;
   }
 
   /** A mutation at the newest version, committed as the next one unless it throws. */
@@ -686,6 +692,7 @@ export class Versions {
     for (const doc of txn.written)
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;
     this.#versions.push(txn.tables);
+    this.#writes.push(txn.writes);
     for (const { table, after } of txn.writes)
       this.written.set(
         table,
@@ -699,6 +706,12 @@ export class Versions {
   /** Every version after `version` undone, as if the mutations that committed them never ran. */
   drop(version: number): void {
     this.#versions.length = Math.max(1, version + 1);
+    this.#writes.length = this.#versions.length;
+  }
+
+  /** What the commits after `version` wrote, oldest first. */
+  since(version: number): Write[] {
+    return this.#writes.slice(version + 1).flat();
   }
 
   /** The reads of `reads` a write of `writes` lands in, as Convex's OCC check finds them: a

@@ -63,11 +63,13 @@ Diverged:
     field the restore took whole answers nothing the same way, for nothing the deployment holds
     tells the two apart. What it wrote is the newest counter whose answer it holds: an identity read
     names it with the store's writer and answers `diverged` when that writer's admission
-    (mutations/admission.yaml, Counter) stands below it, read again as that admission moves, for the
-    device keeps the read subscribed (sync/reset.md, Identity), naming its counter anew at each
-    connect and its writer anew at each rotation (sync/reset.md, Denied), which catches a
-    device whose cursor never passed its own rows, and (sync/reset.md, Forgotten) stays what a
-    device that was connected across the restore meets at its next push. Both are read after what
+    (mutations/admission.yaml, Counter) stands below it, read only below it, so the read runs again
+    when a restore moves the admission there and never at a push admitted past it, for the device
+    keeps the read subscribed (sync/reset.md, Identity), naming its counter anew at each connect
+    and its writer anew at each rotation (sync/reset.md, Denied), which catches a device whose
+    cursor never passed its own rows, and (sync/reset.md, Forgotten) stays what a device meets at
+    its next push when it was connected across the restore, or the restore took the writer's
+    admission whole, which no read below the counter tells from one standing past it. Both are read after what
     refuses a caller: the feed's capability, the identity read's standing, so `diverged` discloses
     nothing to another identity. A restore at or past both leaves them, and the device goes on: what
     it holds is a prefix of what the deployment holds. The device meets `diverged` as another epoch

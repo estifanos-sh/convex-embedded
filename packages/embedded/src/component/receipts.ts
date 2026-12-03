@@ -4,18 +4,19 @@ import { Replicas } from "./sequenced/replicas";
 import { Bytes } from "./sequenced/bytes";
 import { Writer } from "../sequence/id";
 import { query } from "./server";
-import type { Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 
 export const experimental_reuseContext = true;
 
-/** {@link Resend}: `0`, below every counter, for a writer no replica row holds. */
-export const through = query({
+/** {@link Diverged}: whether `writer`'s admission stands below `through`; none for a writer no
+ * replica row holds. */
+export const below = query({
   get args() {
-    return { writer: v.bytes() };
+    return { writer: v.bytes(), through: v.number() };
   },
   get returns() {
-    return v.number();
+    return v.boolean();
   },
-  handler: async (ctx, { writer }) =>
-    (await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex))?.readyThrough ?? 0,
+  handler: async (ctx, { writer, through }) =>
+    await Replicas.below(ctx.db, new Writer(Bytes.of(writer)).hex, through),
 });

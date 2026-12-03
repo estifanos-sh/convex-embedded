@@ -45,6 +45,7 @@ import type { Moved, Signed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
 import type { Sealed, Taken } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
 export interface Claimed {
   readonly writer: ArrayBuffer;
@@ -110,6 +111,22 @@ export class Replicas {
       .query("admissions")
       .withIndex("by_writer", (q) => q.eq("writer", hex))
       .unique();
+  }
+
+  /** {@link Diverged}: whether `hex`'s admission stands below `through`, read by the index range
+   * below it alone, so a subscription reading it runs again only when a restore moves the admission
+   * there, never at a push admitted past it. */
+  static async below(
+    this: void,
+    db: QueryCtx["db"],
+    hex: string,
+    through: number,
+  ): Promise<boolean> {
+    const row = await db
+      .query("admissions")
+      .withIndex("by_writer", (q) => q.eq("writer", hex).lt("readyThrough", through))
+      .first();
+    return row !== null;
   }
 
   static async named(

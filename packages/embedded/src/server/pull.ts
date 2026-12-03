@@ -239,8 +239,10 @@ export class Pull {
       const diverged =
         standing === "current" &&
         args.answered !== undefined &&
-        (await ctx.runQuery(component.receipts.through, { writer: args.answered.writer })) <
-          args.answered.through;
+        (await ctx.runQuery(component.receipts.below, {
+          writer: args.answered.writer,
+          through: args.answered.through,
+        }));
       return {
         identity: principal?.identity ?? null,
         ...(principal === undefined ? {} : { identityKey: principal.key }),

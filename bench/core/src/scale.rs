@@ -90,6 +90,8 @@
 //! - `keystroke <pack> <socket> [seeds] [dir]`: the `kinds-typed` keystroke, `kinds:edit` run by the
 //!   device and hosted by another client over one row, each `_id` the device's run read writable
 //!   (`keystroke.rs`).
+//! - `lazy <pack> <socket> [dir]`: the subscription runs a keystroke into a body a held list never
+//!   reads makes, and a push of another table beside it, over the same deployment (`lazy.rs`).
 //! - `first <pack> <socket> [dir]`: a hosted watch added on a core's first connection, opened and
 //!   handed the same deployment's rows (`first.rs`).
 //! - `denied <pack> <socket> [dir] [case]`: the device's answered writes a reset cleared untold (a
@@ -161,6 +163,7 @@ mod inserted;
 mod keeps;
 mod keysload;
 mod keystroke;
+mod lazy;
 mod masked;
 mod members;
 mod mixed;
@@ -293,6 +296,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("answered") => answered::run(&args[1..]),
         Some("removed") => removed::run(&args[1..]),
         Some("keystroke") => keystroke::run(&args[1..]),
+        Some("lazy") => lazy::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),

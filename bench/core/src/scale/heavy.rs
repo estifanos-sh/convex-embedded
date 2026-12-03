@@ -128,6 +128,23 @@ impl Socket {
             .collect())
     }
 
+    /// The runs of the core's subscriptions so far that a commit since each one's last run wrote
+    /// into what it read, the runs Convex makes, by the request's kind (an `embedded:pull`'s) or
+    /// the function's path.
+    pub(super) fn invalidated(&mut self) -> Result<BTreeMap<String, u64>, String> {
+        let answer = self.line(r#"{"pulls":true}"#)?;
+        Ok(answer["pulls"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(kind, runs)| {
+                runs["invalidated"]
+                    .as_u64()
+                    .map(|runs| (kind.clone(), runs))
+            })
+            .collect())
+    }
+
     /// The bytes every committed mutation of the deployment wrote so far, summed over its tables.
     pub(super) fn written(&mut self) -> Result<u64, String> {
         let answer = self.line(r#"{"written":true}"#)?;

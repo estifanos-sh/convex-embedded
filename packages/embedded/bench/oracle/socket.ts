@@ -36,7 +36,9 @@
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
  * the scheduled jobs run so far by name, the documents they read and wrote, and those a release
  * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
- * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"written": true}` the bytes every
+ * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pulls": true}` each query's runs
+ * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, invalidated}}}`);
+ * `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
@@ -47,7 +49,8 @@
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
  * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
- * the index ranges and point reads it spent, on stderr at the end.
+ * the index ranges and point reads it spent and whether a commit since its last run wrote into what
+ * that run read (`invalidated`), the run Convex makes of a subscription, on stderr at the end.
  */
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -94,7 +97,7 @@ import { components } from "../linear/convex/mount";
 import schema from "../linear/convex/schema";
 import { pull, push } from "../linear/convex/embedded";
 import { Registry } from "./registry";
-import { Versions } from "./store";
+import { type Read, Versions } from "./store";
 
 /** The most scheduled job runs one mutation's settle takes, each answered with a transition. */
 const JOBS = 4_000;
@@ -103,6 +106,8 @@ interface Subscribed {
   readonly udfPath: string;
   readonly args: Value;
   value?: string;
+  /** What its last run read, and the version it read at. */
+  read?: { readonly reads: readonly Read[]; readonly at: number };
 }
 
 /** A frame's field as a count, or a typed refusal of the frame. */
@@ -145,7 +150,10 @@ class Socket {
     spent: Record<string, { read: number; written: number }>;
   } = { runs: 0, read: 0, written: 0, conflicted: {}, spent: {} };
   /** Each pull kind's runs and the index ranges and point reads they spent. */
-  readonly pulls = new Map<string, { runs: number; ranges: number; gets: number }>();
+  readonly pulls = new Map<
+    string,
+    { runs: number; ranges: number; gets: number; invalidated: number }
+  >();
 
   /** `contexts`: each module's context reads, as the build counts them into the application's pack. */
   constructor(contexts: Readonly<Record<string, number>>) {
@@ -213,16 +221,22 @@ class Socket {
     const request: unknown = Reflect.get(Object(query.args), "request");
     const kind = String(Reflect.get(Object(request), "kind") ?? query.udfPath);
     const before = { ...this.#store.counted };
+    const invalidated =
+      query.read !== undefined &&
+      this.#store.overlap(query.read.reads, this.#store.since(query.read.at)).length > 0;
+    const at = this.#store.now;
     try {
       const value = convexToJson(
         Registry.value(await this.#registry.query(query.udfPath, query.args)),
       );
       const text = JSON.stringify(value);
       query.value = text;
+      query.read = { reads: this.#store.queried, at };
       return { type: "QueryUpdated", value, logLines: [] };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
       query.value = `error:${String(error)}`;
+      query.read = undefined;
       return {
         type: "QueryFailed",
         errorMessage: error instanceof Error ? error.message : String(error),
@@ -230,8 +244,9 @@ class Socket {
         ...(data === undefined ? {} : { errorData: convexToJson(Registry.value(data)) }),
       };
     } finally {
-      const held = this.pulls.get(kind) ?? { runs: 0, ranges: 0, gets: 0 };
+      const held = this.pulls.get(kind) ?? { runs: 0, ranges: 0, gets: 0, invalidated: 0 };
       held.runs += 1;
+      if (invalidated) held.invalidated += 1;
       held.ranges += this.#store.counted.ranges - before.ranges;
       held.gets += this.#store.counted.gets - before.gets;
       this.pulls.set(kind, held);
@@ -594,6 +609,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "ran") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "pulls") === true) {
+    process.stdout.write(
+      `${JSON.stringify({ frames: [], pulls: Object.fromEntries(socket.pulls) })}\n`,
+    );
     continue;
   }
   if (Reflect.get(Object(asked), "written") === true) {

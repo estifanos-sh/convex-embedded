@@ -196,7 +196,9 @@ export default defineSchema({
   /**
    * Each writer's admission: its cursor, its clock, the counter its device last acknowledged,
    * and its session chain at its cursor. A replica's writer is its device's; a field's hosted
-   * writer has one too.
+   * writer has one too. Indexed by its cursor within its writer, so an identity read reads it only
+   * below the counter it names, which no push admitted past that moves
+   * (docs/spec/sync/drift.yaml, Diverged).
    */
   admissions: defineTable({
     writer: v.string(),
@@ -225,7 +227,7 @@ export default defineSchema({
     low: v.optional(v.number()),
     /** A later writer of its root named it retired: nothing more of it is admitted ({@link Sealed}). */
     sealed: v.optional(v.literal(true)),
-  }).index("by_writer", ["writer"]),
+  }).index("by_writer", ["writer", "readyThrough"]),
   /**
    * A writer's receipts its device has not acknowledged, one document a component call that
    * settled records, holding each of its counters `from` through `through` in order ({@link Resend});
