@@ -74,6 +74,17 @@ it note nothing; under any other, a write notes its key in an undo log the trans
 its commit. Taking a savepoint back costs what its unit staged, so a unit refused costs only its
 own work and no other unit's.
 
+## Cached
+
+What the store holds in memory of a transaction's work, its held fields among it (their records,
+views and landings, and the refilings, refusals and fallen rows the replication driver takes), and
+what the driver holds beside them, moves only with that transaction's commit: a transaction, or a
+savepoint of it, taken back takes back what it moved there. Each held field it touched is read again
+from the store as the rollback leaves it, at its next touch, and the driver's held state stands as
+the pass over those fields began. So a commit that fails leaves memory as the store holds it, and its
+work, run again, runs as if it never ran: a refused record is still held, and kept as a `rejected`
+revision when its refusal runs again, and no change a flush wrote is lost with the flush.
+
 ## Order
 
 A log precedes the manifest naming the next, a segment (synced when finished) the manifest naming it,

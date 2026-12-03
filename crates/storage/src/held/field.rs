@@ -400,6 +400,14 @@ impl Field {
         }
     }
 
+    /// Read again from its store after a rollback, its row may not show its view: the next pass
+    /// that names it renders it (docs/spec/storage/durability.md, Cached).
+    pub fn stale(&self) {
+        if let Self::Kinds(containers) = self {
+            containers.stale();
+        }
+    }
+
     /// Whether it holds a record the deployment has not folded.
     #[must_use]
     pub fn pending(&self) -> bool {

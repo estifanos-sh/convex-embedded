@@ -27,7 +27,10 @@
 //! that answer settles, before its call's end (`remote::CUT`), so the reopened store holds each of
 //! its records answered retracted exactly as a close leaves them (docs/spec/fields/log.yaml,
 //! Prepared), the failed case failing that answer's commit once (`remote::FAIL`), which settles it
-//! again as if it never ran, and the relaunched cases
+//! again as if it never ran, the refused case failing the refused split's answer's commit once its
+//! refused records' fields flushed and their `rejected` revisions were written (`storage::FAIL`),
+//! which settles it again keeping every revision the case that never fails keeps
+//! (docs/spec/storage/durability.md, Cached), and the relaunched cases
 //! before it is sent, its answer landing before the app subscribes again, then split again before
 //! it does: either way the record leaves its view only with its rows. A block still named, or a
 //! forwarded one never named, once the core and the deployment quiet waits on an event that never
@@ -117,6 +120,9 @@ struct Refiled {
     /// the device's write and half the deployment's answer: the write being split, the block and
     /// both stamps.
     torn: Vec<String>,
+    /// The revisions the store kept, and the held records its fields hold, once the core closed.
+    kept: u64,
+    records: u64,
 }
 
 impl Refiled {
@@ -232,6 +238,12 @@ enum Reopen {
     /// Never reopened, its push's answer settling first in a commit that fails transiently once
     /// its held records' verdicts ran ([`remote::FAIL`]), rolled back and settled again.
     Failed,
+    /// Never reopened, the refused split's answer settling first in a commit that fails
+    /// transiently once its refused records' fields flushed and their `rejected` revisions were
+    /// written ([`storage::FAIL`]), rolled back, the held fields with it, and settled again: its
+    /// store keeps every revision and holds every held record the case that never fails does
+    /// (docs/spec/storage/durability.md, Cached).
+    Refused,
 }
 
 /// A run of the stage: the deployment's scheduler held until a release or not, each mutation's
@@ -322,6 +334,9 @@ fn resolved(
 ) -> Result<Option<CoreAnswer>, String> {
     if case.reopen == Reopen::Failed && write == "unwritten" {
         remote::FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if case.reopen == Reopen::Refused && write == "refused" {
+        storage::FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     loop {
         if let Some(answer) = driven.settled(call) {
@@ -445,6 +460,39 @@ fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled
     ran
 }
 
+/// The revisions the store at `path` keeps, and the held records its fields hold, as a reopen
+/// reads them.
+fn stored(pack: &str, path: &Path) -> Result<(u64, u64), String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let store = storage::EmbeddedStore::open(
+        &db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        super::device::now(1),
+    )
+    .map_err(failed)?;
+    let schema = super::device::schema(&super::device::place(pack, &path.join("laid"))?)?;
+    store.migration().prepare(&schema).map_err(failed)?;
+    let kept = store.doc().count().read("__e_revisions").map_err(failed)?;
+    let (records, _) = store
+        .fields()
+        .held(&[], |holds| {
+            Ok(holds
+                .fields
+                .values()
+                .map(|field| field.recorded().count())
+                .sum::<usize>())
+        })
+        .map_err(failed)?;
+    Ok((
+        u64::try_from(kept).unwrap_or(0),
+        u64::try_from(records).unwrap_or(0),
+    ))
+}
+
 /// What the core and the deployment hold once the stage quieted: the outline, the page and the
 /// deployment's outline, and every failure the core stated.
 fn ended(
@@ -457,6 +505,10 @@ fn ended(
     if remote::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
         out.failures
             .push("no answer of a push carrying held records settled".to_owned());
+    }
+    if storage::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        out.failures
+            .push("no held pass kept a refused record".to_owned());
     }
     out.outline = shown(driven, 1).map_or_default(|value| ids(&value).len());
     out.page = match shown(driven, 2) {
@@ -668,7 +720,7 @@ fn deployed(socket: &mut Socket, paper: &str) -> Result<usize, String> {
 /// core is answered, whether an unheld block's split comes between, when the core reopens around
 /// the unwritten split, and whether a refiled block's split under its gate follows the first later
 /// split.
-const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 31] = [
+const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 32] = [
     (
         "inline",
         false,
@@ -913,6 +965,15 @@ const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 31] = [
         false,
     ),
     (
+        "framed rewritten refused",
+        false,
+        false,
+        Answered::Framed,
+        false,
+        Reopen::Refused,
+        false,
+    ),
+    (
         "rewritten relaunched",
         false,
         false,
@@ -960,6 +1021,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let mut red = Vec::new();
+    let mut unfailed = None;
     for (name, scheduled, early, answered, forced, reopen, split) in CASES {
         let case = Case {
             name,
@@ -970,7 +1032,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             reopen,
             refiled: split,
         };
-        let pass = match refiled(pack, program, &dir, &case) {
+        let refiled = refiled(pack, program, &dir, &case).and_then(|mut refiled| {
+            (refiled.kept, refiled.records) = stored(pack, &dir.join(case.name))?;
+            Ok(refiled)
+        });
+        let pass = match refiled {
             Ok(refiled) => {
                 println!(
                     "refiled {}",
@@ -984,9 +1050,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "deployed": refiled.deployed,
                         "failures": refiled.failures,
                         "torn": refiled.torn,
+                        "kept": refiled.kept,
+                        "records": refiled.records,
                     })
                 );
+                if case.name == "framed rewritten" {
+                    unfailed = Some((refiled.kept, refiled.records));
+                }
                 refiled.pass(case.forced)
+                    && (case.reopen != Reopen::Refused
+                        || unfailed == Some((refiled.kept, refiled.records)))
             }
             Err(error) => {
                 eprintln!("refiled {}: {error}", case.name);

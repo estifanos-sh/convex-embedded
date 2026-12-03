@@ -784,9 +784,11 @@ impl Txn<'_> {
     }
 
     /// Drop what a rolled-back transaction primed: the fields it cached at versions that never
-    /// became durable.
+    /// became durable, and what it moved of the held fields (docs/spec/storage/durability.md,
+    /// Cached).
     pub(super) fn rolled_back(&self) {
         self.fields_forget();
+        self.store().held.lock().undo(None);
     }
 
     pub(super) fn reset_candidate_projection(
@@ -958,7 +960,9 @@ impl Txn<'_> {
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
-        self.driver.begin()
+        self.driver.begin()?;
+        self.store().held.lock().begin();
+        Ok(())
     }
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
@@ -975,6 +979,7 @@ impl Txn<'_> {
         }
         self.commit_seq_high_raise(commit_seq)?;
         self.driver.commit()?;
+        self.store().held.lock().committed();
         if let Some(reading) = unmarked {
             self.store().clock.lock().mark(reading);
         }

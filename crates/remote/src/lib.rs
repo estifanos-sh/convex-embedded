@@ -56,5 +56,14 @@ pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 #[cfg(feature = "counters")]
 pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The store passes the held state began, and the entries their snapshots copied: each field a
+/// pass names and its pending records, and the call, its parts or the records answered retracted
+/// once a pass takes them up, which the bench reads.
+#[cfg(feature = "counters")]
+pub static SNAPSHOT: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
 pub(crate) type ConvexArgs = ::value::Object;
 pub type RemoteResult<T> = Result<T, RemoteError>;

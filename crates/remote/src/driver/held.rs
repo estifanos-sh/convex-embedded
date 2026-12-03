@@ -419,9 +419,10 @@ impl Watch {
             return Ok((Vec::new(), storage::Written::default()));
         }
         self.transitions += 1;
-        let touched = Held::touched(&transition);
+        let touched = held.moving(&transition);
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         let ahead = Self::ahead(held.heard, &transition, ahead.map(|own| (held.writer, own)));
+        held.begin(&touched);
         let taken = session.store.write(|store| {
             if let Some((ready, clock)) = ahead {
                 store.fields().ahead(ready, clock)?;
@@ -433,7 +434,9 @@ impl Watch {
                 reject(holds, &settled);
                 Ok(settled)
             })?)
-        })?;
+        });
+        held.end(taken.is_ok());
+        let taken = taken?;
         self.told(session, ts)?;
         Ok(taken)
     }

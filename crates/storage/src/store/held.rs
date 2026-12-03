@@ -92,6 +92,43 @@ pub struct Holds {
     /// as its field's reference and counter, kept as a `rejected` revision in that settlement and
     /// left the order unsent once the driver takes it.
     unkeyed: Vec<(String, i64)>,
+    /// docs/spec/storage/durability.md, Cached: the fields a rollback took back, each read again
+    /// from the store at the next touch.
+    unread: BTreeSet<String>,
+    /// docs/spec/storage/durability.md, Cached: what the transaction under way moved, from where
+    /// it began; none outside one.
+    journal: Option<(Mark, Vec<Undo>)>,
+}
+
+/// What a transaction under way moved of the held fields, which taking it back undoes.
+enum Undo {
+    /// It read the fields in.
+    Loaded,
+    /// It may have moved the field `name`, which held `landings` landings and trailed or not.
+    Touched {
+        name: String,
+        landings: usize,
+        trailing: bool,
+    },
+    /// It refiled the field `from`, of the row `row`, as `to`.
+    Rekeyed {
+        from: String,
+        to: String,
+        row: String,
+    },
+    /// It noted the field fell.
+    Fell(String),
+    /// It took the refilings.
+    Took(Vec<(String, String)>),
+}
+
+/// Where a transaction or a savepoint of it began: how much of the journal and of each list the
+/// driver takes stood before it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Mark {
+    undone: usize,
+    renamed: usize,
+    unkeyed: usize,
 }
 
 impl Holds {
@@ -103,6 +140,130 @@ impl Holds {
             floor,
             ..Self::default()
         };
+    }
+
+    /// docs/spec/storage/durability.md, Cached: a transaction began, whose rollback takes back
+    /// what it moves here.
+    pub(super) fn begin(&mut self) {
+        let begun = Mark {
+            undone: 0,
+            renamed: self.renamed.len(),
+            unkeyed: self.unkeyed.len(),
+        };
+        self.journal = Some((begun, Vec::new()));
+    }
+
+    /// The transaction under way committed: what it moved is the store's.
+    pub(super) fn committed(&mut self) {
+        self.journal = None;
+    }
+
+    /// Where the transaction under way stands, for a savepoint of it; none outside one.
+    pub(super) fn mark(&self) -> Option<Mark> {
+        self.journal.as_ref().map(|(_, undone)| Mark {
+            undone: undone.len(),
+            renamed: self.renamed.len(),
+            unkeyed: self.unkeyed.len(),
+        })
+    }
+
+    /// The field `name` may move in the transaction under way.
+    fn touch(&mut self, name: &str) {
+        let landings = self.landings.get(name).map_or_default(Vec::len);
+        let trailing = self.trailing.contains(name);
+        if let Some((_, undone)) = &mut self.journal {
+            undone.push(Undo::Touched {
+                name: name.to_owned(),
+                landings,
+                trailing,
+            });
+        }
+    }
+
+    fn note(&mut self, undo: Undo) {
+        if let Some((_, undone)) = &mut self.journal {
+            undone.push(undo);
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Cached: the transaction under way rolled back to `to`, a
+    /// savepoint of it, or whole: what it moved since is taken back, each field it touched read
+    /// again from the store at the next touch, as the store holds it once the rollback stands.
+    pub(super) fn undo(&mut self, to: Option<Mark>) {
+        let Some((begun, mut undone)) = self.journal.take() else {
+            return;
+        };
+        let mark = to.unwrap_or(begun);
+        let taken = undone.split_off(mark.undone.min(undone.len()));
+        if to.is_some() {
+            self.journal = Some((begun, undone));
+        }
+        let mut unread = BTreeSet::new();
+        for undo in taken.into_iter().rev() {
+            match undo {
+                Undo::Loaded => {
+                    let journal = self.journal.take();
+                    self.forget();
+                    self.journal = journal;
+                    return;
+                }
+                Undo::Touched {
+                    name,
+                    landings,
+                    trailing,
+                } => {
+                    if let Some(kept) = self.landings.get_mut(&name) {
+                        kept.truncate(landings);
+                        if kept.is_empty() {
+                            self.landings.remove(&name);
+                        }
+                    }
+                    if trailing {
+                        self.trailing.insert(name.clone());
+                    } else {
+                        self.trailing.remove(&name);
+                    }
+                    unread.insert(name);
+                }
+                Undo::Rekeyed { from, to, row } => {
+                    if let Some(field) = self.fields.remove(&to) {
+                        self.fields.insert(from.clone(), field);
+                    }
+                    if let Some(mut place) = self.places.remove(&to) {
+                        place.row = row;
+                        self.places.insert(from.clone(), place);
+                    }
+                    if let Some(landings) = self.landings.remove(&to) {
+                        self.landings.insert(from.clone(), landings);
+                    }
+                    if self.trailing.remove(&to) {
+                        self.trailing.insert(from.clone());
+                    }
+                    if self.fallen.remove(&to) {
+                        self.fallen.insert(from.clone());
+                    }
+                    if self.unread.remove(&to) {
+                        self.unread.insert(from.clone());
+                    }
+                    if unread.remove(&to) {
+                        unread.insert(from);
+                    }
+                }
+                Undo::Fell(name) => {
+                    self.fallen.remove(&name);
+                }
+                Undo::Took(taken) => {
+                    let since = std::mem::replace(&mut self.renamed, taken);
+                    self.renamed.extend(since);
+                }
+            }
+        }
+        self.renamed.truncate(mark.renamed);
+        self.unkeyed.truncate(mark.unkeyed);
+        for name in unread {
+            self.fields.remove(&name);
+            self.unread.insert(name);
+        }
     }
 
     /// The refused record `rejected` is kept by the transaction under way.
@@ -410,9 +571,11 @@ impl Txn<'_> {
                     },
                 );
             }
-            before
-                .entry(name.clone())
-                .or_insert_with(|| holds.fields.get(&name).map_or_default(Field::sequence));
+            if !before.contains_key(&name) {
+                holds.touch(&name);
+                let sequence = holds.fields.get(&name).map_or_default(Field::sequence);
+                before.insert(name.clone(), sequence);
+            }
             let argument = argument(args, declared, &value);
             let version = holds.version(&name, argument.and(handed));
             let Some(held) = holds.fields.get_mut(&name) else {
@@ -527,6 +690,9 @@ impl Txn<'_> {
         work: &mut dyn FnMut(&mut Holds) -> Result<Shown, StorageError>,
     ) -> Result<Written, StorageError> {
         let mut holds = self.holds()?;
+        for name in names {
+            holds.touch(name);
+        }
         let before = holds.states(names);
         holds.rejected.clear();
         let shown = work(&mut holds)?;
@@ -544,6 +710,8 @@ impl Txn<'_> {
             None => holds.moved(&before)?,
         };
         let rejected = std::mem::take(&mut holds.rejected);
+        #[cfg(feature = "counters")]
+        let refused = rejected.iter().any(|rejected| rejected.rejection.is_some());
         let places: Vec<Option<HeldPlace>> = rejected
             .iter()
             .map(|rejected| holds.places.get(&rejected.field).cloned())
@@ -601,6 +769,10 @@ impl Txn<'_> {
                     ..CommitOptions::default()
                 },
             )?);
+        }
+        #[cfg(feature = "counters")]
+        if refused && crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::Owner(std::io::ErrorKind::WouldBlock.into()));
         }
         Ok(written)
     }
@@ -698,8 +870,8 @@ impl Txn<'_> {
                     continue;
                 }
                 let name = super::reference(table, id, &def.field);
-                if held.places.contains_key(&name) {
-                    held.fallen.insert(name);
+                if held.places.contains_key(&name) && held.fallen.insert(name.clone()) {
+                    held.note(Undo::Fell(name));
                 }
             }
         }
@@ -755,11 +927,18 @@ impl Txn<'_> {
                 continue;
             }
             let from = super::reference(table, minted, &def.field);
-            let Some(field) = held.fields.remove(&from) else {
+            let field = held.fields.remove(&from);
+            let unread = held.unread.remove(&from);
+            if field.is_none() && !unread {
                 continue;
-            };
+            }
             let to = super::reference(table, hosted, &def.field);
-            held.fields.insert(to.clone(), field);
+            if let Some(field) = field {
+                held.fields.insert(to.clone(), field);
+            }
+            if unread {
+                held.unread.insert(to.clone());
+            }
             if let Some(mut place) = held.places.remove(&from) {
                 hosted.clone_into(&mut place.row);
                 held.places.insert(to.clone(), place);
@@ -773,6 +952,11 @@ impl Txn<'_> {
             if held.fallen.remove(&from) {
                 held.fallen.insert(to.clone());
             }
+            held.note(Undo::Rekeyed {
+                from: from.clone(),
+                to: to.clone(),
+                row: minted.to_owned(),
+            });
             held.renamed.push((from, to));
         }
         Ok(())
@@ -834,24 +1018,20 @@ impl Txn<'_> {
 
     /// docs/spec/fields/log.yaml, Prepared: `verdicts` answered in the transaction under way, the
     /// one settling the push that carried their records, each held field it refiled taken up by
-    /// them first, as `taken`, which go back to the store's own if the transaction rolls back
-    /// ([`Self::held_unrenamed`]): its rollback leaves the held fields refiled in memory.
+    /// them first, which are the store's again if the transaction rolls back
+    /// (docs/spec/storage/durability.md, Cached).
     pub(crate) fn held_verdicts(
         &self,
         verdicts: &mut dyn crate::types::RemoteVerdicts,
-        taken: &mut Vec<(String, String)>,
     ) -> Result<Written, StorageError> {
-        *taken = std::mem::take(&mut self.store().held.lock().renamed);
-        let names = verdicts.names(taken.clone());
+        let taken = {
+            let mut held = self.store().held.lock();
+            let taken = std::mem::take(&mut held.renamed);
+            held.note(Undo::Took(taken.clone()));
+            taken
+        };
+        let names = verdicts.names(taken);
         self.held_pass(&names, &mut |holds| verdicts.answer(holds).map(Some))
-    }
-
-    /// The refilings `taken` a transaction that rolled back took up, the store's again, before
-    /// any it holds since.
-    pub(crate) fn held_unrenamed(&self, taken: Vec<(String, String)>) {
-        let mut held = self.store().held.lock();
-        let since = std::mem::replace(&mut held.renamed, taken);
-        held.renamed.extend(since);
     }
 
     /// docs/spec/fields/merge.yaml, Assigned: each unsent record a respelling refused since this
@@ -891,66 +1071,103 @@ impl Txn<'_> {
     }
 
     /// The held fields, read in from the store at the first touch after it opened: a reopen
-    /// reads each field's chunks and pending records as they were flushed, and folds nothing; a
-    /// sent record whose push the outbox queues no more was answered, the deployment having run
-    /// it (docs/spec/fields/log.yaml, Removed). Each
-    /// field takes the writer the store writes as before any frame spells its own records against
-    /// that writer's tie (docs/spec/sync/peers.yaml, Indexed).
+    /// reads each field's chunks and pending records as they were flushed, and folds nothing. A
+    /// field a rollback took back is read again so at its next touch
+    /// (docs/spec/storage/durability.md, Cached).
     fn holds(&self) -> Result<MutexGuard<'_, Holds>, StorageError> {
         let mut holds = self.store().held.lock();
         if holds.loaded {
+            if !holds.unread.is_empty() {
+                self.held_reread(&mut holds)?;
+            }
             return Ok(holds);
         }
         let identity = self.identity_key.read();
-        let principal = principal(&identity);
-        let own = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
         let places = self.driver.keys(&mut |keys| keys.held_places(&identity))?;
         for (table, row, name) in places {
-            let at = Place {
-                identity: &identity,
-                table: &table,
-                row: &row,
-                field: &name,
-            };
-            let Some(stored) = self.driver.keys(&mut |keys| keys.held_read(at))? else {
+            let place = HeldPlace { table, row, name };
+            let Some(field) = self.held_opened(&identity, &place)? else {
                 continue;
             };
-            let mut field = Field::open(&self.fields_kind(&table, &name)?, &stored)?;
-            let sent: Vec<(i64, String)> = field
-                .recorded()
-                .filter(|record| record.phase != Phase::Local)
-                .map(|record| (record.counter, record.mutation.id.clone()))
-                .collect();
-            for (counter, id) in sent {
-                let queued = self.driver.keys(&mut |keys| {
-                    let Some(bytes) = keys.origin_bytes_read(
-                        &identity,
-                        OriginKind::PushEnvelope as i64,
-                        id.as_bytes(),
-                    )?
-                    else {
-                        return Ok(false);
-                    };
-                    Ok(keys
-                        .remote_read(&identity, push_seq(&bytes)?)?
-                        .is_some_and(|header| header.mutation_id == id))
-                })?;
-                if !queued {
-                    field.answered(counter);
-                }
-            }
-            field.frame_as(principal, own, 0);
-            if let Some(own) = own {
-                field.write_as(own)?;
-            }
-            let reference = super::reference(&table, &row, &name);
+            let reference = super::reference(&place.table, &place.row, &place.name);
             holds.fields.insert(reference.clone(), field);
-            holds
-                .places
-                .insert(reference, HeldPlace { table, row, name });
+            holds.places.insert(reference, place);
         }
         holds.loaded = true;
+        holds.note(Undo::Loaded);
         Ok(holds)
+    }
+
+    /// Each field a rollback took back, as the store holds it; one it holds none of is gone.
+    fn held_reread(&self, holds: &mut Holds) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        while let Some(name) = holds.unread.first().cloned() {
+            let field = match holds.places.get(&name) {
+                Some(place) => self.held_opened(&identity, place)?,
+                None => None,
+            };
+            holds.unread.remove(&name);
+            if let Some(field) = field {
+                field.stale();
+                holds.fields.insert(name, field);
+            } else {
+                holds.places.remove(&name);
+                holds.landings.remove(&name);
+                holds.trailing.remove(&name);
+            }
+        }
+        Ok(())
+    }
+
+    /// The held field `place` as the store holds it, none where it holds none: a sent record whose
+    /// push the outbox queues no more was answered, the deployment having run it
+    /// (docs/spec/fields/log.yaml, Removed). It takes the writer the store writes as before any
+    /// frame spells its own records against that writer's tie (docs/spec/sync/peers.yaml,
+    /// Indexed).
+    fn held_opened(
+        &self,
+        identity: &str,
+        place: &HeldPlace,
+    ) -> Result<Option<Field>, StorageError> {
+        let at = Place {
+            identity,
+            table: &place.table,
+            row: &place.row,
+            field: &place.name,
+        };
+        let Some(stored) = self.driver.keys(&mut |keys| keys.held_read(at))? else {
+            return Ok(None);
+        };
+        let mut field = Field::open(&self.fields_kind(&place.table, &place.name)?, &stored)?;
+        let sent: Vec<(i64, String)> = field
+            .recorded()
+            .filter(|record| record.phase != Phase::Local)
+            .map(|record| (record.counter, record.mutation.id.clone()))
+            .collect();
+        for (counter, id) in sent {
+            let queued = self.driver.keys(&mut |keys| {
+                let Some(bytes) = keys.origin_bytes_read(
+                    identity,
+                    OriginKind::PushEnvelope as i64,
+                    id.as_bytes(),
+                )?
+                else {
+                    return Ok(false);
+                };
+                Ok(keys
+                    .remote_read(identity, push_seq(&bytes)?)?
+                    .is_some_and(|header| header.mutation_id == id))
+            })?;
+            if !queued {
+                field.answered(counter);
+            }
+        }
+        let own = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
+        field.frame_as(principal(identity), own, 0);
+        if let Some(own) = own {
+            field.write_as(own)?;
+        }
+        Ok(Some(field))
     }
 
     /// Each of `rows`, the held records a frame of member `me` names, as the frame carries it:
@@ -961,6 +1178,9 @@ impl Txn<'_> {
         me: u32,
     ) -> Result<Vec<Vec<u8>>, StorageError> {
         let mut holds = self.holds()?;
+        for row in rows {
+            holds.touch(&row.field);
+        }
         let framed = rows
             .iter()
             .map(|row| {
@@ -993,6 +1213,7 @@ impl Txn<'_> {
             let mut holds = self.holds()?;
             for (table, row, field, _, _) in held {
                 let name = super::reference(table, row, field);
+                holds.touch(&name);
                 if !holds.fields.contains_key(&name) {
                     let kind = self.fields_kind(table, field)?;
                     if !self::holds(&kind) {
@@ -1130,6 +1351,7 @@ impl Txn<'_> {
         let mut holds = self.holds()?;
         let names = by_field(held);
         for (name, counters) in &names {
+            holds.touch(name);
             if let Some(field) = holds.fields.get_mut(name) {
                 field.chained(counters, chain)?;
             }
@@ -1147,6 +1369,7 @@ impl Txn<'_> {
         let mut holds = self.holds()?;
         let names = by_field(held);
         for (name, counters) in &names {
+            holds.touch(name);
             if let Some(field) = holds.fields.get_mut(name) {
                 field.restamp(counters, stamp)?;
             }
@@ -1162,6 +1385,7 @@ impl Txn<'_> {
         work: impl FnOnce(&mut Holds) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let mut holds = self.holds()?;
+        holds.touch(name);
         let out = work(&mut holds)?;
         self.held_flush(&mut holds, [name])?;
         Ok(out)

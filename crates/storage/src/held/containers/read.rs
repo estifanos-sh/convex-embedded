@@ -177,6 +177,11 @@ impl Containers {
         Ok(self.shifted.take())
     }
 
+    /// Its row may not show its view: the next pass that names it renders it.
+    pub fn stale(&self) {
+        self.shifted.set(true);
+    }
+
     /// The field's plain value as the device shows it: head ⊕ pending.
     pub fn read(&mut self) -> Result<Value, StorageError> {
         self.fresh()?;

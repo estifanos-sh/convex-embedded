@@ -451,6 +451,7 @@ fn replaced(fields: &mut Fields, name: &str, counter: i64) -> Out<Option<Settled
 type Respelled = (u32, u32);
 
 /// What this writer holds of a field beside the field itself.
+#[derive(Clone)]
 struct Holding {
     /// The pair the last applied chunk answer read; none before the first.
     answered: Option<(Option<Version>, Page)>,
@@ -680,6 +681,7 @@ pub struct Counts {
 /// The records of the call on the wire, in its order, and how many leading it the commits
 /// settling their pushes answered ([`Held::verdicts`]), which its answer ([`Held::answer`]) does
 /// not answer again.
+#[derive(Clone)]
 struct Flight {
     records: Vec<(u64, String, i64)>,
     verdicted: usize,
@@ -778,6 +780,42 @@ pub struct Held {
     retracting: Vec<(String, i64, u64)>,
     pub lines: Lines,
     pub counts: Counts,
+    /// docs/spec/storage/durability.md, Cached: what the store pass under way moved, which its
+    /// commit's failure takes back ([`Held::end`]); none outside one.
+    undo: Option<Box<Undo>>,
+}
+
+/// What a store pass moved of the held state, each part kept as it first moved it, so a pass
+/// copies only what it touches (principles.Cost): each field it names as it held it before, the
+/// order's and the costs' entries it took out, the call on the wire and the closed call's parts
+/// once it took them up, the records answered retracted once it took them out (else how many it
+/// held, for it only appends), the markers it revised, each admission it raised as it stood, how
+/// many writers were retired, and the scalars as they stood.
+struct Undo {
+    holdings: Vec<(String, Option<Holding>)>,
+    order: Vec<(u64, (String, i64))>,
+    cost: Vec<((String, i64), u64)>,
+    flight: Option<(Option<Flight>, VecDeque<usize>)>,
+    retracting: Option<Vec<(String, i64, u64)>>,
+    retracted: usize,
+    revised: Vec<u64>,
+    admitted: Vec<(Writer, Option<u64>)>,
+    retired: usize,
+    scalars: Scalars,
+}
+
+/// The held state's scalars as a store pass began.
+#[derive(Clone, Copy)]
+struct Scalars {
+    writer: Writer,
+    successor: Option<Writer>,
+    next: u64,
+    flown: Writer,
+    whole: bool,
+    seen: u64,
+    waiting: bool,
+    heard: Option<(Writer, u64)>,
+    counts: Counts,
 }
 
 impl Held {
@@ -809,7 +847,170 @@ impl Held {
             retracting: Vec::new(),
             lines: Lines::default(),
             counts: Counts::default(),
+            undo: None,
         }
+    }
+
+    /// docs/spec/storage/durability.md, Cached: a store pass over the held fields `names` begins,
+    /// which may move them and the rest of the state; its commit's failure takes them back
+    /// ([`Self::end`]). A field it does not name it leaves as it is, so a pass that lands the
+    /// chunk answers held back names them.
+    pub fn begin(&mut self, names: &[String]) {
+        let holdings: Vec<(String, Option<Holding>)> = names
+            .iter()
+            .map(|name| (name.clone(), self.fields.get(name).cloned()))
+            .collect();
+        #[cfg(feature = "counters")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            crate::SNAPSHOT[0].fetch_add(1, Relaxed);
+            let copied: usize = holdings
+                .iter()
+                .map(|(_, holding)| {
+                    1 + holding
+                        .as_ref()
+                        .map_or_default(|holding| holding.pending.len())
+                })
+                .sum();
+            crate::SNAPSHOT[1].fetch_add(copied as u64, Relaxed);
+        }
+        self.undo = Some(Box::new(Undo {
+            holdings,
+            order: Vec::new(),
+            cost: Vec::new(),
+            flight: None,
+            retracting: None,
+            retracted: self.retracting.len(),
+            revised: Vec::new(),
+            admitted: Vec::new(),
+            retired: self.retired.len(),
+            scalars: Scalars {
+                writer: self.writer,
+                successor: self.successor,
+                next: self.next,
+                flown: self.flown,
+                whole: self.whole,
+                seen: self.seen,
+                waiting: self.waiting,
+                heard: self.heard,
+                counts: self.counts,
+            },
+        }));
+    }
+
+    /// The store pass begun last ended: what it moved holds where its commit `held`, and is taken
+    /// back otherwise, as the store's rollback takes back its held fields.
+    pub fn end(&mut self, held: bool) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        if held {
+            return;
+        }
+        let Undo {
+            holdings,
+            order,
+            cost,
+            flight,
+            retracting,
+            retracted,
+            revised,
+            admitted,
+            retired,
+            scalars,
+        } = *undo;
+        for (name, holding) in holdings {
+            match holding {
+                Some(holding) => {
+                    self.fields.insert(name, holding);
+                }
+                None => {
+                    self.fields.remove(&name);
+                }
+            }
+        }
+        self.order.extend(order);
+        self.cost.extend(cost);
+        if let Some((flight, parts)) = flight {
+            self.flight = flight;
+            self.parts = parts;
+        }
+        match retracting {
+            Some(retracting) => self.retracting = retracting,
+            None => self.retracting.truncate(retracted),
+        }
+        for id in revised {
+            self.revised.remove(&id);
+        }
+        for (writer, ready) in admitted.into_iter().rev() {
+            match ready {
+                Some(ready) => {
+                    self.admitted.insert(writer, ready);
+                }
+                None => {
+                    self.admitted.remove(&writer);
+                }
+            }
+        }
+        self.retired.truncate(retired);
+        let Scalars {
+            writer,
+            successor,
+            next,
+            flown,
+            whole,
+            seen,
+            waiting,
+            heard,
+            counts,
+        } = scalars;
+        self.writer = writer;
+        self.successor = successor;
+        self.next = next;
+        self.flown = flown;
+        self.whole = whole;
+        self.seen = seen;
+        self.waiting = waiting;
+        self.heard = heard;
+        self.counts = counts;
+    }
+
+    /// The pass under way takes up the call on the wire and the closed call's parts: they stand
+    /// as they are should its commit fail.
+    fn flying_up(&mut self) {
+        if let Some(undo) = &mut self.undo
+            && undo.flight.is_none()
+        {
+            #[cfg(feature = "counters")]
+            crate::SNAPSHOT[1].fetch_add(
+                (self
+                    .flight
+                    .as_ref()
+                    .map_or_default(|flight| flight.records.len())
+                    + self.parts.len()) as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            undo.flight = Some((self.flight.clone(), self.parts.clone()));
+        }
+    }
+
+    /// The marker `id` is revised.
+    fn revise(&mut self, id: u64) {
+        if self.revised.insert(id)
+            && let Some(undo) = &mut self.undo
+        {
+            undo.revised.push(id);
+        }
+    }
+
+    /// A status read admitted the retired `writer` through `ready`.
+    fn raise(&mut self, writer: Writer, ready: u64) {
+        if let Some(undo) = &mut self.undo {
+            undo.admitted
+                .push((writer, self.admitted.get(&writer).copied()));
+        }
+        let admitted = self.admitted.entry(writer).or_default();
+        *admitted = (*admitted).max(ready);
     }
 
     /// The held state of a store that reopened under `writer`: of `minted`, the records a call
@@ -1114,6 +1315,17 @@ impl Held {
         Ok(settled)
     }
 
+    /// The fields a transition may move here: those it answers, and every field holding a chunk
+    /// answer back, which its release may land.
+    #[must_use]
+    pub fn moving(&self, transition: &Transition) -> Vec<String> {
+        let mut names = Self::touched(transition);
+        names.extend(self.deferring());
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
     /// The fields a transition may move: those it answers.
     #[must_use]
     pub fn touched(transition: &Transition) -> Vec<String> {
@@ -1193,6 +1405,14 @@ impl Held {
     /// as its head in that turn ([`rebirth`]), for no transition need touch the field again
     /// (docs/spec/fields/log.yaml, Unlanded).
     pub fn retract(&mut self, fields: &mut Fields, through: u64) -> Out<()> {
+        if let Some(undo) = &mut self.undo
+            && undo.retracting.is_none()
+        {
+            let before = &self.retracting[..undo.retracted.min(self.retracting.len())];
+            #[cfg(feature = "counters")]
+            crate::SNAPSHOT[1].fetch_add(before.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            undo.retracting = Some(before.to_vec());
+        }
         let (due, kept) = std::mem::take(&mut self.retracting)
             .into_iter()
             .partition(|(_, _, ts)| *ts <= through);
@@ -1417,8 +1637,7 @@ impl Held {
             .iter()
             .any(|retired| retired.writer == writer)
         {
-            let admitted = self.admitted.entry(writer).or_default();
-            *admitted = (*admitted).max(ready);
+            self.raise(writer, ready);
         }
     }
 
@@ -1435,8 +1654,7 @@ impl Held {
                 .iter()
                 .find(|retired| Hex::encode(&retired.writer.0) == named.writer);
             if let (Some(retired), Some(ready)) = (retired, named.admission.ready) {
-                let admitted = self.admitted.entry(retired.writer).or_default();
-                *admitted = (*admitted).max(ready);
+                self.raise(retired.writer, ready);
             }
         }
     }
@@ -1657,6 +1875,7 @@ impl Held {
     /// fields ([`Self::verdicts`]) once it holds, the store's refilings taken up before: what they
     /// settled.
     pub fn verdicted(&mut self, verdicted: Verdicted) -> Out<Vec<Settled>> {
+        self.flying_up();
         let Verdicted {
             records,
             steps,
@@ -1673,7 +1892,11 @@ impl Held {
             if matches!(step, Step::Kept) {
                 continue;
             }
-            self.order.remove(&seq);
+            if let Some(entry) = self.order.remove(&seq)
+                && let Some(undo) = &mut self.undo
+            {
+                undo.order.push((seq, entry));
+            }
             self.flip(&name, counter);
             match step {
                 Step::Kept | Step::Refused { ask: false } => {}
@@ -1702,6 +1925,7 @@ impl Held {
     /// commits settling their pushes took ([`Self::verdicts`]) are answered already. A pending
     /// record a verdict found folded leaves with the answer, whatever it is.
     pub fn answer(&mut self, fields: &mut Fields, answer: Answer) -> Out<Vec<Settled>> {
+        self.flying_up();
         let mut settled = Vec::new();
         let answer = match answer {
             Answer::Ran {
@@ -1975,10 +2199,21 @@ impl Held {
         for counter in counters {
             self.flip(name, *counter);
         }
-        self.order
-            .retain(|_, (field, counter)| field != name || !counters.contains(counter));
-        self.cost
-            .retain(|(field, counter), _| field != name || !counters.contains(counter));
+        let undo = &mut self.undo;
+        self.order.retain(|seq, entry| {
+            let kept = entry.0 != name || !counters.contains(&entry.1);
+            if !kept && let Some(undo) = undo {
+                undo.order.push((*seq, entry.clone()));
+            }
+            kept
+        });
+        self.cost.retain(|key, micros| {
+            let kept = key.0 != name || !counters.contains(&key.1);
+            if !kept && let Some(undo) = undo {
+                undo.cost.push((key.clone(), *micros));
+            }
+            kept
+        });
     }
 
     /// docs/spec/fields/merge.yaml, Assigned: the unsent records a settlement's respelling
@@ -2024,7 +2259,7 @@ impl Held {
                 }
             }
             if !self.flipping(marker.id) {
-                self.revised.insert(marker.id);
+                self.revise(marker.id);
             }
         }
         Ok(settled)
@@ -2036,7 +2271,7 @@ impl Held {
     fn flip(&mut self, name: &str, counter: i64) -> Option<Code> {
         let (code, id) = self.fields.get_mut(name)?.flips.remove(&counter)?;
         if !self.flipping(id) {
-            self.revised.insert(id);
+            self.revise(id);
         }
         Some(code)
     }
@@ -2273,6 +2508,7 @@ impl Held {
         if self.flight.is_some() {
             return Ok(false);
         }
+        self.flying_up();
         let mut released = Vec::new();
         for name in self.fields.keys() {
             let held = field(fields, name)?;

@@ -92,27 +92,34 @@ impl<'a> Txn<'a> {
         written
     }
 
-    fn unit_begin(&self) -> Result<(Savepoint, usize), StorageError> {
+    fn unit_begin(&self) -> Result<Unit, StorageError> {
         if self.depth.get() == 0 || self.pinned() {
             return Err(outside());
         }
-        Ok((self.driver.savepoint()?, self.unnamed.borrow().len()))
+        Ok((
+            self.driver.savepoint()?,
+            self.unnamed.borrow().len(),
+            self.store().held.lock().mark(),
+        ))
     }
 
-    fn unit_end(
-        &self,
-        (savepoint, unnamed): &(Savepoint, usize),
-        kept: bool,
-    ) -> Result<(), StorageError> {
+    fn unit_end(&self, (savepoint, unnamed, held): &Unit, kept: bool) -> Result<(), StorageError> {
         if kept {
             return self.driver.release(savepoint);
         }
         self.driver.rollback_to(savepoint)?;
         self.unnamed.borrow_mut().truncate(*unnamed);
-        self.rolled_back();
+        self.fields_forget();
+        if let Some(held) = held {
+            self.store().held.lock().undo(Some(*held));
+        }
         Ok(())
     }
 }
+
+/// A unit's savepoint, how many ids the transaction unnamed before it, and where the held fields'
+/// journal stood (docs/spec/storage/durability.md, Cached).
+type Unit = (Savepoint, usize, Option<super::held::Mark>);
 
 #[cold]
 #[optimize(size)]

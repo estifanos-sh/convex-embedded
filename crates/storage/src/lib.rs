@@ -81,6 +81,11 @@ pub static HELD_SHOWN: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
+/// For the bench alone: the next held pass that keeps a refused record as a `rejected` revision
+/// fails as a transient store failure does once it flushed its fields and wrote its revisions,
+/// rolling its transaction back.
+#[cfg(feature = "counters")]
+pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();

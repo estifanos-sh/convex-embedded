@@ -695,20 +695,16 @@ impl Settlement<'_> {
     ) -> Result<(RemoteSettlementWriteResult, Written), StorageError> {
         self.store.read(|txn| {
             txn.store().validate_remote_push_settlement(settlement)?;
-            let mut taken = Vec::new();
             let (result, written) = txn
                 .atomic(|| {
                     let result = txn.remote_settlement_write(settlement)?;
                     let written = match verdicts {
-                        Some(verdicts) => txn.held_verdicts(verdicts, &mut taken)?,
+                        Some(verdicts) => txn.held_verdicts(verdicts)?,
                         None => Written::default(),
                     };
                     Ok((result, written))
                 })
-                .inspect_err(|_| {
-                    txn.fields_forget();
-                    txn.held_unrenamed(std::mem::take(&mut taken));
-                })?;
+                .inspect_err(|_| txn.fields_forget())?;
             txn.store()
                 .observe_commit_results(&result.projection.committed);
             let projections = match &settlement.outcome {

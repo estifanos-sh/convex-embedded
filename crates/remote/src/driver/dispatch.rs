@@ -849,14 +849,19 @@ impl PushLane {
         let held = match slot.take() {
             Some(held) if held.writer == writer => held,
             Some(mut held) if held.succeeds(writer) => {
-                session.store.write(|store| {
+                let names = held.names();
+                held.begin(&names);
+                let rotated = session.store.write(|store| {
                     store
                         .fields()
-                        .held(&held.names(), |holds| {
-                            Ok(held.rotate(&mut holds.fields, writer))
-                        })?
+                        .held(&names, |holds| Ok(held.rotate(&mut holds.fields, writer)))?
                         .0
-                })?;
+                });
+                held.end(rotated.is_ok());
+                if let Err(error) = rotated {
+                    *slot = Some(held);
+                    return Err(error);
+                }
                 held
             }
             _ => Self::resumed(session, writer)?,
@@ -1029,15 +1034,22 @@ impl PushLane {
         };
         Self::refiled(held, &mut self.watch, session)?;
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
-        session.store.write(|store| {
-            Ok(store.fields().held(&held.flying(), |holds| {
+        let mut names = held.flying();
+        names.extend(held.deferring());
+        names.sort_unstable();
+        names.dedup();
+        held.begin(&names);
+        let taken = session.store.write(|store| {
+            Ok(store.fields().held(&names, |holds| {
                 let settled = held
                     .answer(&mut holds.fields, answer)
                     .map_err(storage::StorageError::from)?;
                 super::held::reject(holds, &settled);
                 Ok(settled)
             })?)
-        })
+        });
+        held.end(taken.is_ok());
+        taken
     }
 
     /// Takes each record answered retracted out of its field's view in the turn the release
@@ -1052,13 +1064,16 @@ impl PushLane {
         }
         Self::refiled(held, &mut self.watch, session)?;
         let names = held.retracted(through);
-        session.store.write(|store| {
+        held.begin(&names);
+        let taken = session.store.write(|store| {
             Ok(store.fields().held(&names, |holds| {
                 held.retract(&mut holds.fields, through)
                     .map_err(storage::StorageError::from)?;
                 Ok(Vec::new())
             })?)
-        })
+        });
+        held.end(taken.is_ok());
+        taken
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait: a call that carried no held record was answered, which
@@ -1076,7 +1091,8 @@ impl PushLane {
             return Ok(Taken::default());
         }
         let heard = session.store.read(|store| Ok(store.fields().heard()?))?;
-        session.store.write(|store| {
+        held.begin(&deferring);
+        let taken = session.store.write(|store| {
             Ok(store.fields().held(&deferring, |holds| {
                 let settled = held
                     .hear(&mut holds.fields, heard)
@@ -1084,7 +1100,9 @@ impl PushLane {
                 super::held::reject(holds, &settled);
                 Ok(settled)
             })?)
-        })
+        });
+        held.end(taken.is_ok());
+        taken
     }
 
     /// docs/spec/sync/reset.md, Denied: the records of the store's writers a reset cleared untold,
@@ -1140,13 +1158,16 @@ impl PushLane {
                     records.iter().map(|(name, ..)| name.clone()).collect();
                 fields.sort_unstable();
                 fields.dedup();
-                store.fields().held(&fields, |holds| {
+                held.begin(&fields);
+                let denied = store.fields().held(&fields, |holds| {
                     let settled = held
                         .denied(&mut holds.fields, &records)
                         .map_err(storage::StorageError::from)?;
                     super::held::reject(holds, &settled);
                     Ok(())
-                })?;
+                });
+                held.end(denied.is_ok());
+                denied?;
             }
             let logged: Vec<(Writer, String, u64, storage::Rejection)> = logged
                 .into_iter()
