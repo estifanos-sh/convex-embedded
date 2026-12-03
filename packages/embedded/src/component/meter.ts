@@ -19,6 +19,7 @@ import { LIMITS } from "../lib/limits";
 import { Fold } from "../sequence/chunk/fold";
 import type { Kind } from "../sequence/schema";
 import { BOUND } from "./chunked/container";
+import type { Loads } from "./loads";
 import type {
   Behind,
   Born,
@@ -37,6 +38,7 @@ import type {
   System,
   Viewed,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -401,17 +403,32 @@ export class Meter {
   }
 
   /**
-   * `ctx` whose every nested call starts only while the transaction holds {@link CALL} back, and
-   * is refused `limitExceeded` otherwise, typed and catchable, naming the limit it would cross, for
-   * each call spends its module's context again as it starts; a call a handler's check covered is
-   * not checked twice, and a call of one of `settles`, which the push holds back what they spend
-   * for (its settles, {@link SETTLE}, and its births, {@link born}), starts on that reserve.
+   * `ctx` whose every nested call starts only while the transaction holds back what `loads` counts
+   * the module it reaches to add, and is refused `limitExceeded` otherwise, typed and catchable,
+   * naming the limit it would cross, for each call spends its module's context again as it starts;
+   * a call a handler's check covered is not checked twice, a call of one of `settles`, which the
+   * push holds back what they spend for (its settles, {@link SETTLE}, and its births,
+   * {@link born}), starts on that reserve, and a query on a stale snapshot, whose context its own
+   * transaction spends ({@link Uncharged}), starts free.
    */
-  static guard(this: void, ctx: Ctx, opened?: Opened, settles?: readonly unknown[]): Ctx;
-  static guard(this: void, ctx: Reader, opened?: Opened, settles?: readonly unknown[]): Reader;
+  static guard(
+    this: void,
+    ctx: Ctx,
+    loads: Loads,
+    opened?: Opened,
+    settles?: readonly unknown[],
+  ): Ctx;
+  static guard(
+    this: void,
+    ctx: Reader,
+    loads: Loads,
+    opened?: Opened,
+    settles?: readonly unknown[],
+  ): Reader;
   static guard(
     this: void,
     ctx: Ctx | Reader,
+    loads: Loads,
     opened?: Opened,
     settles: readonly unknown[] = [],
   ): Ctx | Reader {
@@ -426,7 +443,8 @@ export class Meter {
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
-      await meter.#call(covered, free, query);
+      if (Reflect.get(Object(args[1]), "useStaleSnapshot") !== true)
+        await meter.#call(loads, covered, free, query);
       Meter.#open(opened);
       return await ctx.runQuery(query, ...args);
     };
@@ -439,7 +457,7 @@ export class Meter {
       mutation: Mutation,
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
-      await meter.#call(covered, free, mutation);
+      await meter.#call(loads, covered, free, mutation);
       Meter.#open(opened);
       return await ctx.runMutation(mutation, ...args);
     };
@@ -468,9 +486,14 @@ export class Meter {
       : undefined;
   }
 
-  async #call(covered: Set<string>, free: ReadonlySet<string>, called: unknown): Promise<void> {
+  async #call(
+    loads: Loads,
+    covered: Set<string>,
+    free: ReadonlySet<string>,
+    called: unknown,
+  ): Promise<void> {
     if (covered.delete(Meter.module(called)) || free.has(Meter.#path(called))) return;
-    await this.hold(Meter.CALL);
+    await this.hold(loads.of(called));
   }
 
   /** The function a reference names: its `module:name`, a component's reference path, or its handle. */

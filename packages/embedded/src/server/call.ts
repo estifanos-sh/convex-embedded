@@ -181,7 +181,11 @@ export class Call {
     this.#meter = new Meter(ctx);
     this.#calling = this.#marks.now();
     const { fields } = installation.component;
-    this.#guarded = Meter.guard(ctx, this.#opened, [fields.refuse, fields.resent, fields.born]);
+    this.#guarded = Meter.guard(ctx, installation.loads, this.#opened, [
+      fields.refuse,
+      fields.resent,
+      fields.born,
+    ]);
     this.#lineages = new Lineages(this.#guarded, installation);
     this.#plan = new Plan(
       ctx,

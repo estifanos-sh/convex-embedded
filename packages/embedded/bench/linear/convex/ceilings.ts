@@ -71,11 +71,18 @@ export const saves = replicated.mutation({
 /**
  * The run's first row retained, written by a nested call, then `reads` reads of keys no row
  * holds, and retained again: the record's last call is the component's, after its join holds the
- * checkpoint it takes. A `dry` run throws what it spent, writing nothing.
+ * checkpoint it takes; with `tail` `"write"`, written again by a nested call instead, whose
+ * transport's context the build counts past a call's load. A `dry` run throws what it spent,
+ * writing nothing.
  */
 export const ends = replicated.mutation({
-  args: { run: v.string(), reads: v.number(), dry: v.boolean() },
-  handler: async (ctx, { run, reads, dry }) => {
+  args: {
+    run: v.string(),
+    reads: v.number(),
+    dry: v.boolean(),
+    tail: v.optional(v.literal("write")),
+  },
+  handler: async (ctx, { run, reads, dry, tail }) => {
     const row = await ctx.db
       .query("nests")
       .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
@@ -88,7 +95,8 @@ export const ends = replicated.mutation({
         .query("ceilings")
         .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
         .first();
-    await history.create(ctx, row._id);
+    if (tail === "write") await ctx.runMutation(written, { id: row._id, body: `${row.body}?` });
+    else await history.create(ctx, row._id);
     const spent = await spending(ctx);
     if (dry) throw new ConvexError(`fits ${reads} ${JSON.stringify(spent)}`);
     await ctx.db.patch(row._id, { spent });

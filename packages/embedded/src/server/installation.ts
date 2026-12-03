@@ -1,3 +1,4 @@
+import { Loads } from "../component/loads";
 import type { EmbeddedSchemaPlacements, StoreTables } from "../schema/define";
 import type { TableDef } from "../storage/types";
 import type { EmbeddedComponent, MergeFields } from "./define";
@@ -107,20 +108,27 @@ class Derived {
 export class Installation {
   readonly component: EmbeddedComponent;
   readonly manifest: Placements | undefined;
+  /** What each nested call holds back as it starts, by the module it reaches. */
+  readonly loads: Loads;
   readonly #schema: Analyzed;
   #derived: Derived | undefined;
 
+  /** `contexts`: the index ranges each module's reused context adds to a call, as the generated
+   * `_embedded/` carries the build's counts, by the module a reference names. */
   constructor({
     component,
     manifest,
     schema,
+    contexts,
   }: {
     component: EmbeddedComponent;
     manifest?: Placements | undefined;
     schema: Analyzed;
+    contexts?: Readonly<Record<string, number>> | undefined;
   }) {
     this.component = component;
     this.manifest = manifest;
+    this.loads = contexts === undefined ? Loads.NONE : new Loads(contexts);
     this.#schema = schema;
   }
 

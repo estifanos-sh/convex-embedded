@@ -72,7 +72,7 @@ export class Queried {
     authored: Record<string, unknown>,
   ): Promise<QueryTransportResult> {
     const { installation } = this.run;
-    const ctx = Transport.ctx(Meter.guard(called), this.visibility);
+    const ctx = Transport.ctx(Meter.guard(called, installation.loads), this.visibility);
     const { name } = await ctx.meta.getFunctionMetadata();
     if (transport.stack.includes(name)) return ineligible("cycle");
     if (componentIdentity(installation.component) !== transport.installation)

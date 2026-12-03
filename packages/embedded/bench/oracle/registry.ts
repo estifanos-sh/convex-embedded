@@ -184,18 +184,21 @@ export class Registry {
       ) => {
         const { name: called, run } = this.#handler(reference);
         const given = crossed(args ?? {});
-        this.#start(ctx, called);
+        const stale = options?.useStaleSnapshot === true;
+        if (!stale) this.#start(ctx, called);
         const ranges = options?.transactionLimits?.databaseQueries;
         const nested = async (): Promise<unknown> =>
           crossed(await run(this.ctx(ctx, called, false, job), given));
-        const answered =
-          options?.useStaleSnapshot === true
-            ? await this.store.read(this.store.now, async (read) =>
-                crossed(await run(this.ctx(read, called, false, job), given)),
-              )
-            : ranges === undefined
-              ? await nested()
-              : await ctx.bound(ranges, nested);
+        // A stale query runs in a transaction of its own, which its context's reads apply to
+        // (convex-backend `run_udf`, `clone_for_snapshot_query`; docs/spec/runtime/meta.yaml, Uncharged).
+        const answered = stale
+          ? await this.store.read(this.store.now, async (read) => {
+              this.#start(read, called);
+              return crossed(await run(this.ctx(read, called, false, job), given));
+            })
+          : ranges === undefined
+            ? await nested()
+            : await ctx.bound(ranges, nested);
         this.#cross(
           options?.useStaleSnapshot === true ? `${called} (stale)` : called,
           given,

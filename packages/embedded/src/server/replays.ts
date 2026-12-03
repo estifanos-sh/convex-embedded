@@ -155,7 +155,7 @@ export class Replays {
       ...(room === undefined ? {} : { room }),
     };
     const guarded = Transport.ctx(
-      Meter.guard(ctx, opened, [
+      Meter.guard(ctx, installation.loads, opened, [
         installation.component.fields.push,
         installation.component.fields.rendered,
       ]),

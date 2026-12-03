@@ -49,6 +49,22 @@ export class Contexts {
   }
 
   /**
+   * {@link reads} by the module a deployment's function reference names: an application module by
+   * its transport's, under `transports`, and a component module by its path under the component
+   * installed as `mount`, `_reference/childComponent/<mount>/<module>`.
+   */
+  deployed(transports: string, mount: string): Record<string, number> {
+    const named: Record<string, number> = {};
+    for (const [module, count] of Object.entries(this.reads))
+      named[
+        module.startsWith(`${COMPONENT}/`)
+          ? `_reference/childComponent/${mount}/${module.slice(COMPONENT.length + 1)}`
+          : `${transports}/${module}`
+      ] = count;
+    return named;
+  }
+
+  /**
    * The contexts of the application at `convexDir`, whose `"use node"` modules are `node` and
    * whose transports are under `transports`, and of the embedded component it installs.
    */

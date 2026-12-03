@@ -7,6 +7,7 @@ import {
   type TransactionMetrics,
 } from "convex/server";
 
+import { Loads } from "../component/loads";
 import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
@@ -99,7 +100,8 @@ export class Runs {
       first === undefined
         ? []
         : [first.installation.component.fields.push, first.installation.component.fields.rendered];
-    const guarded = Meter.guard(this.ctx, opened, settles);
+    const loads = first?.installation.loads ?? Loads.NONE;
+    const guarded = Meter.guard(this.ctx, loads, opened, settles);
     const meter = new Meter(this.ctx);
     const answers: Replayed[] = [];
     const pending: Pending[] = [];
@@ -219,7 +221,11 @@ export class Runs {
         marks.add("validate", validating);
         const replaying = marks.now();
         const replayed = await target.replay(
-          Transport.ctx(Meter.guard(this.ctx, opened, settles), "public", record.functionName),
+          Transport.ctx(
+            Meter.guard(this.ctx, target.installation.loads, opened, settles),
+            "public",
+            record.functionName,
+          ),
           record.functionName,
           record.args,
           {

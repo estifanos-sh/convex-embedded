@@ -238,14 +238,14 @@ export class Run {
   }
 
   /**
-   * {@link Guarded}: each call the handler makes starts only while its metrics hold a call's load
-   * back, for every call spends its module's context again as it starts. `called` is the function
-   * the call reaches, a replicated mutation's transport, whose call the context's own guard then
-   * counts checked.
+   * {@link Guarded}: each call the handler makes starts only while its metrics hold back what the
+   * module it reaches adds, for every call spends its module's context again as it starts. `called`
+   * is the function the call reaches, a replicated mutation's transport, whose call the context's
+   * own guard then counts checked.
    */
   async #guard(called: unknown): Promise<void> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
-    Meter.held(Meter.spent(metrics, this.#standing), Meter.CALL);
+    Meter.held(Meter.spent(metrics, this.#standing), this.installation.loads.of(called));
     this.opened.covered?.add(Meter.module(called));
   }
 

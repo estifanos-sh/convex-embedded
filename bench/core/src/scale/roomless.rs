@@ -5,10 +5,12 @@
 //! context as the build counted it, at every call, and lose the transaction where a start crosses
 //! a limit, as Convex upgrades that error to a system one and closes the socket with 1011.
 //! `ceilings:ends` calls the component's `rev` module, then `ceilings:write`, then reads `reads`
-//! keys no row holds, then calls `rev` again: a later call of a module the run called. Each port
-//! finds the most `reads` that fit, the deployment run as another client runs it and the device's
-//! own run, then runs the `WINDOW` counts past it. Judged: no run closes a socket, and each run past
-//! the most that fit is refused, and some of them `EMBEDDED_INADMISSIBLE` `limitExceeded`.
+//! keys no row holds, then calls a module the run called again: `rev` (counted under a call's
+//! load), or with `tail` `"write"` the `ceilings` transport, which the build counts past it, so a
+//! guard holding a call's load alone lets it start and cross. Each port finds the most `reads` that
+//! fit, the deployment run as another client runs it and the device's own run, then runs the
+//! `WINDOW` counts past it. Judged, of each tail: no run closes a socket, and each run past the
+//! most that fit is refused, and some of them `EMBEDDED_INADMISSIBLE` `limitExceeded`.
 
 use std::process::ExitCode;
 
@@ -19,6 +21,8 @@ use super::device::{Driven, request};
 use super::heavy::Socket;
 
 const RUN: &str = "r:roomless";
+/// Each run's last call: `rev`'s, or the `ceilings` transport's.
+const TAILS: [Option<&str>; 2] = [None, Some("write")];
 /// The counts past the most that fit each port runs: wider than a call's load
 /// (`callIndexRanges`), so the window reaches every start a later call could cross at.
 const WINDOW: u32 = 24;
@@ -53,8 +57,11 @@ fn object(entries: &[(&str, Value)]) -> Value {
 }
 
 /// The deployment's run, as another client of it runs `ceilings:ends`.
-fn hosted(socket: &mut Socket, reads: u32) -> Ended {
-    let args = serde_json::json!({ "run": RUN, "reads": reads, "dry": true });
+fn hosted(socket: &mut Socket, reads: u32, tail: Option<&str>) -> Ended {
+    let mut args = serde_json::json!({ "run": RUN, "reads": reads, "dry": true });
+    if let Some(tail) = tail {
+        args["tail"] = serde_json::json!(tail);
+    }
     match socket.respond("ceilings:ends", &args) {
         Err(said) => Ended::Closed(said),
         Ok(response) => {
@@ -72,13 +79,22 @@ fn hosted(socket: &mut Socket, reads: u32) -> Ended {
 }
 
 /// The device's own run of `ceilings:ends`, which a dry run's throw keeps from any push.
-fn device(driven: &mut Driven, socket: &mut Socket, reads: u32) -> Result<Ended, String> {
+fn device(
+    driven: &mut Driven,
+    socket: &mut Socket,
+    reads: u32,
+    tail: Option<&str>,
+) -> Result<Ended, String> {
     let call = driven.next_call();
-    let args = object(&[
+    let mut entries = vec![
         ("run", Value::String(RUN.to_owned())),
         ("reads", Value::Float64(f64::from(reads))),
         ("dry", Value::Boolean(true)),
-    ]);
+    ];
+    if let Some(tail) = tail {
+        entries.push(("tail", Value::String(tail.to_owned())));
+    }
+    let args = object(&entries);
     driven.drive(vec![CoreInput::Call {
         call,
         request: request(CallKind::Mutation, "ceilings:ends", &args),
@@ -163,8 +179,9 @@ impl Searched {
                 .all(|(_, ended)| !matches!(ended, Ended::Fits))
     }
 
-    fn report(&self) -> serde_json::Value {
+    fn report(&self, tail: Option<&str>) -> serde_json::Value {
         serde_json::json!({
+            "tail": tail.unwrap_or("rev"),
             "fits": self.fits,
             "typed": self.typed(),
             "closed": self.closed(),
@@ -173,14 +190,13 @@ impl Searched {
     }
 }
 
-fn roomless(
-    pack: &str,
-    program: &str,
-    dir: &std::path::Path,
-) -> Result<(Searched, Searched, usize), String> {
+/// Each tail's deployment and device searches, and the closes the socket answered.
+type Searches = (Vec<(Option<&'static str>, Searched, Searched)>, usize);
+
+fn roomless(pack: &str, program: &str, dir: &std::path::Path) -> Result<Searches, String> {
     let mut driven = Driven::opened(pack, &dir.join("roomless"), true, &|_| Ok(()))?;
     let mut socket = Socket::open(program)?;
-    let ran = (|| -> Result<(Searched, Searched, usize), String> {
+    let ran = (|| -> Result<Searches, String> {
         socket.answer(&mut driven)?;
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
@@ -195,10 +211,14 @@ fn roomless(
             ]),
         )?;
         socket.answer(&mut driven)?;
-        let deployment = Searched::search(&mut |reads| Ok(hosted(&mut socket, reads)))?;
-        let own = Searched::search(&mut |reads| device(&mut driven, &mut socket, reads))?;
+        let mut searched = Vec::new();
+        for tail in TAILS {
+            let deployment = Searched::search(&mut |reads| Ok(hosted(&mut socket, reads, tail)))?;
+            let own = Searched::search(&mut |reads| device(&mut driven, &mut socket, reads, tail))?;
+            searched.push((tail, deployment, own));
+        }
         socket.answer(&mut driven)?;
-        Ok((deployment, own, socket.closes.len()))
+        Ok((searched, socket.closes.len()))
     })();
     socket.close();
     ran
@@ -215,16 +235,19 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     );
     let searched = roomless(pack, program, &dir);
     std::fs::remove_dir_all(&dir).ok();
-    let pass = searched
-        .as_ref()
-        .is_ok_and(|(deployment, own, closes)| deployment.pass() && own.pass() && *closes == 0);
+    let pass = searched.as_ref().is_ok_and(|(tails, closes)| {
+        *closes == 0
+            && tails
+                .iter()
+                .all(|(_, deployment, own)| deployment.pass() && own.pass())
+    });
     println!(
         "gate {}",
         serde_json::json!({
             "gate": "a later nested call starting with no room for its module's context is refused typed on both ports, never closing the socket",
-            "deployment": searched.as_ref().ok().map(|(deployment, _, _)| deployment.report()),
-            "device": searched.as_ref().ok().map(|(_, own, _)| own.report()),
-            "closes": searched.as_ref().ok().map(|(_, _, closes)| closes),
+            "deployment": searched.as_ref().ok().map(|(tails, _)| tails.iter().map(|(tail, deployment, _)| deployment.report(*tail)).collect::<Vec<_>>()),
+            "device": searched.as_ref().ok().map(|(tails, _)| tails.iter().map(|(tail, _, own)| own.report(*tail)).collect::<Vec<_>>()),
+            "closes": searched.as_ref().ok().map(|(_, closes)| closes),
             "error": searched.as_ref().err(),
             "pass": pass,
         })

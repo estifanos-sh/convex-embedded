@@ -721,10 +721,14 @@ impl Meter {
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded: refuses a call unless the transaction
-    /// holds a call's load free, and the `context` its module's reused context adds where that is
-    /// more, beside what the replay is predicted to spend.
+    /// holds the `context` its module's reused context adds free, as the build counted it, or a
+    /// call's load where it counted none, beside what the replay is predicted to spend.
     fn guarded(&self, context: usize) -> Result<(), StorageError> {
-        let held = Limits::CALL_INDEX_RANGES.max(context);
+        let held = if context == 0 {
+            Limits::CALL_INDEX_RANGES
+        } else {
+            context
+        };
         self.reserve(&[(Metric::DatabaseQueries, held as u64)])
     }
 
@@ -1098,9 +1102,9 @@ impl Meter {
         ])
     }
 
-    /// A nested call of `name` in a guarded run, a replay's or a page's: refused unless a call's load
-    /// is free, or its module's `context` where that is more, at every call, for each spends its
-    /// module's context again as it starts (docs/spec/runtime/limits/transactions.yaml, Guarded);
+    /// A nested call of `name` in a guarded run, a replay's or a page's: refused unless its module's
+    /// `context` is free, at every call, for each spends its module's context again as it starts
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded);
     /// then the modules it loads,
     /// once a function, since a call's reads of them merge with the last's, and its module's
     /// `context` at every call, which Convex adds by count, both of which a

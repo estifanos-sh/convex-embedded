@@ -39,13 +39,15 @@ export type MutationCtxOf<Schema extends EmbeddedSchema> = EmbeddedMutationCtx<
 
 /**
  * What a module's generated builders pass: the component `defineEmbedded` takes, its schema's
- * analysis as `_embedded/schema.ts` exports it, and the functions the module's handlers can
- * reach, by module and name.
+ * analysis as `_embedded/schema.ts` exports it, the functions the module's handlers can reach, by
+ * module and name, and the index ranges the context of each module a call of theirs can reach
+ * adds to it, as the build counted them, by the module a reference names.
  */
 export type ModuleOptions = {
   component: EmbeddedComponent;
   analysis: SerializedAnalysis;
   manifest?: Readonly<Record<string, Readonly<Record<string, Placed>>>>;
+  contexts?: Readonly<Record<string, number>>;
 };
 
 /**
@@ -58,7 +60,7 @@ export type ModuleOptions = {
  * @typeParam Schema The schema supplied to `defineEmbedded`.
  */
 export class Module<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
-  constructor({ component, analysis, manifest }: ModuleOptions) {
+  constructor({ component, analysis, manifest, contexts }: ModuleOptions) {
     const placements: Placements | undefined =
       manifest === undefined
         ? undefined
@@ -71,7 +73,12 @@ export class Module<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surf
             ]),
           );
     super(
-      new Installation({ component, manifest: placements, schema: new Serialized(analysis) }),
+      new Installation({
+        component,
+        manifest: placements,
+        schema: new Serialized(analysis),
+        contexts,
+      }),
       new Deployment(),
     );
   }

@@ -203,16 +203,21 @@ Replay:
 Guarded:
   rule: >-
     Every nested call of a replicated run, its first of a module and each later one, starts only
-    while the transaction holds a call's load (`callIndexRanges`) back, else it is refused
-    `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a limit as
-    its context's reads apply fails the transaction uncatchably; only the push's settles and births
-    (Replay; fields/log.yaml, Born) start on what the push holds back for them instead. Each call is
-    checked once, as it starts, never held to the end. Every
+    while the transaction holds back the context reads of the module it reaches, as the build
+    counted them, or a call's load (`callIndexRanges`) where the build counted none, else it is
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a
+    limit as its context's reads apply fails the transaction uncatchably; only the push's settles
+    and births (Replay; fields/log.yaml, Born) start on what the push holds back for them instead,
+    and a query on a stale snapshot, whose context's reads its own transaction spends
+    (runtime/meta.yaml, Uncharged), starts free. Each call is checked once, as it starts, never held to
+    the end. Every
     call of a module that keeps its context, the record's own, a nested call's and a component
     call's, its first and each later one, spends that module's context reads as it starts, for
     Convex adds a context's reads to the transaction by count at each call, whatever the
     transaction read before (Predicted). The build counts them from the bundle Convex deploys, built
-    as the Convex CLI builds it, into the pack beside each function: one `_modules` read for every
+    as the Convex CLI builds it, into the pack beside each function and into the generated
+    `_embedded/schema.ts` the deployment's modules and `embeddedManifest` read, by the module a
+    deployment's reference names: one `_modules` read for every
     output the module's static imports reach, itself among them, and the 3 its initialization reads
     (the `_udf_config` row, its environment's scope, the canonical URLs); a function counted none is
     no pack the device opens.

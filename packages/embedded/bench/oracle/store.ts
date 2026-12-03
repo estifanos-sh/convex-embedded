@@ -105,7 +105,9 @@ class Scan implements AsyncIterable<Doc> {
   async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
-    this.txn.interval();
+    this.txn.interval(
+      `${this.table}\0${this.#index}\0${JSON.stringify(this.#bounds, Scan.keyed)}\0${String(this.#desc)}`,
+    );
     const fields = this.txn.versions.fields(this.table, this.#index);
     const read: Read = {
       table: this.table,
@@ -131,6 +133,13 @@ class Scan implements AsyncIterable<Doc> {
     } finally {
       if (done) read.until = undefined;
     }
+  }
+
+  /** A bound's value as text that tells every two Convex values apart. */
+  static keyed(this: void, _key: string, value: unknown): unknown {
+    if (typeof value === "bigint") return `${value}n`;
+    if (value instanceof ArrayBuffer) return [...new Uint8Array(value)];
+    return value;
   }
 
   static within(this: void, doc: Doc, bounds: readonly Bound[]): boolean {
@@ -201,6 +210,8 @@ export type Used = Record<
 class Txn {
   #copied = new Map<string, Map<string, Doc>>();
   readonly written = new Set<Doc>();
+  /** {@link interval} */
+  readonly #intervals = new Set<string>();
   readonly reads: Read[] = [];
   readonly writes: Write[] = [];
   readonly used: Used = {
@@ -248,8 +259,13 @@ class Txn {
 
   /** One index range or point read, as Convex records an interval: past `indexRanges`, or the cap
    * of a nested call it runs in, the read fails with Convex's text, and so does every later one,
-   * since the count never falls. */
-  interval(): void {
+   * since the count never falls. A read of an interval the transaction read before, `key` (a range
+   * from the same bound in the same order, or the same document), adds none, as Convex counts the
+   * intervals of its read set, the overlapping merged (convex-backend `reads.rs`,
+   * `record_indexed_directly`); one a nested call read stays read once it rolls back. */
+  interval(key: string): void {
+    if (this.#intervals.has(key)) return;
+    this.#intervals.add(key);
     this.used.databaseQueries += 1;
     if (this.used.databaseQueries > this.room) throw new Error(Limit.text("databaseQueries"));
   }
@@ -328,9 +344,9 @@ class Txn {
     get: async (table: string, id?: string) => {
       this.versions.counted.gets += 1;
       this.versions.meter("gets", 1);
-      this.interval();
       const name = id === undefined ? this.#owner(table) : table;
       const key = id ?? table;
+      this.interval(`${name}\0_id\0${key}`);
       this.reads.push({ table: name, id: key });
       const held = this.table(name).get(key);
       const found =

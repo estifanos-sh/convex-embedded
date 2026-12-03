@@ -10,7 +10,7 @@ import {
 
 import { components } from "../mount";
 import type schema from "../schema.js";
-import { analysis } from "./schema.js";
+import { analysis, contexts } from "./schema.js";
 
 export type DataModel = ReplicatedDataModel<typeof schema>;
 export type QueryCtx = QueryCtxOf<typeof schema>;
@@ -19,6 +19,7 @@ export type MutationCtx = MutationCtxOf<typeof schema>;
 export const { replicated, revisions } = new Module<typeof schema>({
   component: components.embedded,
   analysis,
+  contexts,
   manifest: {
     joined: {
       counted: "query",

@@ -81,11 +81,12 @@ export const LIMITS_DECLARATION = {
    * `open` and `settle` (2026-11-28, not yet counted on a deployment);
    * `staleIndexRanges`, what a stale read of the rows a refused record's fields name
    * costs the push (3 on a cloud deployment, 2026-11-25), each row read again besides as large as a
-   * document may be; `callIndexRanges`, what the transaction holds free as each nested call a
-   * run makes starts: the most a record's first two calls' modules read
-   * together on a cloud deployment, its transport's 12 index ranges and the component's 5
-   * (2026-11-25), so it holds any one call's load; every call, the first and each later one,
-   * spends its module's reused context, which the build counts into the pack beside each function
+   * document may be; `callIndexRanges`, what the transaction holds free as a nested call a run
+   * makes starts where the build counted no context for its module: the most a record's first two
+   * calls' modules read together on a cloud deployment, its transport's 12 index ranges and the
+   * component's 5 (2026-11-25); every call, the first and each later one, spends its module's
+   * reused context, which the build counts into the pack beside each function and into the
+   * generated `_embedded/schema.ts`, and holds that back where it is counted
    * (`docs/spec/runtime/limits/transactions.yaml`, Guarded);
    * checked as each call starts, never held to the end. A device's run of a record it will push,
    * and of a page, checks the same.

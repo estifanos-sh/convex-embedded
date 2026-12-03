@@ -8,9 +8,11 @@ import type { Placed } from "../server/module";
 import { Transport } from "../server/transport";
 
 import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./bundle";
+import { Contexts } from "./contexts";
 import { Mount } from "./mount";
 import { CONTRACT, LOCAL, type Project } from "./project";
 import type { Analysis } from "../../../../docs/engineering/size.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const SETTLE = "_settle";
@@ -49,12 +51,20 @@ export interface GeneratedGraph {
  * pack.
  */
 export class Generated {
+  /**
+   * {@link Guarded}: the index ranges each module's context adds to a call, as the build counts
+   * them, by the module a deployment's reference names: none until {@link write} counts them.
+   */
+  #contexts: Readonly<Record<string, number>> = {};
+
+  /** `node`: the `"use node"` modules, which Convex bundles for Node, not an isolate. */
   constructor(
     private readonly project: Pick<
       Project,
       | "analysis"
       | "buildersDir"
       | "buildersPath"
+      | "convexDir"
       | "embeddedPath"
       | "generatedPath"
       | "localPath"
@@ -62,6 +72,7 @@ export class Generated {
       | "transportDir"
     >,
     private readonly graph: GeneratedGraph,
+    private readonly node: ReadonlySet<string> = new Set(),
   ) {}
 
   get path(): string {
@@ -92,7 +103,7 @@ ${
   stamped
     ? `import { stampManifest } from "@estifanos-sh/convex-embedded/internal/local";
 
-import { analysis } from "${this.specifier(this.project.buildersPath(ANALYSIS))}";
+import { analysis, contexts } from "${this.specifier(this.project.buildersPath(ANALYSIS))}";
 `
     : ""
 }import schema from "${this.specifier(this.project.schemaPath)}";
@@ -103,7 +114,7 @@ ${
   stamped
     ? `const entries = ${manifest};
 
-export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);`
+export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);`
     : `export const embeddedManifest = ${manifest};`
 }
 
@@ -234,7 +245,7 @@ import {
 
 import { components } from "${mount.specifier(at)}";
 import type schema from "${Generated.#specifier(at, this.project.schemaPath)}";
-import { analysis } from "${Generated.#specifier(at, analysis)}";
+import { analysis, contexts } from "${Generated.#specifier(at, analysis)}";
 
 export type DataModel = ReplicatedDataModel<typeof schema>;
 export type QueryCtx = QueryCtxOf<typeof schema>;
@@ -243,6 +254,7 @@ export type MutationCtx = MutationCtxOf<typeof schema>;
 export const { replicated, revisions } = new Module<typeof schema>({
   component: ${mount.reference},
   analysis,
+  contexts,
 ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
 });
 `,
@@ -321,13 +333,41 @@ export const remove = makeFunctionReference<"mutation", { device: string }, null
 );
 `,
     );
-    sources.set(
-      analysis,
-      `${HEADER}
-export const analysis = ${Generated.#analysis(encodeAnalysis(this.project.analysis))};
-`,
-    );
+    sources.set(analysis, this.#schema());
     return sources;
+  }
+
+  /**
+   * `_embedded/schema.ts`: the schema's analysis ({@link Analysis}), and the contexts
+   * ({@link Guarded}) every module's builders and the contract read, sorted by module.
+   */
+  #schema(): string {
+    const contexts = Object.fromEntries(
+      Object.entries(this.#contexts).sort(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0,
+      ),
+    );
+    return `${HEADER}
+export const analysis = ${Generated.#analysis(encodeAnalysis(this.project.analysis))};
+
+${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
+`;
+  }
+
+  /**
+   * `fresh`, `_embedded/schema.ts` before the counts are, with the counts `file` holds where it
+   * holds any, so the bundle counted is the one the counts are written into.
+   */
+  static async #carried(this: void, file: string, fresh: string): Promise<string> {
+    let held: string;
+    try {
+      held = await readFile(file, "utf8");
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return fresh;
+      throw error;
+    }
+    const at = held.indexOf(CONTEXTS);
+    return at < 0 ? fresh : `${fresh.slice(0, fresh.indexOf(CONTEXTS))}${held.slice(at)}`;
   }
 
   /** The modules of replicated queries and mutations, each of which has a transport and builders. */
@@ -424,8 +464,22 @@ export const analysis = ${Generated.#analysis(encodeAnalysis(this.project.analys
     const mount = replicated.length === 0 ? undefined : await Mount.open(this.project.embeddedPath);
     const transports = this.transports();
     const builders = mount === undefined ? new Map<string, string>() : this.builders(mount);
+    // The counts are a literal in `_embedded/schema.ts`, which imports nothing, so the bundle they
+    // are counted from is the one written with them: the counts it held stand until counted again.
+    const counted = this.project.buildersPath(ANALYSIS);
     for (const [file, source] of [...transports, ...builders])
-      await Generated.#replace(file, source);
+      await Generated.#replace(
+        file,
+        file === counted ? await Generated.#carried(file, source) : source,
+      );
+    if (mount !== undefined) {
+      const { convexDir, transportDir } = this.project;
+      this.#contexts = (await Contexts.open(convexDir, transportDir, this.node)).deployed(
+        Transport.MODULE,
+        mount.name,
+      );
+      await Generated.#replace(counted, this.#schema());
+    }
     for (const dir of [this.project.transportDir, this.project.buildersDir])
       for (const file of await Generated.#files(dir))
         if (!this.#kept(file, transports, builders)) await rm(file, { force: true });
@@ -471,6 +525,9 @@ const PRINT_WIDTH = 100;
 const HEADER = `/* eslint-disable */
 // Generated by @estifanos-sh/convex-embedded. Do not edit.
 `;
+
+/** How `_embedded/schema.ts` opens the build's counts of each module's context. */
+const CONTEXTS = "export const contexts: Readonly<Record<string, number>> = ";
 
 /** docs/engineering/shape.yaml, State: a module Convex registers functions from keeps its evaluated context. */
 const REUSE = "export const experimental_reuseContext = true;";

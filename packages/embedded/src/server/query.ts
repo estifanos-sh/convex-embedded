@@ -198,7 +198,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
     args,
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
     handler: async (ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>) => {
-      const ran = await run.hosted(Meter.guard(ctx), authored);
+      const ran = await run.hosted(Meter.guard(ctx, installation.loads), authored);
       if (ran.kind === "thrown") throw ran.error;
       return ran.value;
     },

@@ -77,7 +77,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     },
     handler: (ctx: Ctx, authored: Record<string, unknown>) => {
       declared.sealed.ensure(authored);
-      return run.hosted(Meter.guard(ctx), authored);
+      return run.hosted(Meter.guard(ctx, installation.loads), authored);
     },
   });
   const described = Object.assign(registered, {
