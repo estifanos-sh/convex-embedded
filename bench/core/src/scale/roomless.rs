@@ -10,7 +10,14 @@
 //! guard holding a call's load alone lets it start and cross. Each port finds the most `reads` that
 //! fit, the deployment run as another client runs it and the device's own run, then runs the
 //! `WINDOW` counts past it. Judged, of each tail: no run closes a socket, and each run past the
-//! most that fit is refused, and some of them `EMBEDDED_INADMISSIBLE` `limitExceeded`.
+//! most that fit is refused, and some of them `EMBEDDED_INADMISSIBLE` `limitExceeded`. Then
+//! `ceilings:spends`, a record its push replays (reads, then the run's first row written: its plain
+//! column, or its text): the device finds the most `reads` its dry runs fit, runs that count, and
+//! pushes the record, whose replay, its handler's metrics leaving its log
+//! (docs/spec/runtime/limits/transactions.yaml, Replay), must apply it, never refusing a record the
+//! device's own meter let run, and, for the plain write, the device's metrics must never show its
+//! handler more room than the deployment's do; where it is rejected, the most a push the
+//! deployment applies holds is searched below it and reported.
 
 use std::process::ExitCode;
 
@@ -28,6 +35,9 @@ const TAILS: [Option<&str>; 2] = [None, Some("write")];
 const WINDOW: u32 = 24;
 /// More reads than a transaction's index ranges.
 const PAST: u32 = 4_096;
+/// How far below the device's most a rejected push's search looks for the most the deployment
+/// applies: wider than the first record's log (`Meter.log`).
+const SEARCHED: u32 = 128;
 
 /// How one run of `ceilings:ends` ended.
 enum Ended {
@@ -78,14 +88,15 @@ fn hosted(socket: &mut Socket, reads: u32, tail: Option<&str>) -> Ended {
     }
 }
 
-/// The device's own run of `ceilings:ends`, which a dry run's throw keeps from any push.
-fn device(
-    driven: &mut Driven,
-    socket: &mut Socket,
-    reads: u32,
-    tail: Option<&str>,
-) -> Result<Ended, String> {
-    let call = driven.next_call();
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Float64(number) => Some(*number),
+        _ => None,
+    }
+}
+
+/// The `reads` and `tail` of a dry run of `ceilings:ends`.
+fn ends(reads: u32, tail: Option<&str>) -> Value {
     let mut entries = vec![
         ("run", Value::String(RUN.to_owned())),
         ("reads", Value::Float64(f64::from(reads))),
@@ -94,10 +105,20 @@ fn device(
     if let Some(tail) = tail {
         entries.push(("tail", Value::String(tail.to_owned())));
     }
-    let args = object(&entries);
+    object(&entries)
+}
+
+/// The device's own run of `name`, which a dry run's throw keeps from any push.
+fn device(
+    driven: &mut Driven,
+    socket: &mut Socket,
+    name: &str,
+    args: &Value,
+) -> Result<Ended, String> {
+    let call = driven.next_call();
     driven.drive(vec![CoreInput::Call {
         call,
-        request: request(CallKind::Mutation, "ceilings:ends", &args),
+        request: request(CallKind::Mutation, name, args),
     }])?;
     socket.answer(driven)?;
     Ok(match driven.settled(call) {
@@ -126,6 +147,180 @@ fn device(
         }
         other => Ended::Failed(format!("answered {other:?}")),
     })
+}
+
+/// What the deployment answered the push of one `ceilings:spends` record the device ran: applied,
+/// or rejected with its words.
+enum Answered {
+    Applied,
+    Rejected(String),
+    Unanswered(String),
+}
+
+/// One push of `ceilings:spends`: the `reads` its run made, the index ranges the device's and the
+/// deployment's metrics left the handler after them, and the deployment's answer.
+struct Push {
+    reads: u32,
+    own: Option<f64>,
+    hosted: Option<f64>,
+    answered: Answered,
+}
+
+/// A record its push replays (`ceilings:spends`, writing its row's text where `text`, else its
+/// plain column): the most `reads` the device's own dry runs fit, the most its runs that return
+/// fit, the deployment's answer to the push of a run at that count, and, where it is rejected, the
+/// most a push the deployment applies holds, searched below it.
+struct Pushed {
+    text: bool,
+    dry: u32,
+    edge: Push,
+    applies: Option<u32>,
+}
+
+impl Pushed {
+    fn args(reads: u32, dry: bool, text: bool) -> Value {
+        object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("reads", Value::Float64(f64::from(reads))),
+            ("dry", Value::Boolean(dry)),
+            ("text", Value::Boolean(text)),
+        ])
+    }
+
+    /// The device's run at the most `reads` from `from` down that returns, not dry, run offline,
+    /// its row held by a watch, where a throw records nothing and goes nowhere (a dry run's throw comes before what its
+    /// replay spends past its handler), then the deployment's answer to its record's push.
+    fn push(
+        driven: &mut Driven,
+        socket: &mut Socket,
+        from: u32,
+        text: bool,
+    ) -> Result<Push, String> {
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        let mut reads = from;
+        let own = loop {
+            match driven.call(
+                CallKind::Mutation,
+                "ceilings:spends",
+                &Self::args(reads, false, text),
+            ) {
+                Ok(returned) => break returned.as_ref().and_then(number),
+                Err(said) if from - reads >= SEARCHED => {
+                    return Err(format!(
+                        "no run from {from} down to {reads} returned offline: {said}"
+                    ));
+                }
+                Err(_) => reads -= 1,
+            }
+        };
+        socket.heard = Some(Vec::new());
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(driven)?;
+        let heard = socket.heard.take().unwrap_or_default();
+        let rejected = heard.iter().find_map(|frame| {
+            let at = frame.find(r#""outcome":"rejected""#)?;
+            Some(frame[at..].chars().take(240).collect::<String>())
+        });
+        let answered = match rejected {
+            Some(said) => Answered::Rejected(said),
+            None if heard
+                .iter()
+                .any(|frame| frame.contains(r#""answers":[{"outcome":"#)) =>
+            {
+                Answered::Applied
+            }
+            None => Answered::Unanswered(
+                heard
+                    .iter()
+                    .find(|frame| frame.contains("MutationResponse"))
+                    .map_or_else(String::new, |frame| frame.chars().take(240).collect()),
+            ),
+        };
+        let hosted = driven
+            .shown(1)
+            .and_then(|bytes| Value::decode(bytes).ok())
+            .and_then(|rows| {
+                rows.as_array()?
+                    .iter()
+                    .find(|row| row.get("n").and_then(number) == Some(0.0))?
+                    .get("spent")?
+                    .get("remaining")
+                    .and_then(number)
+            });
+        Ok(Push {
+            reads,
+            own,
+            hosted,
+            answered,
+        })
+    }
+
+    fn run(driven: &mut Driven, socket: &mut Socket, text: bool) -> Result<Self, String> {
+        let own = Searched::search(&mut |reads| {
+            device(
+                driven,
+                socket,
+                "ceilings:spends",
+                &Self::args(reads, true, text),
+            )
+        })?;
+        let edge = Self::push(driven, socket, own.fits, text)?;
+        let mut applies = None;
+        if !matches!(edge.answered, Answered::Applied) {
+            let [mut low, mut high] = [edge.reads.saturating_sub(SEARCHED), edge.reads];
+            if matches!(
+                Self::push(driven, socket, low, text)?.answered,
+                Answered::Applied
+            ) {
+                while high - low > 1 {
+                    let middle = u32::midpoint(low, high);
+                    if matches!(
+                        Self::push(driven, socket, middle, text)?.answered,
+                        Answered::Applied
+                    ) {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                applies = Some(low);
+            }
+        }
+        Ok(Self {
+            text,
+            dry: own.fits,
+            edge,
+            applies,
+        })
+    }
+
+    /// Applied, and, for a plain write, the device's metrics never showed the handler more than
+    /// the deployment's. A text's hold the device charges as the record writes it, the deployment
+    /// before its handler runs, so before its write the two show the handler different room.
+    fn pass(&self) -> bool {
+        matches!(self.edge.answered, Answered::Applied)
+            && (self.text
+                || matches!(
+                    (self.edge.own, self.edge.hosted),
+                    (Some(own), Some(hosted)) if own <= hosted
+                ))
+    }
+
+    fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "write": if self.text { "text" } else { "plain" },
+            "device dry fits": self.dry,
+            "device fits": self.edge.reads,
+            "device left": self.edge.own,
+            "deployment left": self.edge.hosted,
+            "pushed": match &self.edge.answered {
+                Answered::Applied => "applied".to_owned(),
+                Answered::Rejected(said) => format!("rejected {said}"),
+                Answered::Unanswered(said) => format!("unanswered {said}"),
+            },
+            "deployment applies": self.applies,
+        })
+    }
 }
 
 /// One port's most `reads` that fit, then each count of its window past it.
@@ -190,8 +385,13 @@ impl Searched {
     }
 }
 
-/// Each tail's deployment and device searches, and the closes the socket answered.
-type Searches = (Vec<(Option<&'static str>, Searched, Searched)>, usize);
+/// Each tail's deployment and device searches, each write's push at the device's most, and the
+/// closes the socket answered.
+type Searches = (
+    Vec<(Option<&'static str>, Searched, Searched)>,
+    Vec<Pushed>,
+    usize,
+);
 
 fn roomless(pack: &str, program: &str, dir: &std::path::Path) -> Result<Searches, String> {
     let mut driven = Driven::opened(pack, &dir.join("roomless"), true, &|_| Ok(()))?;
@@ -214,11 +414,33 @@ fn roomless(pack: &str, program: &str, dir: &std::path::Path) -> Result<Searches
         let mut searched = Vec::new();
         for tail in TAILS {
             let deployment = Searched::search(&mut |reads| Ok(hosted(&mut socket, reads, tail)))?;
-            let own = Searched::search(&mut |reads| device(&mut driven, &mut socket, reads, tail))?;
+            let own = Searched::search(&mut |reads| {
+                device(
+                    &mut driven,
+                    &mut socket,
+                    "ceilings:ends",
+                    &ends(reads, tail),
+                )
+            })?;
             searched.push((tail, deployment, own));
         }
+        driven.drive(vec![CoreInput::Watch {
+            watch: 1,
+            provider: 0,
+            request: request(
+                CallKind::Query,
+                "nests:list",
+                &object(&[("run", Value::String(RUN.to_owned()))]),
+            ),
+            hosted: true,
+        }])?;
         socket.answer(&mut driven)?;
-        Ok((searched, socket.closes.len()))
+        let mut pushed = Vec::new();
+        for text in [false, true] {
+            pushed.push(Pushed::run(&mut driven, &mut socket, text)?);
+        }
+        socket.answer(&mut driven)?;
+        Ok((searched, pushed, socket.closes.len()))
     })();
     socket.close();
     ran
@@ -235,19 +457,21 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     );
     let searched = roomless(pack, program, &dir);
     std::fs::remove_dir_all(&dir).ok();
-    let pass = searched.as_ref().is_ok_and(|(tails, closes)| {
+    let pass = searched.as_ref().is_ok_and(|(tails, pushed, closes)| {
         *closes == 0
             && tails
                 .iter()
                 .all(|(_, deployment, own)| deployment.pass() && own.pass())
+            && pushed.iter().all(Pushed::pass)
     });
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a later nested call starting with no room for its module's context is refused typed on both ports, never closing the socket",
-            "deployment": searched.as_ref().ok().map(|(tails, _)| tails.iter().map(|(tail, deployment, _)| deployment.report(*tail)).collect::<Vec<_>>()),
-            "device": searched.as_ref().ok().map(|(tails, _)| tails.iter().map(|(tail, _, own)| own.report(*tail)).collect::<Vec<_>>()),
-            "closes": searched.as_ref().ok().map(|(_, closes)| closes),
+            "gate": "a later nested call starting with no room for its module's context is refused typed on both ports, never closing the socket; the device's most that fit, pushed, applies",
+            "deployment": searched.as_ref().ok().map(|(tails, _, _)| tails.iter().map(|(tail, deployment, _)| deployment.report(*tail)).collect::<Vec<_>>()),
+            "device": searched.as_ref().ok().map(|(tails, _, _)| tails.iter().map(|(tail, _, own)| own.report(*tail)).collect::<Vec<_>>()),
+            "pushed": searched.as_ref().ok().map(|(_, pushed, _)| pushed.iter().map(Pushed::report).collect::<Vec<_>>()),
+            "closes": searched.as_ref().ok().map(|(_, _, closes)| closes),
             "error": searched.as_ref().err(),
             "pass": pass,
         })

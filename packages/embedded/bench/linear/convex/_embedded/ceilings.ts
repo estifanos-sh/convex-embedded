@@ -37,6 +37,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       revise: "internal mutation",
       saves: "mutation",
       sorts: "mutation",
+      spends: "mutation",
       texts: "internal mutation",
       trio: "mutation",
       write: "internal mutation",

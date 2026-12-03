@@ -444,9 +444,10 @@ export class Call {
         return 0;
       }
       const alone = this.#marks.now();
+      const reference = Transport.reference<"mutation">(pushed.functionName);
       const replayed = Call.#replayed(
         await this.ctx.runMutation(
-          Transport.reference<"mutation">(pushed.functionName),
+          reference,
           {
             ...authored,
             [Transport.FIELD]: Crossed.encode(mutationTransportValidator(), {
@@ -488,7 +489,7 @@ export class Call {
               },
             }),
           },
-          { transactionLimits: limits },
+          { transactionLimits: Meter.started(limits, installation.loads.of(reference)) },
         ),
       );
       this.#marks.add("alone", alone);
@@ -665,7 +666,7 @@ export class Call {
       await ctx.runMutation(
         reference,
         { [Transport.FIELD]: Crossed.encode(runValidator(), run) },
-        { transactionLimits: first.limits },
+        { transactionLimits: Meter.started(first.limits, this.installation.loads.of(reference)) },
       ),
     );
     this.#marks.add("run", running);

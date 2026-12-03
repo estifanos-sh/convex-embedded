@@ -594,7 +594,12 @@ impl Meter {
     /// a call of the module the admit loaded on the admission row the call holds
     /// (docs/spec/mutations/replay.yaml, Held), which spends that module's context again as it
     /// starts and reads no more than the push holds back for it; and what settling the record
-    /// refused reads; while no
+    /// refused reads; the record's log, in its replay's transaction past its handler, as the first
+    /// record of its call logs it (`Meter.log`): a call of the component's `fields` module that
+    /// loads it or pays the admit, whose terms it holds always, for the device cannot see whether
+    /// the call admitted before it, the settle, and the module's second call where the record
+    /// renders; a later record or a run's that finds less room is cut to a call of its own, so its
+    /// verdict is the one it meets as a call's first; while no
     /// record of the replica was answered, its root's last ancestry row, which its bind and each
     /// of the two settles read, and its ancestry's write; the stamp's writes; then the binding of
     /// `args`. No call's load is held to the end: each call checks it as it starts
@@ -610,33 +615,40 @@ impl Meter {
         let stamped = usize::from(!held.epoch);
         let ancestry = usize::from(!held.answered);
         let filed = 3 * ancestry;
+        let admit = Limits::START_INDEX_RANGES + stamped * Limits::STAMP_INDEX_RANGES;
+        let module = if fields == 0 {
+            Limits::CALL_INDEX_RANGES
+        } else {
+            fields
+        };
+        let log = admit.max(module) + module + Limits::SETTLE_INDEX_RANGES;
         for (metric, reserved) in [
             (
                 Metric::DocumentsRead,
-                Limits::REPLAY_DOCUMENTS_READ + filed * Limits::SETTLE_DOCUMENTS_READ,
+                2 * Limits::REPLAY_DOCUMENTS_READ + (filed + 2) * Limits::SETTLE_DOCUMENTS_READ,
             ),
             (
                 Metric::BytesRead,
-                Limits::REPLAY_BYTES_READ + filed * Limits::SETTLE_BYTES_READ,
+                2 * Limits::REPLAY_BYTES_READ + (filed + 2) * Limits::SETTLE_BYTES_READ,
             ),
             (
                 Metric::DatabaseQueries,
-                Limits::START_INDEX_RANGES
-                    + stamped * Limits::STAMP_INDEX_RANGES
+                admit
                     + Limits::LOAD_INDEX_RANGES
                     + context
                     + Limits::SETTLE_INDEX_RANGES
-                    + filed * Limits::SETTLE_INDEX_RANGES,
+                    + filed * Limits::SETTLE_INDEX_RANGES
+                    + log,
             ),
             (
                 Metric::DocumentsWritten,
-                stamped * Limits::STAMP_DOCUMENTS_WRITTEN
+                2 * stamped * Limits::STAMP_DOCUMENTS_WRITTEN
                     + Limits::REPLAY_DOCUMENTS_WRITTEN
                     + ancestry,
             ),
             (
                 Metric::BytesWritten,
-                stamped * Limits::STAMP_BYTES_WRITTEN + Limits::REPLAY_BYTES_WRITTEN,
+                2 * stamped * Limits::STAMP_BYTES_WRITTEN + Limits::REPLAY_BYTES_WRITTEN,
             ),
             (Metric::FunctionsScheduled, 1),
             (

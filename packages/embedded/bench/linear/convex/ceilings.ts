@@ -104,6 +104,35 @@ export const ends = replicated.mutation({
   },
 });
 
+/**
+ * The run's first row read, `reads` reads of keys no row holds, then the row written by the record
+ * itself, its text when `text` and its plain column, with the reads and the index ranges its
+ * transaction's metrics left after them: a record its push replays, never forwards, so the device's
+ * run and the deployment's replay each write what their metrics showed the handler
+ * (docs/spec/runtime/limits/transactions.yaml, Replay). A `dry` run throws once it wrote, so it
+ * writes nothing and says only that the run fit.
+ */
+export const spends = replicated.mutation({
+  args: { run: v.string(), reads: v.number(), dry: v.boolean(), text: v.boolean() },
+  handler: async (ctx, { run, reads, dry, text }) => {
+    const row = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (row === null) throw new ConvexError("the run holds no first row");
+    for (let n = 0; n < reads; n++)
+      await ctx.db
+        .query("ceilings")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+        .first();
+    const { remaining } = (await ctx.meta.getTransactionMetrics()).databaseQueries;
+    const spent = { reads, remaining };
+    await ctx.db.patch(row._id, text ? { body: `${row.body}!`, spent } : { spent });
+    if (dry) throw new ConvexError(`fits ${reads}`);
+    return remaining;
+  },
+});
+
 const wrote = makeFunctionReference<
   "mutation",
   { id: GenericId<"nests">; body: string; fields: number }

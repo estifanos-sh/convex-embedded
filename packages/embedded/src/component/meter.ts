@@ -205,8 +205,9 @@ export class Meter {
    * {@link Replay}: what a log of `records` records spends in the transaction of the replay that
    * makes it, a call of the component's module that adds `load` as it starts ({@link Guarded}): the
    * admit where the call made none (`admits`, the component's load among its terms) and each
-   * record's settle. A record's run holds it back past its handler, for a replay's log starts on
-   * what its transaction has left, not on what the push holds back outside it.
+   * record's settle; and, where the record renders, `fields.rendered`, the module's second call,
+   * which adds `load` again. A record's run holds it back past its handler, for a replay's log
+   * starts on what its transaction has left, not on what the push holds back outside it.
    */
   static log(
     this: void,
@@ -214,7 +215,22 @@ export class Meter {
     admits: Partial<Usage>,
     records: number,
   ): Partial<Usage> {
-    return Meter.plus(Meter.max(load, admits), Meter.times(Meter.SETTLE, records));
+    return Meter.plus(
+      Meter.plus(Meter.max(load, admits), load),
+      Meter.times(Meter.SETTLE, records),
+    );
+  }
+
+  /**
+   * {@link Replay}: `limits` less `start`, what a call handed them spends as it starts (its
+   * module's context, {@link Guarded}), which Convex applies before the limits cap the call, so
+   * the call ends within them and what the caller held back past it stays held.
+   */
+  static started(this: void, limits: Usage, start: Partial<Usage>): Usage {
+    const out = { ...limits };
+    for (const metric of Limit.METRICS)
+      out[metric] = Math.max(0, limits[metric] - (start[metric] ?? 0));
+    return out;
   }
 
   /**
