@@ -233,7 +233,49 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     held &= retaken(dir, true)?;
     held &= owners(dir)?;
     held &= unqueued(dir)?;
+    held &= remint(dir)?;
     Ok(held)
+}
+
+/// docs/spec/sync/reclaim.yaml, Taken, Rotate: the device's held record queued, its push answered
+/// `taken`, a later record queued meanwhile; the driver rotates at its next due, every queued
+/// record moved to the fresh writer, and goes on. Counted: whether the store rotated, the driver's
+/// ends, the pushes sent and those carrying a held member, those naming another writer than their
+/// replica's, and the held records no answer reached and no queued push carries, read by a walk
+/// of the whole queue.
+fn remint(dir: &Path) -> Result<bool, String> {
+    let taken = answered(dir, "stranded-taken", &|_| Ok(()), "taken")?;
+    let ends = taken.rotated
+        && taken.ended == 0
+        && taken.carried > 0
+        && taken.foreign == 0
+        && taken.pending == 0;
+    println!(
+        "stranded: a held push answered taken, a later record queued: rotated {} (want true), {} \
+         driver ends (want 0), {} pushes sent, {} carried a held member (want > 0), {} naming \
+         another writer (want 0), {} held records no queued push carries (want 0), {} revisions \
+         kept",
+        taken.rotated,
+        taken.ended,
+        taken.pushed,
+        taken.carried,
+        taken.foreign,
+        taken.pending,
+        taken.revisions
+    );
+    println!(
+        "{}",
+        super::gate(
+            "Taken",
+            "held: a push answered taken, a later record queued",
+            "driver ends, then held records no queued push carries",
+            (1, 1),
+            (taken.ended, taken.pending),
+            "rotated; 0 ends, 0 records, a held push, none foreign",
+            ends
+        )
+    );
+    Ok(ends)
 }
 
 /// What a store's driver did once `setup` moved its store, its held record queued: the pushes
@@ -254,6 +296,9 @@ struct Taken {
     /// The revision events, and those beside a change of their row, reported before the deployment
     /// answered any push: in the turn the take-over ran.
     early: (usize, usize),
+    /// Each revision event by the round it was reported in and its revision, the revisions
+    /// numbered in the order they were first named.
+    order: String,
     pending: usize,
 }
 
@@ -266,6 +311,17 @@ fn taken(
     dir: &Path,
     name: &str,
     setup: &dyn Fn(&super::driver::Deployment) -> Result<(), String>,
+) -> Result<Taken, String> {
+    answered(dir, name, setup, "none")
+}
+
+/// [`taken`], the first push of the first round answered `first`; the record written after that
+/// round's answers is another mutation's, as every queued push's id is its own.
+fn answered(
+    dir: &Path,
+    name: &str,
+    setup: &dyn Fn(&super::driver::Deployment) -> Result<(), String>,
+    first: &str,
 ) -> Result<Taken, String> {
     let mut deployment = watching(dir, name, 1, None)?;
     let mut at = deployment.version.1.max(FIRST) + 1;
@@ -291,6 +347,7 @@ fn taken(
     setup(&deployment)?;
     let sent = deployment.requests.len();
     let mut early = (0, 0);
+    let mut rounds = Vec::new();
     for round in 0..4 {
         deployment.input(Input::Call {
             call: 3 + round,
@@ -332,9 +389,11 @@ fn taken(
             .as_array()
             .into_iter()
             .flatten()
-            .map(|record| {
+            .enumerate()
+            .map(|(at, record)| {
                 format!(
-                    r#"{{"outcome":"none","readyThrough":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+                    r#"{{"outcome":"{}","readyThrough":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+                    if round == 0 && at == 0 { first } else { "none" },
                     record["c"].as_i64().unwrap_or(0)
                 )
             })
@@ -348,13 +407,40 @@ fn taken(
             ));
         }
         deployment.drain()?;
+        rounds.push(deployment.revised.len());
         if round == 0 {
-            typed(&deployment, 0)?;
+            written(&deployment, 0, "xy", "behind-0-later")?;
         }
     }
     let mut taken = counted(&deployment, sent, replica, revisions)?;
     taken.early = early;
+    taken.order = order(&deployment.revised[revisions.1..], revisions.1, &rounds);
     Ok(taken)
+}
+
+/// [`Taken::order`] of the revision events `revised`, the first of them the harness's event
+/// `base`, each round's last event before `rounds` of it.
+fn order(revised: &[String], base: usize, rounds: &[usize]) -> String {
+    let mut named: Vec<&String> = Vec::new();
+    revised
+        .iter()
+        .enumerate()
+        .map(|(at, revision)| {
+            let round = rounds
+                .iter()
+                .position(|through| base + at < *through)
+                .unwrap_or(rounds.len());
+            let letter = named
+                .iter()
+                .position(|seen| *seen == revision)
+                .unwrap_or_else(|| {
+                    named.push(revision);
+                    named.len() - 1
+                });
+            format!("round {round}: revision {}", letter + 1)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// [`Taken`] as `deployment` stands, the pushes counted from request `sent`, the replica and the
@@ -426,6 +512,7 @@ fn counted(
             .len(),
         rendered: deployment.rendered - rendered,
         early: (0, 0),
+        order: String::new(),
         pending,
     })
 }
@@ -448,13 +535,15 @@ fn refused(dir: &Path) -> Result<bool, String> {
         storage::REFUSE.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     })?;
-    let kept = taken.early == (1, 1) && taken.archived == 1;
+    // docs/spec/mutations/revisions.yaml, Archive: the refused record's revision, and the later
+    // record's, which writes back what the refusal took out of the view and settles `none`.
+    let kept = taken.early == (1, 1) && taken.archived == 2;
     let ends = taken.rotated && taken.ended == 0 && taken.pushed > 0 && taken.foreign == 0;
     println!(
         "stranded: a rotation whose held field's take-over refused: rotated {} (want true), {} \
          driver ends (want 0), {} pushes sent (want > 0), {} naming another writer (want 0), {} \
          revision events in the take-over's turn, {} beside their row (want 1, 1), {} in all \
-         naming {} revisions (want 1), {} beside their row, {} held records left",
+         naming {} revisions (want 2), {} beside their row, {} held records left",
         taken.rotated,
         taken.ended,
         taken.pushed,
@@ -465,6 +554,10 @@ fn refused(dir: &Path) -> Result<bool, String> {
         taken.archived,
         taken.rendered,
         taken.pending
+    );
+    println!(
+        "stranded: the refused take-over's revision events: {}",
+        taken.order
     );
     println!(
         "{}",
@@ -486,7 +579,7 @@ fn refused(dir: &Path) -> Result<bool, String> {
             "revision events in the take-over's turn, then those beside their rendered row",
             (1, 1),
             taken.early,
-            "1 revision of the 1 refused record, reported with its row; 1 revision in all",
+            "1 revision of the 1 refused record, reported with its row; 2 revisions in all",
             kept
         )
     );
@@ -531,13 +624,16 @@ fn retaken(dir: &Path, refuses: bool) -> Result<bool, String> {
         Ok(())
     })?;
     let want = usize::from(refuses);
-    let kept = taken.early == (want, want) && taken.archived <= 1;
+    // docs/spec/mutations/revisions.yaml, Archive: the later record writes the value the moved
+    // record shows, naming no held change, and keeps none; where the take-over refused, it writes
+    // back what the refusal took out of the view and keeps its own.
+    let kept = taken.early == (want, want) && taken.archived == 1 + want;
     let ends = taken.ended == 0 && taken.foreign == 0 && (refuses || taken.carried > 0);
     println!(
         "stranded: a record a fresh writer retired after its rotation{}: {} driver ends (want 0), \
          {} pushes carried a held member, {} naming another writer (want 0), {} revision events in \
          the take-over's turn, {} beside their row (want {want} each), {} in all naming {} \
-         revisions (want at most 1), {} beside their row",
+         revisions (want {}), {} beside their row",
         if refuses {
             ", its take-over refused"
         } else {
@@ -550,7 +646,17 @@ fn retaken(dir: &Path, refuses: bool) -> Result<bool, String> {
         taken.early.1,
         taken.revisions,
         taken.archived,
+        1 + want,
         taken.rendered
+    );
+    println!(
+        "stranded: the retaken record's revision events{}: {}",
+        if refuses {
+            ", its take-over refused"
+        } else {
+            ""
+        },
+        taken.order
     );
     let held = if refuses {
         "held: a record retired with the writer its rotation reclaimed, its take-over refused"
@@ -577,7 +683,7 @@ fn retaken(dir: &Path, refuses: bool) -> Result<bool, String> {
             "revision events in the take-over's turn, then those beside their rendered row",
             (1, 1),
             taken.early,
-            &format!("{want}, each with its row; at most 1 revision in all"),
+            &format!("{want}, each with its row; {} revisions in all", 1 + want),
             kept
         )
     );
@@ -651,6 +757,36 @@ struct Swept {
     records: usize,
     walked: u64,
     released: usize,
+    /// The records no answer reached under a retired writer, then under the current one, and of
+    /// those the minted ones (sent once, so a take-over releases them to be minted again): before
+    /// the take-over, then after.
+    standing: [(usize, usize, usize); 2],
+}
+
+/// [`Swept::standing`] as the field `field` stands.
+fn standing(
+    deployment: &super::driver::Deployment,
+    field: &str,
+) -> Result<(usize, usize, usize), String> {
+    let (standing, _) = deployment
+        .store
+        .fields()
+        .held(&[], |holds| {
+            Ok(holds.fields.get(field).map_or((0, 0, 0), |held| {
+                held.recorded()
+                    .filter(|record| record.phase != Phase::Sent && !record.answered)
+                    .fold((0, 0, 0), |(retired, current, minted), record| {
+                        let under = held.owners().of(record.counter).is_some();
+                        (
+                            retired + usize::from(under),
+                            current + usize::from(!under),
+                            minted + usize::from(record.phase == Phase::Minted),
+                        )
+                    })
+            }))
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(standing)
 }
 
 /// A held field writing two records under each of `retired` writers, each retired by a rotation
@@ -706,16 +842,19 @@ fn swept(dir: &Path, retired: usize) -> Result<Swept, String> {
                 .map_or(0, |held| held.recorded().count()))
         })
         .map_err(|error| error.to_string())?;
+    let before = standing(&deployment, &field)?;
     storage::STRANDED.store(0, Relaxed);
     let released = deployment
         .store
         .replica()
         .retake()
         .map_err(|error| error.to_string())?;
+    let walked = storage::STRANDED.load(Relaxed);
     Ok(Swept {
         records,
-        walked: storage::STRANDED.load(Relaxed),
+        walked,
         released: released.0.len(),
+        standing: [before, standing(&deployment, &field)?],
     })
 }
 
@@ -739,6 +878,17 @@ fn owners(dir: &Path) -> Result<bool, String> {
         small.released,
         large.released
     );
+    for (retired, swept) in [(4, &small), (40, &large)] {
+        let [
+            (retired_before, current_before, minted_before),
+            (retired_after, current_after, minted_after),
+        ] = swept.standing;
+        println!(
+            "stranded: the take-over over {retired} retired writers: unanswered records under a \
+             retired writer {retired_before} -> {retired_after}, under the current one \
+             {current_before} -> {current_after}, minted {minted_before} -> {minted_after}"
+        );
+    }
     Ok(super::flat(
         "Owners",
         "held: a take-over over retired writers, the last one's records unanswered",
