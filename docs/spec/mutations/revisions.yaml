@@ -208,9 +208,21 @@ Patch:
   rule: >-
     A restore patches the value over the row, or deletes it: plain fields it lacks are cleared,
     collaborative fields it lacks left, and each collaborative value it holds is the record's write,
-    diffed against `B`, merging with what landed since: a held field's replay, which runs at head,
-    takes what the restore wrote back there, item ids aside, as the record's ops, never as a
-    correction (fields/log.yaml, Prepared); a savepoint holds every field as a read
+    diffed against `B`, merging with what landed since. A held field's replay runs at head, and its
+    run marks each field the restore's own patch writes, unmarking it at any later write of the
+    field, whatever the value; a nested mutation answers its caller the fields a restore of it wrote
+    last, so a restore inside `ctx.runMutation` is marked alike. A marked field is judged as
+    `render(S + ops)`, the record's ops applying as authored on `S` as the call's records left it,
+    past an earlier record's correction in its run too, and never corrected to what the restore
+    wrote (fields/log.yaml, Prepared). The row holds what the restore wrote until the push's hold
+    folds the field in its own transaction, writing `render(S + ops)` there (fields/log.yaml,
+    Holding), or, where the hold leaves it to the log, until the field's settle; a field of a row
+    the call inserted holds it whole (fields/log.yaml, Born). A restore behind a record its call
+    corrected runs in the next run, prepared on `S` as that correction left it, so what the
+    correction wrote other than its device showed (fields/merge.yaml, Head) stays where the
+    restore's ops do not touch it. A restore needs its row: one of a deleted row is refused
+    `EMBEDDED_INVALID_ARGUMENT`, and a revision holding the row deleted deletes it, marking no
+    field. A savepoint holds every field as a read
     renders it, an empty or unwritten required collaborative field as its empty value and an absent
     optional one not at all (fields/disclosure.yaml, Absent), and restores the same.
   from: [Restore, fields/merge.Head, fields/disclosure.Absent]

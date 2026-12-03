@@ -582,7 +582,7 @@ export class Replays {
                 capture.digest(table, rowId, name, left),
                 { expected, unminted, spelled },
                 unspelling,
-                () => capture.restored(table, rowId, name, left),
+                () => capture.restored(table, rowId, name),
               );
       heads.push(wrote);
       const ref = Lineage.ref(table, rowId, name);

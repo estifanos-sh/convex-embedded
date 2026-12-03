@@ -9,6 +9,15 @@
 //! saved items and `101` (docs/spec/mutations/revisions.yaml, Patch: the restore's write merges with
 //! what landed since), the restore keeps no `rejected` revision of its own (Archive: it applied),
 //! and restoring the refused keystroke's revision leaves the note its after-image (Restore).
+//!
+//! The scheduler is held across the restore's push, so the note is read as the push's own
+//! transaction left it, before any settle folds it: it holds the saved items and `101` at once
+//! (principles.Deterministic). A second note runs the restore behind a drop of the device's in the
+//! same call, which the other client's own drop of the first item makes its deployment handler run
+//! on the second, so the call corrects it (fields/merge.yaml, Head) and prepares the restore again
+//! on what that correction left: the restore's ops re-insert the item its device dropped, the
+//! second item stays as the correction left it, and `101` stays, at once as the push leaves the row
+//! and after its settles (Patch).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -74,6 +83,7 @@ struct Rejected {
 #[derive(Default)]
 struct Restored {
     saved: Vec<f64>,
+    pushed: Vec<f64>,
     landed: Vec<f64>,
     rejected_before: Vec<String>,
     rejected_after: Vec<String>,
@@ -82,10 +92,51 @@ struct Restored {
     after: Option<(String, Vec<f64>)>,
 }
 
+/// The second note's restore, behind a drop the call corrects.
+#[derive(Default)]
+struct Corrected {
+    saved: Vec<f64>,
+    pushed: Vec<f64>,
+    landed: Vec<f64>,
+    outcomes: Vec<String>,
+}
+
+impl Corrected {
+    fn failures(&self) -> Vec<String> {
+        let kept = self
+            .saved
+            .iter()
+            .enumerate()
+            .filter_map(|(at, n)| (at != 1).then_some(*n));
+        let expected = sorted(kept.chain([101.0]).collect());
+        let mut failures = Vec::new();
+        for (when, items) in [
+            ("as the push left the row", &self.pushed),
+            ("settled", &self.landed),
+        ] {
+            let items = sorted(items.clone());
+            if items != expected {
+                failures.push(format!(
+                    "corrected: items {items:?} {when}, not {expected:?}: saved {:?} past the corrected drop, and 101 concurrent",
+                    self.saved
+                ));
+            }
+        }
+        failures
+    }
+}
+
 impl Restored {
     fn failures(&self) -> Vec<String> {
         let mut failures = Vec::new();
         let expected = sorted([self.saved.as_slice(), &[101.0]].concat());
+        let pushed = sorted(self.pushed.clone());
+        if pushed != expected {
+            failures.push(format!(
+                "restore: items {pushed:?} as the push left the row, saved {:?} and 101 concurrent",
+                self.saved
+            ));
+        }
         let landed = sorted(self.landed.clone());
         if landed != expected {
             failures.push(format!(
@@ -156,8 +207,9 @@ fn hosted(socket: &mut Socket, id: &str) -> Result<(String, Vec<f64>), String> {
 }
 
 /// A flagged run's note, written by another client, held by the device's watches as the check's
-/// device holds it, and its savepoint by the device: the note's id and what the save answered.
-fn held(driven: &mut Driven, socket: &mut Socket) -> Result<(String, Value), String> {
+/// device holds it, and its savepoint by the device, its watches numbered from `first`: the note's
+/// id and what the save answered.
+fn held(driven: &mut Driven, socket: &mut Socket, first: u32) -> Result<(String, Value), String> {
     let born = socket.write(
         "notes:born",
         &serde_json::json!({ "run": RUN, "text": TEXT, "items": 5 }),
@@ -169,10 +221,10 @@ fn held(driven: &mut Driven, socket: &mut Socket) -> Result<(String, Value), Str
     socket.answer(driven)?;
     let note = object(&[("id", Value::String(id.clone()))]);
     let watches = [
-        (1, "history:get"),
-        (2, "history:list"),
-        (3, "notes:whole"),
-        (4, "history:whole"),
+        (first, "history:get"),
+        (first + 1, "history:list"),
+        (first + 2, "notes:whole"),
+        (first + 3, "history:whole"),
     ];
     driven.drive(
         watches
@@ -193,11 +245,68 @@ fn held(driven: &mut Driven, socket: &mut Socket) -> Result<(String, Value), Str
     Ok((id, saved))
 }
 
-fn restored(pack: &str, program: &str, dir: &Path) -> Result<Restored, String> {
+/// The note's items as the device's push left its row, the scheduler held across it so no settle
+/// runs before the read; then every held job run and answered.
+fn pushed(driven: &mut Driven, socket: &mut Socket, id: &str) -> Result<Vec<f64>, String> {
+    socket.hold()?;
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(driven)?;
+    let items = hosted(socket, id)?.1;
+    socket.release(driven)?;
+    Ok(items)
+}
+
+/// Each outcome and held verdict the frames heard since `heard` was set answered.
+fn outcomes(socket: &mut Socket) -> Vec<String> {
+    let mut outcomes = Vec::new();
+    for frame in socket.heard.take().into_iter().flatten() {
+        for key in [r#""outcome":""#, r#""verdict":""#] {
+            outcomes.extend(frame.match_indices(key).filter_map(|(at, _)| {
+                let rest = &frame[at + key.len()..];
+                rest.find('"').map(|end| rest[..end].to_owned())
+            }));
+        }
+    }
+    outcomes
+}
+
+/// A second note, saved; offline, the device drops its first item and restores the savepoint in
+/// one call while the other client drops the first item too and appends `101`, so the drop's
+/// deployment handler drops the next and the call corrects it before it judges the restore.
+fn corrected(driven: &mut Driven, socket: &mut Socket) -> Result<Corrected, String> {
+    let (id, saved) = held(driven, socket, 5)?;
+    let rev_id = text(field(&saved, &["revId"])).ok_or("history:save named no revId")?;
+    let mut corrected = Corrected {
+        saved: ns(field(&saved, &["items"])),
+        ..Corrected::default()
+    };
+    socket.heard = Some(Vec::new());
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(driven)?;
+    let note = |extra: (&str, Value)| object(&[("id", Value::String(id.clone())), extra]);
+    driven.call(
+        CallKind::Mutation,
+        "history:drop",
+        &note(("at", Value::Float64(0.0))),
+    )?;
+    driven.call(
+        CallKind::Mutation,
+        "history:restore",
+        &note(("revId", Value::String(rev_id))),
+    )?;
+    socket.write("history:drop", &serde_json::json!({ "id": id, "at": 0 }))?;
+    socket.write("notes:append", &serde_json::json!({ "id": id, "n": 101 }))?;
+    corrected.pushed = pushed(driven, socket, &id)?;
+    corrected.outcomes = outcomes(socket);
+    corrected.landed = hosted(socket, &id)?.1;
+    Ok(corrected)
+}
+
+fn restored(pack: &str, program: &str, dir: &Path) -> Result<(Restored, Corrected), String> {
     let mut driven = Driven::opened(pack, &dir.join("restored"), true, &|_| Ok(()))?;
     let mut socket = Socket::open(program)?;
-    let ran = (|| -> Result<Restored, String> {
-        let (id, saved) = held(&mut driven, &mut socket)?;
+    let ran = (|| -> Result<(Restored, Corrected), String> {
+        let (id, saved) = held(&mut driven, &mut socket, 1)?;
         let rev_id = text(field(&saved, &["revId"])).ok_or("history:save named no revId")?;
         let mut restored = Restored {
             saved: ns(field(&saved, &["items"])),
@@ -237,18 +346,8 @@ fn restored(pack: &str, program: &str, dir: &Path) -> Result<Restored, String> {
             ]),
         )?;
         socket.write("notes:append", &serde_json::json!({ "id": id, "n": 101 }))?;
-        driven.drive(vec![CoreInput::Network { online: true }])?;
-        socket.answer(&mut driven)?;
-        for frame in socket.heard.take().into_iter().flatten() {
-            for key in [r#""outcome":""#, r#""verdict":""#] {
-                restored
-                    .outcomes
-                    .extend(frame.match_indices(key).filter_map(|(at, _)| {
-                        let rest = &frame[at + key.len()..];
-                        rest.find('"').map(|end| rest[..end].to_owned())
-                    }));
-            }
-        }
+        restored.pushed = pushed(&mut driven, &mut socket, &id)?;
+        restored.outcomes = outcomes(&mut socket);
         restored.landed = hosted(&mut socket, &id)?.1;
         let after = rejected(&mut driven, &mut socket, &id)?;
         restored.rejected_after = after.iter().map(|each| each.rev_id.clone()).collect();
@@ -266,7 +365,8 @@ fn restored(pack: &str, program: &str, dir: &Path) -> Result<Restored, String> {
             socket.answer(&mut driven)?;
             restored.after = Some(hosted(&mut socket, &id)?);
         }
-        Ok(restored)
+        let corrected = corrected(&mut driven, &mut socket)?;
+        Ok((restored, corrected))
     })();
     socket.close();
     drop(driven);
@@ -283,14 +383,21 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let pass = match restored(pack, program, &dir) {
-        Ok(restored) => {
-            let failures = restored.failures();
+        Ok((restored, corrected)) => {
+            let failures = [restored.failures(), corrected.failures()].concat();
             println!(
                 "gate {}",
                 serde_json::json!({
-                    "gate": "a restore keeps the concurrent append, archives nothing, and a refused write's revision restores",
+                    "gate": "a restore keeps the concurrent append as its push leaves the row, behind a corrected drop too, archives nothing, and a refused write's revision restores",
                     "saved": restored.saved,
+                    "pushed": restored.pushed,
                     "restored": restored.landed,
+                    "corrected": {
+                        "saved": corrected.saved,
+                        "pushed": corrected.pushed,
+                        "restored": corrected.landed,
+                        "outcomes": corrected.outcomes,
+                    },
                     "rejectedBefore": restored.rejected_before.len(),
                     "rejectedAfter": restored.rejected_after.len(),
                     "outcomes": restored.outcomes,

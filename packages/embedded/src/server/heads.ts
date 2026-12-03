@@ -69,6 +69,7 @@ import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type {
   Replay,
   Viewed as ViewedLaw,
@@ -636,12 +637,14 @@ export class Heads {
    * is refused with that check's code, as preparing refuses it; where `S + ops` renders, its ids
    * spelled hosted, other than it was prepared, a write that left it as prepared is corrected to
    * that as the run handed it, its ids spelled hosted, and the records after it in its run stand
-   * past that correction as they ran past its write. */
+   * past that correction as they ran past its write. A restore's write is its ops, which apply as
+   * authored on `S` as the correction left it, never corrected ({@link Patch}). */
   async #again(
     holding: Held,
     prepared: Held["pending"][number],
     judged: Taken,
     spelling: Spelling,
+    restored: boolean,
   ): Promise<Taken | { readonly refused: string }> {
     const { ops, expected } = prepared;
     if (judged.wrote === "kept") return judged;
@@ -654,7 +657,7 @@ export class Heads {
       return { refused };
     }
     holding.shown = undefined;
-    if (judged.wrote === "other") return judged;
+    if (judged.wrote === "other" || restored) return judged;
     const rendered = await holding.head.render();
     if (Values.equal(spelling.written(rendered), spelling.written(expected))) return judged;
     if (judged.wrote === "none" && prepared.prepared.unminted !== undefined)
@@ -1174,9 +1177,11 @@ export class Heads {
    * ({@link Respelled}). A field whose ops were dropped is never applied: a handler that left it
    * kept what it read ({@link Unlanded}). A record past an earlier record's correction in its run
    * whose ops `S` refuses again is refused with that check's code, as preparing refuses it, and the
-   * records after it in its run stand past it as they ran past it ({@link Respelled}). A
-   * correction whose chunks no snapshot at `S`'s control version answered rolls the call back
-   * whole, for the device to send it again reading every chunk. Answers the
+   * records after it in its run stand past it as they ran past it ({@link Respelled}). A field a
+   * restore wrote last applies as authored, past an earlier record's correction too, and is never
+   * corrected to what the restore wrote ({@link Patch}). A correction whose chunks no snapshot at
+   * `S`'s control version answered rolls the call back whole, for the device to send it again
+   * reading every chunk. Answers the
    * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
    * record's receipt. */
   async judge(
@@ -1230,20 +1235,22 @@ export class Heads {
               stamp: held.stamp,
               ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
             };
+      const restored = left?.restored === true;
       const spelled =
-        rewritten !== undefined ||
-        (left?.written !== undefined &&
-          Values.equal(spelling.written(prepared.expected), left.written));
+        !restored &&
+        (rewritten !== undefined ||
+          (left?.written !== undefined &&
+            Values.equal(spelling.written(prepared.expected), left.written)));
       const each = Heads.#left(left, spelled);
       const found: Taken = {
         wrote: prepared.unkeyed ? Admit.unkeyed(each) : each,
-        next: left?.written ?? rewritten,
+        next: restored ? undefined : (left?.written ?? rewritten),
         respelled: spelled,
       };
       const judged =
         holding.unapplied === undefined
           ? found
-          : await this.#again(holding, prepared, found, spelling);
+          : await this.#again(holding, prepared, found, spelling, restored);
       const { ops } = prepared;
       const { next, respelled } =
         "refused" in judged ? { next: undefined, respelled: false } : judged;

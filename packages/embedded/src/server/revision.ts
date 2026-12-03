@@ -116,8 +116,8 @@ export class RevisionCapture {
     }
     // The device restored a refused write, which the deployment never holds.
     const restored = this.project(carried ?? (await this.invoked(ref, args)));
-    const value = record(record(restored)?.value);
-    if (value !== undefined) this.capture.restore(String(args.table), String(args.rowId), value);
+    if (record(record(restored)?.value) !== undefined)
+      this.capture.restore(String(args.table), String(args.rowId));
     return restored;
   }
 

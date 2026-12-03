@@ -1540,9 +1540,10 @@ Prepared:
     `render(S + ops)` naming by its hosted id each row the record names by the id its device
     minted that the call found (fields/lineage.yaml, Respelled). It answers the value only where
     the handler wrote one apart from all of them, and that it kept what it read where it wrote none and
-    `render(S + ops)` is not `render(S)`. What it left that a restore wrote back to the field, item
-    ids aside, is judged as `render(S + ops)`: the restore's write is its record's ops, which apply
-    as authored over what landed since (mutations/revisions.yaml, Patch), never a correction. A record whose handler kept what it read writes nothing to the field, as Convex
+    `render(S + ops)` is not `render(S)`. A field a restore's own patch wrote last is judged as
+    `render(S + ops)` whatever it holds: the restore's write is its record's ops, which apply as
+    authored over what landed since, past an earlier record's correction too, and the value is never
+    answered as a correction (mutations/revisions.yaml, Patch). A record whose handler kept what it read writes nothing to the field, as Convex
     writes nothing to a field its handler leaves: it is logged as sent with its ops retracted, which
     no fold applies and no fold flips, so its effect is the identity, no other writer's write is
     reverted, and a later record that names what it minted applies with that part no work

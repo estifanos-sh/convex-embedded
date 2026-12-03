@@ -212,11 +212,13 @@ export class Run {
     await this.capture.seat();
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
+    const { restores } = this.capture;
     return {
       embeddedJoined: this.counters,
       named: this.capture.lineages.learned(this.#handed),
       rows,
       fields,
+      ...(restores.length === 0 ? {} : { restored: restores }),
       held: this.capture.held,
       effects: [
         ...this.schedules.answer().map((effect) => ({ kind: "schedule" as const, ...effect })),
@@ -514,12 +516,24 @@ export class Run {
       this.opened.past ??= Meter.past(error);
       throw error;
     }
-    const { embeddedJoined, named, rows, fields, held, effects, taken, value, refused, unmetered } =
-      joined;
+    const {
+      embeddedJoined,
+      named,
+      rows,
+      fields,
+      restored,
+      held,
+      effects,
+      taken,
+      value,
+      refused,
+      unmetered,
+    } = joined;
     this.capture.lineages.hand(named, []);
     this.capture.clearMaterialized([...rows, ...fields]);
     this.capture.ledger.absorb(rows, fields, embeddedJoined);
     this.capture.forget(fields);
+    this.capture.took(fields, restored ?? []);
     this.capture.hold(held);
     this.schedules.absorb(effects.filter(({ kind }) => kind === "schedule"));
     this.uploads.absorb(effects.filter(({ kind }) => kind === "upload"));

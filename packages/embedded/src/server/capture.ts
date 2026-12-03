@@ -129,8 +129,10 @@ export class Capture implements HostedWriter {
   readonly #read = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
   readonly #replaced = new Set<string>();
-  /** The value each row's last restore wrote back, by row ({@link Patch}). */
-  readonly #restores = new Map<string, Readonly<Record<string, unknown>>>();
+  /** {@link Patch}: the rows a restore is writing back, whose next write is the restore's own. */
+  readonly #restoring = new Set<string>();
+  /** {@link Patch}: the held fields a restore wrote last, by row and field. */
+  readonly #restores = new Set<string>();
   /** Whether the run wrote a membership row to name another user or audience ({@link Added}). */
   #moved = false;
   /** The top fields of each row, by id, the handler or its result read ({@link Accessors}). */
@@ -746,31 +748,33 @@ export class Capture implements HostedWriter {
     this.#missed.set(key, { table, rowId });
   }
 
-  /** {@link Patch}: a restore wrote `value` back over the row. */
-  restore(table: string, rowId: string, value: Readonly<Record<string, unknown>>): void {
-    this.#restores.set(memberKey(table, rowId), value);
+  /** {@link Patch}: a restore is writing the row back, its next write of the row its own. */
+  restore(table: string, rowId: string): void {
+    this.#restoring.add(memberKey(table, rowId));
   }
 
-  /** {@link Patch}: whether `left`, what the handler left of a field, is the value the row's last
-   * restore wrote back to it, item ids aside, which a restore writes new for the items the field
-   * dropped since. */
-  restored(table: string, rowId: string, name: string, left: unknown): boolean {
-    const value = this.#restores.get(memberKey(table, rowId));
-    return (
-      value !== undefined &&
-      Object.hasOwn(value, name) &&
-      Value.equal(Capture.#unnamed(value[name]), Capture.#unnamed(left))
-    );
+  /** {@link Patch}: whether a restore wrote the field last, the run or a nested call of it. */
+  restored(table: string, rowId: string, name: string): boolean {
+    return this.#restores.has(`${memberKey(table, rowId)}\u0000${name}`);
   }
 
-  static #unnamed(this: void, value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(Capture.#unnamed);
-    if (typeof value !== "object" || value === null || value instanceof ArrayBuffer) return value;
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([key]) => key !== "_id")
-        .map(([key, entry]) => [key, Capture.#unnamed(entry)]),
-    );
+  /** {@link Patch}: the fields a restore wrote last, which a nested call answers its caller. */
+  get restores(): Array<{ table: string; rowId: string; field: string }> {
+    return [...this.#restores].map((at) => {
+      const [table = "", rowId = "", field = ""] = at.split("\u0000");
+      return { table, rowId, field };
+    });
+  }
+
+  /** {@link Patch}: a nested call wrote `fields`, a restore of it `restored` of them last. */
+  took(
+    fields: readonly { table: string; rowId: string; field: string }[],
+    restored: readonly { table: string; rowId: string; field: string }[],
+  ): void {
+    for (const { table, rowId, field } of fields)
+      this.#restores.delete(`${memberKey(table, rowId)}\u0000${field}`);
+    for (const { table, rowId, field } of restored)
+      this.#restores.add(`${memberKey(table, rowId)}\u0000${field}`);
   }
 
   /** What `stand` holds of a row's fields for this record. */
@@ -1203,6 +1207,8 @@ export class Capture implements HostedWriter {
     value: PatchValue<GenericDocument>,
     whole: boolean,
   ): void {
+    const row = memberKey(table, id);
+    const restoring = this.#restoring.delete(row);
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     for (const [field, definition] of declared) {
@@ -1220,6 +1226,8 @@ export class Capture implements HostedWriter {
           `${table}.${field} is a collaborative field, which holds no null`,
         );
       this.ledger.write(table, id, field, named ? (value[field] ?? null) : null);
+      if (restoring) this.#restores.add(`${row}\u0000${field}`);
+      else this.#restores.delete(`${row}\u0000${field}`);
     }
   }
 
