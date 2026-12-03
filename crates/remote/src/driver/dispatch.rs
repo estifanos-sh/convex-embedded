@@ -1591,6 +1591,7 @@ impl PushLane {
         if self.reclaim(session)? {
             told(tick, self.rotated(session)?);
             self.load(session)?;
+            session.follow(false)?;
         }
         let queued = session
             .store

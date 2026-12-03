@@ -1094,6 +1094,9 @@ impl RemoteDriver {
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         let offline = !self.session.ops.reconnect.online();
+        if result.is_ok() {
+            self.session.follow(true)?;
+        }
         self.rows.connecting(&mut self.session)?;
         self.hosted.lost(&mut self.session);
         self.pushes.reopened(&mut self.session);
@@ -1549,6 +1552,7 @@ impl RemoteDriver {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
                 let result = results.get(&subscriber).cloned();
                 self.session.ops.park(subscriber, Waiter::Epoch, stamp);
+                self.session.stood()?;
                 result
             } else {
                 if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {

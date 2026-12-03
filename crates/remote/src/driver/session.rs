@@ -43,6 +43,18 @@ pub struct AcceptedIdentity {
     pub contract_id: String,
 }
 
+/// What an identity read names: the store's writer, the newest counter it holds an answer of, and
+/// each writer it retired while a field holds a record of it (docs/spec/sync/reset.md, Denied).
+type Named = Option<(sequence::Writer, u64, Vec<sequence::Writer>)>;
+
+/// What the identity read last subscribed named, and whether the store's writers moved while no
+/// identity read stood, which the one that stands next follows ([`Session::stood`]).
+#[derive(Default)]
+struct Following {
+    named: Named,
+    owed: bool,
+}
+
 pub(crate) fn parse_identity_response(
     answer: &Value,
     expected_contract_ids: &[&str],
@@ -256,6 +268,7 @@ pub(crate) struct Session {
     drops: u32,
     /// The socket the deployment answered since it opened, and the failed attempts in a row before.
     answered: Option<(OpId, u32)>,
+    following: Following,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
@@ -304,6 +317,7 @@ impl Session {
             lost: None,
             drops: 0,
             answered: None,
+            following: Following::default(),
             results_ts: None,
             epoch,
             contract: None,
@@ -900,17 +914,35 @@ impl Session {
     }
 
     fn read(&mut self, waiter: Waiter) -> RemoteResult<()> {
+        let named = self.named()?;
+        self.subscribe(waiter, named)
+    }
+
+    fn subscribe(&mut self, waiter: Waiter, named: Named) -> RemoteResult<()> {
         if let Some(watched) = self.ops.unwatch() {
             self.base.unsubscribe(watched);
         }
-        // docs/spec/sync/reset.md, Denied: the writer is named from the store's first read, for
-        // the deployment answers this subscription again across a reset without its arguments
-        // moving, and a store that authored nothing yet holds the replica's writer all the same.
-        // docs/spec/sync/reset.md, Denied: each writer a fresh writer at an open retired is named
-        // beside it while a field holds a record of it, so its answered records a reset cleared
-        // reach the store under the writer they were pushed under.
+        self.following = Following {
+            named: named.clone(),
+            owed: false,
+        };
+        self.query_args(
+            waiter,
+            protocol::pull_function()?.into_udf_path(),
+            protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID], named),
+        )?;
+        Ok(())
+    }
+
+    /// docs/spec/sync/reset.md, Denied: the writer is named from the store's first read, for
+    /// the deployment answers this subscription again across a reset without its arguments
+    /// moving, and a store that authored nothing yet holds the replica's writer all the same.
+    /// Each writer a fresh writer at an open retired is named beside it while a field holds a
+    /// record of it, so its answered records a reset cleared reach the store under the writer they
+    /// were pushed under.
+    fn named(&self) -> RemoteResult<Named> {
         let replica = ReplicaId::decode(self.store.replica()?);
-        let answered = self.store.read(|store| {
+        self.store.read(|store| {
             let fields = store.fields();
             let writer = match (fields.writer()?, &replica) {
                 (Some(writer), _) => writer,
@@ -920,12 +952,39 @@ impl Session {
             let mut retired = store.replica().writers()?;
             retired.retain(|each| *each != writer);
             Ok(Some((writer, fields.acked()?.unwrap_or_default(), retired)))
-        })?;
-        self.query_args(
-            waiter,
-            protocol::pull_function()?.into_udf_path(),
-            protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID], answered),
-        )?;
+        })
+    }
+
+    /// docs/spec/sync/reset.md, Denied: the standing identity read subscribed again once the
+    /// writers it names are no longer the store's, as a rotation leaves them
+    /// (docs/spec/sync/reclaim.yaml, Taken), so the records answered under the fresh writer are
+    /// the ones a reset's denials name; with `through`, once the newest counter the store holds an
+    /// answer of moved too (docs/spec/sync/drift.yaml, Diverged), as a connect asks, whose query
+    /// set goes whole on its socket, so naming the read anew there runs nothing more. A move while
+    /// no read stands is owed to the one that stands next ([`Self::stood`]).
+    pub(crate) fn follow(&mut self, through: bool) -> RemoteResult<()> {
+        if !self.ops.watching() {
+            self.following.owed = true;
+            return Ok(());
+        }
+        let named = self.named()?;
+        let moved = match (&named, &self.following.named) {
+            (Some((writer, at, retired)), Some((was, at_was, retired_was))) => {
+                writer != was || retired != retired_was || (through && at != at_was)
+            }
+            (named, was) => named.is_some() != was.is_some(),
+        };
+        if moved {
+            self.subscribe(Waiter::Stamp, named)?;
+        }
+        Ok(())
+    }
+
+    /// The identity read stands again: a move of the store's writers it was owed is followed.
+    pub(crate) fn stood(&mut self) -> RemoteResult<()> {
+        if std::mem::take(&mut self.following.owed) {
+            return self.follow(false);
+        }
         Ok(())
     }
 

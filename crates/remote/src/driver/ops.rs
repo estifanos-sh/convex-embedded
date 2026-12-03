@@ -44,7 +44,8 @@ pub(crate) enum Waiter {
     /// identity read answering again is what ends the wait.
     Reset,
     /// The `embedded:pull identity` read a refusal of a reset makes when no identity read is
-    /// outstanding: the stamp may have moved since the last answer, which said no reset runs.
+    /// outstanding: the stamp may have moved since the last answer, which said no reset runs. The
+    /// standing read subscribed again as what it names moved goes as one too.
     Stamp,
     /// docs/spec/sync/reset.md, Adopted
     Epoch,
