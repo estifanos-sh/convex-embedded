@@ -151,34 +151,34 @@ impl Session<'_, '_> {
         // docs/spec/runtime/meta.yaml, Uncharged: a stale query starts on its own meter, so its
         // start, its frame and its narrowed limits are that meter's, never its caller's.
         let stale = stale.then(|| self.enter());
+        // docs/spec/runtime/limits/transactions.yaml, Guarded: Convex sets the limits a call is
+        // handed before its context runs, so its start spends inside them.
+        let limits = match self.budget(argument) {
+            Ok(limits) => limits,
+            Err(error) => {
+                self.leave(stale);
+                return Err(error);
+            }
+        };
         let arguments = match self.metered(&name, kind == Kind::Mutation, function.context, &args) {
             Ok(arguments) => arguments,
             Err(error) => {
-                self.leave(stale);
+                self.unbudget(limits, stale);
                 return Err(error);
             }
         };
         let staged = self.staged();
-        let limits = match self
-            .revision_args(&name, &mut args)
-            .and_then(|()| self.budget(argument))
-        {
-            Ok(limits) => limits,
-            Err(error) => {
-                self.unstart(&name, staged);
-                self.leave(stale);
-                return Err(error);
-            }
-        };
+        if let Err(error) = self.revision_args(&name, &mut args) {
+            self.unstart(&name, staged);
+            self.unbudget(limits, stale);
+            return Err(error);
+        }
         let mark = if kind == Kind::Mutation {
             let mark = match self.env.store.run().mark() {
                 Ok(mark) => mark,
                 Err(error) => {
-                    if let Some(limits) = limits {
-                        self.state.meter.restore(limits);
-                    }
                     self.unstart(&name, staged);
-                    self.leave(stale);
+                    self.unbudget(limits, stale);
                     return Err(typed(error));
                 }
             };
@@ -416,6 +416,15 @@ impl Session<'_, '_> {
             }
         }
         Ok(Some(self.state.meter.within(&named)))
+    }
+
+    /// Undoes a call refused before its frame: the limits its `transactionLimits` narrowed, and the
+    /// meter a call on a stale snapshot set aside.
+    fn unbudget(&mut self, limits: Option<[u64; COUNT]>, stale: Option<(bool, Meter)>) {
+        if let Some(limits) = limits {
+            self.state.meter.restore(limits);
+        }
+        self.leave(stale);
     }
 
     /// Sets the caller's meter aside for a call on a stale snapshot's own.

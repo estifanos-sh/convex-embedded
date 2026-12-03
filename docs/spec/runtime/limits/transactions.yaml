@@ -268,15 +268,17 @@ Guarded:
     `_embedded/schema.ts` the deployment's modules and `embeddedManifest` read, by the module a
     deployment's reference names: one `_modules` read for every
     output the module's static imports reach, itself among them, and the 3 its initialization reads
-    (the `_udf_config` row, its environment's scope, the canonical URLs); a function counted none is
-    no pack the device opens.
+    (the `_udf_config` row, its environment's scope, the canonical URLs); a function counted none,
+    or a pack replicating a mutation whose build counted no context of the component's `fields`
+    module or of the push endpoint, is no pack the device opens.
     A call the handler makes counts the transaction as the handler reads its metrics, each read on
     the snapshot spent as the read it stands for (fields/log.yaml, Snapshot), so where a push read
     `B` changes no outcome the handler sees, and that check covers the module the call reaches (a
     replicated mutation's transport); a call the deployment makes of its component counts it
     as Convex does, at each call, but the one call a handler's check covered. The device checks the
     same at each nested call of its run of a record, a dry run's too, and of a page, beside what the
-    replay is predicted to spend, and checks the deployment's own calls it predicts (a lookup, a
+    replay is predicted to spend, a call handed `transactionLimits` inside them, its start spent
+    within them (runtime/meta.yaml, Nested), and checks the deployment's own calls it predicts (a lookup, a
     collection pass) at each; the replay's settle after the handler starts on what the push holds
     back for it (Replay); a run with no record, a job a device that does
     not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none.

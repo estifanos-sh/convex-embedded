@@ -76,9 +76,9 @@ pub(crate) struct Registry {
     /// The deployment's own functions by path, which the pack names but never holds: a replicated
     /// mutation may schedule one, and the device runs none.
     hosted: FxHashMap<String, Kind>,
-    /// The counted context of each of the deployment's modules the device predicts calls of and
-    /// holds no function of, by module id.
-    contexts: FxHashMap<String, usize>,
+    /// The counted contexts of the deployment's modules a replay predicts and the device holds no
+    /// function of: the component's `fields` module and the push endpoint's ([`Self::replayed`]).
+    contexts: [usize; 2],
     /// The deployment's own tables, which the schema names and the device never holds.
     tables: FxHashSet<String>,
     /// The descriptions of the pack's own functions as it answered them, which hosts read.
@@ -92,6 +92,15 @@ fn malformed() -> StorageError {
     StorageError::Invariant(
         "the pack described its functions in a shape the core does not read".to_owned(),
     )
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn uncounted(module: &str) -> StorageError {
+    StorageError::Invariant(format!(
+        "the pack counted no context of {module}, which a replay of its mutations predicts"
+    ))
 }
 
 /// The context an item names, a whole count.
@@ -133,6 +142,7 @@ impl Registry {
         let mut functions = FxHashMap::default();
         let mut hosted = FxHashMap::default();
         let mut contexts = FxHashMap::default();
+        let mut replicated = false;
         let mut tables = FxHashSet::default();
         let mut held = Vec::with_capacity(items.len());
         for item in items {
@@ -167,6 +177,7 @@ impl Registry {
                 Placement::Local => 0,
                 Placement::Replicated => counted(&item)?,
             };
+            replicated |= placement == Placement::Replicated && kind == Kind::Mutation;
             functions.insert(
                 name.to_owned(),
                 Function {
@@ -180,6 +191,14 @@ impl Registry {
             );
             held.push(item);
         }
+        // Principle 9: a pack whose build counted no context a replay predicts is not a build of
+        // this core's, so it is refused rather than predicted as free.
+        let needed = |module: &str| match contexts.get(module) {
+            Some(&context) => Ok(context),
+            None if replicated => Err(uncounted(module)),
+            None => Ok(0),
+        };
+        let contexts = [needed(FIELDS)?, needed(storage::WIRE_ENDPOINT_PUSH)?];
         Ok(Self {
             functions,
             hosted,
@@ -260,13 +279,9 @@ impl Registry {
     /// predicts, adds at each call (docs/spec/runtime/limits/transactions.yaml, Guarded); and those
     /// the push endpoint's module adds to every replay's transaction as the push starts
     /// (docs/spec/runtime/limits/transactions.yaml, Replay).
-    pub(crate) fn replayed(&self, context: usize) -> [usize; 3] {
-        let counted = |module: &str| self.contexts.get(module).copied().unwrap_or(0);
-        [
-            context,
-            counted(FIELDS),
-            counted(storage::WIRE_ENDPOINT_PUSH),
-        ]
+    pub(crate) const fn replayed(&self, context: usize) -> [usize; 3] {
+        let [fields, push] = self.contexts;
+        [context, fields, push]
     }
 
     /// The kind of the deployment's function at `name`, which the device never runs.

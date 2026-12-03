@@ -536,6 +536,10 @@ pub(crate) struct Meter {
     /// What the replay is predicted to spend beyond `used`, held to Convex's own limits whatever
     /// a nested call narrowed `limits` to.
     predicted: [u64; COUNT],
+    /// The index ranges of `predicted` the replay's nested calls spend as they start, inside the
+    /// limits each was handed, which Convex sets before the call's context runs
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded): held to `limits` beside `used`.
+    started: u64,
     /// The run is a page's, held to its limits ([`Self::pages`]).
     page: bool,
     /// The documents and bytes a page's paginated read yielded, which count toward Convex's limits
@@ -565,6 +569,7 @@ impl Meter {
             spans: FxHashMap::default(),
             replay: None,
             predicted: [0; COUNT],
+            started: 0,
             page: false,
             paged: [0; 2],
             loaded: FxHashSet::default(),
@@ -1153,6 +1158,7 @@ impl Meter {
         self.guarded(context)?;
         let load = Self::load(&mut self.loaded, name) + context;
         if replaying {
+            self.started = self.started.saturating_add(load as u64);
             self.predict(&[(Metric::DatabaseQueries, load)])?;
             if mutation && component {
                 self.predict(&[
@@ -1459,9 +1465,20 @@ impl Meter {
         Ok(())
     }
 
+    /// What `metric` spent inside the limits in force: the run's own use, and for index ranges the
+    /// starts of the replay's nested calls.
+    fn inside(&self, metric: Metric) -> u64 {
+        let used = self.used[metric.at()];
+        if metric == Metric::DatabaseQueries {
+            used.saturating_add(self.started)
+        } else {
+            used
+        }
+    }
+
     fn check(&self, metric: Metric) -> Result<(), StorageError> {
         let (limit, used) = (self.limits[metric.at()], self.used[metric.at()]);
-        if used > limit {
+        if self.inside(metric) > limit {
             return Err(refuse(metric, limit));
         }
         if self.replay.is_some()
@@ -1476,7 +1493,7 @@ impl Meter {
     /// replay is predicted to spend.
     fn left(&self, metric: Metric) -> u64 {
         let used = self.used[metric.at()];
-        let left = self.limits[metric.at()].saturating_sub(used);
+        let left = self.limits[metric.at()].saturating_sub(self.inside(metric));
         if self.replay.is_none() {
             return left;
         }
@@ -1528,13 +1545,13 @@ impl Meter {
         (left(Metric::DocumentsRead), left(Metric::BytesRead))
     }
 
-    /// Runs a nested call under `budget`: each metric it names may grow by at most that much past
-    /// what the transaction has spent, never past the limit in force. Answers the limits to
-    /// restore with [`Self::restore`].
+    /// Runs a nested call under `budget`, before the call starts: each metric it names may grow by
+    /// at most that much past what the transaction has spent, the call's start among it, never
+    /// past the limit in force. Answers the limits to restore with [`Self::restore`].
     pub(crate) fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; COUNT] {
         let held = self.limits;
         for &(metric, amount) in budget {
-            let narrowed = self.used[metric.at()].saturating_add(amount);
+            let narrowed = self.inside(metric).saturating_add(amount);
             self.limits[metric.at()] = narrowed.min(self.limits[metric.at()]);
         }
         held

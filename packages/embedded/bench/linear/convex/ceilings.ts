@@ -133,6 +133,39 @@ export const spends = replicated.mutation({
   },
 });
 
+const narrowing = makeFunctionReference<"mutation", { run: string; reads: number }>(
+  "ceilings:narrowed",
+);
+
+/** `reads` reads of keys no row holds. */
+export const narrowed = replicated.internalMutation({
+  args: { run: v.string(), reads: v.number() },
+  handler: async (ctx, { run, reads }) => {
+    for (let n = 0; n < reads; n++)
+      await ctx.db
+        .query("ceilings")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+        .first();
+  },
+});
+
+/**
+ * A row of the run inserted, then `narrowed` reading `reads` index ranges in a nested call handed
+ * `ranges` of them, which its start spends inside: the `written` gate's `narrowed` op.
+ */
+export const narrow = replicated.mutation({
+  args: { run: v.string(), reads: v.number(), ranges: v.number() },
+  handler: async (ctx, { run, reads, ranges }) => {
+    await ctx.db.insert("ceilings", { run, n: -1, body: "" });
+    await ctx.runMutation(
+      narrowing,
+      { run, reads },
+      { transactionLimits: { databaseQueries: ranges } },
+    );
+    return null;
+  },
+});
+
 const wrote = makeFunctionReference<
   "mutation",
   { id: GenericId<"nests">; body: string; fields: number }

@@ -14,7 +14,9 @@ Members:
 Nested:
   rule: >-
     A nested `runQuery` or `runMutation` may grow each metric its `transactionLimits` names that
-    much past the transaction's spend, never past the limit in force, until it ends.
+    much past the transaction's spend before it starts, never past the limit in force, until it
+    ends: Convex sets them before the call's context runs, so the index ranges its start reads
+    (runtime/limits/transactions.yaml, Guarded) spend inside them.
   from: [principles.Convex]
   checked: [nested]
 

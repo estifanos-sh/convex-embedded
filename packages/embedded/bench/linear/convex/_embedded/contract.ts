@@ -68,6 +68,8 @@ const entries = {
     keeps: { kind: "mutation", placement: "replicated", visibility: "public" },
     mixed: { kind: "mutation", placement: "replicated", visibility: "internal" },
     mixes: { kind: "mutation", placement: "replicated", visibility: "public" },
+    narrow: { kind: "mutation", placement: "replicated", visibility: "public" },
+    narrowed: { kind: "mutation", placement: "replicated", visibility: "internal" },
     own: { kind: "mutation", placement: "replicated", visibility: "public" },
     owners: { kind: "query", placement: "replicated", visibility: "public" },
     patch: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -545,9 +547,12 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "873c6400ca1d8c801975153916640ba5e82667e88d05d14f1a0f6f079687fe42";
+export const moduleGraphHash = "32bb79ba3f8bf8382b978452e48b4acc8c90b26ddec6d8cd583a7b2f02c42fb2";
 
 export const schemaHash = "d346807724a9b3f7610042ef74b65b2e54ecc13a2a16402c10221bf2dcdb7044";
+
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = "3625e39135eeec4c838d0f4f28ab0511254a2861c11173d3312ce83cd87ea9a5";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

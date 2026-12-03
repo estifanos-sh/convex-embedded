@@ -10,7 +10,10 @@
 //! largest, run hosted as another client runs it, must be refused by the deployment
 //! `EMBEDDED_INADMISSIBLE` `limitExceeded`. Then the `parity` check's `patches` op: a record
 //! patching the rows of a run plain Convex patches whole in one transaction, which the
-//! deployment's replay must apply.
+//! deployment's replay must apply. Then a nested call an application hands `transactionLimits`:
+//! its start spends inside them, as Convex sets a call's limits before its context runs, so a call
+//! handed as many index ranges as its handler reads is refused on the device `limitExceeded`, and
+//! one handed room past its start applies.
 
 use std::process::ExitCode;
 
@@ -345,6 +348,42 @@ impl Written {
         Ok(())
     }
 
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded: `ceilings:narrow`'s nested call
+    /// reading `NARROWED` index ranges, handed as many, which its start leaves too few, is refused
+    /// on the device `limitExceeded`, writing nothing; handed `NARROWED` past a load and an eighth of
+    /// Convex's index ranges, more than the module's start reads, its record applies.
+    fn narrowed(&mut self, failures: &mut Vec<String>) -> Result<(), String> {
+        const NARROWED: u32 = 10;
+        let args = |ranges: u32| {
+            Value::Object({
+                let mut object = Object::new();
+                object.insert("run", text("written-narrowed"));
+                object.insert("reads", number(NARROWED));
+                object.insert("ranges", number(ranges));
+                object
+            })
+        };
+        let tight = self.sent("ceilings:narrow", &args(NARROWED))?;
+        let room = NARROWED
+            + u32::try_from(Limits::LOAD_INDEX_RANGES + Limits::INDEX_RANGES / 8)
+                .map_err(|error| error.to_string())?;
+        let roomy = self.sent("ceilings:narrow", &args(room))?;
+        println!(
+            "written narrowed: {NARROWED} reads handed {NARROWED} index ranges, {tight}; handed {room}, {roomy}"
+        );
+        if !(tight.starts_with("device:") && tight.contains("limitExceeded")) {
+            failures.push(format!(
+                "narrowed: a nested call handed {NARROWED} index ranges reading {NARROWED}, which plain Convex refuses as its start spends inside them, {tight}"
+            ));
+        }
+        if roomy != "applied" {
+            failures.push(format!(
+                "narrowed: a nested call handed {room} index ranges reading {NARROWED}, {roomy}"
+            ));
+        }
+        Ok(())
+    }
+
     /// How the deployment answers `size` run as another client runs it, hosted: past one of
     /// Convex's write limits, refused typed, naming the limit
     /// (docs/spec/runtime/limits/transactions.yaml, Convex).
@@ -411,7 +450,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             let searched = SHAPES
                 .iter()
                 .try_for_each(|shape| written.shape(shape, &mut failures))
-                .and_then(|()| written.patches(&mut failures));
+                .and_then(|()| written.patches(&mut failures))
+                .and_then(|()| written.narrowed(&mut failures));
             let steps = std::mem::take(&mut written.steps);
             written.socket.close();
             (searched, steps)
