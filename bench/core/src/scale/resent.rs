@@ -6,10 +6,13 @@
 //! a keystroke at a time and never waiting on the deployment; offline it splits the second, inserts
 //! a block after the one the split answered and types into it; offline again it inserts a block,
 //! types into it, splits it and types into the block the split answered; offline last it inserts
-//! three blocks, each after the one before it minted, and types into the last. Each time it is raised,
-//! the deployment runs its first push and the answer is lost with its socket, so the device sends
-//! the call again on its next connection. Its `reset` case first stamps the deployment's state with
-//! another contract before the last stage, as the check's reset stage does. Each record sent again
+//! three blocks, the first after that block by the id the split answered, each after the one before
+//! it minted, and types into the last. Each time it is raised, the deployment runs its first push
+//! and the answer is lost with its socket, so the device sends the call again on its next
+//! connection. Its `reset` case first stamps the deployment's state with another contract before
+//! the stage that splits, as the check's reset stage does, so that stage's calls are replayed past
+//! the reset under ids minted again, and the id the split answered reaches its block through the
+//! rename (docs/spec/storage/ids.md, Renamed). Each record sent again
 //! is answered from its receipt, the claim it settled under (docs/spec/mutations/admission.yaml,
 //! Resend, Claim): judged, no write settles refused, a refusal carries its code's text, and the
 //! device's watches show the deployment's every keystroke. Each push the deployment failed is
@@ -162,18 +165,6 @@ fn shown(driven: &Driven) -> Result<Vec<String>, String> {
                 .unwrap_or_else(|| "<missing>".to_owned())
         })
         .collect())
-}
-
-/// The id of the block at `at` of the outline the device's watch shows: the deployment's copy, so
-/// an id a reset's rotation renamed since its insert answered it is not the one named.
-fn outlined(driven: &Driven, at: usize) -> Result<Value, String> {
-    match driven.shown(1).map(Value::decode).transpose() {
-        Ok(Some(Value::Array(order))) => order
-            .get(at)
-            .cloned()
-            .ok_or_else(|| format!("the outline shows no block {at}")),
-        _ => Err("the outline watch answered no list".to_owned()),
-    }
 }
 
 /// The device raised, its first push run and its answer lost with the socket, then reconnected
@@ -335,7 +326,7 @@ fn resent(pack: &str, program: &str, dir: &Path, reset: bool) -> Result<Resent, 
         let sixth = split(&mut driven, &fifth, typed.chars().count(), typed)?;
         typing(&mut driven, &mut socket, &sixth, "", "and still typing")?;
         raised(&mut driven, &mut socket)?;
-        let mut chained = outlined(&driven, 1)?;
+        let mut chained = sixth;
         driven.drive(vec![CoreInput::Network { online: false }])?;
         for _ in 0..CHAINED {
             chained = insert(&mut driven, &paper, chained)?;

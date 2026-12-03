@@ -493,7 +493,7 @@ before the store was emptied is not live, and its receipt went with the store.
 
 A call whose commit a corrupt end lost answers as its replay settles (storage/end.md, Watches). A
 replayed call reads its ids through every rename; each row it inserted gets a newly minted id,
-recorded as a rename, and each hosted row an image names takes the id this store gives it, the one a disclosing page binds.
+recorded as a rename, which the store keeps as the earlier id reaching it (storage/ids.md, Renamed), and each hosted row an image names takes the id this store gives it, the one a disclosing page binds.
 
 ## Validator
 

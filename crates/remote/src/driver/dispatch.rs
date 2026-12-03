@@ -362,6 +362,11 @@ struct Limit {
 const UNKEYED: &str =
     "a collaborative field's write was refused as it was keyed on the field's first answer";
 
+/// docs/spec/sync/push.yaml, Carried: the most records one call carries, its first and one for
+/// each context the push's room holds past it, as each later record's replay opens at least one
+/// (docs/spec/runtime/limits/transactions.yaml, Room).
+const CARRIES: usize = 1 + Limits::PUSH_CONTEXTS - Limits::SETTLE_CONTEXTS;
+
 /// What the store holds to send now.
 enum Next {
     /// The queue's front waits for its upload.
@@ -406,7 +411,7 @@ enum Failed {
 impl Failed {
     const fn carries(&self) -> usize {
         match self {
-            Self::None => Limits::ARRAY_ITEMS,
+            Self::None => CARRIES,
             Self::Halved { carries, .. } => *carries,
             Self::Refuse { .. } => 1,
         }
@@ -490,7 +495,7 @@ impl Failed {
         {
             *answered = (*answered).max(ran);
             if *doubles {
-                *carries = carries.saturating_mul(2).min(Limits::ARRAY_ITEMS);
+                *carries = carries.saturating_mul(2).min(CARRIES);
             }
         }
     }

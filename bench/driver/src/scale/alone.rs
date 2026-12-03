@@ -13,6 +13,10 @@ use serde_json::Value as Json;
 use super::driver::{Deployment, entered, prepare, queue, report, store, timestamp};
 use crate::fixture::device::schema;
 
+/// The most records a call carries: its first and one past it for each context the push's room
+/// holds (docs/spec/sync/push.yaml, Carried).
+const CARRIES: usize = 1 + value::Limits::PUSH_CONTEXTS - value::Limits::SETTLE_CONTEXTS;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Failing {
     Nothing,
@@ -395,11 +399,11 @@ fn unclocked(gate: &str, n: usize, (clocked, clocked_large): (usize, usize), clo
 
 fn overlong(dir: &Path) -> Result<bool, String> {
     let log = |k: usize| usize::try_from(k.next_power_of_two().ilog2()).unwrap_or(usize::MAX);
-    let fits = 400;
+    let fits = 40;
     let records = 10_000;
     let (failed, answered, clocked) = drained(dir, records, fits, 0)?;
     let (failed_large, answered_large, clocked_large) = drained(dir, 10 * records, fits, 0)?;
-    let halvings = log(value::Limits::ARRAY_ITEMS.div_ceil(fits));
+    let halvings = log(CARRIES.div_ceil(fits));
     let calls = |records: usize| (2 * records).div_ceil(fits) + halvings;
     println!(
         "alone (calls past c = {fits} fail): failed / answered calls, {records} records {failed} / {answered}; {} records {failed_large} / {answered_large}",
@@ -411,7 +415,7 @@ fn overlong(dir: &Path) -> Result<bool, String> {
         records,
         i64::try_from(failed).unwrap_or(i64::MAX),
         i64::try_from(failed_large).unwrap_or(i64::MAX),
-        &format!("<= ceil(log2(8192 / c)) = {halvings} at both sizes"),
+        &format!("<= ceil(log2({CARRIES} / c)) = {halvings} at both sizes"),
         failed <= halvings && failed_large <= halvings,
     ) & report(
         &format!("alone: answered push calls of a drain whose calls past c = {fits} records fail"),
@@ -419,7 +423,7 @@ fn overlong(dir: &Path) -> Result<bool, String> {
         records,
         i64::try_from(answered).unwrap_or(i64::MAX),
         i64::try_from(answered_large).unwrap_or(i64::MAX),
-        "<= ceil(2N / c) + ceil(log2(8192 / c))",
+        &format!("<= ceil(2N / c) + ceil(log2({CARRIES} / c))"),
         answered <= calls(records) && answered_large <= calls(10 * records),
     ) & unclocked(
         &format!(
@@ -429,10 +433,10 @@ fn overlong(dir: &Path) -> Result<bool, String> {
         (clocked, clocked_large),
         false,
     );
-    let closes = log(value::Limits::ARRAY_ITEMS) + 1;
+    let closes = log(CARRIES) + 1;
     let (_, resumed, _) = drained(dir, records, usize::MAX, closes)?;
     let (_, resumed_large, _) = drained(dir, 10 * records, usize::MAX, closes)?;
-    let batches = |records: usize| 2 * closes + records.div_ceil(value::Limits::ARRAY_ITEMS);
+    let batches = |records: usize| 2 * closes + records.div_ceil(CARRIES);
     println!(
         "alone ({closes} closes): answered calls, {records} records {resumed}; {} records {resumed_large}",
         10 * records
@@ -444,7 +448,7 @@ fn overlong(dir: &Path) -> Result<bool, String> {
             records,
             i64::try_from(resumed).unwrap_or(i64::MAX),
             i64::try_from(resumed_large).unwrap_or(i64::MAX),
-            "<= 2 (log2 8192 + 1) + ceil(N / 8192)",
+            &format!("<= 2 (log2 {CARRIES} + 1) + ceil(N / {CARRIES})"),
             resumed <= batches(records) && resumed_large <= batches(10 * records),
         ))
 }

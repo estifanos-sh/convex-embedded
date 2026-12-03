@@ -40,7 +40,7 @@ fn scale(args: &[String]) -> ExitCode {
         Some("rich") => stores(args, &|dir| {
             verdict(fielded::feeds(dir), "a feed gate is not held")
         }),
-        Some("driver") => driver::run(),
+        Some("driver") => driver::run(&args[1..]),
         Some("edge") => edge::run(),
         Some("counter") => counter::run(&args[1..]),
         Some("wire") => driver::wire(),

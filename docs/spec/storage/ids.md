@@ -45,6 +45,16 @@ page or a watch reading it names each row it names where the store files that ro
 A write naming a minted id now filed under its hosted id stores the hosted id, and any call handed one
 (`get`, `normalizeId`, a write, any argument) reaches it by lineage.
 
+## Renamed
+
+A row a carried call inserts again under an id minted now (storage/outbox.md, Replay) keeps the id
+its first run minted, which the application may hold from that run's answer, as reaching the id
+minted now, unless the store already files a row under it or holds its pair: one entry keyed by the
+earlier id, as a lineage pair's is (fields/lineage.yaml, Pair), each id a call is handed reaching
+the row through every such rename and then as Reached says, and no other read of a pair taking it
+for one. So a write naming the row by the id its insert answered before a reset lands on that row,
+never on none (sync/reset.md, Ids: each row's `_id` stands).
+
 ## Replayed
 
 A replayed mutation's answer, kept as its worker's receipt, names each row under the id the store

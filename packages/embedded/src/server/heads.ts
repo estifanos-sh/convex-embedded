@@ -149,10 +149,9 @@ interface Held {
     readonly digest: string;
     row?: { readonly rest: number; readonly entries?: Value; readonly bytes: number };
   };
-  readonly logged: Logged[];
-  /** The counter of the call's record that logged each of `logged`, at its place: a field's
-   * records count in the held store, a receipt by the call's ({@link Resent}). */
-  readonly records: number[];
+  /** Each with `record`, the counter of the call's record that logged it: a field's records count
+   * in the held store, a receipt by the call's ({@link Resent}). */
+  readonly logged: (Logged & { readonly record: number })[];
   /** The last value of the field digested, and its digest: a value is hashed once while it stands. */
   digested?: { readonly value: Value; readonly digest: string };
   /** Records prepared and not judged yet, in the call's order, each with what it was prepared;
@@ -574,7 +573,6 @@ export class Heads {
       row: hashed,
       digested: { value: at, digest: hashed },
       logged: [],
-      records: [],
       pending: [],
       ahead: 0,
       moved: true,
@@ -1264,7 +1262,13 @@ export class Heads {
         switch (effect?.kind) {
           case "log":
             if (typeof effect.verdict === "object") {
-              holding.logged.push({ counter: held.counter, ops: [], retracted: true, ...stamped });
+              holding.logged.push({
+                record: record.counter,
+                counter: held.counter,
+                ops: [],
+                retracted: true,
+                ...stamped,
+              });
               kept = Heads.#ran(holding.pending, ran);
               holding.pending.splice(0);
               delete holding.unapplied;
@@ -1274,6 +1278,7 @@ export class Heads {
             switch (effect.verdict) {
               case "applied":
                 holding.logged.push({
+                  record: record.counter,
                   counter: held.counter,
                   ops,
                   ...(minted === undefined ? {} : { correction: minted }),
@@ -1282,7 +1287,13 @@ export class Heads {
                 answers.push({ verdict: "applied" });
                 break;
               case "retracted":
-                holding.logged.push({ counter: held.counter, ops, retracted: true, ...stamped });
+                holding.logged.push({
+                  record: record.counter,
+                  counter: held.counter,
+                  ops,
+                  retracted: true,
+                  ...stamped,
+                });
                 if (holding.unapplied === undefined) await this.#rebuild(holding);
                 else {
                   kept = Heads.#ran(holding.pending, ran);
@@ -1296,7 +1307,13 @@ export class Heads {
               case "replaced":
                 if (minted === undefined)
                   throw hostedError("EMBEDDED_INVARIANT", "a held record replaced uncorrected");
-                holding.logged.push({ counter: held.counter, ops, correction: minted, ...stamped });
+                holding.logged.push({
+                  record: record.counter,
+                  counter: held.counter,
+                  ops,
+                  correction: minted,
+                  ...stamped,
+                });
                 answers.push({
                   verdict: "replaced",
                   correction: stored(Addressed.encode(minted, writerTie(this.call.writer))),
@@ -1334,7 +1351,6 @@ export class Heads {
             throw hostedError("EMBEDDED_INVARIANT", `a held record judged to ${effect?.kind}`);
         }
       }
-      if (holding.logged.length > holding.records.length) holding.records.push(record.counter);
       if (kept.length > 0) {
         holding.pending.splice(0, holding.pending.length, ...kept);
         holding.unapplied = true;
@@ -1591,7 +1607,7 @@ export class Heads {
         digest: holding.row,
         own: holding.head.own,
       };
-      for (const counter of holding.records) {
+      for (const counter of new Set(holding.logged.map(({ record }) => record))) {
         if (!kept.has(counter)) kept.set(counter, { counter });
         const fields = answered.get(counter);
         if (fields === undefined) answered.set(counter, [field]);

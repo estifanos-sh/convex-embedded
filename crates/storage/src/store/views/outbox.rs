@@ -135,7 +135,8 @@ impl Outbox<'_> {
     /// writes, as it does for a record of no field. Its arguments are the call's as the outbox
     /// holds them, read through every rename an earlier replay made, and its rows' recorded ids
     /// are renamed to the ones minted now, an insert into a table the schema no longer replicates
-    /// left to the deployment's run alone. Its after-images are the plain values the call's run
+    /// left to the deployment's run alone, and each id the call's run minted reaches the row by
+    /// the id minted now (docs/spec/storage/ids.md, Renamed). Its after-images are the plain values the call's run
     /// left, which only a refusal reads, to list them as the write's revisions. A call the queue
     /// holds, or the outbox no longer does, is left as it is.
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
@@ -162,6 +163,7 @@ impl Outbox<'_> {
                         minted.push((recorded, fresh));
                     }
                 }
+                txn.id_rename(&inserts, &minted)?;
                 let after_images = txn.replayed_images(call.images, &minted)?;
                 let mutation = replayed_receipt(call.receipt, &minted);
                 if !minted.is_empty() {
@@ -170,8 +172,7 @@ impl Outbox<'_> {
                         pairs: minted,
                     })?;
                 }
-                let time = txn.store().clock.lock().next();
-                let now_ms = crate::clock::millis(time);
+                let now_ms = crate::clock::millis(txn.store().clock.lock().next());
                 let batch = WriteBatch {
                     id_mappings: inserts
                         .iter()

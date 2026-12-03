@@ -4374,9 +4374,13 @@ fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-pub fn run() -> ExitCode {
+/// Every group, or those `groups` names.
+pub fn run(groups: &[String]) -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
-    let held = everything(&dir);
+    let held = GROUPS
+        .iter()
+        .filter(|(group, _)| groups.is_empty() || groups.iter().any(|named| named == group))
+        .fold(true, |all, (group, gates)| all & ran(group, gates(&dir)));
     std::fs::remove_dir_all(&dir).ok();
     if held {
         ExitCode::SUCCESS
@@ -4417,12 +4421,6 @@ const GROUPS: [Group; 25] = [
     ("authenticated", |dir| authenticated(dir, 100)),
     ("sharing", sharing),
 ];
-
-fn everything(dir: &Path) -> bool {
-    GROUPS
-        .iter()
-        .fold(true, |all, (group, gates)| all & ran(group, gates(dir)))
-}
 
 /// A group that stopped before its last row prints a red gate line naming it and why, so an early
 /// stop is never a silent truncation of the gate.
