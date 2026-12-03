@@ -644,27 +644,22 @@ export class Folds {
   }
 
   /** The row's field, where it {@link shows} and the hold answered it, and its version entry
-   * patched over the row's `entries`; answers the entries the row now holds, which a later patch of
-   * another field of the row starts from. A value the hold left unanswered is the one the row holds
-   * ({@link Holding}). */
-  static async #shown(
-    ctx: Mutation,
+   * over the row's `entries`, added to `patch`, the row's one patch. A value the hold left
+   * unanswered is the one the row holds ({@link Holding}). */
+  static #shown(
+    patch: Record<string, Value>,
     place: Place,
-    { id, present, kind }: { id: GenericId<string>; present: boolean; kind: Kind },
+    { present, kind }: { present: boolean; kind: Kind },
     entries: unknown,
     { value, version }: { value?: Value; version: Version },
-  ): Promise<Record<string, unknown>> {
-    const embedded = {
-      ...(typeof entries === "object" && entries !== null ? entries : {}),
+  ): void {
+    const held: unknown = patch.embedded ?? entries;
+    patch.embedded = {
+      ...(typeof held === "object" && held !== null ? held : {}),
       [place.name]: version,
     };
-    await ctx.db.patch(place.table, id, {
-      ...(value !== undefined && (present || !Values.equal(value, Schema.empty(kind) ?? null))
-        ? { [place.name]: value }
-        : {}),
-      embedded,
-    });
-    return embedded;
+    if (value !== undefined && (present || !Values.equal(value, Schema.empty(kind) ?? null)))
+      patch[place.name] = value;
   }
 
   /** {@link SeatedLaw}: a seat the call's hold does not store over, stored back to what its row
@@ -715,7 +710,9 @@ export class Folds {
    * field it showed that `answer` asks, and the fields whose own rows it folded. A field of a row a
    * record of the call inserted never reaches it: it is bare ({@link Born}). Each folds on `read`,
    * the value the call's check judged its records on, never on what the call's own runs left in
-   * the row since ({@link Holding}). */
+   * the row since ({@link Holding}). Each row is patched once, whatever fields of it the hold
+   * shows, since Convex counts every patch's write at the row's whole size (convex-backend
+   * `database/src/writes.rs` `Writes::update`). */
   static async hold(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
@@ -771,7 +768,6 @@ export class Folds {
       });
     }
     if (holding.length === 0) return out;
-    const entries = new Map<string, unknown>();
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
         fields: Paged.encode(
@@ -822,6 +818,14 @@ export class Folds {
         return [];
       });
     const decoded = Paged.decode(answers);
+    const patches = new Map<GenericId<string>, { table: string; patch: Record<string, Value> }>();
+    const patchOf = (table: string, id: GenericId<string>): Record<string, Value> => {
+      const held = patches.get(id)?.patch;
+      if (held !== undefined) return held;
+      const patch: Record<string, Value> = {};
+      patches.set(id, { table, patch });
+      return patch;
+    };
     for (const [at, each] of holding.entries()) {
       const { place, id, present, kind, restore } = each;
       const answered = decoded[at];
@@ -835,21 +839,12 @@ export class Folds {
         );
       if (answered?.held === true) out.held.add(place.field);
       if (folded?.kind === "folded" && folded.shown)
-        entries.set(
-          id,
-          await Folds.#shown(
-            ctx,
-            place,
-            { id, present, kind },
-            entries.get(id) ?? each.entries,
-            folded,
-          ),
-        );
-      else if (restore !== undefined)
-        await ctx.db.patch(place.table, id, { [place.name]: restore });
+        Folds.#shown(patchOf(place.table, id), place, { present, kind }, each.entries, folded);
+      else if (restore !== undefined) patchOf(place.table, id)[place.name] = restore;
       if (answered?.chunks !== undefined)
         out.landed.push({ field: place.field, chunks: answered.chunks });
     }
+    for (const [id, { table, patch }] of patches) await ctx.db.patch(table, id, patch);
     return out;
   }
 }

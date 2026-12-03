@@ -64,9 +64,15 @@ export interface Counted {
  * holds write no start ({@link Meter.START}) and read what a start writes ({@link Meter.RESUMED}). */
 export interface Bodied extends Counted {
   readonly bodies: number;
+  /** {@link Replay}: the bytes the holds write into those documents past their framing
+   * ({@link Meter.content}), each document's framing counted as a component row. */
+  readonly content: number;
   /** {@link Replay}: the bytes of the rows a hold reads again, each once, and patches, once a
    * field it shows: Convex measures a patch's read of its row whole. */
   readonly bytes: number;
+  /** {@link Replay}: the bytes of the rows a hold patches, each once, for it patches a row once
+   * whatever fields of it it shows, Convex counting the write at the row's whole size. */
+  readonly written: number;
   readonly started: Resumed;
 }
 
@@ -93,11 +99,13 @@ export interface Opened {
 export const WARNING = 0.8;
 
 /**
- * How convex-backend words a nested run past the `transactionLimits` its caller set, which carries
- * no "This is a Convex limit": "Too many documents read in a single function
- * execution (limit: 48)", and of bytes "(limit: 9227468 bytes)".
+ * How convex-backend words a transaction past one of its limits, which carries no "This is a
+ * Convex limit": a nested run past the `transactionLimits` its caller set, "Too many documents
+ * read in a single function execution (limit: 48)", of bytes "(limit: 9227468 bytes)", and a write
+ * past its documents or bytes, which a nested call's rollback leaves no metric showing, "(limit:
+ * 16000)" and "(limit: 16 MiB)" (convex-backend `database/src/writes.rs` `Writes::update`).
  */
-const NESTED = /in a single function execution \(limit: \d+( bytes)?\)/;
+const NESTED = /in a single function execution \(limit: \d+(\.\d)?( bytes| [KMG]i?B)?\)/;
 
 /** How convex-backend words a nested call's arguments or return past 16 MiB ({@link Limit.arguments}). */
 const SIZED = /(Arguments for .+ are|return value is) too large \(actual: /;
@@ -279,6 +287,13 @@ export class Meter {
     return Fold.documents(kind, value, BOUND);
   }
 
+  /** {@link Replay}: the bytes a hold of a field of `kind` holding `value` writes into the
+   * documents {@link bodies} counts, past their framing ({@link Fold.bytes}). The device's meter
+   * counts the same from the value its record wrote (`crates/storage/src/store/run.rs`, `placed`). */
+  static content(this: void, kind: Kind, value: Value): number {
+    return Fold.bytes(kind, value);
+  }
+
   /** {@link Replay}: of `heldFieldDocumentsWritten`, what only a hold's start writes: the
    * dictionary entry of the row value's adoption and the patch of the value into its row
    * ({@link Begun}); a started field's hold writes its control and its writer's entry. The
@@ -358,7 +373,12 @@ export class Meter {
         read.fields * LIMITS.heldFieldDocumentsWritten -
         read.started.fields * Meter.START +
         read.bodies,
-      bytesWritten: first * LIMITS.heldBytesWritten + read.fields * LIMITS.heldFieldBytesWritten,
+      bytesWritten:
+        first * LIMITS.heldBytesWritten +
+        read.fields * LIMITS.heldFieldBytesWritten +
+        read.content +
+        read.bodies * LIMITS.componentRowBytes +
+        read.written,
       functionsScheduled: first,
       scheduledFunctionArgsBytes: read.fields * LIMITS.stepArgumentBytes,
     };

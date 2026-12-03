@@ -1686,7 +1686,8 @@ fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
 
 /// Each of `fields` with the lists and trees its kind declares and whether it is held: what a
 /// replay's join stores of it (`server/run.ts`); and of a held one, the documents its hold writes
-/// past its control as `values` sets it (docs/spec/runtime/limits/transactions.yaml, Replay).
+/// past its control as `values` sets it and their bytes (docs/spec/runtime/limits/transactions.yaml,
+/// Replay).
 fn placed(runtime: &TableRuntime, fields: &[Arc<str>], values: &Object) -> Vec<RunMerged> {
     fields
         .iter()
@@ -1714,6 +1715,13 @@ fn placed(runtime: &TableRuntime, fields: &[Arc<str>], values: &Object) -> Vec<R
                         kind,
                         values.get(field).unwrap_or(&Value::Null),
                         &crate::held::BOUND,
+                    ),
+                    _ => 0,
+                },
+                content: match kind {
+                    Some(kind) if held => sequence::chunk::fold::bytes(
+                        kind,
+                        values.get(field).unwrap_or(&Value::Null),
                     ),
                     _ => 0,
                 },

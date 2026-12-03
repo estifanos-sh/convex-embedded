@@ -80,6 +80,8 @@
 //!   against what a cloud deployment counted for one (`held.rs`).
 //! - `inserted`: what the meter predicts a record's replay writes over the rows it inserts of a
 //!   table no collaborative value names, against plain Convex's row each (`inserted.rs`).
+//! - `written <pack> <socket> [dir]`: the `ceiling` check's bytes and rows ceilings searched over
+//!   the same deployment, past Convex's documents and bytes written (`written.rs`).
 //! - `floor <pack> [dir]`: what a native host's process is charged for one store, stage by stage
 //!   (`floor.rs`); reported, never gated.
 //! - `bounded <pack> [dir]`: whether that process's resident footprint plateaus as the store
@@ -149,6 +151,7 @@ mod tick;
 mod typing;
 mod unread;
 mod watched;
+mod written;
 
 use std::process::ExitCode;
 
@@ -240,11 +243,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("fielded") => fielded::run(),
         Some("held") => held::run(),
         Some("inserted") => inserted::run(),
+        Some("written") => written::run(&args[1..]),
         Some("tick") => tick::run(),
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | first | foreign | standing | forwarded | collected | seeded | spread | refiled | unread | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | first | foreign | standing | forwarded | collected | seeded | spread | refiled | unread | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

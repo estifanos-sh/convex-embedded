@@ -1398,6 +1398,46 @@ pub fn documents(kind: &Kind, value: &Value, bound: &Bound) -> usize {
     documents + pieces(keyed.saturating_sub(nested)) - 1
 }
 
+/// docs/spec/runtime/limits/transactions.yaml, Replay: the bytes a fold writing a field of `kind`
+/// holding `value` whole writes into the documents [`documents`] counts, past each one's framing:
+/// a container's content at its Convex size and a chunk's spelling, a list's or tree's items each
+/// spelled with its id and key and its index entry, and a keyed container's own content past the
+/// containers nested in it. `packages/embedded/src/sequence/chunk/fold.ts` (`Fold.bytes`) is the
+/// same.
+#[must_use]
+pub fn bytes(kind: &Kind, value: &Value) -> usize {
+    let mut bytes = 0;
+    let mut nested = 0;
+    let mut keyed = None;
+    for address in addresses(kind) {
+        let at = if address.is_empty() {
+            Some(value)
+        } else {
+            reached(value, &address)
+        };
+        let size = at.map_or_default(Value::size);
+        match kind_at(kind, &address).and_then(Content::of) {
+            Ok(Content::Text | Content::Marks) => bytes += size + SPELLED_CHUNK,
+            Ok(Content::List | Content::Tree) => {
+                let items = match at {
+                    Some(Value::Array(items)) => items.len(),
+                    _ => 0,
+                };
+                bytes += size + items * (SPELLED_ITEM + SPELLED_ENTRY) + 2 * SPELLED_CHUNK;
+            }
+            Ok(Content::Keyed) => {
+                keyed = Some(size);
+                continue;
+            }
+            Err(_) => continue,
+        }
+        if !address.is_empty() {
+            nested += size;
+        }
+    }
+    bytes + keyed.map_or_default(|keyed| keyed.saturating_sub(nested) + SPELLED_CHUNK)
+}
+
 /// docs/spec/fields/merge.yaml, Born: the index a first state of `kind` adopts `value` under,
 /// past every one an item of its lists and trees names by `_id` below the last index under
 /// [`DICTIONARY`], so no id the adoption or a later writer mints meets one it keeps

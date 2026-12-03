@@ -104,7 +104,8 @@ pub struct RunWritten {
 /// A collaborative field a write sets, the lists and trees its kind declares, whether the device
 /// holds it as chunks rather than its field log (docs/spec/fields/merge.yaml, Holds), and for one
 /// held, the documents its hold writes past its control as the value the write left takes them
-/// (`sequence::chunk::fold::documents`), and whether it is a map, whose start a hold reads more of
+/// (`sequence::chunk::fold::documents`) and the bytes it writes into them
+/// (`sequence::chunk::fold::bytes`), and whether it is a map, whose start a hold reads more of
 /// (docs/spec/runtime/limits/transactions.yaml, Replay).
 #[derive(Debug, Clone)]
 pub struct RunMerged {
@@ -113,6 +114,7 @@ pub struct RunMerged {
     pub held: bool,
     pub keyed: bool,
     pub bodies: usize,
+    pub content: usize,
 }
 
 /// What a run's handler deferred to its commit beside its rows.

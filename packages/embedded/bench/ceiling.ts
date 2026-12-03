@@ -127,11 +127,12 @@ type Size = { rows: number; bytes: number; last: number };
 
 /**
  * A family of writes ordered by one number, `at(x)`, between `low` and `high`, whose replay meets
- * a limit somewhere between: `bytes` grows its last row of fifteen whole ones of a million
- * characters, which the replay reads again past the 16 MiB it may read; `rows` adds empty rows,
- * each of which the replay files, past the index ranges it may read. Where a write's ids fall
- * among the deployment's pages of 32 moves its cost by one page, which `page` covers: the device's
- * ceiling holds within it of where the dry runs found it, whatever counters the next write mints.
+ * Convex's limit on what a transaction writes somewhere between: `bytes` grows the last of
+ * seventeen rows, sixteen whole ones of a million characters, past Convex's 16 MiB written; `rows`
+ * adds empty rows up to one past Convex's 16,000 documents written, the replay writing a `mints`
+ * page beside each 32 of them ({@link inserted}). Where a write's ids fall among the deployment's
+ * pages of 32 moves its cost by one page, which `page` covers: the device's ceiling holds within it
+ * of where the dry runs found it, whatever counters the next write mints.
  */
 const SHAPES: { name: string; low: number; high: number; page: number; at: (x: number) => Size }[] =
   [
@@ -140,9 +141,15 @@ const SHAPES: { name: string; low: number; high: number; page: number; at: (x: n
       low: 0,
       high: 1_000_000,
       page: 4096,
-      at: (last) => ({ rows: 16, bytes: 1_000_000, last }),
+      at: (last) => ({ rows: 17, bytes: 1_000_000, last }),
     },
-    { name: "rows", low: 1, high: 8000, page: 2, at: (rows) => ({ rows, bytes: 0, last: 0 }) },
+    {
+      name: "rows",
+      low: 1,
+      high: LIMITS.documentsWritten + 1,
+      page: 2,
+      at: (rows) => ({ rows, bytes: 0, last: 0 }),
+    },
   ];
 
 type Verdicts = {

@@ -1363,6 +1363,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core mixed pushes", core, ["scale", "mixed", pack, socket, "50", join(stores, "mixed")]],
     ["core rewritten parts", core, ["scale", "parts", pack, socket, join(stores, "parts")]],
     ["core keeps ceilings", core, ["scale", "keeps", pack, socket, join(stores, "keeps")]],
+    ["core written ceilings", core, ["scale", "written", pack, socket, join(stores, "written")]],
     ["core roomless call", core, ["scale", "roomless", pack, socket, join(stores, "roomless")]],
     ["core ended replication", core, ["scale", "ended", pack, socket, join(stores, "ended")]],
     ["core closed push", core, ["scale", "closed", pack, socket, join(stores, "closed")]],

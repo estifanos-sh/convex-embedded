@@ -1846,6 +1846,39 @@ export class Fold {
     return documents + pieces(Math.max(0, keyed - nested)) - 1;
   }
 
+  /** {@link Replay}: the bytes a fold writing a field of `kind` holding `value` whole writes into
+   * the documents {@link Fold.documents} counts, past each one's framing: a container's content at
+   * its Convex size and a chunk's spelling, a list's or tree's items each spelled with its id and
+   * key and its index entry, and a keyed container's own content past the containers nested in it.
+   * `crates/sequence/src/chunk/fold.rs` (`bytes`) is the same. */
+  static bytes(this: void, kind: Kind, value: Value): number {
+    let bytes = 0;
+    let nested = 0;
+    let keyed: number | undefined;
+    for (const address of Fold.addresses(kind)) {
+      const at = address.length === 0 ? value : Fold.reached(value, address);
+      const size = at === undefined ? 0 : DocumentSize.value(at);
+      switch (Fold.content(Fold.at(kind, address))) {
+        case "text":
+        case "marks":
+          bytes += size + Fold.#SPELLED.chunk;
+          break;
+        case "list":
+        case "tree": {
+          const items = Array.isArray(at) ? at.length : 0;
+          bytes +=
+            size + items * (Fold.#SPELLED.item + Fold.#SPELLED.entry) + 2 * Fold.#SPELLED.chunk;
+          break;
+        }
+        case "keyed":
+          keyed = size;
+          continue;
+      }
+      if (address.length > 0) nested += size;
+    }
+    return bytes + (keyed === undefined ? 0 : Math.max(0, keyed - nested) + Fold.#SPELLED.chunk);
+  }
+
   /** {@link Born}: the index a first state of `kind` adopts `value` under, past every one an item
    * of its lists and trees names by `_id` below the last index under `DICTIONARY`, so no id the
    * adoption or a later writer mints meets one it keeps ({@link List.keeps}) and the adoption

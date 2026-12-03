@@ -454,9 +454,12 @@ const carry = async (): Promise<boolean> => {
           shape,
         ).wide(stand);
         if (refused !== undefined) {
-          held &&= reserved > LIMITS.indexRanges;
+          const ranged = refused === Limit.text("databaseQueries");
+          held &&= ranged
+            ? reserved > LIMITS.indexRanges
+            : refused !== Limit.text("documentsWritten") || predicted > LIMITS.documentsWritten;
           process.stdout.write(
-            `carry: shapes, 1 record naming 1 ${stand} held field, ${name}, of each of ${rows} row(s): refused limitExceeded before it ran, reserved ${reserved} ranges past Convex's ${LIMITS.indexRanges} (${(reserved / rows).toFixed(2)} a row): ${refused}; plain Convex's run of it reads ${rows} row(s), ${rows < LIMITS.indexRanges ? "within its limit (reported, not gated)" : "past its limit"}\n`,
+            `carry: shapes, 1 record naming 1 ${stand} held field, ${name}, of each of ${rows} row(s): refused limitExceeded before it ran, ${ranged ? `reserved ${reserved} ranges past Convex's ${LIMITS.indexRanges} (${(reserved / rows).toFixed(2)} a row)` : `predicted ${predicted} documents written (${(predicted / rows).toFixed(2)} a row), its writes past Convex's`}: ${refused}; plain Convex's run of it reads ${rows} row(s), ${rows < LIMITS.indexRanges ? "within its limit (reported, not gated)" : "past its limit"}\n`,
           );
           continue;
         }

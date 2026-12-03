@@ -570,12 +570,14 @@ export class Carry {
     const fields = this.fields * this.rows;
     const reserved = Meter.chunks(
       born
-        ? { ...NONE, bodies: 0, bytes: 0, started: { ...NONE, keyed: 0 } }
+        ? { ...NONE, bodies: 0, content: 0, bytes: 0, written: 0, started: { ...NONE, keyed: 0 } }
         : {
             fields,
             rows: this.rows,
             bodies: fields * Meter.bodies(this.shape.kind, plain ?? this.shape.items),
+            content: fields * Meter.content(this.shape.kind, plain ?? this.shape.items),
             bytes: 0,
+            written: 0,
             started:
               stand === "started"
                 ? {
@@ -626,8 +628,11 @@ export class Carry {
         ]);
         deployment.spent.clear();
         const none = { ranges: 0, gets: 0 };
-        if (ctx.used.databaseQueries + (holding.databaseQueries ?? 0) > LIMITS.indexRanges) {
-          short = Limit.text("databaseQueries");
+        const crossed = (["databaseQueries", "documentsWritten", "bytesWritten"] as const).find(
+          (metric) => ctx.used[metric] + (holding[metric] ?? 0) > Limit.OF[metric],
+        );
+        if (crossed !== undefined) {
+          short = Limit.text(crossed);
           return { check: none, view: none, admit: none, log: none, hold: none };
         }
         const began = spent();
@@ -660,6 +665,27 @@ export class Carry {
           };
         }
         read = prepared.held.filter((field) => field.read !== undefined).length;
+        const patched = new Map(
+          entries.map(({ table, rowId, field }) => [
+            `${table}\u0000${rowId}`,
+            heads.held(field)?.bytes ?? 0,
+          ]),
+        );
+        let writing = 0;
+        for (const size of patched.values()) writing += size;
+        if (
+          !born &&
+          ctx.used.bytesWritten + (holding.bytesWritten ?? 0) + writing > LIMITS.bytesWritten
+        ) {
+          short = Limit.text("bytesWritten");
+          return {
+            check: less(checked, began),
+            view: deployment.spent.get("chunks:view") ?? none,
+            admit: none,
+            log: none,
+            hold: none,
+          };
+        }
         if (handler) {
           const cap =
             ctx.used.databaseQueries +
@@ -756,7 +782,12 @@ export class Carry {
       });
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
     });
-    if (stand === "started") await call(1);
+    if (stand === "started") {
+      store.unlimited = true;
+      await call(1).finally(() => {
+        store.unlimited = false;
+      });
+    }
     if (stand === "reborn") {
       for (const rowId of rowIds) this.#unborn.add(rowId);
       await call(1);
@@ -865,7 +896,9 @@ export class Carry {
           fields: 1,
           rows: 1,
           bodies: Meter.bodies(this.shape.kind, this.shape.items),
+          content: Meter.content(this.shape.kind, this.shape.items),
           bytes: 0,
+          written: 0,
           started: { ...NONE, keyed: 0 },
         },
         NONE,
@@ -955,6 +988,7 @@ export class Carry {
           async () => undefined,
         );
         let bodies = 0;
+        let content = 0;
         let started = 0;
         for (const { field, name } of entries) {
           const held = heads.held(field);
@@ -962,6 +996,7 @@ export class Carry {
           if (kind === undefined)
             throw new EmbeddedInvariantError("carry: a held field undeclared");
           bodies += Meter.bodies(kind, held?.value ?? null);
+          content += Meter.content(kind, held?.value ?? null);
           if (held?.started === true) started += 1;
         }
         const reserve = Meter.chunks(
@@ -969,7 +1004,9 @@ export class Carry {
             fields: entries.length,
             rows: this.rows,
             bodies,
+            content,
             bytes: 0,
+            written: 0,
             started: { fields: started, rows: started, keyed: 0 },
           },
           NONE,

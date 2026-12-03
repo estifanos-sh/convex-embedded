@@ -311,16 +311,30 @@ class Txn {
     const copied = new Map([...this.#copied].map(([name, table]) => [name, new Map(table)]));
     const writes = this.writes.length;
     const written = new Set(this.written);
+    const { documentsWritten, bytesWritten } = this.used;
     return () => {
       this.#copied = copied;
       this.writes.length = writes;
       for (const doc of this.written) if (!written.has(doc)) this.written.delete(doc);
+      this.used.documentsWritten = documentsWritten;
+      this.used.bytesWritten = bytesWritten;
     };
   }
 
-  #wrote(doc: Doc | undefined): void {
+  /** One write of a user table, as Convex counts it: every write, the same document's again too,
+   * at its new document's size, counted before it is checked, so a write past `documentsWritten`
+   * or `bytesWritten` fails with Convex's text and the count stays past the limit for the
+   * transaction's metrics to show; a system table's write counts toward neither (convex-backend
+   * `database/src/writes.rs` `Writes::update`). A nested call that rolls back restores both, as
+   * its writes go (`Transaction::rollback_subtransaction`). */
+  #wrote(table: string, doc: Doc | undefined): void {
+    if (table.startsWith("_")) return;
     this.used.documentsWritten += 1;
     this.used.bytesWritten += doc === undefined ? 0 : DocumentSize.value(doc);
+    if (this.versions.unlimited) return;
+    if (this.used.documentsWritten > LIMITS.documentsWritten)
+      throw new Error(Limit.text("documentsWritten"));
+    if (this.used.bytesWritten > LIMITS.bytesWritten) throw new Error(Limit.text("bytesWritten"));
   }
 
   /** The table an id names: an application table by the number it spells, else its prefix. */
@@ -373,7 +387,7 @@ class Txn {
       const doc: Doc = { ...value, _id, _creationTime: created };
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
-      this.#wrote(doc);
+      this.#wrote(table, doc);
       this.#mutable(table).set(_id, doc);
       this.written.add(doc);
       this.writes.push({ table, id: _id, before: undefined, after: doc });
@@ -392,7 +406,7 @@ class Txn {
       if (refused !== undefined) throw new EmbeddedInvariantError(refused);
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
-      this.#wrote(doc);
+      this.#wrote(table, doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
@@ -407,7 +421,7 @@ class Txn {
         if (next === undefined) Reflect.deleteProperty(doc, key);
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
-      this.#wrote(doc);
+      this.#wrote(table, doc);
       tableOf.set(id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc });
@@ -418,7 +432,7 @@ class Txn {
       const tableOf = this.#mutable(table);
       this.writes.push({ table, id, before: tableOf.get(id), after: undefined });
       this.versions.meter("written", 1);
-      this.#wrote(undefined);
+      this.#wrote(table, undefined);
       tableOf.delete(id);
     },
     system: {
@@ -470,6 +484,9 @@ export class Versions {
   /** The short code of the error that lost the running or last mutation's transaction, as
    * Convex's close frame names it; none while no nested call lost it ({@link Txn.load}). */
   lost: string | undefined;
+  /** Where set, a write past Convex's documents or bytes written stands: a bench's preparation,
+   * which a device would make over several pushes, never what it measures. */
+  unlimited = false;
   static readonly LOST = "TooManyReads";
   /** Where set, the application's schema as a patch meets it: Convex's words refusing `doc`, which
    * the patch throws, or none. */
@@ -592,6 +609,15 @@ export class Versions {
     return 1_000_000n + 1_000n * BigInt(version);
   }
 
+  /** The limit `getTransactionMetrics` counts `metric`'s remaining from: Convex's own for its
+   * index ranges, less where a nested call caps them, and for the documents and bytes it writes. */
+  static #limit(this: void, metric: string, room: number): number {
+    if (metric === "databaseQueries") return room;
+    if (metric === "documentsWritten") return LIMITS.documentsWritten;
+    if (metric === "bytesWritten") return LIMITS.bytesWritten;
+    return Number.MAX_SAFE_INTEGER;
+  }
+
   #ctx(txn: Txn, version: number): Ctx {
     const snapshot = Versions.ts(version);
     return {
@@ -604,8 +630,7 @@ export class Versions {
               metric,
               {
                 used,
-                remaining:
-                  (metric === "databaseQueries" ? txn.room : Number.MAX_SAFE_INTEGER) - used,
+                remaining: Versions.#limit(metric, txn.room) - used,
               },
             ]),
           ),

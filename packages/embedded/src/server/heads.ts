@@ -812,6 +812,19 @@ export class Heads {
     );
   }
 
+  /** {@link Replay}: what the call's hold writes at most of the rows of the fields its records
+   * logged so far: each row once, at the size {@link hold} reads it, for {@link Folds.hold}
+   * patches a row once. */
+  get patched(): number {
+    const rows = new Map<string, number>();
+    for (const { logged, place, seat, checked } of this.#fields.values())
+      if (logged.length > 0)
+        rows.set(`${place.table}\u0000${place.rowId}`, seat?.row?.bytes ?? checked.bytes);
+    let bytes = 0;
+    for (const size of rows.values()) bytes += size;
+    return bytes;
+  }
+
   held(
     field: string,
   ): { readonly value: Value; readonly started: boolean; readonly bytes: number } | undefined {

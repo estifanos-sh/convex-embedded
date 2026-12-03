@@ -337,10 +337,15 @@ struct Hold {
     born: bool,
     keyed: usize,
     bodies: usize,
+    /// The bytes its hold writes into its documents past their framing (`RunMerged`), each
+    /// document's framing counted as a component row.
+    content: usize,
     /// The bytes of its row's document, which the hold reads again on the row's first field and
     /// patches once a field, Convex measuring a patch's read of its row whole (`Bodied.bytes`): the
     /// read again always, for the device cannot know whether the deployment's run leaves a seat
-    /// over the row, which the hold reads only by its patches (`Folds.reads`).
+    /// over the row, which the hold reads only by its patches (`Folds.reads`); and which the hold
+    /// writes once, on the row's first field, patching a row once whatever fields of it it shows
+    /// (`Bodied.written`).
     row: usize,
 }
 
@@ -391,7 +396,12 @@ impl Hold {
             ),
             (
                 Metric::BytesWritten,
-                once * Limits::HELD_BYTES_WRITTEN + read * Limits::HELD_FIELD_BYTES_WRITTEN,
+                once * Limits::HELD_BYTES_WRITTEN
+                    + read
+                        * (Limits::HELD_FIELD_BYTES_WRITTEN
+                            + self.content
+                            + self.bodies * Limits::COMPONENT_ROW_BYTES
+                            + woke * self.row),
             ),
             (Metric::FunctionsScheduled, once),
             (
@@ -904,6 +914,7 @@ impl Meter {
             held,
             keyed,
             bodies,
+            content,
         } in merged
         {
             let Some(replay) = &mut self.replay else {
@@ -913,14 +924,22 @@ impl Meter {
             *seat = (seat.0.max(size), seat.1 || deferred);
             let seen = slot(slot(&mut replay.fields, table)?, id)?;
             if let Some(&at) = seen.fields.get(&**field) {
-                let grown = at
-                    .and_then(|at| replay.holds.get_mut(at))
-                    .map_or_default(|hold| {
-                        let grown = bodies.saturating_sub(hold.bodies) * usize::from(!hold.born);
-                        hold.bodies = hold.bodies.max(*bodies);
-                        grown
-                    });
-                self.predict(&[(Metric::DocumentsWritten, grown)])?;
+                let [grown, wrote] =
+                    at.and_then(|at| replay.holds.get_mut(at))
+                        .map_or_default(|hold| {
+                            let read = usize::from(!hold.born);
+                            let grown = bodies.saturating_sub(hold.bodies) * read;
+                            let wrote = (grown * Limits::COMPONENT_ROW_BYTES
+                                + content.saturating_sub(hold.content))
+                                * read;
+                            hold.bodies = hold.bodies.max(*bodies);
+                            hold.content = hold.content.max(*content);
+                            [grown, wrote]
+                        });
+                self.predict(&[
+                    (Metric::DocumentsWritten, grown),
+                    (Metric::BytesWritten, wrote),
+                ])?;
                 continue;
             }
             if *held {
@@ -936,6 +955,7 @@ impl Meter {
                     born: replay.born.contains(&(table.to_owned(), id.to_owned())),
                     keyed: usize::from(*keyed),
                     bodies: *bodies,
+                    content: *content,
                     row: size,
                 };
                 let cost = hold.cost();
@@ -1299,6 +1319,7 @@ impl Meter {
             held,
             keyed: false,
             bodies: usize::from(held),
+            content: 0,
         }];
         for at in 0..rows {
             replay.merged("notes", &format!("notes:{at}"), size, &merged, false)?;
@@ -1370,6 +1391,7 @@ impl Meter {
             held: true,
             keyed: false,
             bodies: 1,
+            content: 0,
         }];
         for at in 0..calls {
             let id = format!("nests:{at}");

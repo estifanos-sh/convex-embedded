@@ -180,7 +180,10 @@ Replay:
     value whole writes them, every document once: a chunk, a list's or tree's index, and past the
     chunk bound each chunk a re-key halves it into and its map, a text's parts counted as though
     each char were as wide as its widest, for a re-key halves it by chars, each index or entry chunk
-    a split halves it into), and a field's and its row's reads by how it stands, besides the
+    a split halves it into; and their bytes, the value's content at its Convex size as a fold
+    spells it, each document framed as a component row, and the row the hold patches once whatever
+    fields of it it shows, at the row's whole size, as Convex counts a patch's write), and a
+    field's and its row's reads by how it stands, besides the
     row's whole document read again once by its hold, where no seat its run left stands over the
     row with the row as the run left it (mutations/nested.yaml, Seated), and once for each field
     the hold patches into it, Convex measuring a patch's read of its row whole: a seat's row at
