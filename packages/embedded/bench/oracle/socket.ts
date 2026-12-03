@@ -1,7 +1,7 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `nests`,
+ * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
  * `papers`, `parts`, `settled`, `spreads` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push` and
  * `embedded:pull`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -14,7 +14,8 @@
  * One JSON line in on stdin a frame the core sent (`{"frame": text}`), a mutation another client
  * sends over a session of its own (`{"other": text}`), the scheduler held (`{"hold": true}`: each
  * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
- * true}`: every waiting job run, each answered to the core's session with a transition), every
+ * true}`: every waiting job run, each answered to the core's session with a transition), another
+ * client's commits handed to the core's session unasked (`{"moved": true}`: one transition), every
  * later mutation of one path failed untyped (`{"fail": path}`, `{"fail": null}` to stop), as Convex
  * fails a mutation with a deterministic error such as a transaction limit, the transaction of
  * every later mutation calling one path lost (`{"lose": path}`, `{"lose": null}` to stop), as a
@@ -62,6 +63,7 @@ import * as borns from "../linear/convex/borns";
 import * as ceilings from "../linear/convex/ceilings";
 import * as history from "../linear/convex/history";
 import * as joined from "../linear/convex/joined";
+import * as kinds from "../linear/convex/kinds";
 import * as nests from "../linear/convex/nests";
 import * as notes from "../linear/convex/notes";
 import * as papers from "../linear/convex/papers";
@@ -74,6 +76,7 @@ import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
 import * as joinedTransport from "../linear/convex/_embedded/transport/joined";
+import * as kindsTransport from "../linear/convex/_embedded/transport/kinds";
 import * as nestsTransport from "../linear/convex/_embedded/transport/nests";
 import * as notesTransport from "../linear/convex/_embedded/transport/notes";
 import * as papersTransport from "../linear/convex/_embedded/transport/papers";
@@ -155,6 +158,7 @@ class Socket {
       ["notes", notes, notesTransport],
       ["history", history, historyTransport],
       ["joined", joined, joinedTransport],
+      ["kinds", kinds, kindsTransport],
       ["nests", nests, nestsTransport],
       ["papers", papers, papersTransport],
       ["parts", parts, partsTransport],
@@ -370,6 +374,12 @@ class Socket {
   async release(): Promise<string[]> {
     this.#held = false;
     return await this.#jobs(true);
+  }
+
+  /** Every commit since the core's session's last transition handed to it unasked, as Convex's
+   * sync worker hands a session each commit that moved one of its queries. */
+  async moved(): Promise<string[]> {
+    return [await this.#transition()];
   }
 
   /** A transition to the newest commit, holding each subscribed query whose value it moved. */
@@ -592,7 +602,9 @@ for await (const line of createInterface({ input: process.stdin })) {
                   ? socket.hold()
                   : Reflect.get(Object(asked), "release") === true
                     ? await socket.release()
-                    : socket.connect();
+                    : Reflect.get(Object(asked), "moved") === true
+                      ? await socket.moved()
+                      : socket.connect();
   const closed = socket.closed;
   socket.closed = undefined;
   process.stdout.write(

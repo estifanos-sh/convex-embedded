@@ -502,6 +502,23 @@ impl Field {
         Ok((view != *row && alike(&view, row)).then_some(view))
     }
 
+    /// docs/spec/fields/base.yaml, Trailing: whether the row's value, which `row` reads only
+    /// where no pending record shows the view, stands where its head trails it: a head a started
+    /// answer laid, and a value not alike its render ([`Self::shows`] answering none).
+    pub fn trails(
+        &mut self,
+        row: &mut dyn FnMut() -> Result<Option<Value>, StorageError>,
+    ) -> Result<bool, StorageError> {
+        if self.pending() || !matches!(self, Self::Kinds(_)) || self.origin().is_some() {
+            return Ok(false);
+        }
+        let Some(row) = row()? else {
+            return Ok(false);
+        };
+        let view = self.read()?;
+        Ok(view != row && !alike(&view, &row))
+    }
+
     /// docs/spec/fields/lineage.yaml, Held: the texts its view holds, by which a write names each
     /// row as the view does.
     pub fn spelling(&mut self) -> Result<Spelling, StorageError> {

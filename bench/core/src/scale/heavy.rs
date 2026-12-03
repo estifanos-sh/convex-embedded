@@ -241,6 +241,23 @@ impl Socket {
         Ok(true)
     }
 
+    /// Hands the core's session a transition to the newest commit unasked, as Convex's sync worker
+    /// hands each session another client's commit that moved one of its queries: nothing else
+    /// answered.
+    pub(super) fn moved(&mut self, driven: &mut Driven) -> Result<(), String> {
+        let socket = self.current;
+        let frames = self.exchange(r#"{"moved":true}"#)?;
+        driven.drive(
+            frames
+                .into_iter()
+                .map(|text| CoreInput::Frame {
+                    socket,
+                    text: text.into(),
+                })
+                .collect(),
+        )
+    }
+
     /// Runs every job the held scheduler kept, answering the frames the core's session would be
     /// handed, none of them handed yet.
     pub(super) fn released(&mut self) -> Result<Vec<String>, String> {

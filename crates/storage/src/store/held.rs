@@ -271,6 +271,16 @@ impl Holds {
         self.rejected.push(rejected);
     }
 
+    /// The records `written` of a commit that refuses leave their fields.
+    fn unwrite(&mut self, written: &[(String, i64)]) -> Result<(), StorageError> {
+        for (name, counter) in written {
+            if let Some(field) = self.fields.get_mut(name) {
+                field.refuse(*counter)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The field's own sequence at the store's token `handed`: none of its landings past it.
     #[must_use]
     pub fn version(&self, name: &str, handed: Option<u64>) -> u64 {
@@ -581,6 +591,10 @@ impl Txn<'_> {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
+            if self.held_trails(held, (&table, &document_id, &field))? {
+                holds.unwrite(&written)?;
+                return Err(super::fields::pending(&table, &document_id, &field));
+            }
             held.name(session)?;
             held.frame_as(principal, own, stamp);
             if let Some(replica) = replica {
@@ -599,11 +613,7 @@ impl Txn<'_> {
             }
             // docs/spec/fields/kinds.yaml, Commands
             if commands > value::Limits::RECORD_COMMANDS {
-                for (name, counter) in &written {
-                    if let Some(field) = holds.fields.get_mut(name) {
-                        field.refuse(*counter)?;
-                    }
-                }
+                holds.unwrite(&written)?;
                 return Err(super::fields::crowded());
             }
             let Some(held) = holds.fields.get_mut(&name) else {
@@ -1524,6 +1534,20 @@ impl Txn<'_> {
             self.driver.keys(&mut |keys| keys.held_write(at, &flush))?;
         }
         self.session_absorb(absorbed)
+    }
+
+    /// docs/spec/fields/base.yaml, Trailing: whether the stored row `row` of `table` shows a value
+    /// of the held field `name` that `held`'s head trails.
+    fn held_trails(
+        &self,
+        held: &mut Field,
+        (table, row, name): (&str, &str, &str),
+    ) -> Result<bool, StorageError> {
+        held.trails(&mut || {
+            Ok(self
+                .doc_before(table, row)?
+                .and_then(|mut doc| doc.remove(name)))
+        })
     }
 
     /// Whether the stored row `row` of `table` holds the key of the held field `name`.

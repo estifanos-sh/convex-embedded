@@ -47,6 +47,21 @@ Device:
     base short of what it read, whose rows filed in between its write inserts again.
   from: [principles.Convex, principles.Deterministic, principles.NoLoss, principles.Cost]
 
+Trailing:
+  rule: >-
+    A write of a held field whose row shows a value its head trails (no record of the device's
+    pending, a head a started answer laid, and the row holding a value not alike that head's
+    render, which stands until the field's chunks land: Device) commits and records nothing: the
+    device holds no state its handler read, so the items it names by `_id` and every key, count
+    or character it leaves as it read them stand in nothing a diff could author against, and a
+    diff against the head would refuse those ids or author again what others wrote. Reachable,
+    the deployment runs the call (mutations/online.yaml, Deployment), whose run reads the row
+    as the device showed it or later, so every `_id` a device's read disclosed is writable, as
+    Convex's are; offline, `EMBEDDED_PENDING` (errors/codes.yaml, Pending), as a field held only
+    as a manifest is.
+  from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
+  checked: [kinds]
+
 Landed:
   rule: >-
     Each row the device files in a landed field, its own included, carries the store's landing: an
