@@ -16,6 +16,7 @@ import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
+import type { Handles } from "../component/handles";
 import type { Capture, Render } from "./capture";
 import type { Installation } from "./installation";
 import type { MutationCtx } from "./replicated";
@@ -138,15 +139,16 @@ export class Mutation {
           HeldKind.decode(kind) === undefined &&
           (!inserted || (kind !== undefined && Schema.unnamed(kind, value))),
       );
-      const remint = writes.length === 0 && bump.length === 0 ? undefined : await Remint.handle();
-      const renders = await this.hold(ctx, run.capture, writes, remint);
+      const handles =
+        writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
+      const renders = await this.hold(ctx, run.capture, writes, handles);
       const appended =
         logged.length === 0 && bump.length === 0
           ? { logged: [], named: [], woken: [] }
           : await ctx.runMutation(component.fields.hosted, {
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               bump,
-              ...(remint === undefined ? {} : { remint }),
+              ...(handles === undefined ? {} : { handles }),
             });
       const held = appended === "reminting" ? null : appended;
       if (held !== null) run.capture.lineages.hand(held.named, []);
@@ -192,7 +194,7 @@ export class Mutation {
     ctx: Ctx,
     capture: Capture,
     writes: readonly Entry[],
-    remint?: string,
+    handles?: Handles,
   ): Promise<Render[]> {
     const { component } = this.installation;
     const renders: Render[] = [];
@@ -216,7 +218,7 @@ export class Mutation {
         ...(entry === undefined ? {} : { entry }),
         written,
         ...(seen === undefined ? {} : { seen }),
-        ...(remint === undefined ? {} : { remint }),
+        ...(handles === undefined ? {} : { handles }),
       });
       const key = `${table}\u0000${rowId}`;
       if (hosted === "resetting") renders.push({ table, rowId, field, value });

@@ -2,8 +2,8 @@ import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
-import { Remint } from "../../../src/server/remint";
-import type { Begin, Minted } from "../../../../../docs/spec/sync/reset.md";
+import { Settles } from "../../../src/server/settles";
+import type { Begin, Folded, Minted } from "../../../../../docs/spec/sync/reset.md";
 
 /** Each row's lineage id, which names its fields: a device's insert keeps the id it minted. */
 export const lineages = queryGeneric({
@@ -40,13 +40,16 @@ export const standing = queryGeneric({
   handler: (ctx) => ctx.runQuery(components.embedded.contracts.read, {}),
 });
 
-/** A device's `reset` ({@link Begin}): it hands the step minting the rows again, so the reset
- * ends on its own jobs, never stalled at its last slice for a call that hands it ({@link Minted}). */
+/** A device's `reset` ({@link Begin}): it hands the step minting the rows again and the settles a
+ * slice waits on, so the reset ends on its own jobs, never stalled for a call that hands them
+ * ({@link Minted}, {@link Folded}). */
 export const reset = mutationGeneric({
   args: {},
   handler: async (ctx) => {
     const found = await ctx.runQuery(components.embedded.contracts.read, {});
-    await ctx.runMutation(components.embedded.contracts.reset, { remint: await Remint.handle() });
+    await ctx.runMutation(components.embedded.contracts.reset, {
+      handles: await Settles.handles(),
+    });
     return found;
   },
 });

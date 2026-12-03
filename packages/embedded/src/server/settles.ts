@@ -1,4 +1,5 @@
 import {
+  createFunctionHandle,
   type GenericDataModel,
   type GenericDocument,
   type GenericMutationCtx,
@@ -8,12 +9,14 @@ import {
 import type { GenericId, Value } from "convex/values";
 
 import type { Version } from "../component/chunked/version";
+import type { Handles } from "../component/handles";
 import { LIMITS } from "../lib/limits";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import type { Job, Wake } from "./folds";
 import { Transport } from "./transport";
 import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
+import type { Folded, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
@@ -58,6 +61,18 @@ export class Settles {
       if (next.at < at) at = next.at;
     }
     return { rows: read, at };
+  }
+
+  /** {@link Minted}, {@link Folded}: the handles the component schedules a reset's steps and the
+   * settles its slices wait on through. */
+  static async handles(this: void): Promise<Handles> {
+    const handle = async (name: keyof Handles): Promise<string> =>
+      await createFunctionHandle(makeFunctionReference<"mutation">(`${MODULE}:${name}`));
+    return {
+      remint: await handle("remint"),
+      run: await handle("run"),
+      settle: await handle("settle"),
+    };
   }
 
   constructor(private readonly scheduler: Scheduler) {}

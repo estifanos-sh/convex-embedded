@@ -5,7 +5,7 @@ import { Log, ORIGIN, type Past } from "./sequenced/log";
 import { View } from "./sequenced/view";
 import { Writer } from "../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import { CLEARED, Stamp } from "./stamp";
+import { CLEARED, Stamp, type Waited } from "./stamp";
 import type { Cost, Denied, Folded, Ids, Slices } from "../../../../docs/spec/sync/reset.md";
 
 /** The logs a reset reads before it clears, in order ({@link Folded}): the markers last, once
@@ -24,11 +24,11 @@ interface Denial {
   readonly code: string;
 }
 
-/** A log row past its field's cursor that a settle folds yet, or one whose answered records the
- * reset clears with no device told: a wedged field's, or a flip its device has not read
- * ({@link Denied}). */
+/** A log row past its field's cursor that a settle folds yet, waiting on that settle, or one whose
+ * answered records the reset clears with no device told: a wedged field's, or a flip its device
+ * has not read ({@link Denied}). */
 type Unfolded =
-  | "waits"
+  | { readonly waits: Waited }
   | {
       readonly row: string;
       readonly writer: string;
@@ -74,8 +74,8 @@ export class Reset {
               : this.#marked(after);
         for await (const { field, created, unfolded } of rows) {
           const at = { table: log, after: created, read: true, ...kept() } as const;
-          if (unfolded === "waits") {
-            await ctx.db.patch("slices", progress._id, { resume: at, waits: field });
+          if (unfolded !== undefined && "waits" in unfolded) {
+            await Stamp.park(ctx, at, field, unfolded.waits);
             return;
           }
           if (unfolded !== undefined) await this.#deny(field, unfolded);
@@ -159,7 +159,18 @@ export class Reset {
       const at = doc.ts;
       const past = typeof at !== "bigint" || at > ts || (at === ts && doc.seq > seq);
       if (!past) yield read;
-      else if (control.wedge === undefined) yield { ...read, unfolded: "waits" };
+      else if (control.wedge === undefined)
+        yield {
+          ...read,
+          unfolded: {
+            waits: {
+              kind: "chunked",
+              table: control.table,
+              rowId: control.rowId,
+              name: control.name,
+            },
+          },
+        };
       else {
         const resumed = at === ts && doc.seq === seq + 1 ? through : undefined;
         const records = Records.decode(doc.records, doc.writer)
@@ -199,7 +210,8 @@ export class Reset {
         !(at.ts > cursor.ts || (at.ts === cursor.ts && at.seq > cursor.seq))
       )
         yield read;
-      else if (cursor.wedged === undefined) yield { ...read, unfolded: "waits" };
+      else if (cursor.wedged === undefined)
+        yield { ...read, unfolded: { waits: { kind: "logged" } } };
       else yield denied(cursor.wedged);
     }
   }
@@ -236,7 +248,10 @@ export class Reset {
 
   /** {@link Denied}: `unfolded`'s records, a document a code, once however often a slice reads
    * its row again. */
-  async #deny(field: string, { row, writer, records }: Exclude<Unfolded, "waits">): Promise<void> {
+  async #deny(
+    field: string,
+    { row, writer, records }: Exclude<Unfolded, { readonly waits: Waited }>,
+  ): Promise<void> {
     const { db } = this.ctx;
     if (records.length === 0) return;
     if (

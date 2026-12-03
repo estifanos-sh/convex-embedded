@@ -1,5 +1,5 @@
-import { ConvexError } from "convex/values";
-import type { FunctionHandle } from "convex/server";
+import { ConvexError, type GenericId } from "convex/values";
+import type { DefaultFunctionArgs, FunctionHandle } from "convex/server";
 
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -8,6 +8,7 @@ import {
 } from "../contract/wire";
 import { Hex } from "../lib/digest";
 import { internal } from "./_generated/api";
+import type { Handles } from "./handles";
 import { Secret } from "./sequenced/secret";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
@@ -41,6 +42,17 @@ export interface Resume {
    * at the same time stand before or after in the index. */
   readonly id?: string;
 }
+
+/** {@link Folded}: the settle a slice waits on, of a field the sequenced log holds, or of one held
+ * as chunks, by its row and name. */
+export type Waited =
+  | { readonly kind: "logged" }
+  | {
+      readonly kind: "chunked";
+      readonly table: string;
+      readonly rowId: string;
+      readonly name: string;
+    };
 
 const HANDLE = "function://";
 
@@ -151,15 +163,15 @@ export class Stamp {
   }
 
   /** {@link Hosted}: whether the state stands to write, a reset begun or a stamp made first;
-   * `remint` the application's mutation minting its rows again ({@link Minted}). */
-  static async stands(this: void, ctx: MutationCtx, remint?: string): Promise<boolean> {
+   * `handles` the application's mutations the reset schedules ({@link Minted}, {@link Folded}). */
+  static async stands(this: void, ctx: MutationCtx, handles?: Handles): Promise<boolean> {
     const row = await Stamp.row(ctx.db);
     if (row?.resetting === true) {
-      await Stamp.#hand(ctx, remint);
+      await Stamp.#hand(ctx, handles);
       return false;
     }
     if (Stamp.#current(row)) return true;
-    await Stamp.begin(ctx, remint);
+    await Stamp.begin(ctx, handles);
     return (await new Stamp(ctx.db).read()) === "current";
   }
 
@@ -196,21 +208,29 @@ export class Stamp {
    * component holding no such state is stamped at once, with nothing to clear. The reset's end
    * begins the state's next epoch ({@link ended}).
    */
-  static async begin(this: void, ctx: MutationCtx, remint?: string): Promise<void> {
+  static async begin(this: void, ctx: MutationCtx, handles?: Handles): Promise<void> {
     const standing = await new Stamp(ctx.db).read();
-    if (standing !== "current") await Stamp.#hand(ctx, remint);
+    if (standing !== "current") await Stamp.#hand(ctx, handles);
     if (standing === "resetting") return;
     await Stamp.#stamp(ctx, standing === "stale");
     if (standing === "stale") await Stamp.start(ctx);
   }
 
-  /** {@link Minted}: `remint` kept on the `contracts` row, where it names another or none, and a
-   * stalled reset revived under it: every call that hands it is an event a stalled step waits on,
-   * a step that failed, or one a reset begun with no handle could not schedule. */
-  static async #hand(this: void, ctx: MutationCtx, remint: string | undefined): Promise<void> {
+  /** {@link Minted}, {@link Folded}: `handles` kept on the `contracts` row, where it names others
+   * or none, and a stalled reset revived under them: every call that hands them is an event a
+   * stalled step waits on, a step or a waited settle that failed or ended unfolded, or one a reset
+   * begun with no handle could not schedule. */
+  static async #hand(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
     const row = await Stamp.row(ctx.db);
-    if (remint !== undefined && row !== null && row.remint !== remint)
-      await ctx.db.patch("contracts", row._id, { remint });
+    const kept = row?.handles;
+    if (
+      handles !== undefined &&
+      row !== null &&
+      (kept?.remint !== handles.remint ||
+        kept.run !== handles.run ||
+        kept.settle !== handles.settle)
+    )
+      await ctx.db.patch("contracts", row._id, { handles });
     await Stamp.revive(ctx);
   }
 
@@ -235,8 +255,8 @@ export class Stamp {
     if (row === null) return;
     const held = await ctx.db.query("slices").first();
     const slice = (held?.stamp === row._id ? held.slice : 0) + 1;
-    const remint: FunctionHandle<"mutation", { slice: number }> | undefined =
-      resume?.remint === true ? Stamp.#handle(row.remint) : undefined;
+    const remint =
+      resume?.remint === true ? Stamp.#handle<{ slice: number }>(row.handles?.remint) : undefined;
     if (resume?.remint === true && remint === undefined) {
       if (held !== null) await ctx.db.patch("slices", held._id, { resume });
       return;
@@ -260,12 +280,57 @@ export class Stamp {
   }
 
   /**
-   * Whether the reset runs with no slice to run next: the one named beside the stamp failed, was
-   * canceled, or is gone, and waits on no settle ({@link Folded}). A query reading it is run again
-   * when that slice's state moves. The job is the component's own, the application's step
-   * included: Convex records a job in the namespace of the component that schedules it, whatever
-   * function a handle names (convex-backend `crates/isolate/src/environment/udf/async_syscall.rs`,
-   * `schedule`, `VirtualSchedulerModel::new(tx, scheduling_component.into())`, and
+   * {@link Folded}: the slice stopped at `resume`, a row of `field` no settle folded yet, waiting
+   * on that field's fold: `waited`'s settle scheduled through the application's handle and named
+   * beside the stamp as the job the reset runs next, whose fold's commit schedules the next slice;
+   * none while no handle is held, the slice's own job then named, which ends, so the reset reads
+   * stalled until a call hands one.
+   */
+  static async park(
+    this: void,
+    ctx: MutationCtx,
+    resume: Resume,
+    field: string,
+    waited: Waited,
+  ): Promise<void> {
+    const row = await Stamp.row(ctx.db);
+    const held = await ctx.db.query("slices").first();
+    if (row === null || held === null) return;
+    const job = await Stamp.#settle(ctx, row.handles, field, waited);
+    await ctx.db.patch("slices", held._id, { resume, waits: field, job: job ?? held.job });
+  }
+
+  /** {@link park}: `field`'s settle scheduled through `handles`, none where none is held. */
+  static async #settle(
+    this: void,
+    ctx: MutationCtx,
+    handles: Handles | undefined,
+    field: string,
+    waited: Waited,
+  ): Promise<GenericId<"_scheduled_functions"> | undefined> {
+    if (waited.kind === "logged") {
+      const run = Stamp.#handle<{ ref: string }>(handles?.run);
+      return run === undefined ? undefined : await ctx.scheduler.runAfter(0, run, { ref: field });
+    }
+    const settle = Stamp.#handle<{
+      table: string;
+      rowId: string;
+      fields: { field: string; name: string }[];
+    }>(handles?.settle);
+    const { table, rowId, name } = waited;
+    return settle === undefined
+      ? undefined
+      : await ctx.scheduler.runAfter(0, settle, { table, rowId, fields: [{ field, name }] });
+  }
+
+  /**
+   * Whether the reset runs with no job to run next: the slice or step named beside the stamp, or
+   * the settle a slice waiting on a field's fold scheduled ({@link park}), failed, was canceled,
+   * ended, or is gone. A query reading it is run again when that job's state moves. The job is the
+   * component's own, the application's step and settle included: Convex records a job in the
+   * namespace of the component that schedules it, whatever function a handle names (convex-backend
+   * `crates/isolate/src/environment/udf/async_syscall.rs`, `schedule`,
+   * `VirtualSchedulerModel::new(tx, scheduling_component.into())`, and
    * `crates/application/src/scheduled_jobs/mod.rs`, the job's state moved in the namespace of its
    * id's table, at da91c8a8).
    */
@@ -273,7 +338,6 @@ export class Stamp {
     const row = await Stamp.row(db);
     if (row === null || !row.resetting) return false;
     const progress = await Stamp.progress(db, row._id);
-    if (progress?.waits !== undefined) return false;
     const job = progress === null ? null : await db.system.get(progress.job);
     return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
   }
@@ -301,21 +365,21 @@ export class Stamp {
     return slice === undefined || progress.slice === slice ? progress.resume : undefined;
   }
 
-  /** {@link Minted}: the application's handle as the scheduler takes it. */
-  static #handle(
+  /** {@link Minted}, {@link Folded}: the application's handle as the scheduler takes it. */
+  static #handle<Args extends DefaultFunctionArgs>(
     this: void,
-    remint: string | undefined,
-  ): FunctionHandle<"mutation", { slice: number }> | undefined {
-    return remint !== undefined && Stamp.#handed(remint) ? remint : undefined;
+    handle: string | undefined,
+  ): FunctionHandle<"mutation", Args> | undefined {
+    return handle !== undefined && Stamp.#handed<Args>(handle) ? handle : undefined;
   }
 
   /** The handle `createFunctionHandle` gave the application, which `contracts` keeps as text
    * (convex-js `server/components/paths.ts`, `isFunctionHandle`). */
-  static #handed(
+  static #handed<Args extends DefaultFunctionArgs>(
     this: void,
-    remint: string,
-  ): remint is FunctionHandle<"mutation", { slice: number }> {
-    return remint.startsWith(HANDLE) && remint.length > HANDLE.length;
+    handle: string,
+  ): handle is FunctionHandle<"mutation", Args> {
+    return handle.startsWith(HANDLE) && handle.length > HANDLE.length;
   }
 
   /**

@@ -1,9 +1,7 @@
 import {
-  createFunctionHandle,
   type GenericDataModel,
   type GenericDocument,
   type GenericMutationCtx,
-  makeFunctionReference,
 } from "convex/server";
 import type { Value } from "convex/values";
 
@@ -15,14 +13,10 @@ import type { Kind } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
-import { Transport } from "./transport";
 import type { Ids, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { Opaque } from "../../../../docs/spec/fields/kinds.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
-
-/** The generated `_settle` transport's step minting the rows again ({@link Minted}). */
-const REMINT = `${Transport.MODULE}/_settle:remint`;
 
 /**
  * {@link Ids}: once a reset cleared the component's state, every list item and tree node `_id` of
@@ -30,20 +24,13 @@ const REMINT = `${Transport.MODULE}/_settle:remint`;
  * answers, one past every dictionary index a cleared field held, so none is an `_id` read before
  * the reset (`lean/Embedded/ResetIds.lean`, `remint_fresh`): metered, a table and its rows by
  * creation time at a time, each step scheduled by the component through the handle
- * {@link Remint.handle} gives, named by its slice so no two run the rows at once ({@link Minted}).
+ * `Settles.handles` gives, named by its slice so no two run the rows at once ({@link Minted}).
  */
 export class Remint {
   constructor(
     private readonly ctx: Ctx,
     private readonly installation: Installation,
   ) {}
-
-  /** {@link Minted}: the handle the component schedules each step through. */
-  static async handle(this: void): Promise<string> {
-    return await createFunctionHandle(
-      makeFunctionReference<"mutation", { slice: number }, null>(REMINT),
-    );
-  }
 
   /** The step `slice`: nothing where the component names another or none. */
   async run(slice: number): Promise<void> {

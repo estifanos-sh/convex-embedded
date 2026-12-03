@@ -1,6 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+import { handlesValidator } from "./handles";
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { containerValidator, entryValidator } from "./sequenced/tree";
@@ -255,9 +256,9 @@ export default defineSchema({
     resetting: v.boolean(),
     epoch: v.optional(v.string()),
     first: v.optional(v.boolean()),
-    /** The application's mutation minting its rows again once a reset cleared the state, as a
-     * function handle (docs/spec/sync/reset.md, Minted). */
-    remint: v.optional(v.string()),
+    /** The application's mutations a reset schedules, as function handles
+     * (docs/spec/sync/reset.md, Minted, Folded). */
+    handles: v.optional(handlesValidator()),
   }),
 
   /**
@@ -290,8 +291,8 @@ export default defineSchema({
    * slice `job`, the `slice` it counted, the one that runs, and where that slice `resume`s: the
    * cleared table the slice before it was deleting and the creation time of the last row it
    * deleted there, or, where it `read` the log for rows no settle folded yet, the log and the row
-   * it stopped at; and the field whose settle it `waits` on there, whose fold schedules the next
-   * (docs/spec/sync/reset.md, Folded).
+   * it stopped at; and the field whose settle it `waits` on there, whose fold schedules the next,
+   * `job` then the settle the slice scheduled (docs/spec/sync/reset.md, Folded).
    */
   slices: defineTable({
     stamp: v.id("contracts"),

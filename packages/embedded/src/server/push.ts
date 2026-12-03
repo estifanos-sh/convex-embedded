@@ -26,9 +26,9 @@ import {
   sentBatchValidator,
 } from "./batch";
 import type { Installation } from "./installation";
+import { Settles } from "./settles";
 import { assertReplicated } from "./query";
 import { Principal } from "./principal";
-import { Remint } from "./remint";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import { Call } from "./call";
@@ -149,7 +149,7 @@ export class Push {
           case "reset":
             wireContractId(request.contract);
             await ctx.runMutation(this.installation.component.contracts.reset, {
-              remint: await Remint.handle(),
+              handles: await Settles.handles(),
             });
             return null;
         }

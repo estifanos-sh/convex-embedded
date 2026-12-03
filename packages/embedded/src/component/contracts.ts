@@ -1,12 +1,13 @@
 import { v } from "convex/values";
 
+import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { Secret } from "./sequenced/secret";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 import type { Rotated } from "../../../../docs/spec/sync/drift.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
-import type { Denied, Epoch, Ids, Minted } from "../../../../docs/spec/sync/reset.md";
+import type { Denied, Epoch, Folded, Ids, Minted } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
@@ -69,18 +70,20 @@ export const denied = query({
 /**
  * Begins the reset of state another wire contract wrote, or schedules its slice again when the one
  * scheduled ended without scheduling the next; nothing once the state is current. A device whose
- * identity read answers `resetting` calls it, and waits for that read to answer again. `remint`, the
- * application's mutation minting its rows again once the state is cleared ({@link Minted}).
+ * identity read answers `resetting` calls it, and waits for that read to answer again. `handles`, the
+ * application's mutations the reset schedules: its step minting the rows again once the state is
+ * cleared ({@link Minted}), and the settles a slice waiting on a field's fold schedules
+ * ({@link Folded}).
  */
 export const reset = mutation({
   get args() {
-    return { remint: v.optional(v.string()) };
+    return { handles: v.optional(handlesValidator()) };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { remint }) => {
-    await Stamp.begin(ctx, remint);
+  handler: async (ctx, { handles }) => {
+    await Stamp.begin(ctx, handles);
     return null;
   },
 });

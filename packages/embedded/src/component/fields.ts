@@ -18,6 +18,7 @@ import {
 } from "./server";
 import { internal } from "./_generated/api";
 import { Pass } from "./pass";
+import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { Paged, pagedValidator } from "../server/paged";
 import { Stamp } from "./stamp";
@@ -1015,7 +1016,7 @@ export const hosted = mutation({
     return {
       writes: v.array(hostingValidator()),
       bump: v.array(rowValidator()),
-      remint: v.optional(v.string()),
+      handles: v.optional(handlesValidator()),
     };
   },
   get returns() {
@@ -1023,9 +1024,9 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { writes, bump, remint },
+    { writes, bump, handles },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
-    if (!(await Stamp.stands(ctx, remint)))
+    if (!(await Stamp.stands(ctx, handles)))
       return (await Stamp.reminting(ctx.db)) === undefined ? null : "reminting";
     await Secret.open(ctx.db);
     const snapshot = ctx.meta.getSnapshotTs();

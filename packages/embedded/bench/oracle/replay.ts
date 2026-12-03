@@ -86,6 +86,8 @@ import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
 const REPLICA = "d1".repeat(16);
+/** The settle transport's functions. */
+const SETTLES = `${Transport.MODULE}/_settle:`;
 /** The settle transport's step minting the rows again once a reset cleared the state. */
 const REMINT = `${Transport.MODULE}/_settle:remint`;
 /** The writer the replica's held rows go under. */
@@ -2803,6 +2805,103 @@ export class Replay {
           await this.#registry.mutation("sequencer:reset", {});
           await this.#settle();
           this.#ended();
+        });
+        return { said: said() };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, said: said() };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A reset meeting a device's answered writes whose settles' jobs failed before they ran, as
+   * Convex fails a job that threw (docs/spec/sync/reset.md, Folded, Job): one to a text held as
+   * chunks and one to a rich text the sequenced log holds. Each slice waiting on a field schedules
+   * the field's settle itself, whose fold wakes it, so the reset ends on the jobs of the device's
+   * one `reset`, each write folded into the row.
+   */
+  async parked(): Promise<Resets> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      let failed: string[] = [];
+      let settles = 0;
+      const stored = () => this.#store.docs(App.TABLE).find((each) => each.key === key);
+      const said = (): string =>
+        `the failed settles ${JSON.stringify(failed)}, the settles run after the rotation ${settles}, the text ${JSON.stringify(stored()?.body ?? null)}, the rich text ${JSON.stringify(Values.get(Registry.value(stored()?.rich ?? null), "text") ?? null)}`;
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:note", { key, insert: true });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          await this.#registry.mutation("notes:type", { key, pos: 0, text: "a" });
+          await this.#registry.mutation("notes:edit", {
+            key,
+            field: "rich",
+            value: { marks: [], text: "ab" },
+          });
+          this.#model.set(key, { ...EMPTY, key, body: "a", rich: { marks: [], text: "ab" } });
+          await this.#settle();
+          const viewed = await this.#view(key, "body", new Map(), new Map());
+          const value = `c${Values.text(await viewed.field.render())}`;
+          let sent = [
+            this.#sent(
+              "edit",
+              { key, field: "body", value },
+              0,
+              key,
+              false,
+              [await this.#held(viewed, "body", value, 0)],
+              undefined,
+              () => undefined,
+            ),
+          ];
+          for (let pushes = 0; sent.length > 0; pushes += 1) {
+            if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+            const { answered, unstarted } = await this.#push(sent, REPLICA);
+            sent = await this.#rekey(sent.slice(answered), unstarted);
+          }
+          const put = await this.#put(key, 1);
+          const pending = this.#store
+            .docs("_scheduled_functions")
+            .filter(
+              (job) =>
+                String(job.name).startsWith(SETTLES) &&
+                Reflect.get(Object(job.state), "kind") === "pending",
+            );
+          if (pending.length === 0) this.#fail("threw", "the device's writes scheduled no settle");
+          await this.#store.write(async (ctx) => {
+            for (const job of pending)
+              await ctx.db.patch("_scheduled_functions", job._id, { state: { kind: "failed" } });
+          });
+          failed = pending.map((job) => String(job.name));
+          this.#say(`the device's writes ${JSON.stringify([value, put])}, their settles failed`);
+          await this.#rotate();
+          const ran = (): number =>
+            [...this.#registry.ran]
+              .filter(([name]) => name.startsWith(SETTLES) && !name.endsWith(":remint"))
+              .reduce((sum, [, runs]) => sum + runs, 0);
+          const before = ran();
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const drained = await this.#registry.drain(JOBS);
+          settles = ran() - before;
+          if (drained.failed.length > 0)
+            this.#fail("lost", `a scheduled job failed: ${drained.failed.join("; ")}`);
+          this.#ended();
+          if (Values.text(Registry.value(stored()?.body ?? null)) !== value)
+            this.#fail(
+              "lost",
+              `the device's answered text ${JSON.stringify(value)} is not the row's`,
+            );
+          if (Values.get(Registry.value(stored()?.rich ?? null), "text") !== put)
+            this.#fail(
+              "lost",
+              `the device's answered rich text ${JSON.stringify(put)} is not the row's`,
+            );
+          this.#model.set(key, { ...EMPTY, key, body: value, rich: { marks: [], text: put } });
         });
         return { said: said() };
       } catch (error) {

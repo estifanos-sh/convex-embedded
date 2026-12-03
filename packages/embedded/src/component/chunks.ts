@@ -33,6 +33,7 @@ import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
 import { Meter } from "./meter";
+import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { Stamp } from "./stamp";
 import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
@@ -674,7 +675,7 @@ export const hosted = mutation({
       entry: v.optional(versionValidator()),
       written: v.any(),
       seen: v.optional(v.number()),
-      remint: v.optional(v.string()),
+      handles: v.optional(handlesValidator()),
     };
   },
   get returns() {
@@ -688,11 +689,11 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { rest, remint, ...args },
+    { rest, handles, ...args },
   ): Promise<
     Id<"chunkRows"> | "unchanged" | "resetting" | { folded: Held } | { reminting: number }
   > => {
-    if (!(await Stamp.stands(ctx, remint))) {
+    if (!(await Stamp.stands(ctx, handles))) {
       const reminting = await Stamp.reminting(ctx.db);
       return reminting === undefined ? "resetting" : { reminting: reminting.index ?? 0 };
     }

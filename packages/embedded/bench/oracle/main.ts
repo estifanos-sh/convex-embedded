@@ -711,6 +711,7 @@ const reminted = async (): Promise<boolean> => {
     ["reset revived", (replay: Replay) => replay.revived()],
     ["reset imported", (replay: Replay) => replay.imported()],
     ["reset begun", (replay: Replay) => replay.begun()],
+    ["reset parked", (replay: Replay) => replay.parked()],
     ["reset clocks", (replay: Replay) => replay.clocked()],
     ["reset refused", (replay: Replay) => replay.refused()],
   ] as const) {

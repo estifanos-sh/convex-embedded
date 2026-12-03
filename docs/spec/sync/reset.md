@@ -28,8 +28,9 @@ which no read but a write ends.
 
 A refused call rolls back and so begins nothing: the identity read (`embedded:pull` `identity`)
 answers `resetting` while the state is not current or the deployment holds no secret, whose `reset`
-stamps it (sync/pages.yaml, Sealed), and `stalled` once the stamp's slice has failed, been canceled
-or gone and waits on no settle (Folded), rerunning as that job's state moves. A device keeps the read
+stamps it (sync/pages.yaml, Sealed), and `stalled` once the job named beside the stamp (Job), a
+slice, a step, or the settle a waiting slice scheduled (Folded), has failed, been canceled, ended
+or gone, rerunning as that job's state moves. A device keeps the read
 subscribed whatever it answers, so each reset's begin and end reach it as the read's next answers,
 idle or reconnecting, never by a write of its own: the read reads the stamp, the epoch and the
 writers' denials (Denied), and reruns as the asking writer's admission moves (sync/drift.yaml,
@@ -91,9 +92,15 @@ A write a push answered applied stands in its field's log until a settle folds i
 nothing while a row of a field's log, its chunks' or its sequenced log's, lies past its field's
 cursor: its first slices read the chunk log, then the sequenced log, then the markers (Denied) by
 creation time from where the one before stopped (Slices), and a slice meeting such a row ends naming that row and its field
-and schedules none. The settle's fold of that field, its narrowing or its wedge, or a step of the
-pass collecting the field's row, schedules the next slice, which reads that row again, so the wait
-ends on that commit, never on elapsed time, and the reset reads each row once and once more a wake.
+and schedules that field's settle itself, through the application's handle (Minted), named beside
+the stamp as the job the reset runs next (Job), never trusting that a settle scheduled before it
+still runs: one may have failed, been canceled, or ended before the slice read the row. The
+settle's fold of that field, its narrowing or its wedge, or a step of the pass collecting the
+field's row, schedules the next slice, which reads that row again, so the wait ends on that commit,
+never on elapsed time, and the reset reads each row once and once more a wake. A settle so
+scheduled that ends with no such commit, because a live job of the field's will fold the row, or a
+slice that met such a row with no handle held, leaves the reset stalled (Identity) until that job's
+commit wakes it or a call handing the handles revives the slice, which reads the row again.
 Only rows logged before the reset began are waited on, since no push logs one while it runs
 (Refused) and no hosted write does (Hosted), and each has a settle that ends in a fold, a wedge or
 a collection (fields/log.yaml, Settled, Wedged, Collected): so a settle, and a pass collecting a
@@ -108,7 +115,7 @@ row (the application's validator refusing the folded value) rolls back that call
 settle narrows each field it folded in its own transaction, keeping its next link, so the field
 folds a narrower slice, flips the record no slice passes, or wedges (fields/log.yaml, Settled,
 Wedged), and a settle exits only where a live job of the field's will fold what it would. A reset
-waiting on a settle is not stalled (Identity).
+waiting on the settle it scheduled is not stalled while that settle's job is live (Identity).
 
 ## Denied
 
@@ -196,7 +203,8 @@ and never placed on another item (`stale_refused`).
 
 The component holds no row of the application and calls none of its functions, so it is handed one:
 each call that may begin a reset, a device's `reset` (Begin) and a hosted write (Hosted), hands the
-application's step that mints its rows as a function handle (`createFunctionHandle`), kept on the
+application's step that mints its rows, and its settles of a field the sequenced log holds and of a
+row's fields held as chunks (Folded), as function handles (`createFunctionHandle`), kept on the
 `contracts` row. The slice that leaves the state cleared schedules that step itself, as it schedules
 its next slice (Job), so a reset ends with no device connected. A step mints a meter's worth of
 rows, by table and creation time, the line Cost holds, and where the meter runs short tells the
@@ -226,7 +234,7 @@ reset's row and the slice's (Job) it reads to end the slice, under the line at w
 transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), each row a delete
 takes read again as Convex reads it (convex-backend `Transaction::delete_inner` reads the document
 whole). So a slice's cost is what it reads and deletes, and a reset's is the state it clears, its
-log read once more beside each field's control (Folded), and the rows of each table holding a list
+log read once more beside each field's control (Folded) and one settle scheduled at each row it waits on, and the rows of each table holding a list
 or tree whose items name `_id`s, each read once and written where it names one (Minted), the rows
 of a creation time a step stopped in read once more by the next, and one write of a field's kept
 clock (Ids) beside the root it deletes. A hosted write while a reset runs reads its slice and job
@@ -235,8 +243,9 @@ besides, and a dictionary giving a writer its index reads the `minted` row once 
 ## Job
 
 A row beside the stamp names the scheduled slice (`job`) and its count, the field whose settle
-the last slice waits on (Folded), and once the state is cleared where the rows are minted from, the
-job then the application's step it scheduled (Minted), telling a stalled reset apart, so the stamp changes
+the last slice waits on and the job then the settle it scheduled (Folded), and once the state is
+cleared where the rows are minted from, the job then the application's step it scheduled (Minted),
+telling a stalled reset apart, so the stamp changes
 only as the reset begins, starts restoring and ends: a call reading only the stamp (Refused, Hosted) runs again
 at those, never once a slice; an identity read, which reads the job, reruns as that job's state
 moves (Identity). A slice named under a stamp since written again (an operator's import) is no
