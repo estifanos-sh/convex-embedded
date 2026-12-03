@@ -85,7 +85,7 @@ export class Reset {
         }
       }
     }
-    await ctx.db.patch("contracts", row._id, { resetting: false });
+    await Stamp.ended(ctx, row._id);
   }
 
   /** {@link Folded}, {@link Denied}: each chunk row from `after`, and where it lies past its

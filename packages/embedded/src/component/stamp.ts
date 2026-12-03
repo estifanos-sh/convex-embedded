@@ -168,16 +168,22 @@ export class Stamp {
 
   /**
    * Begins the reset of state of another contract, unless it runs or the state is current: a
-   * component holding no such state is stamped at once, with nothing to clear. A reset begins a
-   * new epoch.
+   * component holding no such state is stamped at once, with nothing to clear. The reset's end
+   * begins the state's next epoch ({@link ended}).
    */
   static async begin(this: void, ctx: MutationCtx): Promise<void> {
     const standing = await new Stamp(ctx.db).read();
     if (standing === "resetting") return;
     await Stamp.#stamp(ctx, standing === "stale");
-    if (standing !== "stale") return;
-    await Stamp.next(ctx);
-    await Stamp.start(ctx);
+    if (standing === "stale") await Stamp.start(ctx);
+  }
+
+  /**
+   * The reset's end: the stamp current under the state's next epoch, whatever began the reset,
+   * an operator's import of the stamp naming no epoch or the one before among them ({@link Epoch}).
+   */
+  static async ended(this: void, ctx: MutationCtx, stamp: Id<"contracts">): Promise<void> {
+    await ctx.db.patch("contracts", stamp, { resetting: false, ...Stamp.#begun(false) });
   }
 
   static async empty(this: void, db: QueryCtx["db"]): Promise<boolean> {
@@ -247,8 +253,8 @@ export class Stamp {
 
   /**
    * Begins the state's next epoch on the `contracts` row, a row naming no stamp yet where none is
-   * held ({@link Epoch}): never the first, whatever the row named before, since a reset or a
-   * rotation began it ({@link Adopted}).
+   * held ({@link Epoch}): never the first, whatever the row named before, since a rotation began it
+   * ({@link Adopted}).
    */
   static async next(this: void, ctx: MutationCtx): Promise<void> {
     const row = await Stamp.row(ctx.db);

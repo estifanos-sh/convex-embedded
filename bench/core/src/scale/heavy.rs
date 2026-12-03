@@ -17,6 +17,10 @@ use value::{Object, Value};
 
 use super::device::{Driven, request};
 
+/// Which mutations' responses [`Socket::answering_late`] keeps back, by their request's kind, and
+/// the responses it kept.
+type Late<'a> = (&'a dyn Fn(&str) -> bool, &'a mut Vec<CoreInput<'static>>);
+
 /// The rows one `reads:bulk` call inserts.
 const BATCH: u32 = 100;
 /// The exchanges the core and the socket may trade before the gate calls the run unquiet.
@@ -254,6 +258,26 @@ impl Socket {
             .map(drop)
     }
 
+    /// Replaces the component's `contracts` table with one row, as an operator's `convex import
+    /// --replace` of it does, the epoch with the rest: the transition the core's session is handed
+    /// for it.
+    pub(super) fn stamp(
+        &mut self,
+        wire: &str,
+        resetting: bool,
+    ) -> Result<Vec<CoreInput<'static>>, String> {
+        let socket = self.current;
+        let line = serde_json::json!({ "stamp": { "wire": wire, "resetting": resetting } });
+        Ok(self
+            .exchange(&line.to_string())?
+            .into_iter()
+            .map(|text| CoreInput::Frame {
+                socket,
+                text: text.into(),
+            })
+            .collect())
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         self.answering(driven, &|_| false)
@@ -266,10 +290,34 @@ impl Socket {
         driven: &mut Driven,
         withheld: &dyn Fn(&str) -> bool,
     ) -> Result<usize, String> {
+        self.rounds(driven, withheld, None)
+    }
+
+    /// Answers as [`Self::answer`] does, but keeps back the response to each mutation whose
+    /// request's kind `late` names, its transitions handed: Convex sends a failed mutation's answer
+    /// apart from the transitions (`crates/sync/src/worker.rs`, its `select_biased!`), so one that
+    /// ran before a commit may arrive after that commit's transition. The responses kept, in order.
+    pub(super) fn answering_late(
+        &mut self,
+        driven: &mut Driven,
+        late: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<CoreInput<'static>>, String> {
+        let mut kept = Vec::new();
+        self.rounds(driven, &|_| false, Some((late, &mut kept)))?;
+        Ok(kept)
+    }
+
+    fn rounds(
+        &mut self,
+        driven: &mut Driven,
+        withheld: &dyn Fn(&str) -> bool,
+        mut late: Option<Late<'_>>,
+    ) -> Result<usize, String> {
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
-                self.reply(effect, withheld, &mut replies)?;
+                let late = late.as_mut().map(|(late, kept)| (*late, &mut **kept));
+                self.reply(effect, withheld, late, &mut replies)?;
             }
             if replies.is_empty() {
                 return Ok(round);
@@ -291,7 +339,7 @@ impl Socket {
         }
         let effect = driven.wire.remove(0);
         let mut replies = Vec::new();
-        self.reply(effect, &|_| false, &mut replies)?;
+        self.reply(effect, &|_| false, None, &mut replies)?;
         if !replies.is_empty() {
             driven.drive(replies)?;
         }
@@ -314,7 +362,7 @@ impl Socket {
                 CoreEffect::Send { socket, message } if socket == self.current => {
                     messages.push(message);
                 }
-                effect => self.reply(effect, &|_| false, &mut replies)?,
+                effect => self.reply(effect, &|_| false, None, &mut replies)?,
             }
         }
         if !messages.is_empty() {
@@ -334,11 +382,13 @@ impl Socket {
     }
 
     /// The inputs the deployment answers `effect` with, a socket the core asked for or a frame it
-    /// sent, added to `replies`; none for a frame whose type `withheld` names.
+    /// sent, added to `replies`; none for a frame whose type `withheld` names. The response to a
+    /// mutation whose request's kind `late` names goes to its kept responses instead.
     fn reply(
         &mut self,
         effect: CoreEffect,
         withheld: &dyn Fn(&str) -> bool,
+        mut late: Option<Late<'_>>,
         replies: &mut Vec<CoreInput<'static>>,
     ) -> Result<(), String> {
         match effect {
@@ -370,6 +420,12 @@ impl Socket {
                 for asked in kinds {
                     *self.sent.entry(asked).or_default() += 1;
                 }
+                let asked = frame["args"][0]["request"]["kind"].as_str().unwrap_or("");
+                let pushed = kind == "Mutation" && !asked.is_empty();
+                if pushed {
+                    *self.sent.entry(format!("push {asked}")).or_default() += 1;
+                }
+                let keeps = pushed && late.as_ref().is_some_and(|(late, _)| late(asked));
                 *self.sent.entry(kind).or_default() += 1;
                 let line = serde_json::json!({ "frame": message }).to_string();
                 if let Some(heard) = self.heard.as_mut() {
@@ -386,10 +442,17 @@ impl Socket {
                     if let Some(heard) = self.heard.as_mut() {
                         heard.push(text.clone());
                     }
-                    replies.push(CoreInput::Frame {
+                    let response = keeps
+                        && serde_json::from_str::<serde_json::Value>(&text)
+                            .is_ok_and(|frame| frame["type"] == "MutationResponse");
+                    let input = CoreInput::Frame {
                         socket,
                         text: text.into(),
-                    });
+                    };
+                    match late.as_mut() {
+                        Some((_, kept)) if response => kept.push(input),
+                        _ => replies.push(input),
+                    }
                 }
                 if let Some((code, reason)) = self.closed.take() {
                     self.current = u32::MAX;
