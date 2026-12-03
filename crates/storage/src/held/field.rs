@@ -276,18 +276,54 @@ impl Field {
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: each record no answer reached that stands under one
-    /// of `sealed`, writers whose replica the deployment holds no more, which no call can carry.
+    /// of `sealed` (sorted), writers whose replica the deployment holds no more, which no call can
+    /// carry.
     #[must_use]
     pub fn stranded(&self, sealed: &[Writer]) -> Vec<i64> {
-        self.recorded()
-            .filter(|record| record.phase != Phase::Sent && !record.answered)
-            .filter(|record| {
-                self.owners()
-                    .writer_of(record.counter)
-                    .is_some_and(|writer| sealed.contains(&writer))
-            })
-            .map(|record| record.counter)
+        self.stranding(sealed)
+            .into_iter()
+            .map(|(counter, _)| counter)
             .collect()
+    }
+
+    /// [`Self::stranded`], each with the retired writer it stands under, none for the current
+    /// writer's: one walk of the records beside the retired writers, both in counter order
+    /// (docs/spec/sync/reclaim.yaml, Owners), so a record costs no walk of the retired writers
+    /// (docs/spec/principles.yaml, Cost).
+    #[must_use]
+    pub fn stranding(&self, sealed: &[Writer]) -> Vec<(i64, Option<Writer>)> {
+        let owners = self.owners();
+        let mut retired = owners.retired.iter().peekable();
+        let mut under = None;
+        let mut stranding = Vec::new();
+        for record in self.recorded() {
+            #[cfg(feature = "counters")]
+            crate::STRANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            while retired
+                .next_if(|retired| retired.through < record.counter)
+                .is_some()
+            {
+                #[cfg(feature = "counters")]
+                crate::STRANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                under = None;
+            }
+            if record.phase == Phase::Sent || record.answered {
+                continue;
+            }
+            let (writer, of) = *under.get_or_insert_with(|| {
+                let (writer, of) = retired.peek().map_or((owners.writer, None), |retired| {
+                    (Some(retired.writer), Some(retired.writer))
+                });
+                (
+                    writer.filter(|writer| sealed.binary_search(writer).is_ok()),
+                    of,
+                )
+            });
+            if writer.is_some() {
+                stranding.push((record.counter, of));
+            }
+        }
+        stranding
     }
 
     /// Record `counter` leaves the field refused by `refusal`, as it showed once written: its
@@ -509,7 +545,7 @@ impl Field {
         &mut self,
         row: &mut dyn FnMut() -> Result<Option<Value>, StorageError>,
     ) -> Result<bool, StorageError> {
-        if self.pending() || !matches!(self, Self::Kinds(_)) || self.origin().is_some() {
+        if self.pending() || self.origin().is_some() {
             return Ok(false);
         }
         let Some(row) = row()? else {

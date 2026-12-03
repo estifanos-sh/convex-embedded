@@ -16,7 +16,7 @@ use sequence::chunk::router::Router;
 use storage::held::{Field, Phase};
 use value::Writer as Bytes;
 
-use super::behind::{chunk_reads, router, typed};
+use super::behind::{chunk_reads, router, typed, written};
 use super::driver::{base64, timestamp, watching};
 
 const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
@@ -229,7 +229,9 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         )
     );
     held &= refused(dir)?;
-    held &= retaken(dir)?;
+    held &= retaken(dir, false)?;
+    held &= retaken(dir, true)?;
+    held &= owners(dir)?;
     held &= unqueued(dir)?;
     Ok(held)
 }
@@ -245,6 +247,13 @@ struct Taken {
     ended: usize,
     rotated: bool,
     revisions: usize,
+    /// The revisions those events named, each counted once.
+    archived: usize,
+    /// The revision events reported beside a change of their row.
+    rendered: usize,
+    /// The revision events, and those beside a change of their row, reported before the deployment
+    /// answered any push: in the turn the take-over ran.
+    early: (usize, usize),
     pending: usize,
 }
 
@@ -274,9 +283,14 @@ fn taken(
     deployment.drain()?;
     typed(&deployment, 0)?;
     let replica = deployment.store.replica_held();
-    let revisions = deployment.revisions;
+    let revisions = (
+        deployment.revisions,
+        deployment.revised.len(),
+        deployment.rendered,
+    );
     setup(&deployment)?;
     let sent = deployment.requests.len();
+    let mut early = (0, 0);
     for round in 0..4 {
         deployment.input(Input::Call {
             call: 3 + round,
@@ -306,6 +320,12 @@ fn taken(
         at += 1;
         deployment.transition_to(deployment.version.0, &answers, at);
         deployment.drain()?;
+        if round == 0 {
+            early = (
+                deployment.revised.len() - revisions.1,
+                deployment.rendered - revisions.2,
+            );
+        }
         let ids = std::mem::take(&mut deployment.pushes);
         let request = deployment.requests.last().cloned().unwrap_or_default();
         let answers = request["records"]
@@ -332,7 +352,9 @@ fn taken(
             typed(&deployment, 0)?;
         }
     }
-    counted(&deployment, sent, replica, revisions)
+    let mut taken = counted(&deployment, sent, replica, revisions)?;
+    taken.early = early;
+    Ok(taken)
 }
 
 /// [`Taken`] as `deployment` stands, the pushes counted from request `sent`, the replica and the
@@ -341,7 +363,7 @@ fn counted(
     deployment: &super::driver::Deployment,
     sent: usize,
     replica: Option<[u8; 16]>,
-    revisions: usize,
+    (revisions, revised, rendered): (usize, usize, usize),
 ) -> Result<Taken, String> {
     let pushes: Vec<&serde_json::Value> = deployment.requests[sent..]
         .iter()
@@ -398,31 +420,51 @@ fn counted(
         ended: deployment.ended,
         rotated: deployment.store.replica_held() != replica,
         revisions: deployment.revisions - revisions,
+        archived: deployment.revised[revised..]
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        rendered: deployment.rendered - rendered,
+        early: (0, 0),
         pending,
     })
 }
 
-/// docs/spec/sync/reclaim.yaml, Rotate: a rotation whose held field's take-over refuses, as one
-/// no index is left to retire its writer under does, commits: the record it was to move leaves
-/// the field refused, kept as a `rejected` revision, its push goes as its stub, and the queue
-/// moves on. Counted: whether the rotation committed, the driver's ends, the pushes sent, the
-/// revisions kept.
+/// docs/spec/sync/reclaim.yaml, Rotate: a rotation that left its held field under the writer it
+/// retired ([`storage::UNTAKEN`]), whose take-over by the driver's start refuses, as one no index is
+/// left to retire its writer under does: the record it was to move leaves the field refused, kept
+/// as a `rejected` revision, its push goes as its stub, and the queue moves on. The driver reports
+/// the revision with the row it rendered (docs/spec/principles.yaml, `NoLoss`). Counted: whether the
+/// store rotated, the driver's ends, the pushes sent, the revision events, the revisions they name
+/// and those reported beside their row.
 fn refused(dir: &Path) -> Result<bool, String> {
-    let mut committed = true;
     let taken = taken(dir, "stranded-refused", &|deployment| {
+        storage::UNTAKEN.store(true, std::sync::atomic::Ordering::Relaxed);
+        deployment
+            .store
+            .replica()
+            .rotate()
+            .map_err(|error| error.to_string())?;
         storage::REFUSE.store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Err(error) = deployment.store.replica().rotate() {
-            println!("stranded: the refused take-over's rotation failed: {error}");
-        }
         Ok(())
     })?;
-    committed &= taken.rotated;
-    let ends = committed && taken.ended == 0 && taken.pushed > 0 && taken.foreign == 0;
+    let kept = taken.early == (1, 1) && taken.archived == 1;
+    let ends = taken.rotated && taken.ended == 0 && taken.pushed > 0 && taken.foreign == 0;
     println!(
         "stranded: a rotation whose held field's take-over refused: rotated {} (want true), {} \
          driver ends (want 0), {} pushes sent (want > 0), {} naming another writer (want 0), {} \
-         revisions kept, {} held records left",
-        taken.rotated, taken.ended, taken.pushed, taken.foreign, taken.revisions, taken.pending
+         revision events in the take-over's turn, {} beside their row (want 1, 1), {} in all \
+         naming {} revisions (want 1), {} beside their row, {} held records left",
+        taken.rotated,
+        taken.ended,
+        taken.pushed,
+        taken.foreign,
+        taken.early.0,
+        taken.early.1,
+        taken.revisions,
+        taken.archived,
+        taken.rendered,
+        taken.pending
     );
     println!(
         "{}",
@@ -436,17 +478,36 @@ fn refused(dir: &Path) -> Result<bool, String> {
             ends
         )
     );
-    Ok(ends)
+    println!(
+        "{}",
+        super::gate(
+            "Refused",
+            "held: a rotation whose field's take-over refuses, the held record queued",
+            "revision events in the take-over's turn, then those beside their rendered row",
+            (1, 1),
+            taken.early,
+            "1 revision of the 1 refused record, reported with its row; 1 revision in all",
+            kept
+        )
+    );
+    Ok(ends && kept)
 }
 
 /// docs/spec/sync/reclaim.yaml, Rotate: a store whose rotation left its held field under the
 /// writer it retired, which a later open then succeeded with the fresh writer (`write_as`, as the
 /// store before its rotation took its fields over did), its queued record retired with the
 /// writer whose replica the deployment reclaimed. The driver's start takes the record over to the
-/// fresh writer, and its push goes. Counted: the driver's ends, the pushes carrying a held member
-/// and those naming another writer than their replica's.
-fn retaken(dir: &Path) -> Result<bool, String> {
-    let taken = taken(dir, "stranded-retaken", &|deployment| {
+/// fresh writer, and its push goes; where the take-over `refuses`, the record leaves the field
+/// refused and the driver reports its revision with the row it rendered. Counted: the driver's
+/// ends, the pushes carrying a held member and those naming another writer than their replica's,
+/// the revision events and those beside their row.
+fn retaken(dir: &Path, refuses: bool) -> Result<bool, String> {
+    let name = if refuses {
+        "stranded-retaken-refused"
+    } else {
+        "stranded-retaken"
+    };
+    let taken = taken(dir, name, &|deployment| {
         storage::UNTAKEN.store(true, std::sync::atomic::Ordering::Relaxed);
         let rotated = deployment
             .store
@@ -465,27 +526,62 @@ fn retaken(dir: &Path) -> Result<bool, String> {
                 Ok(())
             })
             .map(drop)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        storage::REFUSE.store(refuses, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     })?;
-    let ends = taken.ended == 0 && taken.carried > 0 && taken.foreign == 0;
+    let want = usize::from(refuses);
+    let kept = taken.early == (want, want) && taken.archived <= 1;
+    let ends = taken.ended == 0 && taken.foreign == 0 && (refuses || taken.carried > 0);
     println!(
-        "stranded: a record a fresh writer retired after its rotation: {} driver ends (want 0), \
-         {} pushes carried a held member (want > 0), {} naming another writer (want 0)",
-        taken.ended, taken.carried, taken.foreign
+        "stranded: a record a fresh writer retired after its rotation{}: {} driver ends (want 0), \
+         {} pushes carried a held member, {} naming another writer (want 0), {} revision events in \
+         the take-over's turn, {} beside their row (want {want} each), {} in all naming {} \
+         revisions (want at most 1), {} beside their row",
+        if refuses {
+            ", its take-over refused"
+        } else {
+            ""
+        },
+        taken.ended,
+        taken.carried,
+        taken.foreign,
+        taken.early.0,
+        taken.early.1,
+        taken.revisions,
+        taken.archived,
+        taken.rendered
+    );
+    let held = if refuses {
+        "held: a record retired with the writer its rotation reclaimed, its take-over refused"
+    } else {
+        "held: a record retired with the writer its rotation reclaimed, queued"
+    };
+    println!(
+        "{}",
+        super::gate(
+            "Retaken",
+            held,
+            "driver ends, then held pushes",
+            (1, 1),
+            (taken.ended, taken.carried),
+            "0 ends, none foreign, a held push where it moved",
+            ends
+        )
     );
     println!(
         "{}",
         super::gate(
             "Retaken",
-            "held: a record retired with the writer its rotation reclaimed, queued",
-            "driver ends, then held pushes",
+            held,
+            "revision events in the take-over's turn, then those beside their rendered row",
             (1, 1),
-            (taken.ended, taken.carried),
-            "0 ends, at least one held push, none foreign",
-            ends
+            taken.early,
+            &format!("{want}, each with its row; at most 1 revision in all"),
+            kept
         )
     );
-    Ok(ends)
+    Ok(ends && kept)
 }
 
 /// docs/spec/sync/reclaim.yaml, Rotate: a held record whose push the store settled without its
@@ -547,4 +643,108 @@ fn unqueued(dir: &Path) -> Result<bool, String> {
         )
     );
     Ok(ends)
+}
+
+/// The take-over [`owners`] counted at one count of retired writers: the records its field held,
+/// the records and retired writers the take-over walked, the records it released.
+struct Swept {
+    records: usize,
+    walked: u64,
+    released: usize,
+}
+
+/// A held field writing two records under each of `retired` writers, each retired by a rotation
+/// that left the field under it ([`storage::UNTAKEN`]) and succeeded at the field by the fresh one
+/// (`write_as`, as [`retaken`] does), every record but the last writer's answered; then the
+/// store's take-over of its current writer (`retake`).
+fn swept(dir: &Path, retired: usize) -> Result<Swept, String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let deployment = watching(dir, &format!("stranded-owners-{retired}"), 1, None)?;
+    let field = storage::reference("notes", "r0", "body");
+    for writer in 0..retired {
+        for record in 0..2 {
+            written(
+                &deployment,
+                0,
+                &format!("w{writer}r{record}"),
+                &format!("owners-{writer}-{record}"),
+            )?;
+        }
+        storage::UNTAKEN.store(true, Relaxed);
+        let rotated = deployment
+            .store
+            .replica()
+            .rotate()
+            .map_err(|error| error.to_string())?;
+        let fresh = Writer::replica(&value::Hex::encode(&rotated.id));
+        let last = writer + 1 == retired;
+        deployment
+            .store
+            .fields()
+            .held(std::slice::from_ref(&field), |holds| {
+                if let Some(held) = holds.fields.get_mut(&field) {
+                    if !last {
+                        let counters: Vec<i64> =
+                            held.recorded().map(|record| record.counter).collect();
+                        for counter in counters {
+                            held.answered(counter);
+                        }
+                    }
+                    held.write_as(fresh)?;
+                }
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
+    }
+    let (records, _) = deployment
+        .store
+        .fields()
+        .held(&[], |holds| {
+            Ok(holds
+                .fields
+                .get(&field)
+                .map_or(0, |held| held.recorded().count()))
+        })
+        .map_err(|error| error.to_string())?;
+    storage::STRANDED.store(0, Relaxed);
+    let released = deployment
+        .store
+        .replica()
+        .retake()
+        .map_err(|error| error.to_string())?;
+    Ok(Swept {
+        records,
+        walked: storage::STRANDED.load(Relaxed),
+        released: released.0.len(),
+    })
+}
+
+/// docs/spec/sync/reclaim.yaml, Rotate, Owners; docs/spec/principles.yaml, Cost: the store's
+/// take-over walks each held record once beside the retired writers, whatever their count.
+/// Counted at 4 and 40 retired writers: the walk's steps per record the field holds (x100), which
+/// may grow at most twofold, and the records released.
+fn owners(dir: &Path) -> Result<bool, String> {
+    let small = swept(dir, 4)?;
+    let large = swept(dir, 40)?;
+    let per = |swept: &Swept| swept.walked * 100 / (swept.records.max(1) as u64);
+    println!(
+        "stranded: a take-over over 4 and 40 retired writers: {} and {} records held, {} and {} \
+         walk steps ({} and {} per 100 records), {} and {} released",
+        small.records,
+        large.records,
+        small.walked,
+        large.walked,
+        per(&small),
+        per(&large),
+        small.released,
+        large.released
+    );
+    Ok(super::flat(
+        "Owners",
+        "held: a take-over over retired writers, the last one's records unanswered",
+        "walk steps per 100 held records",
+        4,
+        per(&small),
+        per(&large),
+    ))
 }

@@ -845,8 +845,11 @@ impl PushLane {
     /// held fields took the writer over from any writer a rotation retired that one still holds
     /// unanswered records of (a store before its rotation moved them retired them so).
     fn held_of<'h>(
-        slot: &'h mut Option<Held>,
-        watch: &mut super::held::Watch,
+        (slot, watch, carried): (
+            &'h mut Option<Held>,
+            &mut super::held::Watch,
+            &mut RemoteTick,
+        ),
         session: &Session,
         writer: Writer,
     ) -> RemoteResult<(&'h mut Held, HeldCall)> {
@@ -856,7 +859,8 @@ impl PushLane {
         let held = match slot.take() {
             Some(held) if held.writer == writer => held,
             _ => {
-                session.store.write(|store| Ok(store.replica().retake()?))?;
+                let (_, written) = session.store.write(|store| Ok(store.replica().retake()?))?;
+                told(carried, (Vec::new(), written));
                 Self::resumed(session, writer)?
             }
         };
@@ -1112,8 +1116,7 @@ impl PushLane {
             return Ok(());
         };
         let (held, _) = Self::held_of(
-            &mut self.held,
-            &mut self.watch,
+            (&mut self.held, &mut self.watch, &mut self.carried),
             session,
             Writer::replica(replica.as_str()),
         )?;
@@ -1175,7 +1178,11 @@ impl PushLane {
     /// writer over ([`Self::held_of`]) before the answers held back land ([`Self::held_heard`]).
     fn rotated(&mut self, session: &Session) -> RemoteResult<Taken> {
         let writer = Writer::replica(session.replica()?.as_str());
-        Self::held_of(&mut self.held, &mut self.watch, session, writer)?;
+        Self::held_of(
+            (&mut self.held, &mut self.watch, &mut self.carried),
+            session,
+            writer,
+        )?;
         self.held_heard(session)
     }
 
@@ -1524,13 +1531,13 @@ impl PushLane {
     /// the records before it are answered, and it and every later one are this store's alone, run
     /// nowhere (docs/spec/sync/reclaim.yaml, Taken). The rotation is fenced before any record goes
     /// under the fresh writer, so no power cut takes it back to rotate again to another and run a
-    /// record the fresh writer ran twice. Whether it rotated.
-    fn reclaim(&mut self, session: &Session) -> RemoteResult<bool> {
+    /// record the fresh writer ran twice. What its held fields' take-over wrote, where it rotated.
+    fn reclaim(&mut self, session: &Session) -> RemoteResult<Option<storage::Written>> {
         self.reclaimed = session.store.read(|store| Ok(store.fields().reclaim()?))?;
         let through = match (self.reclaimed, self.taken.take()) {
             (_, Some(_)) => None,
             (Some(through), None) => Some(through),
-            (None, None) => return Ok(false),
+            (None, None) => return Ok(None),
         };
         let rotated = session.store.write(move |store| {
             let queue = store.remote().envelope();
@@ -1545,9 +1552,10 @@ impl PushLane {
         let Some(storage::Rotated {
             id: fresh,
             released,
+            written,
         }) = rotated
         else {
-            return Ok(false);
+            return Ok(None);
         };
         session.store.read(|store| Ok(store.wal().fence_write()?))?;
         if let Some(held) = self.held.as_mut() {
@@ -1562,7 +1570,7 @@ impl PushLane {
         self.remainder = false;
         self.replica = None;
         self.unasked = None;
-        Ok(true)
+        Ok(Some(written))
     }
 
     /// The store's replica, taken up by the lane's first batch and again by one after a rotation.
@@ -1628,7 +1636,8 @@ impl PushLane {
     /// Whether a call goes now: records or a cut's remainder wait, and the session is open.
     fn due(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<bool> {
         self.load(session)?;
-        if self.reclaim(session)? {
+        if let Some(written) = self.reclaim(session)? {
+            told(tick, (Vec::new(), written));
             told(tick, self.rotated(session)?);
             self.load(session)?;
             session.follow(false)?;
@@ -1684,7 +1693,11 @@ impl PushLane {
         let carries = self.window.map_or(carries, |window| carries.min(window));
         let limit = self.limit(&failed, carries, retired);
         let batch = Writer::replica(replica.as_str());
-        let (held, bound) = Self::held_of(&mut self.held, &mut self.watch, session, writer)?;
+        let (held, bound) = Self::held_of(
+            (&mut self.held, &mut self.watch, &mut self.carried),
+            session,
+            writer,
+        )?;
         let frame = Batch {
             carried: false,
             epoch: &epoch,

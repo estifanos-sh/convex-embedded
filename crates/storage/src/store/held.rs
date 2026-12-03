@@ -669,6 +669,9 @@ fn argument<'a>(
 /// names may have moved.
 type Shown = Option<Vec<String>>;
 
+/// What [`Txn::held_retake`] answers: each field's released records, by name, and what it wrote.
+pub(crate) type Retaken = (Vec<(String, i64)>, Written);
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -1178,7 +1181,7 @@ impl Txn<'_> {
             // docs/spec/sync/reclaim.yaml, Rotate: a field still writing under a writer a
             // rotation retired is taken over by `held_retake`, never succeeded here.
             let sealed = match field.owners().writer {
-                Some(writer) if writer != own => self.held_sealed()?.contains(&writer),
+                Some(writer) if writer != own => self.held_sealed()?.binary_search(&writer).is_ok(),
                 _ => false,
             };
             if !sealed {
@@ -1189,15 +1192,17 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: the writers the replica retired sealed, whose
-    /// replica the deployment holds no more.
+    /// replica the deployment holds no more, sorted.
     fn held_sealed(&self) -> Result<Vec<sequence::Writer>, StorageError> {
-        Ok(self
+        let mut sealed: Vec<sequence::Writer> = self
             .replica_record()?
             .retired
             .iter()
             .filter(|retired| retired.sealed)
             .map(|retired| own_writer(&retired.id))
-            .collect())
+            .collect();
+        sealed.sort_unstable();
+        Ok(sealed)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: every held field takes `own`, the replica's current
@@ -1210,35 +1215,31 @@ impl Txn<'_> {
     /// rotation standing: each record it was to move leaves the field refused, kept as a
     /// `rejected` revision, and its push goes as its stub, as a re-key's refusal does
     /// (docs/spec/fields/log.yaml, Unlanded). A record no queued push names was answered
-    /// ([`retaken`]). Each field's released records, by name.
+    /// ([`retaken`]). Each field's released records, by name, and what the take-over wrote: the
+    /// commits that showed the views it moved and the revisions it kept, which the caller reports.
     // docs/spec/principles.yaml, NoLoss
-    pub(crate) fn held_retake(
-        &self,
-        own: sequence::Writer,
-    ) -> Result<Vec<(String, i64)>, StorageError> {
+    pub(crate) fn held_retake(&self, own: sequence::Writer) -> Result<Retaken, StorageError> {
         let sealed = self.held_sealed()?;
         if sealed.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Written::default()));
         }
-        let names: Vec<String> = self
-            .holds()?
-            .fields
-            .iter()
-            .filter(|(_, field)| {
-                field
-                    .owners()
-                    .writer
-                    .is_some_and(|writer| writer != own && sealed.contains(&writer))
-                    || !field.stranded(&sealed).is_empty()
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
+        let names: Vec<String> =
+            self.holds()?
+                .fields
+                .iter()
+                .filter(|(_, field)| {
+                    field.owners().writer.is_some_and(|writer| {
+                        writer != own && sealed.binary_search(&writer).is_ok()
+                    }) || !field.stranded(&sealed).is_empty()
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
         if names.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Written::default()));
         }
         let queued = self.held_queued()?;
         let mut released = Vec::new();
-        self.held_with(&names, &mut |holds| {
+        let written = self.held_with(&names, &mut |holds| {
             for name in &names {
                 let Some(field) = holds.fields.get_mut(name) else {
                     continue;
@@ -1261,7 +1262,7 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        Ok(released)
+        Ok((released, written))
     }
 
     /// The held records the queued pushes carry, by field.
@@ -1656,8 +1657,8 @@ fn retaken(
     Ok((released, refused))
 }
 
-/// [`retaken`]'s moves: each sealed retired writer's records no answer reached, then the field's
-/// own writer where it is sealed.
+/// [`retaken`]'s moves: each sealed retired writer's records no answer reached, found in one walk
+/// of the field's records ([`Field::stranding`]), then the field's own writer where it is sealed.
 fn take(
     field: &mut Field,
     own: sequence::Writer,
@@ -1671,17 +1672,13 @@ fn take(
     }
     let mut released = Vec::new();
     let mut refused = Vec::new();
-    let retired: Vec<sequence::Writer> = field
-        .owners()
-        .retired
-        .iter()
-        .map(|retired| retired.writer)
-        .filter(|writer| sealed.contains(writer))
+    let mut retired: Vec<sequence::Writer> = field
+        .stranding(sealed)
+        .into_iter()
+        .filter_map(|(_, writer)| writer)
         .collect();
+    retired.dedup();
     for writer in retired {
-        if field.stranded(&[writer]).is_empty() {
-            continue;
-        }
         let (moved, unkeyed) = field.retake(writer)?;
         released.extend(moved);
         refused.extend(unkeyed);
@@ -1689,7 +1686,7 @@ fn take(
     if field
         .owners()
         .writer
-        .is_some_and(|writer| writer != own && sealed.contains(&writer))
+        .is_some_and(|writer| writer != own && sealed.binary_search(&writer).is_ok())
     {
         let (moved, unkeyed) = field.rotate(own)?;
         released.extend(moved);

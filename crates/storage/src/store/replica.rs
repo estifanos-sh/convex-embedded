@@ -261,17 +261,21 @@ impl Txn<'_> {
             self.fields_rotate(fresh)?;
             #[cfg(feature = "counters")]
             if crate::UNTAKEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), super::held::Written::default()));
             }
             self.held_retake(fresh)
         })?;
         *self.store().replica_id.lock() = Some(id);
-        Ok(super::views::replica::Rotated { id, released })
+        Ok(super::views::replica::Rotated {
+            id,
+            released: released.0,
+            written: released.1,
+        })
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: the held fields take the current writer over from every
     /// writer a rotation retired ([`Txn::held_retake`]), in one transaction.
-    pub(super) fn replica_retake(&self) -> Result<Vec<(String, i64)>, StorageError> {
+    pub(super) fn replica_retake(&self) -> Result<super::held::Retaken, StorageError> {
         let own = Writer::replica(&Hex::encode(&self.replica_id()?));
         self.atomic(|| self.held_retake(own))
     }

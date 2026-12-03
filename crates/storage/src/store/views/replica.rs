@@ -3,11 +3,14 @@ use crate::store::StorageError;
 
 scoped! { Replica }
 
-/// A rotation (docs/spec/sync/reclaim.yaml, Rotate): the fresh id, and each held record it
-/// released to be minted again under the fresh writer's tie, by field and counter.
+/// A rotation (docs/spec/sync/reclaim.yaml, Rotate): the fresh id, each held record it released
+/// to be minted again under the fresh writer's tie, by field and counter, and what its held
+/// fields' take-over wrote: the rows it showed and the `rejected` revisions it kept, which the
+/// caller reports (docs/spec/principles.yaml, `NoLoss`).
 pub struct Rotated {
     pub id: [u8; 16],
     pub released: Vec<(String, i64)>,
+    pub written: crate::Written,
 }
 
 impl Replica<'_> {
@@ -40,8 +43,9 @@ impl Replica<'_> {
     /// writer a rotation retired that a field still writes under, or whose records no answer
     /// reached it still holds, as a rotation takes them; a record that cannot go under it leaves
     /// its field refused, kept as a `rejected` revision. The records released to be minted again
-    /// under the current writer's tie, by field and counter.
-    pub fn retake(&self) -> Result<Vec<(String, i64)>, StorageError> {
+    /// under the current writer's tie, by field and counter, and what the take-over wrote, which
+    /// the caller reports as a rotation's.
+    pub fn retake(&self) -> Result<(Vec<(String, i64)>, crate::Written), StorageError> {
         self.store.lock().replica_retake()
     }
 

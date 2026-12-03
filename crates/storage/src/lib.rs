@@ -95,6 +95,10 @@ pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Rotate).
 #[cfg(feature = "counters")]
 pub static UNTAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The records and retired writers held fields' take-overs walked, which the bench reads
+/// (docs/spec/sync/reclaim.yaml, Rotate).
+#[cfg(feature = "counters")]
+pub static STRANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();

@@ -1418,6 +1418,11 @@ pub struct Deployment {
     pub refusals: usize,
     /// The `rejected` revisions the driver's ticks reported kept.
     pub revisions: usize,
+    /// Each revision the driver's ticks reported, by its archived id.
+    pub revised: Vec<String>,
+    /// The revisions a tick reported beside a change of the row they were kept of: the row
+    /// rendered without the refused record in the turn that kept it.
+    pub rendered: usize,
     /// A page whose next open its read refuses (docs/spec/sync/pages.yaml, Withheld).
     pub withhold: Option<String>,
     /// The entry (by `n`) whose pages name a table the device's schema does not hold.
@@ -1541,6 +1546,8 @@ impl Deployment {
             silent: false,
             refusals: 0,
             revisions: 0,
+            revised: Vec::new(),
+            rendered: 0,
             withhold: None,
             foreign: None,
             tampered: None,
@@ -1892,6 +1899,7 @@ impl Deployment {
                 Effect::Tick(tick) if tick.pending.is_some() => {
                     self.refusals += Self::refusals(&tick);
                     self.revisions += Self::revisions(&tick);
+                    self.revised(&tick);
                     self.results += Self::results(&tick);
                     self.applied += tick.rows_applied;
                     self.pending = tick.pending;
@@ -1904,6 +1912,7 @@ impl Deployment {
                 Effect::Tick(tick) => {
                     self.refusals += Self::refusals(&tick);
                     self.revisions += Self::revisions(&tick);
+                    self.revised(&tick);
                     self.results += Self::results(&tick);
                     self.applied += tick.rows_applied;
                 }
@@ -1911,6 +1920,20 @@ impl Deployment {
             }
         }
         frames
+    }
+
+    fn revised(&mut self, tick: &remote::RemoteTick) {
+        for event in &tick.events {
+            let remote::TickEvent::Revision(revision) = event else {
+                continue;
+            };
+            self.revised.push(revision.archived_rev_id.clone());
+            let shown = tick.events.iter().any(|event| {
+                matches!(event, remote::TickEvent::Row(row)
+                    if row.table == revision.table && row.id == revision.local_document_id)
+            });
+            self.rendered += usize::from(shown);
+        }
     }
 
     pub fn reply(&mut self, frames: &[String]) -> Result<(), String> {
