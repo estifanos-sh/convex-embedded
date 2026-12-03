@@ -7,7 +7,13 @@
 //! largest `create` that ran, each step a `create` and a `restore` of the revisions it answered.
 //! After each push the device must be online with nothing queued or in flight, the wait the
 //! check's `device.idle()` makes, and every run must answer (principles.Events): a step that leaves
-//! either pending is named with what the core's status held.
+//! either pending is named with what the core's status held. Before the search, the check's
+//! `Undercount` over `shared` at one call and at 16, and a `create` then a `restore` of one call,
+//! and after it of the `restore` ceiling's: what `shared` adds per call is the same on the device
+//! and the replay, and each run the device ran, never forwarded nor rejected, holds the replay's
+//! spend and a call's load (docs/spec/runtime/limits/transactions.yaml, Undercounted). Each
+//! `restore` runs while a watch of `ceilings:kept` holds the revisions it restores, as the check's
+//! does, for the device's own leave once applied (docs/spec/mutations/revisions.yaml, Replicas).
 
 use std::process::ExitCode;
 
@@ -46,11 +52,78 @@ enum Ran {
     Refused(String),
 }
 
+/// `queries` and `predicted` of a `spent` value: what a handler's metrics showed spent at its end,
+/// and what was held back past it.
+fn spent(value: Option<&Value>) -> Option<[f64; 2]> {
+    let value = value?;
+    let number = |value: &Value| match value {
+        Value::Float64(n) => Some(*n),
+        _ => None,
+    };
+    Some([
+        number(value.get("queries")?)?,
+        number(value.get("predicted")?)?,
+    ])
+}
+
+/// One `ceilings:keeps` run as the check's `Undercount` reads it: the device's spend at its
+/// handler's end, the replay's as it wrote it to the run's first row, and whether the device's
+/// run threw and went to the deployment as a hosted run, which spends nothing of the device's.
+struct Spend {
+    mode: String,
+    calls: u32,
+    own: Option<[f64; 2]>,
+    replay: Option<[f64; 2]>,
+    forwarded: bool,
+    /// Whether the deployment refused the run's record, which leaves its replay's spend unwritten.
+    rejected: bool,
+}
+
+impl Spend {
+    fn total([queries, predicted]: [f64; 2]) -> f64 {
+        queries + predicted
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Undercounted: the device's run, its spend and
+    /// what it held past it, at least the replay's and the load its next call holds back.
+    fn covered(&self) -> bool {
+        !self.forwarded
+            && !self.rejected
+            && matches!(
+                (self.own.map(Self::total), self.replay.map(Self::total)),
+                (Some(own), Some(replay)) if own >= replay + f64::from(u32::try_from(CALL).unwrap_or(u32::MAX))
+            )
+    }
+
+    fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "mode": self.mode,
+            "calls": self.calls,
+            "device": self.own,
+            "replay": self.replay,
+            "forwarded": self.forwarded,
+            "rejected": self.rejected,
+            "covered": self.covered(),
+        })
+    }
+}
+
+/// A call's load, which the device holds past the replay's spend for its next call (`Guarded`).
+const CALL: usize = value::Limits::CALL_INDEX_RANGES;
+/// The watches before the first of `ceilings:kept`: `nests:list` and `ceilings:owners`.
+const KEPT: u32 = 2;
+/// The calls of the check's shaped runs past its first (`SHAPED_CALLS`).
+const SHAPED: u32 = 16;
+
 struct Keeps {
     driven: Driven,
     socket: Socket,
     run: String,
     steps: Vec<serde_json::Value>,
+    /// What the last step's run returned.
+    returned: Option<Value>,
+    /// The watch of `ceilings:kept` held across the next `restore`, a new one each time.
+    kept: u32,
 }
 
 impl Keeps {
@@ -117,6 +190,7 @@ impl Keeps {
                     },
                     _ => Vec::new(),
                 };
+                self.returned = Some(value);
                 Ran::Fits(ids)
             }
             Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
@@ -165,6 +239,117 @@ impl Keeps {
         self.pending("seeded", true)
     }
 
+    /// Watches `ceilings:kept` of `ids` until it shows each revision whole, as the check does
+    /// before a `restore`: the device's own revisions leave once their write is applied
+    /// (docs/spec/mutations/revisions.yaml, Replicas), and a run that finds none throws and goes
+    /// to the deployment hosted.
+    fn hold(&mut self, ids: &[Value]) -> Result<(), String> {
+        self.kept += 1;
+        self.driven.drive(vec![CoreInput::Watch {
+            watch: self.kept,
+            provider: 0,
+            request: request(
+                CallKind::Query,
+                "ceilings:kept",
+                &object(&[
+                    ("run", text(&self.run)),
+                    ("revIds", Value::Array(ids.to_vec())),
+                ]),
+            ),
+            hosted: true,
+        }])?;
+        self.socket.answer(&mut self.driven)?;
+        let shown = self
+            .driven
+            .shown(self.kept)
+            .and_then(|bytes| Value::decode(bytes).ok());
+        let whole = shown.as_ref().and_then(Value::as_array).map(|held| {
+            held.iter()
+                .filter(|held| matches!(held, Value::Object(_)))
+                .count()
+        });
+        if whole == Some(ids.len()) {
+            return Ok(());
+        }
+        Err(format!(
+            "ceilings:kept of {} revisions showed {whole:?} whole: {}",
+            ids.len(),
+            format!("{shown:?}").chars().take(400).collect::<String>()
+        ))
+    }
+
+    fn release(&mut self) -> Result<(), String> {
+        self.driven
+            .drive(vec![CoreInput::Unwatch { watch: self.kept }])?;
+        self.socket.answer(&mut self.driven)?;
+        Ok(())
+    }
+
+    /// One run of `mode`, its spend on each port read as the check reads it.
+    fn spend(&mut self, mode: &str, calls: u32, rev_ids: &[Value]) -> Result<Spend, String> {
+        self.returned = None;
+        self.socket.heard = Some(Vec::new());
+        let ran = self.keeps(mode, calls, rev_ids)?;
+        let heard = self.socket.heard.take().unwrap_or_default();
+        if let Ran::Refused(said) = ran {
+            return Err(format!("keeps {mode} {calls} calls: refused {said}"));
+        }
+        let replay = self
+            .driven
+            .shown(1)
+            .and_then(|bytes| Value::decode(bytes).ok())
+            .and_then(|rows| {
+                spent(
+                    rows.as_array()?
+                        .iter()
+                        .find(|row| matches!(row.get("n"), Some(Value::Float64(n)) if *n == 0.0))?
+                        .get("spent"),
+                )
+            });
+        Ok(Spend {
+            mode: mode.to_owned(),
+            calls,
+            own: spent(self.returned.as_ref()),
+            replay,
+            forwarded: heard
+                .iter()
+                .any(|frame| frame.contains(r#""kind":"forward""#)),
+            rejected: heard.iter().any(|frame| {
+                frame.starts_with(r#"{"type":"MutationResponse""#)
+                    && (frame.contains(r#""outcome":"rejected""#)
+                        || frame.contains(r#""error":{"code":"#))
+            }),
+        })
+    }
+
+    /// The check's spends of `shared` at one call and at `SHAPED`, and of a `restore` of one
+    /// call's revision, whose added spend and whose spends each the check holds (`Undercount`).
+    fn spends(&mut self) -> Result<Vec<Spend>, String> {
+        let mut spends = vec![
+            self.spend("shared", 1, &[])?,
+            self.spend("shared", SHAPED, &[])?,
+        ];
+        spends.extend(self.restored(1)?);
+        spends.extend(self.restored(SHAPED)?);
+        Ok(spends)
+    }
+
+    /// A `create` of `calls` calls, then a `restore` of the revisions it answered, held whole.
+    fn restored(&mut self, calls: u32) -> Result<[Spend; 2], String> {
+        let created = self.spend("create", calls, &[])?;
+        let ids = match &self.returned {
+            Some(Value::Object(object)) => match object.get("revIds") {
+                Some(Value::Array(ids)) => ids.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        self.hold(&ids)?;
+        let restored = self.spend("restore", calls, &ids);
+        self.release()?;
+        Ok([created, restored?])
+    }
+
     /// The `create` ceiling, then the `restore` ceiling, searched as the check searches them.
     fn ceilings(&mut self) -> Result<(u32, u32), String> {
         let [mut fits, mut past] = [MIXED, CREATED];
@@ -183,7 +368,10 @@ impl Keeps {
                 past = middle;
                 continue;
             };
-            match self.keeps("restore", middle, &ids)? {
+            self.hold(&ids)?;
+            let restored = self.keeps("restore", middle, &ids)?;
+            self.release()?;
+            match restored {
                 Ran::Fits(_) => fits = middle,
                 Ran::Refused(_) => past = middle,
             }
@@ -209,30 +397,56 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             socket,
             run: "held-keeps".to_owned(),
             steps: Vec::new(),
+            returned: None,
+            kept: KEPT,
         };
         keeps.driven.heard = Some(Vec::new());
         Ok(keeps)
     })();
-    let (verdict, steps) = match ran {
+    let (verdict, steps, spends) = match ran {
         Ok(mut keeps) => {
-            let searched = keeps.seed().and_then(|()| keeps.ceilings());
+            let mut spends = keeps.seed().and_then(|()| keeps.spends());
+            let searched = match &spends {
+                Ok(_) => keeps.ceilings(),
+                Err(error) => Err(error.clone()),
+            };
+            if let (Ok(held), Ok((_, restored))) = (&mut spends, &searched) {
+                match keeps.restored(*restored) {
+                    Ok(edge) => held.extend(edge),
+                    Err(error) => spends = Err(error),
+                }
+            }
             let steps = std::mem::take(&mut keeps.steps);
             keeps.socket.close();
-            (searched, steps)
+            (searched, steps, spends.unwrap_or_default())
         }
-        Err(error) => (Err(error), Vec::new()),
+        Err(error) => (Err(error), Vec::new(), Vec::new()),
     };
+    let added = |spend: &Spend| (spend.own.map(Spend::total), spend.replay.map(Spend::total));
+    let shared = match (spends.first(), spends.get(1)) {
+        (Some(one), Some(many)) => match (added(one), added(many)) {
+            ((Some(own), Some(replay)), (Some(owns), Some(replays))) => {
+                Some((owns - own, replays - replay))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let exact = shared.is_some_and(|(own, replay)| (own - replay).abs() < f64::EPSILON);
+    let covered = spends.len() == 8 && spends.iter().all(Spend::covered);
     std::fs::remove_dir_all(&dir).ok();
     for step in &steps {
         println!("keeps {step}");
     }
-    let pass = verdict.is_ok();
+    let pass = verdict.is_ok() && exact && covered;
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "the ceiling check's keeps create and restore ceilings searched over the deployment's own code: every run answers and replication goes idle after each push",
+            "gate": "the ceiling check's keeps create and restore ceilings searched over the deployment's own code: every run answers and replication goes idle after each push; shared's spend grows on the device as on the replay, and each run the device ran holds the replay's spend and a call's load",
             "steps": steps.len(),
             "ceilings": verdict.as_ref().ok().map(|(created, restored)| serde_json::json!({ "create": created, "restore": restored })),
+            "spends": spends.iter().map(Spend::report).collect::<Vec<_>>(),
+            "shared added": shared.map(|(device, replay)| serde_json::json!({ "device": device, "replay": replay, "calls": SHAPED - 1 })),
             "stalled": verdict.as_ref().err(),
             "pass": pass,
         })

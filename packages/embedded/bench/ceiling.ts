@@ -29,6 +29,7 @@ const trio = makeFunctionReference<"mutation">("ceilings:trio");
 const sorts = makeFunctionReference<"mutation">("ceilings:sorts");
 const mixes = makeFunctionReference<"mutation">("ceilings:mixes");
 const keeps = makeFunctionReference<"mutation">("ceilings:keeps");
+const holds = makeFunctionReference<"query">("ceilings:kept");
 const own = makeFunctionReference<"mutation">("ceilings:own");
 const owners = makeFunctionReference<"query">("ceilings:owners");
 const listed = makeFunctionReference<"query">("kinds:listed");
@@ -590,7 +591,22 @@ export class CeilingCheck {
       if (mode !== "restore") return await sent(keeps, { calls, mode, revIds: [] });
       const created = await sent(keeps, { calls, mode: "create", revIds: [] });
       spends.push(created);
-      return await sent(keeps, { calls, mode, revIds: Revised.decode(created.predicted) ?? [] });
+      const revIds = Revised.decode(created.predicted) ?? [];
+      let unheld = () => {};
+      waiting(`ceilings:kept of ${revIds.length} revisions: the device's watch holding each whole`);
+      await new Promise<void>((resolve) => {
+        unheld = device.watch(holds, { run: held, revIds }, (revisions) => {
+          if (
+            Array.isArray(revisions) &&
+            revisions.length === revIds.length &&
+            revisions.every((revision) => typeof revision === "object" && revision !== null)
+          )
+            resolve();
+        });
+      });
+      const restored = await sent(keeps, { calls, mode, revIds });
+      unheld();
+      return restored;
     };
     for (const calls of [1, MIXED]) {
       for (const mode of ["restore", "retain"] as const) spends.push(await kept(mode, calls));

@@ -262,9 +262,10 @@ impl Session<'_, '_> {
             Some(id) => self.env.store.id().lineage(table, id).map_err(typed)?,
             None => row.to_owned(),
         };
+        let kept = self.env.store.named(table).map_err(typed)?;
         self.state
             .meter
-            .addressed(row, lineage != row, false, &[])
+            .addressed(row, kept, lineage != row, false, &[])
             .map_err(typed)?;
         let mut place = place.clone();
         place.insert("lineage", Value::String(lineage));

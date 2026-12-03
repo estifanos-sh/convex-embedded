@@ -422,14 +422,16 @@ export class Replays {
       (replay.heads ?? []).map(({ table, rowId, name }) => Lineage.ref(table, rowId, name)),
     );
     const entries = await author.entries();
-    const unheld = entries.filter(({ table, rowId, field, ref, kind, value }) => {
+    const unheld: typeof entries = [];
+    for (const entry of entries) {
+      const { table, rowId, field, ref, kind, value, inserted } = entry;
+      if (HeldKind.decode(kind) === undefined || holding.has(ref)) continue;
       const stood = capture.stood(table, rowId)?.get(field);
-      return (
-        HeldKind.decode(kind) !== undefined &&
-        !holding.has(ref) &&
-        !(stood !== undefined && Values.equal(value ?? null, stood))
-      );
-    });
+      if (stood !== undefined && Values.equal(value ?? null, stood)) continue;
+      const found = inserted ? null : await capture.base(table, rowId);
+      if (found !== null && Values.equal(value ?? null, fieldValue(found, field) ?? null)) continue;
+      unheld.push(entry);
+    }
     const starts = entries.filter(
       ({ inserted, kind, value }) =>
         inserted &&

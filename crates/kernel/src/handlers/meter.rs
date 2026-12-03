@@ -1095,11 +1095,14 @@ impl Meter {
     /// The lineage lookup that names row `id` as every replica does, `moved` when its lineage is
     /// another id: a call of the component's `fields/lineages`, its load once, reading each of
     /// `references` too, but each id the run's frame holds the lineage of, and the row when a
-    /// `checkpointed` revision named it by the id a replica minted; each id its range the first
-    /// time the record looks it up, which a later lookup's read merges with.
+    /// `checkpointed` revision named it by the id a replica minted or no collaborative value may
+    /// name a row of its table (`kept` false), whose row keeps no lineage
+    /// (docs/spec/fields/lineage.yaml, Filed); each id its range the first time the record looks
+    /// it up, which a later lookup's read merges with.
     pub(crate) fn addressed(
         &mut self,
         id: &str,
+        kept: bool,
         moved: bool,
         checkpointed: bool,
         references: &[Reference],
@@ -1113,7 +1116,7 @@ impl Meter {
         let known =
             |frame: &Frame, id: &str| frame.named.contains(id) || frame.unnamed.contains(id);
         let mut asked: FxHashMap<&str, bool> = FxHashMap::default();
-        if !named && !known(frame, id) {
+        if kept && !named && !known(frame, id) {
             asked.insert(id, moved);
         }
         for reference in references {

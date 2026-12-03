@@ -82,9 +82,10 @@ impl Session<'_, '_> {
         let mut references = self.state.meter.replaying().then(Vec::new);
         let (rev_id, moved) = self.revision_address(&expected, references.as_mut())?;
         if let Some(references) = &references {
+            let kept = self.env.store.named(&expected.table).map_err(typed)?;
             self.state
                 .meter
-                .addressed(&expected.id, moved, true, references)
+                .addressed(&expected.id, kept, moved, true, references)
                 .map_err(typed)?;
         }
         let Value::Object(fields) = args else {
@@ -198,9 +199,10 @@ impl Session<'_, '_> {
 
     /// The revision's content address: its row and each id in its values named by lineage id, so
     /// one state of one row has one id on the device and the deployment alike; with whether the
-    /// row's lineage is another id, and each id its values hold going to `references`. A row of a
-    /// table no collaborative value names keeps no lineage past its insert's settlement, so it is
-    /// named by the id it is filed under (docs/spec/fields/lineage.yaml, Filed).
+    /// row's lineage is another id, and each id its values hold of a table a collaborative value
+    /// may name going to `references`, the ids the deployment's lookup reads. A row of a table no
+    /// collaborative value names keeps no lineage past its insert's settlement, so it is named by
+    /// the id it is filed under and looked up by none (docs/spec/fields/lineage.yaml, Filed).
     fn revision_address(
         &self,
         row: &Row,
@@ -212,7 +214,8 @@ impl Session<'_, '_> {
         {
             walk.rewrite(value, &mut |tables, id| {
                 let mut lineage = None;
-                if let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) {
+                let decoded = value::RowId::decode(id);
+                if let Some(row @ value::RowId::Hosted { .. }) = decoded {
                     for table in tables {
                         if !self.env.store.named(table)? {
                             continue;
@@ -224,7 +227,9 @@ impl Session<'_, '_> {
                         }
                     }
                 }
-                if let Some(references) = references.as_deref_mut() {
+                if let Some(references) = references.as_deref_mut()
+                    && self.typed(tables, decoded)?.is_some_and(|kept| kept)
+                {
                     references.push(Reference {
                         id: id.to_owned(),
                         moved: lineage.is_some(),
@@ -262,6 +267,36 @@ impl Session<'_, '_> {
                 .collect(),
             moved,
         ))
+    }
+
+    /// Whether a collaborative value may name the one table `id` names of the `tables` its
+    /// position allows: the table a replica minted it for, else the one table allowed, else the
+    /// table whose hosted ids it decodes as; `None` where it names none of them.
+    fn typed(
+        &self,
+        tables: &[String],
+        id: Option<value::RowId<'_>>,
+    ) -> Result<Option<bool>, StorageError> {
+        let table = match (id, tables) {
+            (Some(value::RowId::Minted { table, .. }), _)
+                if tables.iter().any(|held| held == table) =>
+            {
+                Some(table)
+            }
+            (_, [table]) => Some(table.as_str()),
+            (Some(value::RowId::Hosted { number, .. }), _) => {
+                let mut found = None;
+                for table in tables {
+                    if self.env.store.id().hosted().number(table)? == Some(number) {
+                        found = Some(table.as_str());
+                        break;
+                    }
+                }
+                found
+            }
+            _ => None,
+        };
+        table.map(|table| self.env.store.named(table)).transpose()
     }
 
     /// The revision with each id its table's validator types mapped to this replica's local one.

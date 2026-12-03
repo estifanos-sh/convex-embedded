@@ -48,6 +48,8 @@ Unnamed:
     Its write is the hosted writer's row, on a field not started its first state, folded in the
     replay's transaction by the fold that starts the field and rendered there, or logged and its
     row's settle woken, which renders it (fields/log.yaml, Hosted), so the replay's seats stored
-    back (mutations/nested.yaml, Seated) lose no nested call's write of it.
+    back (mutations/nested.yaml, Seated) lose no nested call's write of it. A field the replay
+    leaves as the run found it, as a nested write the run then restored, is no write: its compile
+    holds no op (fields/log.yaml, Hosted), so the replay holds nothing of it and spends nothing.
   from: [Write, fields/log.Hosted, principles.Convex, principles.NoLoss]
   checked: [nested]

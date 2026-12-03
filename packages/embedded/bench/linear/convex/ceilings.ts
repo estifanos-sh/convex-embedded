@@ -352,6 +352,27 @@ export const owners = replicated.query({
 });
 
 /**
+ * The revision of each of the run's first rows that `revIds` names, in order: a device watching
+ * it holds each whole (docs/spec/mutations/revisions.yaml, Replicas), so its run of `keeps`'
+ * `restore` restores them itself rather than sending the call hosted.
+ */
+export const kept = replicated.query({
+  args: { run: v.string(), revIds: v.array(v.string()) },
+  handler: async (ctx, { run, revIds }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(revIds.length);
+    const held = [];
+    for (const [at, row] of rows.entries()) {
+      const revId = revIds[at];
+      if (revId !== undefined) held.push(await history.get(ctx, row._id, revId));
+    }
+    return held;
+  },
+});
+
+/**
  * `calls` checkpoints, each after a nested call wrote its row: of rows the record inserts
  * (`inserted`), of the run's rows (`create`, answering each revision's id), or each the run's row
  * restored to `revIds`' revision of it (`restore`), which retains the row it displaces, or each

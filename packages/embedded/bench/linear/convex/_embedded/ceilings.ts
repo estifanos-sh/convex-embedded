@@ -28,6 +28,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       fill: "mutation",
       joined: "query",
       keeps: "mutation",
+      kept: "query",
       mixed: "internal mutation",
       mixes: "mutation",
       narrow: "mutation",
