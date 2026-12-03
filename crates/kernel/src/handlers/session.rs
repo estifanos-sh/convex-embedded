@@ -1263,6 +1263,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 written.written,
                 &written.merged,
                 deferred,
+                !def.merge_fields.is_empty(),
             ),
         }
         .map_err(typed)

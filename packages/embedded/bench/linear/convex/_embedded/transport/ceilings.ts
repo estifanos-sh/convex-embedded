@@ -9,8 +9,11 @@ export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "ceilings").register([
   "all",
+  "bare",
   "ends",
   "fails",
+  "fenced",
+  "fences",
   "fill",
   "joined",
   "keeps",
@@ -35,8 +38,11 @@ const $transports = new Transports($app, "ceilings").register([
 
 export const {
   all,
+  bare,
   ends,
   fails,
+  fenced,
+  fences,
   fill,
   joined,
   keeps,

@@ -42,7 +42,7 @@ import { Checkpoints } from "./checkpoints";
 import { Frames } from "./frames";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
-import type { Collected, Deferred, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Deferred, Fence, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
@@ -267,16 +267,17 @@ export class Run {
   }
 
   /** {@link Replay}: what the record still spends in its transaction past its handler, which its
-   * handler's metrics leave: its log, unless `logged`, and the hold's read of each held row its run
-   * has not written, which a write of the row spends, Convex counting a document once a
-   * transaction. */
+   * handler's metrics leave: its log and the bump of each row's fence its log makes ({@link Fence}),
+   * unless `logged`, and the hold's read of each held row its run has not written, which a write of
+   * the row spends, Convex counting a document once a transaction. */
   #owing(logged = false): Partial<Usage> {
     const logging = this.replayed?.logging;
     if (logging === undefined) return {};
     const unread = this.#holds.filter(({ rowId }) => !this.capture.ledger.wrote(rowId)).length;
-    return Meter.plus(logged ? {} : logging, {
-      databaseQueries: unread * LIMITS.heldRowIndexRanges,
-    });
+    return Meter.plus(
+      logged ? {} : Meter.plus(logging, Meter.times(Meter.FENCE, this.capture.fences)),
+      { databaseQueries: unread * LIMITS.heldRowIndexRanges },
+    );
   }
 
   /** {@link Replay}: past what the record still spends ({@link #owing}), what its handler's

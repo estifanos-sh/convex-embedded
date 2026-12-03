@@ -23,6 +23,7 @@ import type {
   Behind,
   Born,
   Collected,
+  Fence,
   Holding,
   Owed,
   Settled,
@@ -227,6 +228,21 @@ export class Meter {
     databaseQueries: 6,
     documentsRead: 6,
     bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
+  };
+
+  /**
+   * {@link Replay}: what a record's log spends bumping the fence of a row its run wrote plainly
+   * ({@link Fence}): the range that finds the fence and its read again by `_id` as the bump patches
+   * it (convex-backend `patch_inner` reads through `get_inner`), the fence read each time and
+   * written once, a component row. The device's meter holds the same
+   * (`crates/kernel/src/handlers/meter.rs`, `FENCE`).
+   */
+  static readonly FENCE: Partial<Usage> = {
+    databaseQueries: 2,
+    documentsRead: 2,
+    bytesRead: 2 * LIMITS.componentRowBytes,
+    documentsWritten: 1,
+    bytesWritten: LIMITS.componentRowBytes,
   };
 
   /** {@link Started}, of a record whose lookup reads `spans`: a range each, and each page within. */

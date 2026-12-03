@@ -98,7 +98,10 @@ Deferred:
 
 Fence:
   rule: >-
-    A plain write of a row bumps its fence, a document per row. A deferred push reads the fence of
+    A plain write of a row bumps its fence, a document per row, once a record, in the record's
+    log, which holds each bump back before it logs, on the device and the deployment alike
+    (runtime/limits/transactions.yaml, Replay), so a record whose plain writes leave its log no room
+    for their fences is refused `limitExceeded` and writes nothing. A deferred push reads the fence of
     each row its stale snapshot handed its run, through a `get` or a nested query on that snapshot,
     any other read of a row its fields name rendering the record (Deferred), and none for a row it
     only patches in collaborative fields: a plain write since the row the record read conflicts with

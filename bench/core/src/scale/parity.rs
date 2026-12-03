@@ -16,6 +16,13 @@
 //! and on the deployment, each holding back past the handler only what the record's log spends:
 //! the component's load once and its settle, the second load only where the record renders
 //! (docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Deferred).
+//!
+//! Then the `fences` stage: `ceilings:fences` patches every row of a run of `borns`, a table with
+//! collaborative fields, plainly, so the record's log bumps each row's fence
+//! (docs/spec/fields/log.yaml, Fence) past the handler's own reads and writes. At 1,000 rows both
+//! meters hold it back and the record applies; at 3,000 the device refuses it `limitExceeded` and
+//! pushes nothing, where a meter that left the bumps out passed it to a log that crosses Convex's
+//! index ranges past its handler, uncatchably.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -30,6 +37,9 @@ use super::heavy::Socket;
 const BATCH: u32 = 1_000;
 /// The `patches` stage at `m`: the rows plain Convex patches, and what the replicated op must.
 const PATCHES: (u32, u32) = (4_000, 4_000 - 32);
+/// The `fences` stage: the rows of a table with collaborative fields one record patches plainly,
+/// and whether its log's bump of their fences fits the transaction with them.
+const FENCES: [(u32, bool); 2] = [(1_000, true), (3_000, false)];
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -134,52 +144,93 @@ fn counted(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<Counted, 
 /// deployment answered it, and the index ranges its push transaction spent.
 struct Patched {
     device: Result<Option<Value>, String>,
+    pushed: bool,
     refused: Option<String>,
     ranges: Option<u64>,
 }
 
-fn fill(driven: &mut Driven, socket: &mut Socket, run: &str, rows: u32) -> Result<(), String> {
-    let fill = object(&[
-        ("run", Value::String(run.to_owned())),
-        ("rows", Value::Float64(f64::from(BATCH))),
-        ("bytes", Value::Float64(0.0)),
-        ("last", Value::Float64(0.0)),
-        ("dry", Value::Boolean(false)),
-    ]);
-    for _ in 0..rows / BATCH {
-        let call = driven.next_call();
-        driven.drive(vec![CoreInput::Call {
-            call,
-            request: request(CallKind::Mutation, "ceilings:fill", &fill),
-        }])?;
-        socket.answer(driven)?;
-    }
-    Ok(())
+/// One stage's push of a plain write of `count` rows: the run its rows are filled by, `rows` at a
+/// time, the query a hosted watch holds them by, and the mutation that writes them.
+struct Stage {
+    run: String,
+    fill: (&'static str, Value),
+    watch: &'static str,
+    write: &'static str,
+    rows: u32,
+    count: u32,
 }
 
-fn patched(pack: &str, program: &str, dir: &Path) -> Result<Patched, String> {
-    let (rows, count) = PATCHES;
-    let run = format!("patches-{rows}");
-    let mut driven = Driven::opened(pack, &dir.join(&run), true, &|_| Ok(()))?;
+impl Stage {
+    fn patches() -> Self {
+        let (rows, count) = PATCHES;
+        let run = format!("patches-{rows}");
+        Self {
+            fill: (
+                "ceilings:fill",
+                object(&[
+                    ("run", Value::String(run.clone())),
+                    ("rows", Value::Float64(f64::from(BATCH))),
+                    ("bytes", Value::Float64(0.0)),
+                    ("last", Value::Float64(0.0)),
+                    ("dry", Value::Boolean(false)),
+                ]),
+            ),
+            run,
+            watch: "ceilings:rows",
+            write: "ceilings:patch",
+            rows,
+            count,
+        }
+    }
+
+    fn fences(rows: u32) -> Self {
+        let run = format!("fences-{rows}");
+        Self {
+            fill: (
+                "ceilings:bare",
+                object(&[
+                    ("run", Value::String(run.clone())),
+                    ("rows", Value::Float64(f64::from(BATCH))),
+                ]),
+            ),
+            run,
+            watch: "ceilings:fenced",
+            write: "ceilings:fences",
+            rows,
+            count: rows,
+        }
+    }
+}
+
+fn patched(pack: &str, program: &str, dir: &Path, stage: &Stage) -> Result<Patched, String> {
+    let mut driven = Driven::opened(pack, &dir.join(&stage.run), true, &|_| Ok(()))?;
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Patched, String> {
         socket.answer(&mut driven)?;
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
-        fill(&mut driven, &mut socket, &run, rows)?;
+        let (fill, filled) = &stage.fill;
+        for _ in 0..stage.rows / BATCH {
+            let call = driven.next_call();
+            driven.drive(vec![CoreInput::Call {
+                call,
+                request: request(CallKind::Mutation, fill, filled),
+            }])?;
+            socket.answer(&mut driven)?;
+        }
         let args = object(&[
-            ("run", Value::String(run.clone())),
-            ("count", Value::Float64(f64::from(count))),
+            ("run", Value::String(stage.run.clone())),
+            ("count", Value::Float64(f64::from(stage.count))),
         ]);
         driven.drive(vec![CoreInput::Watch {
             watch: 1,
             provider: 0,
-            request: request(CallKind::Query, "ceilings:rows", &args),
+            request: request(CallKind::Query, stage.watch, &args),
             hosted: true,
         }])?;
         socket.answer(&mut driven)?;
         socket.heard = Some(Vec::new());
-        let device = driven.call(CallKind::Mutation, "ceilings:patch", &args);
+        let device = driven.call(CallKind::Mutation, stage.write, &args);
         socket.answer(&mut driven)?;
         let response = socket
             .heard
@@ -194,15 +245,64 @@ fn patched(pack: &str, program: &str, dir: &Path) -> Result<Patched, String> {
         let refused = text
             .find("Too many")
             .or_else(|| text.find("rejected"))
+            .or_else(|| text.find("Server Error"))
             .map(|at| text[at..].chars().take(80).collect());
         Ok(Patched {
             device,
+            pushed: response.is_some(),
             refused,
             ranges: response.and_then(|frame| frame["spent"]["ranges"].as_u64()),
         })
     })();
     socket.close();
     ran
+}
+
+fn shown(device: &Result<Option<Value>, String>) -> String {
+    match device {
+        Ok(value) => format!("{value:?}"),
+        Err(error) => error.clone(),
+    }
+}
+
+/// The `fences` stage at each of `FENCES`: whether every size held as it should.
+fn fences(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut pass = true;
+    for (rows, fits) in FENCES {
+        match patched(pack, program, dir, &Stage::fences(rows)) {
+            Ok(patched) => {
+                let held = if fits {
+                    matches!(&patched.device, Ok(Some(Value::Float64(n))) if (*n - f64::from(rows)).abs() < f64::EPSILON)
+                        && patched.pushed
+                        && patched.refused.is_none()
+                } else {
+                    matches!(&patched.device, Err(text) if text.contains("Too many"))
+                        && !patched.pushed
+                };
+                pass &= held;
+                println!(
+                    "gate {}",
+                    serde_json::json!({
+                        "gate": if fits {
+                            format!("a plain patch of {rows} rows with collaborative fields applies, its log bumping each row's fence")
+                        } else {
+                            format!("a plain patch of {rows} rows with collaborative fields is refused limitExceeded on the device for the fences its log bumps, pushing nothing")
+                        },
+                        "device": shown(&patched.device),
+                        "pushed": patched.pushed,
+                        "refused": patched.refused,
+                        "ranges": patched.ranges,
+                        "pass": held,
+                    })
+                );
+            }
+            Err(error) => {
+                pass = false;
+                eprintln!("parity fences {rows}: {error}");
+            }
+        }
+    }
+    pass
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -244,7 +344,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
-    match patched(pack, program, &dir) {
+    match patched(pack, program, &dir, &Stage::patches()) {
         Ok(patched) => {
             let (rows, count) = PATCHES;
             let applied = matches!(&patched.device, Ok(Some(Value::Float64(n))) if (*n - f64::from(count)).abs() < f64::EPSILON)
@@ -256,10 +356,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                     "gate": format!(
                         "a patch of {count} rows applies where plain Convex patches {rows} in one mutation"
                     ),
-                    "device": match &patched.device {
-                        Ok(value) => format!("{value:?}"),
-                        Err(error) => error.clone(),
-                    },
+                    "device": shown(&patched.device),
                     "refused": patched.refused,
                     "ranges": patched.ranges,
                     "pass": applied,
@@ -271,6 +368,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             eprintln!("parity patches: {error}");
         }
     }
+    pass &= fences(pack, program, &dir);
     std::fs::remove_dir_all(&dir).ok();
     if pass {
         ExitCode::SUCCESS

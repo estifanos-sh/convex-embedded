@@ -59,6 +59,8 @@ export class Ledger {
   #inserts = 0;
   /** How many rows of each table the run and its nested calls inserted. */
   #tables: Record<string, number> = {};
+  /** How many rows of each table the run wrote plainly and did not insert. */
+  readonly #plain = new Map<string, number>();
   /** Whether a nested call's rows or values joined these out of their order, which a read restores once. */
   #unsorted = false;
 
@@ -91,16 +93,25 @@ export class Ledger {
 
   track(table: string, id: string, plain: boolean): void {
     const held = this.#rows.get(id);
-    if (held === undefined)
-      this.#rows.set(id, {
-        table,
-        id,
-        inserted: false,
-        deleted: false,
-        plain,
-        order: this.#order++,
-      });
-    else if (plain) held.plain = true;
+    if (held === undefined) {
+      const row = { table, id, inserted: false, deleted: false, plain, order: this.#order++ };
+      this.#rows.set(id, row);
+      this.#count(row, 1);
+    } else if (plain && !held.plain) {
+      held.plain = true;
+      this.#count(held, 1);
+    }
+  }
+
+  /** How many rows of `table` the run and its nested calls wrote plainly and did not insert. */
+  plainly(table: string): number {
+    return this.#plain.get(table) ?? 0;
+  }
+
+  /** Counts `row` by `by` in {@link plainly} where it is a plain write of a row not inserted. */
+  #count(row: Touched, by: 1 | -1): void {
+    if (row.plain && !row.inserted)
+      this.#plain.set(row.table, (this.#plain.get(row.table) ?? 0) + by);
   }
 
   /** Whether the run wrote row `id`, which it did not insert. */
@@ -301,8 +312,8 @@ export class Ledger {
   ): void {
     for (const row of rows) {
       const held = this.#rows.get(row.rowId);
-      if (held === undefined)
-        this.#rows.set(row.rowId, {
+      if (held === undefined) {
+        const touched: Touched = {
           table: row.table,
           id: row.rowId,
           inserted: row.inserted,
@@ -310,13 +321,17 @@ export class Ledger {
           plain: row.plain,
           order: row.order,
           ...(row.insert === undefined ? {} : { insert: row.insert }),
-        });
-      else {
+        };
+        this.#rows.set(row.rowId, touched);
+        this.#count(touched, 1);
+      } else {
+        this.#count(held, -1);
         held.inserted ||= row.inserted;
         held.deleted ||= row.deleted === true;
         held.plain ||= row.plain;
         held.order = Math.min(held.order, row.order);
         held.insert ??= row.insert;
+        this.#count(held, 1);
       }
     }
     for (const { table, rowId, field, order } of fields) {

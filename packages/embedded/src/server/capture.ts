@@ -819,6 +819,14 @@ export class Capture implements HostedWriter {
     return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(rowId);
   }
 
+  /** {@link Fence}: how many rows {@link fenced} names, counted as the run writes them. */
+  get fences(): number {
+    let rows = 0;
+    for (const table of this.installation.mergeFields.keys()) rows += this.ledger.plainly(table);
+    return rows;
+  }
+
+  /** {@link Fence} */
   fenced(): { table: string; rowId: string }[] {
     return [...this.ledger.rows()].flatMap(({ table, id, plain, inserted }) =>
       plain && !inserted && this.installation.mergeFields.has(table) ? [{ table, rowId: id }] : [],

@@ -367,6 +367,19 @@ const RESUMED_KEYED: usize = 1;
 /// `component/meter.ts`), held for every field, for the device cannot see it started.
 const STARTS: usize = 3;
 
+/// docs/spec/runtime/limits/transactions.yaml, Replay: what the record's log spends bumping the fence
+/// of a row its run wrote plainly (docs/spec/fields/log.yaml, Fence): the range that finds the
+/// fence and its read again by `_id` as the bump patches it (convex-backend `patch_inner` reads
+/// through `get_inner`), the fence read each time and written once, a component row.
+/// `Meter.FENCE` (`component/meter.ts`) is the same.
+const FENCE: [(Metric, usize); 5] = [
+    (Metric::DatabaseQueries, 2),
+    (Metric::DocumentsRead, 2),
+    (Metric::BytesRead, 2 * Limits::COMPONENT_ROW_BYTES),
+    (Metric::DocumentsWritten, 1),
+    (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
+];
+
 impl Hold {
     /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's check, log and hold of
     /// the field spend (`Meter.chunks`).
@@ -476,7 +489,8 @@ fn missing() -> StorageError {
 /// each stored row a write reads again, unless the run's frame holds it; each
 /// collaborative field written in its field log, its view, its fold and the sequencer's wake at the
 /// first, and each held as chunks, the call's check, log and hold of it and the call's one wake; each row
-/// with collaborative fields deleted, and each of its fields detached; each lineage lookup a
+/// with collaborative fields deleted, and each of its fields detached; each row of a table with
+/// collaborative fields written plainly and not inserted, its fence's bump; each lineage lookup a
 /// revision's create, retain or list makes of its row and the ids its value holds; the binding's
 /// lookup of the ids the arguments hold and of the rows whose fields the record writes; and each
 /// nested call, its function's load once and the patch that seats each row the run wrote a
@@ -495,6 +509,9 @@ struct Replay {
     /// The rows the record's run inserted, by table and id, whose held fields the push reads
     /// nothing of (docs/spec/fields/log.yaml, Born).
     born: FxHashSet<(String, String)>,
+    /// The rows of tables with collaborative fields the record's run wrote plainly and did not
+    /// insert, whose fences its log bumps (docs/spec/fields/log.yaml, Fence).
+    fenced: FxHashSet<(String, String)>,
     fields: Seen,
     /// The pages the binding's lookup reaches.
     bound: Pages,
@@ -928,7 +945,13 @@ impl Meter {
 
     /// A patch or replace of a row `read` bytes long, which the replay reads again unless its run
     /// holds the row, leaving it `size` bytes and setting the collaborative fields of `merged`;
-    /// `deferred` when it set collaborative fields alone, which the row's seat writes.
+    /// `deferred` when it set collaborative fields alone, which the row's seat writes, and else,
+    /// where its table has collaborative fields (`fenced`), a plain write whose fence the record's
+    /// log bumps.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one fact of the write the replay meters"
+    )]
     pub(crate) fn rewritten(
         &mut self,
         table: &str,
@@ -937,19 +960,37 @@ impl Meter {
         size: usize,
         merged: &[RunMerged],
         deferred: bool,
+        fenced: bool,
     ) -> Result<(), StorageError> {
+        if self.replay.is_none() || table.starts_with('_') {
+            return Ok(());
+        }
+        if fenced && !deferred {
+            self.fence(table, id)?;
+        }
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
-        if table.starts_with('_') {
-            return Ok(());
-        }
         let frame = Self::frame(replay)?;
         slot(&mut frame.wrote, table)?.insert(id.to_owned());
         if slot(&mut frame.held, table)?.insert(id.to_owned()) {
             self.predict(&[(Metric::DocumentsRead, 1), (Metric::BytesRead, read)])?;
         }
         self.merged(table, id, size, merged, deferred)
+    }
+
+    /// docs/spec/fields/log.yaml, Fence: a plain write of row `id` of `table`, a table with
+    /// collaborative fields, whose fence the record's log bumps once, unless its run inserted the
+    /// row.
+    fn fence(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
+        let row = (table.to_owned(), id.to_owned());
+        if replay.born.contains(&row) || !replay.fenced.insert(row) {
+            return Ok(());
+        }
+        self.predict(&FENCE)
     }
 
     /// The innermost run's frame, the record's own before any call.
@@ -1072,21 +1113,23 @@ impl Meter {
         Ok(())
     }
 
-    /// A delete of row `id` of `table`, with `fields` collaborative fields: its entry in the one
-    /// collection pass its run starts (docs/spec/fields/log.yaml, Collected), the pass's marker and
-    /// schedule at the run's first such delete, and the call that starts it loaded once.
+    /// A delete of row `id` of `table`, with `fields` collaborative fields: its fence's bump, its
+    /// entry in the one collection pass its run starts (docs/spec/fields/log.yaml, Collected), the
+    /// pass's marker and schedule at the run's first such delete, and the call that starts it
+    /// loaded once.
     pub(crate) fn deleted(
         &mut self,
         table: &str,
         id: &str,
         fields: usize,
     ) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
-            return Ok(());
-        };
         if fields == 0 {
             return Ok(());
         }
+        self.fence(table, id)?;
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
         let frame = Self::frame(replay)?;
         let entry = 2
             + field("table", string(table.len()))
@@ -1500,7 +1543,7 @@ impl Meter {
             let id = format!("nests:{at}");
             replay.called(WRITE, true, size, context, None)?;
             replay.point("nests", &id)?;
-            replay.rewritten("nests", &id, size, size, &merged, false)?;
+            replay.rewritten("nests", &id, size, size, &merged, false, true)?;
             replay.returned(WRITE);
             replay.answered(WRITE)?;
         }

@@ -548,3 +548,39 @@ export const joined = replicated.query({
     return found;
   },
 });
+
+/** The `fences` stage's rows: `rows` rows of `borns`, the run's, each naming no collaborative field. */
+export const bare = replicated.mutation({
+  args: { run: v.string(), rows: v.number() },
+  handler: async (ctx, { run, rows }) => {
+    for (let n = 0; n < rows; n++) await ctx.db.insert("borns", { run });
+    return null;
+  },
+});
+
+/** The `fences` stage's held rows: the run's first `count` rows of `borns`. */
+export const fenced = replicated.query({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) =>
+    await ctx.db
+      .query("borns")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(count),
+});
+
+/**
+ * The `fences` stage's patches: the run's first `count` rows of `borns`, a table with
+ * collaborative fields, each written plainly, so the record's log bumps each row's fence
+ * (docs/spec/fields/log.yaml, Fence).
+ */
+export const fences = replicated.mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const rows = await ctx.db
+      .query("borns")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(count);
+    for (const row of rows) await ctx.db.patch(row._id, { tag: "fenced" });
+    return rows.length;
+  },
+});
