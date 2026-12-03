@@ -150,12 +150,18 @@ interface Held {
     row?: { readonly rest: number; readonly entries?: Value; readonly bytes: number };
   };
   readonly logged: Logged[];
+  /** The counter of the call's record that logged each of `logged`, at its place: a field's
+   * records count in the held store, a receipt by the call's ({@link Resent}). */
+  readonly records: number[];
   /** The last value of the field digested, and its digest: a value is hashed once while it stands. */
   digested?: { readonly value: Value; readonly digest: string };
   /** Records prepared and not judged yet, in the call's order, each with what it was prepared;
    * `unkeyed`, one whose ops were dropped, keyed on a seed the field moved off ({@link Unlanded}). */
   readonly pending: {
+    /** Its counter among the field's records in the held store. */
     readonly counter: number;
+    /** The counter of the call's record, which a run and a receipt name it by. */
+    readonly record: number;
     readonly ops: readonly Edited[];
     readonly prepared: Prepared;
     /** `render(S + ops)` as it was prepared. */
@@ -568,6 +574,7 @@ export class Heads {
       row: hashed,
       digested: { value: at, digest: hashed },
       logged: [],
+      records: [],
       pending: [],
       ahead: 0,
       moved: true,
@@ -664,7 +671,7 @@ export class Heads {
   /** {@link Respelled}: the records after a respelled one that ran in its run, a prefix of
    * `pending`, which stand past its correction as they ran past it ({@link RunsLaw}). */
   static #ran(this: void, pending: Held["pending"], ran: ReadonlySet<number>): Held["pending"] {
-    const end = pending.findIndex(({ counter }) => !ran.has(counter));
+    const end = pending.findIndex(({ record }) => !ran.has(record));
     return end === -1 ? [...pending] : pending.slice(0, end);
   }
 
@@ -1000,7 +1007,7 @@ export class Heads {
         ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
         ...(spelled === expected ? {} : { spelled: digest(spelled) }),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
-        ...(before !== undefined && before.expected === read ? { after: before.counter } : {}),
+        ...(before !== undefined && before.expected === read ? { after: before.record } : {}),
         ...(this.#born(holding.place)
           ? { born: true as const }
           : holding.physical === undefined
@@ -1011,8 +1018,21 @@ export class Heads {
       pending.push([
         holding,
         unkeyed
-          ? { counter: held.counter, ops: [], prepared: values, expected, unkeyed }
-          : { counter: held.counter, ops: edits, prepared: values, expected },
+          ? {
+              counter: held.counter,
+              record: record.counter,
+              ops: [],
+              prepared: values,
+              expected,
+              unkeyed,
+            }
+          : {
+              counter: held.counter,
+              record: record.counter,
+              ops: edits,
+              prepared: values,
+              expected,
+            },
       ]);
       out.push(values);
     }
@@ -1314,6 +1334,7 @@ export class Heads {
             throw hostedError("EMBEDDED_INVARIANT", `a held record judged to ${effect?.kind}`);
         }
       }
+      if (holding.logged.length > holding.records.length) holding.records.push(record.counter);
       if (kept.length > 0) {
         holding.pending.splice(0, holding.pending.length, ...kept);
         holding.unapplied = true;
@@ -1569,7 +1590,7 @@ export class Heads {
         digest: holding.row,
         own: holding.head.own,
       };
-      for (const { counter } of holding.logged) {
+      for (const counter of holding.records) {
         if (!kept.has(counter)) kept.set(counter, { counter });
         const fields = answered.get(counter);
         if (fields === undefined) answered.set(counter, [field]);

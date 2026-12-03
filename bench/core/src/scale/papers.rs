@@ -7,7 +7,9 @@
 //! chunk's bound at about 130 blocks, so the deployment's folds re-key the nested list as the
 //! device's records land (docs/spec/fields/log.yaml, Repointed). Judged: the deployment holds
 //! every block in the device's order, the device's watch is handed the deployment's outline, and
-//! the replication driver never ends (principles.NoLoss), and the deployment runs fewer settle jobs
+//! the replication driver never ends (principles.NoLoss), no push fails `EMBEDDED_INVARIANT` (a
+//! deployment fault the device would hide by halving its calls; the pushes and the records they
+//! carried are reported), and the deployment runs fewer settle jobs
 //! than blocks inserted, for a field a push starts and folds itself is not woken
 //! (docs/spec/fields/log.yaml, Woken; the `inserts` check's settle jobs).
 
@@ -87,6 +89,11 @@ fn settles(ran: &BTreeMap<String, u64>, before: &BTreeMap<String, u64>) -> BTree
 }
 
 struct Papers {
+    /// The pushes the device sent while it inserted, and the records they carried.
+    pushes: u64,
+    records: u64,
+    /// The code and message of each push the deployment failed.
+    failed: Vec<String>,
     every: usize,
     settles: BTreeMap<String, u64>,
     deployed: usize,
@@ -101,6 +108,10 @@ impl Papers {
             && self.watched == Some(inserts)
             && self.ordered
             && self.failures.is_empty()
+            && !self
+                .failed
+                .iter()
+                .any(|failed| failed.starts_with("EMBEDDED_INVARIANT"))
             && usize::try_from(self.settles.values().sum::<u64>())
                 .is_ok_and(|settles| settles < inserts)
     }
@@ -148,6 +159,8 @@ fn papers(
         ])?;
         socket.answer(&mut driven)?;
         let before = socket.ran()?;
+        let sent = |socket: &Socket, kind: &str| socket.sent.get(kind).copied().unwrap_or(0);
+        let (pushes, records) = (sent(&socket, "Mutation"), sent(&socket, "pushed records"));
         let mut after = Value::Null;
         for index in 0..inserts {
             let id = driven
@@ -186,6 +199,9 @@ fn papers(
             })
             .collect::<Vec<_>>();
         Ok(Papers {
+            pushes: sent(&socket, "Mutation") - pushes,
+            records: sent(&socket, "pushed records") - records,
+            failed: std::mem::take(&mut socket.failed),
             every,
             settles: settled,
             deployed: deployed.len(),
@@ -234,6 +250,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "watched": papers.watched,
                         "ordered": papers.ordered,
                         "settles": papers.settles,
+                        "pushes": papers.pushes,
+                        "records": papers.records,
+                        "failed": papers.failed,
                         "failures": papers.failures,
                     })
                 );
@@ -251,7 +270,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": format!("{inserts} blocks inserted online one after another into a paper's nested list all land, the driver never ending, with fewer settle jobs than blocks"),
+            "gate": format!("{inserts} blocks inserted online one after another into a paper's nested list all land, the driver never ending, no push failing EMBEDDED_INVARIANT, with fewer settle jobs than blocks"),
             "red": red,
             "pass": red.is_empty(),
         })

@@ -43,7 +43,7 @@ pub(super) struct Socket {
     closed: Option<(u32, String)>,
     /// The sockets the deployment closed, each with the reason its close named.
     pub(super) closes: Vec<String>,
-    /// The message of each `embedded:push` the deployment failed, in order.
+    /// The code and message of each `embedded:push` the deployment failed, in order.
     pub(super) failed: Vec<String>,
     /// Whether the transition to a mutation's commit is handed before the mutation's response, as
     /// Convex's sync worker sends one when a query the commit invalidated reran before the
@@ -518,6 +518,11 @@ impl Socket {
                 let asked = asked.unwrap_or("");
                 if pushed {
                     *self.sent.entry(format!("push {asked}")).or_default() += 1;
+                    let records = frame["args"][0]["request"]["records"]
+                        .as_array()
+                        .map_or(0, Vec::len);
+                    *self.sent.entry("pushed records".to_owned()).or_default() +=
+                        u64::try_from(records).unwrap_or(u64::MAX);
                 }
                 let keeps = pushed && late.as_ref().is_some_and(|(late, _)| late(asked));
                 *self.sent.entry(kind).or_default() += 1;
@@ -530,7 +535,14 @@ impl Socket {
                     self.failed.extend(texts.iter().filter_map(|text| {
                         let response: serde_json::Value = serde_json::from_str(text).ok()?;
                         (response["type"] == "MutationResponse" && response["success"] == false)
-                            .then(|| response["errorData"]["message"].as_str().map(str::to_owned))
+                            .then(|| {
+                                let data = &response["errorData"];
+                                let message = data["message"].as_str()?;
+                                Some(data["code"].as_str().map_or_else(
+                                    || message.to_owned(),
+                                    |code| format!("{code}: {message}"),
+                                ))
+                            })
                             .flatten()
                     }));
                 }

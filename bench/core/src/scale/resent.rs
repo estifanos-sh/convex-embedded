@@ -5,14 +5,16 @@
 //! id (docs/spec/mutations/replay.yaml, Runs). Then it types the check's first two blocks online,
 //! a keystroke at a time and never waiting on the deployment; offline it splits the second, inserts
 //! a block after the one the split answered and types into it; offline again it inserts a block,
-//! types into it, splits it and types into the block the split answered. Each time it is raised,
+//! types into it, splits it and types into the block the split answered; offline last it inserts
+//! three blocks, each after the one before it minted, and types into the last. Each time it is raised,
 //! the deployment runs its first push and the answer is lost with its socket, so the device sends
 //! the call again on its next connection. Its `reset` case first stamps the deployment's state with
 //! another contract before the last stage, as the check's reset stage does. Each record sent again
 //! is answered from its receipt, the claim it settled under (docs/spec/mutations/admission.yaml,
 //! Resend, Claim): judged, no write settles refused, a refusal carries its code's text, and the
 //! device's watches show the deployment's every keystroke. Each push the deployment failed is
-//! reported by its message, not judged: the device halves the call and sends it again.
+//! reported by its code and message, and none fails `EMBEDDED_INVARIANT`, a deployment fault the
+//! device would hide by halving the call (docs/spec/sync/push.yaml, Untyped).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -27,6 +29,8 @@ use super::heavy::Socket;
 const FOREIGN: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// The reconnects the gate runs the device through once its answer was lost.
 const RECONNECTS: u32 = 4;
+/// The blocks the last offline stage inserts, each after the one before it minted.
+const CHAINED: usize = 3;
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -48,8 +52,12 @@ struct Resent {
 
 impl Resent {
     fn pass(&self, expected: &[&str]) -> bool {
-        self.lost == 3
+        self.lost == 4
             && self.refused.is_empty()
+            && !self
+                .failed
+                .iter()
+                .any(|failed| failed.starts_with("EMBEDDED_INVARIANT"))
             && self.failures.is_empty()
             && self.texts == expected
     }
@@ -154,6 +162,18 @@ fn shown(driven: &Driven) -> Result<Vec<String>, String> {
                 .unwrap_or_else(|| "<missing>".to_owned())
         })
         .collect())
+}
+
+/// The id of the block at `at` of the outline the device's watch shows: the deployment's copy, so
+/// an id a reset's rotation renamed since its insert answered it is not the one named.
+fn outlined(driven: &Driven, at: usize) -> Result<Value, String> {
+    match driven.shown(1).map(Value::decode).transpose() {
+        Ok(Some(Value::Array(order))) => order
+            .get(at)
+            .cloned()
+            .ok_or_else(|| format!("the outline shows no block {at}")),
+        _ => Err("the outline watch answered no list".to_owned()),
+    }
 }
 
 /// The device raised, its first push run and its answer lost with the socket, then reconnected
@@ -315,6 +335,13 @@ fn resent(pack: &str, program: &str, dir: &Path, reset: bool) -> Result<Resent, 
         let sixth = split(&mut driven, &fifth, typed.chars().count(), typed)?;
         typing(&mut driven, &mut socket, &sixth, "", "and still typing")?;
         raised(&mut driven, &mut socket)?;
+        let mut chained = outlined(&driven, 1)?;
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        for _ in 0..CHAINED {
+            chained = insert(&mut driven, &paper, chained)?;
+        }
+        typing(&mut driven, &mut socket, &chained, "", "chained")?;
+        raised(&mut driven, &mut socket)?;
         let (refused, failures) = heard(&mut driven);
         Ok(Resent {
             case,
@@ -343,6 +370,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let expected = [
         "after the reset",
         "and still typing",
+        "",
+        "",
+        "chained",
         "This is someone typing",
         "I am king",
         "",
@@ -380,7 +410,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a call whose answer is lost with its socket, a run binding an id an earlier record of it inserted among its records, is answered again from each record's receipt: no write settles refused and the deployment holds every keystroke",
+            "gate": "a call whose answer is lost with its socket, a run binding an id an earlier record of it inserted among its records, is answered again from each record's receipt: no push fails EMBEDDED_INVARIANT, no write settles refused and the deployment holds every keystroke",
             "red": red,
             "pass": red.is_empty(),
         })
