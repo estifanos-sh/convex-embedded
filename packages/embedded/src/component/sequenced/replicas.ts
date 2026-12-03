@@ -224,9 +224,10 @@ export class Replicas {
         continue;
       }
       if (row.sealed === true || row.root !== root || row.identity !== identity) continue;
-      const acked = Math.max(row.acked ?? -1, row.readyThrough);
+      const after = row.acked ?? -1;
+      const acked = Math.max(after, row.readyThrough);
       await db.patch("admissions", row._id, { sealed: true, acked });
-      if (acked >= 0) await scheduler.runAfter(0, RETIRE, { writer, acked, sealed: true });
+      if (acked > after) await scheduler.runAfter(0, RETIRE, { writer, after, acked });
     }
   }
 
@@ -435,7 +436,8 @@ export class Replicas {
     };
     const hex = this.writer.hex;
     const kept = error?.data === undefined ? receipt : Replicas.#bounded(hex, receipt);
-    const retires = acked > (this.row?.acked ?? -1);
+    const after = this.row?.acked ?? -1;
+    const retires = acked > after;
     const held = {
       readyThrough: counter,
       clock: clock + minted,
@@ -457,7 +459,7 @@ export class Replicas {
       this.#settled = { _id: await this.db.insert("admissions", inserted), ...inserted };
       await new Ancestry(this.db).file(root, this.writer, identity, this.claimed);
     } else this.#settled = this.owner.owe(this.row, held);
-    if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, acked });
+    if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, after, acked });
     await this.owner.receipts(hex).file(kept);
     return {
       ...Replicas.#receipted(kept, counter),

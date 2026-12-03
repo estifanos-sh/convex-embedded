@@ -137,13 +137,17 @@ Asked:
 Retired:
   rule: >-
     A push whose acknowledgement passes the one its replica's admission row holds records it there
-    as a record settles, in the settle's own component call, and schedules a job that retires at
-    most two receipt documents it passed whole, so a replica's backlog drains in a bounded
-    transaction each, faster than a push adds one, no push reads a receipt it retires, and a counter
-    at or below `acked` answers `acked` before and after alike, its document retired or not; a carried batch names no `acked` and retires none, so the receipts it
+    as a record settles, in the settle's own component call, and schedules a job that retires the
+    receipt documents it passed whole and the row's acknowledgement before it had not, two
+    documents a step, scheduling the next step past the last it retired while it retired two, until
+    none is left, so a replica's backlog drains in a bounded transaction each, faster than a push
+    adds one, no push reads a receipt it retires, and a counter at or below `acked` answers `acked`
+    before and after alike, its document retired or not. Every settle reads and writes the row, so
+    Convex commits a writer's acknowledgements one after another, each past the one before: the
+    ranges of a writer's jobs never overlap, and jobs due together never conflict; a carried batch names no `acked` and retires none, so the receipts it
     filed wait for its author's own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no
-    push of it follows, is acknowledged through its last admitted counter, and its job retires two
-    documents a step, scheduling the next step while it retired two, until none is left. `replicas:retire` is one fact: a retired row of the
+    push of it follows, is acknowledged through its last admitted counter, its job retiring past
+    the row's acknowledgement before it as a push's does. `replicas:retire` is one fact: a retired row of the
     replica's writer and of the key its directory row named, which replaces that row, so neither the
     replica nor that key lists again, under any replica, and no member wants its device again
     (sync/peers.yaml, Members); no reset clears it, as none clears the directory, and its own pushes

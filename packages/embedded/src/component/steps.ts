@@ -8,7 +8,6 @@ import { Collect } from "./sequenced/collect";
 import { Receipts } from "./sequenced/receipts";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
@@ -58,19 +57,19 @@ export const reset = internalMutation({
 });
 
 /**
- * {@link Retired}: the receipts of `writer` an acknowledgement through `acked` passed; a `sealed`
- * writer's, which no push of it follows, step after step until none is left ({@link Sealed}).
+ * {@link Retired}: the receipts of `writer` an acknowledgement through `acked` passed and the one
+ * through `after` before it had not, two a step, each step past the last its predecessor retired.
  */
 export const retire = internalMutation({
   get args() {
-    return { writer: v.string(), acked: v.number(), sealed: v.optional(v.boolean()) };
+    return { writer: v.string(), after: v.number(), acked: v.number() };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { writer, acked, sealed }) => {
-    const more = await Receipts.retire(ctx.db, writer, acked);
-    if (more && sealed === true) await ctx.scheduler.runAfter(0, RETIRE, { writer, acked, sealed });
+  handler: async (ctx, { writer, after, acked }) => {
+    const last = await Receipts.retire(ctx.db, writer, after, acked);
+    if (last !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, after: last, acked });
     return null;
   },
 });

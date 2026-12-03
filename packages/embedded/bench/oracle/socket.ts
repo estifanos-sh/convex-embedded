@@ -341,10 +341,12 @@ class Socket {
   }
 
   /** Every job scheduled until none is left, each answered with a transition where `own`; where
-   * `released`, each whose reads an earlier one wrote into counted conflicted. */
+   * `released`, each whose reads an earlier one wrote into counted conflicted, but for the jobs
+   * that scheduled it, through whose commits it was scheduled, so it never runs beside them. */
   async #jobs(own: boolean, released = false): Promise<string[]> {
     const frames: string[] = [];
-    const ran: Versions["footprint"][] = [];
+    const ran: { job: string | undefined; footprint: Versions["footprint"] }[] = [];
+    const scheduled = new Map<string, string>();
     for (let runs = 0; this.#registry.pending; runs += 1) {
       if (runs >= JOBS)
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
@@ -355,9 +357,12 @@ class Socket {
       this.#ran.written += this.#store.spent?.documentsWritten ?? 0;
       if (released) {
         const { footprint } = this.#store;
-        const overlapped = ran.flatMap(({ writes }) =>
-          this.#store.overlap(footprint.reads, writes),
-        );
+        const { job } = this.#registry;
+        const before = new Set<string>();
+        for (let at = job; at !== undefined; at = scheduled.get(at)) before.add(at);
+        const overlapped = ran
+          .filter((earlier) => earlier.job === undefined || !before.has(earlier.job))
+          .flatMap(({ footprint: { writes } }) => this.#store.overlap(footprint.reads, writes));
         if (overlapped.length > 0) {
           const name = this.#registry.last ?? "";
           this.#ran.conflicted[name] = (this.#ran.conflicted[name] ?? 0) + 1;
@@ -368,7 +373,10 @@ class Socket {
           );
           process.stderr.write(`socket: released ${name} conflicted on ${[...reads].join(", ")}\n`);
         }
-        ran.push(footprint);
+        ran.push({ job, footprint });
+        for (const { table, id, before: was } of footprint.writes)
+          if (table === "_scheduled_functions" && was === undefined && job !== undefined)
+            scheduled.set(id, job);
       }
       if (own) frames.push(await this.#transition());
     }

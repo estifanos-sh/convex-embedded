@@ -28,9 +28,10 @@
 //! applied and every job it scheduled run, keeps one fence (docs/spec/fields/log.yaml, Fence).
 //!
 //! Then the `hot` stage: the same with the deployment's scheduler held until the last record
-//! applied, so the passes the records started are due at once, as Convex runs them concurrently:
-//! the row keeps one fence and no pass conflicts with another, each reading only the fence its own
-//! record's commit superseded (docs/spec/fields/log.yaml, Fence).
+//! applied, so the jobs the records scheduled are due at once, as Convex runs them concurrently:
+//! the row keeps one fence and no job conflicts with another, each pass reading only the fence its
+//! own record's commit superseded (docs/spec/fields/log.yaml, Fence), each retire only the receipts
+//! its acknowledgement passed past the one before it (docs/spec/mutations/admission.yaml, Retired).
 //!
 //! Then the `ends` stage: `ceilings:ends`, whose last call is a `rev.create` taking its checkpoint
 //! from the join, pushed at the ceiling the device's dry runs find, applies.
@@ -318,6 +319,9 @@ struct Kept {
     passes: u64,
     conflicted: u64,
     others: BTreeMap<String, u64>,
+    /// The retire steps run and the receipt documents the writer's records left.
+    retires: u64,
+    receipts: u64,
     /// The documents every job the records scheduled read and wrote, all told.
     jobs: (u64, u64),
 }
@@ -356,7 +360,9 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32, held: bool) -> Resu
             hosted: true,
         }])?;
         socket.answer(&mut driven)?;
-        let passes = socket.ran()?.get("steps:pass").copied().unwrap_or(0);
+        let before_ran = socket.ran()?;
+        let passes = before_ran.get("steps:pass").copied().unwrap_or(0);
+        let retires = before_ran.get("steps:retire").copied().unwrap_or(0);
         let before = socket.conflicted()?;
         let (_, read, written) = socket.jobs()?;
         if held {
@@ -383,15 +389,21 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32, held: bool) -> Resu
         }
         others.retain(|_, runs| *runs > 0);
         let (_, reads, writes) = socket.jobs()?;
+        let ran = socket.ran()?;
         Ok(Kept {
             applied,
             fences: socket.documents("fieldFences")?,
-            passes: socket
-                .ran()?
+            passes: ran
                 .get("steps:pass")
                 .copied()
                 .unwrap_or(0)
                 .saturating_sub(passes),
+            retires: ran
+                .get("steps:retire")
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(retires),
+            receipts: socket.documents("receipts")?,
             conflicted: others.remove("steps:pass").unwrap_or(0),
             others,
             jobs: (reads.saturating_sub(read), writes.saturating_sub(written)),
@@ -533,40 +545,44 @@ fn ending(pack: &str, program: &str, dir: &Path) -> bool {
     }
 }
 
-/// The `kept` and `hot` stages at each of `KEPT`: whether the row kept one fence however many
-/// records wrote it, and, with their passes due at once, no pass conflicted with another.
-fn keeps(pack: &str, program: &str, dir: &Path) -> bool {
+/// The `kept` stage, or the `hot` one where `held`, at each of `KEPT`: whether the row kept one
+/// fence however many records wrote it, and, with their jobs due at once, no job conflicted with
+/// another.
+fn keeps(pack: &str, program: &str, dir: &Path, held: bool) -> bool {
     let mut pass = true;
-    for held in [false, true] {
-        for records in KEPT {
-            match kept(pack, program, dir, records, held) {
-                Ok(kept) => {
-                    let whole = kept.applied == records && kept.fences == 1 && kept.conflicted == 0;
-                    pass &= whole;
-                    println!(
-                        "gate {}",
-                        serde_json::json!({
-                            "gate": format!(
-                                "a row {records} records patch plainly in turn keeps one fence{} (docs/spec/fields/log.yaml, Fence)",
-                                if held { ", their passes due at once conflicting with none" } else { "" }
-                            ),
-                            "applied": kept.applied,
-                            "fences": kept.fences,
-                            "passes": kept.passes,
-                            "conflicted": kept.conflicted,
-                            "others": kept.others,
-                            "jobs": { "read": kept.jobs.0, "written": kept.jobs.1 },
-                            "pass": whole,
-                        })
-                    );
-                }
-                Err(error) => {
-                    pass = false;
-                    eprintln!(
-                        "parity {} {records}: {error}",
-                        if held { "hot" } else { "kept" }
-                    );
-                }
+    for records in KEPT {
+        match kept(pack, program, dir, records, held) {
+            Ok(kept) => {
+                let whole = kept.applied == records
+                    && kept.fences == 1
+                    && kept.conflicted == 0
+                    && kept.others.is_empty();
+                pass &= whole;
+                println!(
+                    "gate {}",
+                    serde_json::json!({
+                        "gate": format!(
+                            "a row {records} records patch plainly in turn keeps one fence{} (docs/spec/fields/log.yaml, Fence)",
+                            if held { ", their jobs due at once conflicting with none" } else { "" }
+                        ),
+                        "applied": kept.applied,
+                        "fences": kept.fences,
+                        "passes": kept.passes,
+                        "conflicted": kept.conflicted,
+                        "others": kept.others,
+                        "retires": kept.retires,
+                        "receipts": kept.receipts,
+                        "jobs": { "read": kept.jobs.0, "written": kept.jobs.1 },
+                        "pass": whole,
+                    })
+                );
+            }
+            Err(error) => {
+                pass = false;
+                eprintln!(
+                    "parity {} {records}: {error}",
+                    if held { "hot" } else { "kept" }
+                );
             }
         }
     }
@@ -576,7 +592,7 @@ fn keeps(pack: &str, program: &str, dir: &Path) -> bool {
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: bench-core scale parity <pack> <socket.mjs> [dir] [collect|patches|fences|kept|ends]"
+            "usage: bench-core scale parity <pack> <socket.mjs> [dir] [collect|patches|fences|kept|hot|ends]"
         );
         return ExitCode::FAILURE;
     };
@@ -648,7 +664,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         pass &= fences(pack, program, &dir);
     }
     if wants("kept") {
-        pass &= keeps(pack, program, &dir);
+        pass &= keeps(pack, program, &dir, false);
+    }
+    if wants("hot") {
+        pass &= keeps(pack, program, &dir, true);
     }
     if wants("ends") {
         pass &= ending(pack, program, &dir);
