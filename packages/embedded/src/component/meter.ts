@@ -232,8 +232,8 @@ export class Meter {
 
   /**
    * {@link Replay}: what a record's log spends fencing a row its run wrote plainly ({@link Fence}):
-   * the fence's insert, a component row, which reads nothing, and its entry in the pass that keeps
-   * the row's newest fence, no larger than one. The device's meter holds the same
+   * the fence's insert, a component row, which reads nothing, and its entry in the pass that
+   * deletes the fences it supersedes, no larger than one. The device's meter holds the same
    * (`crates/kernel/src/handlers/meter.rs`, `FENCE`).
    */
   static readonly FENCE: Partial<Usage> = {
@@ -243,8 +243,8 @@ export class Meter {
 
   /**
    * {@link Replay}, {@link Collected}: what a record's log spends for each pass its fences enter
-   * past their entries, the pass's marker and its schedule; a pass holds as many entries as a
-   * document less a component row holds rows. The device's meter holds the same
+   * past their entries, the pass's marker and its schedule; a pass holds `arrayItems` entries, the
+   * bound `Collect.fenced` splits on. The device's meter holds the same
    * (`crates/kernel/src/handlers/meter.rs`, `FENCES`).
    */
   static readonly FENCES: Partial<Usage> = {
@@ -256,12 +256,9 @@ export class Meter {
 
   /** {@link Replay}: what a record's log spends fencing `rows` rows ({@link FENCE}, {@link FENCES}). */
   static fences(this: void, rows: number): Partial<Usage> {
-    const entries = Math.floor(
-      (LIMITS.documentBytes - LIMITS.componentRowBytes) / LIMITS.componentRowBytes,
-    );
     return Meter.plus(
       Meter.times(Meter.FENCE, rows),
-      Meter.times(Meter.FENCES, Math.ceil(rows / entries)),
+      Meter.times(Meter.FENCES, Math.ceil(rows / LIMITS.arrayItems)),
     );
   }
 

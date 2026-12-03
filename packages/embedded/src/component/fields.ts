@@ -37,6 +37,7 @@ import { envelopeValidator } from "./sequenced/claim";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect, droppedValidator } from "./sequenced/collect";
+import { Fences } from "./sequenced/fences";
 import { Rows } from "./sequenced/dropped";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
@@ -590,7 +591,8 @@ const logged = async (
     replicas,
     admissions,
     insertions,
-  }: { replicas: Replicas; admissions: Admissions; insertions: Insertions },
+    fences,
+  }: { replicas: Replicas; admissions: Admissions; insertions: Insertions; fences: Fences },
   spent: Spent,
 ): Promise<Infer<ReturnType<typeof loggedAnswerValidator>>> => {
   const from = admissions.from;
@@ -683,9 +685,7 @@ const logged = async (
     await stamped(field, begun.cuts, log, false, { value: undefined });
   }
   for (const row of Paged.decode(args.fence)) await writing.fence(row);
-  const bumped = Paged.decode(args.bump);
-  for (const row of bumped) await writing.bump(row);
-  await new Collect(ctx).fenced(new Pass(ctx), bumped);
+  await fences.bump(Paged.decode(args.bump));
   for (const { compile, at, refused, cap, upTo, rendered: cuts, held, ...named } of args.fields) {
     if (compile !== undefined) {
       const { row, cuts, log, passed } = await writing.head(
@@ -890,12 +890,16 @@ export const push = mutation({
     const tails = await Writing.handed(ctx.db, snapshot, handed);
     const admissions = new Admissions(ctx, admission);
     const insertions = new Insertions(ctx.db);
+    const fences = new Fences(ctx);
     for (const record of records) {
       const admitting = spent.now();
       const replicas = await admissions.next(record);
       spent.add("admission", admitting);
-      out.push(await logged(ctx, record, tails, { replicas, admissions, insertions }, spent));
+      out.push(
+        await logged(ctx, record, tails, { replicas, admissions, insertions, fences }, spent),
+      );
     }
+    await fences.close();
     const closing = spent.now();
     await admissions.close();
     spent.add("close", closing);
@@ -1042,8 +1046,9 @@ export const hosted = mutation({
       writes.map((write) => [write.field, write.held !== undefined ? write.held : write.head]),
     );
     const writing = new Writing(ctx.db, snapshot);
-    for (const row of bump) await writing.bump(row);
-    await new Collect(ctx).fenced(new Pass(ctx), bump);
+    const fences = new Fences(ctx);
+    await fences.bump(bump);
+    await fences.close();
     const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
     const hosting = new Map(writes.map((write) => [write.field, write]));
     const woken = new Set<string>();

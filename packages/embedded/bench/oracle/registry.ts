@@ -64,6 +64,8 @@ export class Registry {
   readonly #handlers = new Map<string, Handler>();
   /** The jobs {@link drain} ran, by name. */
   readonly ran = new Map<string, number>();
+  /** The job {@link step} ran last, by name. */
+  last: string | undefined;
   /** Each nested mutation's calls and the bytes of the arguments handed them, by name. */
   readonly handed = new Map<string, { calls: number; bytes: number }>();
   /** Where set, each function call's arguments and result as Convex's JSON carries them, by
@@ -335,6 +337,7 @@ export class Registry {
     const name = String(next.name);
     const { run } = this.#handler(Registry.reference(name));
     this.ran.set(name, (this.ran.get(name) ?? 0) + 1);
+    this.last = name;
     try {
       await this.store.write(async (ctx) => {
         await ctx.db.patch(JOBS, next._id, { state: { kind: "inProgress" } });

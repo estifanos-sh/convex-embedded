@@ -32,7 +32,10 @@ export const pass = internalMutation({
     await new Pass(ctx).run(marker, async (work) => {
       const left = await new Collect(ctx).step(work);
       const field = reset.waits?.waits;
-      if (work.rows.some(({ fields }) => field !== undefined && fields.includes(field)))
+      if (
+        work.pass === "collect" &&
+        work.rows.some(({ fields }) => field !== undefined && fields.includes(field))
+      )
         await Reset.wake(ctx, reset.waits);
       return left;
     });

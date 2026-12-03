@@ -117,14 +117,23 @@ Fence:
     which never writes the fence, conflicts with neither. The row the handler is handed is the one
     its transaction reads before the handler sees it: a stale answer stands only where its snapshot
     is its transaction's (runtime/meta.yaml, Stale), and a row read on an older one is read again in
-    the transaction, so a plain write committed past that snapshot is never handed unseen. The log
-    that fences rows enters each, naming no field, in a pass of its own (Collected), whose step
-    deletes the row's fences committed at or before its snapshot but the newest, a range no later
-    fence's insert falls in: a push reads from its newest fence on, so a step deletes none a push
-    still reads but one a fence committed past that push's snapshot already conflicts with, and a
-    row keeps one fence and those committed since its last pass's step, however many records wrote
-    it. A fence costs its record one insert and its entry in the pass, and each pass a marker and a
-    schedule; a step, a range a row and a read and a delete a fence it takes.
+    the transaction, so a plain write committed past that snapshot is never handed unseen. A call
+    of the log fences a row once however many of its records wrote it, and enters the rows it
+    fenced in passes of their own (Collected), `arrayItems` rows a pass, each carrying the call's
+    snapshot. A record that fences a row wrote it, and a plain write reads the row, so Convex
+    commits the fenced writes of a row one after another, each on a snapshot at or past the commit
+    of the one before: the fences a commit supersedes are the row's newest at or before its
+    snapshot, and its pass's step deletes those alone, reading the range from that snapshot down to
+    the newest fence and then that fence's commit, ranges no later fence's insert and no other
+    pass's delete falls in. However many records write a row and however close together, its passes
+    each take a different commit's fences and none conflicts with another or with a record; a push
+    reads from its newest fence on, so a step deletes none a push still reads but one a fence
+    committed past that push's snapshot already conflicts with; and a row keeps its newest fence and
+    those whose superseding pass has not yet stepped. Only two calls of the log in one transaction
+    that fence one row, nested replicated calls each fencing it, start passes that take the same
+    fences, the later retrying on the other's delete. A fence costs its record one insert and its
+    entry in a pass, and each pass a marker and a schedule; a step, two ranges a row and a read and
+    a delete a fence it takes.
   from: [Deferred, Snapshot, Removed, runtime/meta.Stale]
 
 Shown:
@@ -1753,10 +1762,12 @@ Collected:
     Deleting a row with collaborative fields, through a replicated function, enters it in the
     component passes the function's run starts for every row it drops, in one call that takes the
     rows as bytes (Convex bounds an array, not bytes) and inserts and schedules a pass for each
-    `documentBytes` less a component row (or `arrayItems` rows) of them, reading nothing, as a log
-    that fences rows does for them, naming no field (Fence), so a
+    `documentBytes` less a component row (or `arrayItems` rows) of them, reading nothing, so a
     delete costs the run what the application's own delete does and the share of a pass's insert
-    its entry takes, and a run drops as many rows as it may write; each pass resumes and ends on its
+    its entry takes, and a run drops as many rows as it may write; a log's fences enter passes of
+    their own (Fence), each row its table and id, at most 18 bytes past the longest table name and
+    id, so `arrayItems` of them fit `documentBytes` less a component row and every such pass but
+    the last holds `arrayItems`, on the device's meter and the deployment's alike; each pass resumes and ends on its
     own, a step walking one pass's rows; a step of the pass finds whether a row still holds documents (its fence, a field's
     control or kept clock) before it deletes them, and takes no range its transaction has no room left for. The
     pass deletes each field's rendered, log, pages, nodes, ids, moves, keys, lists, seeds, root, kept

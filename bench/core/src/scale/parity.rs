@@ -1,5 +1,5 @@
-//! `parity <pack> <socket> [dir]`: the `parity` check's `collect` stage
-//! (`packages/embedded/bench/ceiling.ts`) in process, against the bench application's deployment
+//! `parity <pack> <socket> [dir] [stage]`: every stage, or the one named. The `parity` check's
+//! `collect` stage (`packages/embedded/bench/ceiling.ts`) in process, against the bench application's deployment
 //! behind one sync socket (`heavy.rs`, `packages/embedded/bench/oracle/socket.ts`). The device
 //! inserts a run's rows (`ceilings:fill`, 1,000 a call), each push applied, watches `ceilings:all`
 //! hosted until the deployment's count lands and goes offline. Each push's answer names every row
@@ -27,9 +27,15 @@
 //! Then the `kept` stage: one row of `borns` patched plainly by 10 and by 100 records in turn, each
 //! applied and every job it scheduled run, keeps one fence (docs/spec/fields/log.yaml, Fence).
 //!
+//! Then the `hot` stage: the same with the deployment's scheduler held until the last record
+//! applied, so the passes the records started are due at once, as Convex runs them concurrently:
+//! the row keeps one fence and no pass conflicts with another, each reading only the fence its own
+//! record's commit superseded (docs/spec/fields/log.yaml, Fence).
+//!
 //! Then the `ends` stage: `ceilings:ends`, whose last call is a `rev.create` taking its checkpoint
 //! from the join, pushed at the ceiling the device's dry runs find, applies.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -303,13 +309,26 @@ fn fences(pack: &str, program: &str, dir: &Path) -> bool {
     pass
 }
 
+/// What the `kept` and `hot` stages count: the records applied, the fences the row keeps, the
+/// pass steps run and those that conflicted with an earlier job released with them, and the other
+/// released jobs that conflicted, by name.
+struct Kept {
+    applied: u32,
+    fences: u64,
+    passes: u64,
+    conflicted: u64,
+    others: BTreeMap<String, u64>,
+    /// The documents every job the records scheduled read and wrote, all told.
+    jobs: (u64, u64),
+}
+
 /// The fences row `run` keeps once `records` records in turn patched it plainly, each applied and
-/// every job it scheduled run.
-fn kept(pack: &str, program: &str, dir: &Path, records: u32) -> Result<(u32, u64), String> {
-    let run = format!("kept-{records}");
+/// every job it scheduled run: after its record where not `held`, else all at once after the last.
+fn kept(pack: &str, program: &str, dir: &Path, records: u32, held: bool) -> Result<Kept, String> {
+    let run = format!("{}-{records}", if held { "hot" } else { "kept" });
     let mut driven = Driven::opened(pack, &dir.join(&run), true, &|_| Ok(()))?;
     let mut socket = Socket::open(program)?;
-    let ran = (|| -> Result<(u32, u64), String> {
+    let ran = (|| -> Result<Kept, String> {
         socket.answer(&mut driven)?;
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
@@ -337,6 +356,12 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32) -> Result<(u32, u64
             hosted: true,
         }])?;
         socket.answer(&mut driven)?;
+        let passes = socket.ran()?.get("steps:pass").copied().unwrap_or(0);
+        let before = socket.conflicted()?;
+        let (_, read, written) = socket.jobs()?;
+        if held {
+            socket.hold()?;
+        }
         let mut applied = 0;
         for _ in 0..records {
             if matches!(
@@ -347,7 +372,30 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32) -> Result<(u32, u64
             }
             socket.answer(&mut driven)?;
         }
-        Ok((applied, socket.documents("fieldFences")?))
+        if held {
+            socket.release(&mut driven)?;
+        }
+        let mut others = socket.conflicted()?;
+        for (name, runs) in &before {
+            if let Some(after) = others.get_mut(name) {
+                *after = after.saturating_sub(*runs);
+            }
+        }
+        others.retain(|_, runs| *runs > 0);
+        let (_, reads, writes) = socket.jobs()?;
+        Ok(Kept {
+            applied,
+            fences: socket.documents("fieldFences")?,
+            passes: socket
+                .ran()?
+                .get("steps:pass")
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(passes),
+            conflicted: others.remove("steps:pass").unwrap_or(0),
+            others,
+            jobs: (reads.saturating_sub(read), writes.saturating_sub(written)),
+        })
     })();
     socket.close();
     ran
@@ -485,27 +533,40 @@ fn ending(pack: &str, program: &str, dir: &Path) -> bool {
     }
 }
 
-/// The `kept` stage at each of `KEPT`: whether the row kept one fence however many records wrote it.
+/// The `kept` and `hot` stages at each of `KEPT`: whether the row kept one fence however many
+/// records wrote it, and, with their passes due at once, no pass conflicted with another.
 fn keeps(pack: &str, program: &str, dir: &Path) -> bool {
     let mut pass = true;
-    for records in KEPT {
-        match kept(pack, program, dir, records) {
-            Ok((applied, fences)) => {
-                let held = applied == records && fences == 1;
-                pass &= held;
-                println!(
-                    "gate {}",
-                    serde_json::json!({
-                        "gate": format!("a row {records} records patch plainly in turn keeps one fence (docs/spec/fields/log.yaml, Fence)"),
-                        "applied": applied,
-                        "fences": fences,
-                        "pass": held,
-                    })
-                );
-            }
-            Err(error) => {
-                pass = false;
-                eprintln!("parity kept {records}: {error}");
+    for held in [false, true] {
+        for records in KEPT {
+            match kept(pack, program, dir, records, held) {
+                Ok(kept) => {
+                    let whole = kept.applied == records && kept.fences == 1 && kept.conflicted == 0;
+                    pass &= whole;
+                    println!(
+                        "gate {}",
+                        serde_json::json!({
+                            "gate": format!(
+                                "a row {records} records patch plainly in turn keeps one fence{} (docs/spec/fields/log.yaml, Fence)",
+                                if held { ", their passes due at once conflicting with none" } else { "" }
+                            ),
+                            "applied": kept.applied,
+                            "fences": kept.fences,
+                            "passes": kept.passes,
+                            "conflicted": kept.conflicted,
+                            "others": kept.others,
+                            "jobs": { "read": kept.jobs.0, "written": kept.jobs.1 },
+                            "pass": whole,
+                        })
+                    );
+                }
+                Err(error) => {
+                    pass = false;
+                    eprintln!(
+                        "parity {} {records}: {error}",
+                        if held { "hot" } else { "kept" }
+                    );
+                }
             }
         }
     }
@@ -514,15 +575,19 @@ fn keeps(pack: &str, program: &str, dir: &Path) -> bool {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale parity <pack> <socket.mjs> [dir]");
+        eprintln!(
+            "usage: bench-core scale parity <pack> <socket.mjs> [dir] [collect|patches|fences|kept|ends]"
+        );
         return ExitCode::FAILURE;
     };
     let dir = args.get(2).map_or_else(
         || std::env::temp_dir().join("device-harness/parity"),
         std::path::PathBuf::from,
     );
+    let only = args.get(3).map(String::as_str);
+    let wants = |stage: &str| only.is_none_or(|only| only == stage);
     let mut pass = true;
-    for rows in [3_000, 30_000] {
+    for rows in [3_000, 30_000].into_iter().filter(|_| wants("collect")) {
         match counted(pack, program, &dir, rows) {
             Ok(counted) => {
                 let whole = Some(Value::Float64(f64::from(rows)));
@@ -551,8 +616,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
-    match patched(pack, program, &dir, &Stage::patches()) {
-        Ok(patched) => {
+    match (wants("patches"))
+        .then(|| patched(pack, program, &dir, &Stage::patches()))
+        .transpose()
+    {
+        Ok(None) => {}
+        Ok(Some(patched)) => {
             let (rows, count) = PATCHES;
             let applied = matches!(&patched.device, Ok(Some(Value::Float64(n))) if (*n - f64::from(count)).abs() < f64::EPSILON)
                 && patched.refused.is_none();
@@ -575,9 +644,15 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             eprintln!("parity patches: {error}");
         }
     }
-    pass &= fences(pack, program, &dir);
-    pass &= keeps(pack, program, &dir);
-    pass &= ending(pack, program, &dir);
+    if wants("fences") {
+        pass &= fences(pack, program, &dir);
+    }
+    if wants("kept") {
+        pass &= keeps(pack, program, &dir);
+    }
+    if wants("ends") {
+        pass &= ending(pack, program, &dir);
+    }
     std::fs::remove_dir_all(&dir).ok();
     if pass {
         ExitCode::SUCCESS

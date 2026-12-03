@@ -34,8 +34,9 @@
  * session's socket with, the core's or another client's (`"closed": {code, reason}`, Convex's 1011
  * and the error's short code, its frames none); to another client's mutation its response
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
- * the scheduled jobs run so far by name and the documents they read and wrote (`{"frames": [],
- * "ran": {name: runs}, "jobs": {runs, read, written}}`); `{"written": true}` the bytes every
+ * the scheduled jobs run so far by name, the documents they read and wrote, and those a release
+ * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
+ * conflicted: {name: runs}}}`); `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
@@ -130,8 +131,17 @@ class Socket {
   #failing: string | undefined;
   /** The limit's code the core's socket closes with at its next mutation, which never runs. */
   #closing: string | undefined;
-  /** The scheduled jobs run so far, and the documents they read and wrote. */
-  readonly #ran = { runs: 0, read: 0, written: 0 };
+  /**
+   * The scheduled jobs run so far, the documents they read and wrote, and, by name, those a release
+   * ran whose reads an earlier job of that release wrote into: the jobs a held scheduler kept are all
+   * due at its release, so Convex would run them at once and its OCC check retry each such one.
+   */
+  readonly #ran: {
+    runs: number;
+    read: number;
+    written: number;
+    conflicted: Record<string, number>;
+  } = { runs: 0, read: 0, written: 0, conflicted: {} };
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<string, { runs: number; ranges: number; gets: number }>();
 
@@ -330,9 +340,11 @@ class Socket {
     return frames;
   }
 
-  /** Every job scheduled until none is left, each answered with a transition where `own`. */
-  async #jobs(own: boolean): Promise<string[]> {
+  /** Every job scheduled until none is left, each answered with a transition where `own`; where
+   * `released`, each whose reads an earlier one wrote into counted conflicted. */
+  async #jobs(own: boolean, released = false): Promise<string[]> {
     const frames: string[] = [];
+    const ran: Versions["footprint"][] = [];
     for (let runs = 0; this.#registry.pending; runs += 1) {
       if (runs >= JOBS)
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
@@ -341,6 +353,23 @@ class Socket {
       this.#ran.runs += 1;
       this.#ran.read += this.#store.spent?.documentsRead ?? 0;
       this.#ran.written += this.#store.spent?.documentsWritten ?? 0;
+      if (released) {
+        const { footprint } = this.#store;
+        const overlapped = ran.flatMap(({ writes }) =>
+          this.#store.overlap(footprint.reads, writes),
+        );
+        if (overlapped.length > 0) {
+          const name = this.#registry.last ?? "";
+          this.#ran.conflicted[name] = (this.#ran.conflicted[name] ?? 0) + 1;
+          const reads = new Set(
+            overlapped.map((read) =>
+              "index" in read ? `${read.table}.${read.index}` : read.table,
+            ),
+          );
+          process.stderr.write(`socket: released ${name} conflicted on ${[...reads].join(", ")}\n`);
+        }
+        ran.push(footprint);
+      }
       if (own) frames.push(await this.#transition());
     }
     return frames;
@@ -373,7 +402,7 @@ class Socket {
   /** The scheduler released: each waiting job run, answered to the core's session. */
   async release(): Promise<string[]> {
     this.#held = false;
-    return await this.#jobs(true);
+    return await this.#jobs(true, true);
   }
 
   /** Every commit since the core's session's last transition handed to it unasked, as Convex's
@@ -474,9 +503,15 @@ class Socket {
     return Object.fromEntries(this.#registry.ran);
   }
 
-  /** The scheduled jobs run so far, and the documents they read and wrote. */
-  get jobs(): { runs: number; read: number; written: number } {
-    return { ...this.#ran };
+  /** The scheduled jobs run so far, the documents they read and wrote, and those a release ran
+   * that conflicted, by name. */
+  get jobs(): {
+    runs: number;
+    read: number;
+    written: number;
+    conflicted: Record<string, number>;
+  } {
+    return { ...this.#ran, conflicted: { ...this.#ran.conflicted } };
   }
 
   /** The bytes every committed mutation wrote so far, by table. */

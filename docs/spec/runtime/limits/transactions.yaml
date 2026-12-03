@@ -212,8 +212,8 @@ Replay:
     before it, and the fence of each row the record and each record it defers wrote plainly, by
     patch, replace or delete, and did not insert, in a table with collaborative fields
     (fields/log.yaml, Fence): one insert of a component row, which reads nothing, and its entry in
-    the pass that keeps the row's newest fence, with that pass's marker and schedule, counted as the run
-    writes the row, for no plain write's fence is one the handler's metrics leave; and, where the
+    the pass that deletes the fences it supersedes, with a pass's marker and schedule for each
+    `arrayItems` of the record's fences, counted as the run writes the row, for no plain write's fence is one the handler's metrics leave; and, where the
     record renders, the module's second call (`fields.rendered`), which spends its context again;
     and its replay, alone or in a run, refuses the record `limitExceeded`, writing
     nothing, where its handler read past them, before its log starts or it defers, and again for

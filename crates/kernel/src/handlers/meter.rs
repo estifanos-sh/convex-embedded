@@ -369,8 +369,8 @@ const STARTS: usize = 3;
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay: what the record's log spends fencing a row
 /// its run wrote plainly (docs/spec/fields/log.yaml, Fence): the fence's insert, a component row,
-/// which reads nothing, and its entry in the pass that keeps the row's newest fence, no larger than
-/// one. `Meter.FENCE` (`component/meter.ts`) is the same.
+/// which reads nothing, and its entry in the pass that deletes the fences it supersedes, no larger
+/// than one. `Meter.FENCE` (`component/meter.ts`) is the same.
 const FENCE: [(Metric, usize); 2] = [
     (Metric::DocumentsWritten, 1),
     (Metric::BytesWritten, 2 * Limits::COMPONENT_ROW_BYTES),
@@ -389,10 +389,14 @@ const FENCES: [(Metric, usize); 4] = [
     ),
 ];
 
-/// docs/spec/fields/log.yaml, Collected: the fences' entries one pass holds, as many as a document
-/// less a component row holds component rows.
-const FENCED: usize =
-    (Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES) / Limits::COMPONENT_ROW_BYTES;
+/// docs/spec/fields/log.yaml, Collected: the fences' entries one pass holds, `arrayItems`, the bound
+/// `Collect.fenced` (`component/sequenced/collect.ts`) splits on, which a document less a component
+/// row always holds: an entry `{ table, rowId }` is 18 bytes past its table name and id.
+const FENCED: usize = Limits::ARRAY_ITEMS;
+const _: () = assert!(
+    FENCED * (18 + Limits::IDENTIFIER_LENGTH + Limits::LONGEST_ID)
+        <= Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES
+);
 
 impl Hold {
     /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's check, log and hold of

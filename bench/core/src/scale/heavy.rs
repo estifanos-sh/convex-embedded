@@ -109,6 +109,18 @@ impl Socket {
         Ok((count("runs"), count("read"), count("written")))
     }
 
+    /// The jobs the deployment's releases ran whose reads an earlier job of the same release wrote
+    /// into, each one Convex, running a release's jobs at once, would retry, by function name.
+    pub(super) fn conflicted(&mut self) -> Result<BTreeMap<String, u64>, String> {
+        let answer = self.line(r#"{"ran":true}"#)?;
+        Ok(answer["jobs"]["conflicted"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, runs)| runs.as_u64().map(|runs| (name.clone(), runs)))
+            .collect())
+    }
+
     /// The bytes every committed mutation of the deployment wrote so far, summed over its tables.
     pub(super) fn written(&mut self) -> Result<u64, String> {
         let answer = self.line(r#"{"written":true}"#)?;

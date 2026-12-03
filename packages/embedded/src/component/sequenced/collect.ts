@@ -5,7 +5,7 @@ import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import type { Pass, Work } from "../pass";
 import { Resumed } from "./resumed";
-import type { Doc, Id, MutationCtx } from "../server";
+import type { Doc, MutationCtx } from "../server";
 import type { Collected, Fence } from "../../../../../docs/spec/fields/log.yaml";
 
 const STEP_DOCUMENTS = 2048;
@@ -52,14 +52,16 @@ export class Collect {
   }
 
   /**
-   * {@link Fence}: the passes that keep only the newest fence of each of `rows`, which a log just
-   * fenced: each entered naming no field, for it stands.
+   * {@link Fence}: the passes that delete the fences each of `rows`, which this call of the log
+   * just fenced, supersedes: `arrayItems` rows a pass, each with the call's snapshot.
    */
   async fenced(pass: Pass, rows: readonly { table: string; rowId: string }[]): Promise<void> {
-    await this.start(
-      pass,
-      rows.map(({ table, rowId }) => ({ table, rowId, fields: [] })),
-    );
+    for (let at = 0; at < rows.length; at += LIMITS.arrayItems)
+      await pass.start({
+        pass: "fence",
+        snapshot: this.#snapshot,
+        rows: rows.slice(at, at + LIMITS.arrayItems).map(({ table, rowId }) => ({ table, rowId })),
+      });
   }
 
   /**
@@ -109,27 +111,13 @@ export class Collect {
   }
 
   /**
-   * {@link Fence}: the fences of a row in commit order, all of a gone row's, and of a row that
-   * `stands` those committed at or before the step's snapshot, a range no later fence's insert
-   * falls in.
-   */
-  #fences(table: string, rowId: string, stands: boolean) {
-    return stands
-      ? this.db
-          .query("fieldFences")
-          .withIndex("by_row", (q) =>
-            q.eq("table", table).eq("rowId", rowId).lte("at", this.#snapshot),
-          )
-      : this.#fence(table, rowId);
-  }
-
-  /**
    * One bounded slice of the pass: from where `work` resumes, each row that holds documents still
    * has its fields' deleted, and the step answers the work that is left, resuming after the last
    * document it deleted or at the range its transaction had no room left for, or `null` once every
    * row is cleared.
    */
   async step(work: Work): Promise<Work | null> {
+    if (work.pass === "fence") return await this.#superseded(work);
     let documents = 0;
     let bytes = 0;
     const spent = (): boolean => documents >= STEP_DOCUMENTS || bytes >= STEP_BYTES;
@@ -163,15 +151,48 @@ export class Collect {
             }
         }
       }
-      const stands = fields.length === 0;
-      let kept: Id<"fieldFences"> | undefined;
-      for await (const doc of this.#fences(table, rowId, stands)) {
-        const gone = stands ? kept : doc._id;
-        if (stands) kept = doc._id;
-        if (gone === undefined) continue;
-        await this.db.delete(gone);
+      for await (const doc of this.#fence(table, rowId)) {
+        await this.db.delete(doc._id);
         documents += 1;
         if (spent()) return { ...work, resume: { row, field: fields.length, range: 0 } };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * {@link Fence}: one bounded slice of a fence pass: of each row from where `work` resumes, the
+   * fences of the newest commit at or before the snapshot of the call that fenced it, which that
+   * call's fence superseded, and the work that is left, resuming at the commit it was deleting, or
+   * `null` once every row is done.
+   */
+  async #superseded(work: Extract<Work, { pass: "fence" }>): Promise<Work | null> {
+    let documents = 0;
+    for (let row = work.resume?.row ?? 0; row < work.rows.length; row += 1) {
+      const fenced = work.rows[row];
+      if (fenced === undefined) continue;
+      const { table, rowId } = fenced;
+      const resumed = work.resume?.row === row ? work.resume.at : undefined;
+      if (await this.#meter.spent())
+        return { ...work, resume: resumed === undefined ? { row } : { row, at: resumed } };
+      const at =
+        resumed ??
+        (
+          await this.db
+            .query("fieldFences")
+            .withIndex("by_row", (q) =>
+              q.eq("table", table).eq("rowId", rowId).lte("at", work.snapshot),
+            )
+            .order("desc")
+            .first()
+        )?.at;
+      if (typeof at !== "bigint") continue;
+      for await (const doc of this.db
+        .query("fieldFences")
+        .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId).eq("at", at))) {
+        await this.db.delete(doc._id);
+        documents += 1;
+        if (documents >= STEP_DOCUMENTS) return { ...work, resume: { row, at } };
       }
     }
     return null;

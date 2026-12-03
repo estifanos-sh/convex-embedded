@@ -464,15 +464,4 @@ export class Writing {
       .order("desc")
       .first();
   }
-
-  /**
-   * {@link Fence}: `at` is the transaction's commit timestamp, which convex-backend's
-   * `Committer::validate_commit` (`crates/database/src/committer.rs`, main 9516ae40) resolves in
-   * every write before it computes the index writes and the pending writes a later commit's reads
-   * are checked against, so the fence's `by_row` key is its commit timestamp wherever a conflict
-   * is judged.
-   */
-  async bump({ table, rowId }: { table: string; rowId: string }): Promise<void> {
-    await this.db.insert("fieldFences", { table, rowId, at: this.db.vars.commitTs });
-  }
 }
