@@ -26,25 +26,76 @@ impl Sip {
     /// The hash of `bytes`, its eight bytes little-endian.
     #[must_use]
     pub fn hash(&self, bytes: &[u8]) -> [u8; 8] {
-        let mut state = [
-            self.k0 ^ 0x736f_6d65_7073_6575,
-            self.k1 ^ 0x646f_7261_6e64_6f6d,
-            self.k0 ^ 0x6c79_6765_6e65_7261,
-            self.k1 ^ 0x7465_6462_7974_6573,
-        ];
-        let (words, rest) = bytes.as_chunks::<8>();
+        let mut sipping = self.sipping();
+        sipping.update(bytes);
+        sipping.finish()
+    }
+
+    /// A hash fed its bytes piece by piece, which [`Sipping::finish`] ends as [`Self::hash`] of
+    /// them all, so an encoding is hashed without a buffer of its own.
+    #[must_use]
+    pub(crate) const fn sipping(&self) -> Sipping {
+        Sipping {
+            state: [
+                self.k0 ^ 0x736f_6d65_7073_6575,
+                self.k1 ^ 0x646f_7261_6e64_6f6d,
+                self.k0 ^ 0x6c79_6765_6e65_7261,
+                self.k1 ^ 0x7465_6462_7974_6573,
+            ],
+            tail: [0; 8],
+            held: 0,
+            length: 0,
+        }
+    }
+}
+
+/// A [`Sip`] hash being fed: its state, the bytes of the word not yet absorbed and how many bytes
+/// it was given.
+#[derive(Debug, Clone)]
+pub(crate) struct Sipping {
+    state: [u64; 4],
+    tail: [u8; 8],
+    held: usize,
+    length: usize,
+}
+
+impl Sipping {
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        self.length = self.length.wrapping_add(bytes.len());
+        let mut rest = bytes;
+        if self.held > 0 {
+            let take = (8 - self.held).min(rest.len());
+            let (head, after) = rest.split_at(take);
+            self.tail[self.held..self.held + take].copy_from_slice(head);
+            self.held += take;
+            rest = after;
+            if self.held < 8 {
+                return;
+            }
+            Self::absorb(&mut self.state, u64::from_le_bytes(self.tail));
+            self.held = 0;
+        }
+        let (words, left) = rest.as_chunks::<8>();
         for word in words {
-            Self::absorb(&mut state, u64::from_le_bytes(*word));
+            Self::absorb(&mut self.state, u64::from_le_bytes(*word));
         }
+        self.tail[..left.len()].copy_from_slice(left);
+        self.held = left.len();
+    }
+
+    /// The hash of every byte it was given, its eight bytes little-endian.
+    #[must_use]
+    pub(crate) fn finish(mut self) -> [u8; 8] {
         let mut last = [0; 8];
-        last[..rest.len()].copy_from_slice(rest);
-        last[7] = bytes.len().to_le_bytes()[0];
-        Self::absorb(&mut state, u64::from_le_bytes(last));
-        state[2] ^= 0xff;
+        last[..self.held].copy_from_slice(&self.tail[..self.held]);
+        last[7] = self.length.to_le_bytes()[0];
+        Self::absorb(&mut self.state, u64::from_le_bytes(last));
+        self.state[2] ^= 0xff;
         for _ in 0..3 {
-            Self::round(&mut state);
+            Self::round(&mut self.state);
         }
-        (state[0] ^ state[1] ^ state[2] ^ state[3]).to_le_bytes()
+        let [v0, v1, v2, v3] = self.state;
+        (v0 ^ v1 ^ v2 ^ v3).to_le_bytes()
     }
 
     fn absorb(state: &mut [u64; 4], word: u64) {

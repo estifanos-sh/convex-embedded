@@ -476,7 +476,7 @@ impl Fingerprint {
         place: Option<usize>,
         row: Option<&value::Object>,
     ) -> Self {
-        let mut out = value::Writer::new();
+        let mut out = value::Writer::sipping(sip);
         match place {
             Some(place) => {
                 out.byte(0);
@@ -496,7 +496,7 @@ impl Fingerprint {
             }
         }
         Self {
-            print: sip.hash(&out.finish()),
+            print: out.sipped(),
         }
     }
 

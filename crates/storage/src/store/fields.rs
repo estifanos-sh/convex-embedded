@@ -2537,9 +2537,12 @@ impl Txn<'_> {
                     .driver
                     .keys(&mut |keys| keys.field_deferred_read(at, &row.writer, row.counter))?;
                 // docs/spec/sync/reclaim.yaml, Wait, Fresh: a retired writer's queued record is
-                // the store's own as the current writer's is, waited for until its answer lands.
+                // the store's own as the current writer's is, waited for until its answer lands;
+                // a row an answer carried is the deployment's, whichever writer it names
+                // (docs/spec/fields/merge.yaml, Carried).
                 if (Some(row.writer) == writer || writers.contains(&row.writer))
                     && deferred.is_none()
+                    && self.fields_authored(at, ordinal)?
                 {
                     let counter = row.counter;
                     self.driver
@@ -2704,6 +2707,16 @@ impl Txn<'_> {
                 stalled,
             },
             committed,
+        ))
+    }
+
+    /// Whether the held row at `ordinal` is one the store authored and no answer has stamped: a
+    /// carried row holds the stamp the deployment logged it at (docs/spec/fields/merge.yaml,
+    /// Carried).
+    fn fields_authored(&self, at: Place<'_>, ordinal: u64) -> Result<bool, StorageError> {
+        Ok(matches!(
+            self.driver.keys(&mut |keys| keys.field_row_read(at, ordinal))?,
+            Some(Logged::Held(row)) if row.stamp == PENDING
         ))
     }
 

@@ -5,7 +5,8 @@ use crate::{Fault, Message, Parts, Refusal};
 /// The encoder of the call protocol: one buffer every value appends to, or, made by
 /// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
 /// exactly before it is written, or, made by `Writer::hashing`, a hash fed the bytes as they are
-/// written, so a digest never builds the encoding first, or, made by [`Writer::summing`], a 64-bit
+/// written, so a digest never builds the encoding first, or, made by [`Writer::sipping`], a
+/// [`crate::Sip`] hash fed them the same way, or, made by [`Writer::summing`], a 64-bit
 /// FNV-1a sum of them, for an identity that never builds the encoding either, or, made by
 /// [`Writer::filling`], a buffer the caller sized, so an encoding lands in its one home without a
 /// buffer of its own first.
@@ -14,6 +15,7 @@ pub struct Writer<'a> {
     bytes: Vec<u8>,
     measured: Option<usize>,
     hashed: Option<Sha256>,
+    sipped: Option<crate::sip::Sipping>,
     summed: Option<u64>,
     filled: Option<(&'a mut [u8], usize)>,
     /// How many bytes a [`Self::filling`] writer was given past the end of its buffer.
@@ -81,6 +83,21 @@ impl<'a> Writer<'a> {
             hashed: Some(hash),
             ..Self::default()
         }
+    }
+
+    /// A writer that holds nothing and feeds what it is given to `sip`'s hash.
+    #[must_use]
+    pub fn sipping(sip: &crate::Sip) -> Self {
+        Self {
+            sipped: Some(sip.sipping()),
+            ..Self::default()
+        }
+    }
+
+    /// The hash a [`Self::sipping`] writer fed, as [`crate::Sip::hash`] of its bytes.
+    #[must_use]
+    pub fn sipped(self) -> [u8; 8] {
+        self.sipped.map_or([0; 8], crate::sip::Sipping::finish)
     }
 
     /// A writer that holds nothing and folds what it is given into a 64-bit FNV-1a sum.
@@ -195,6 +212,8 @@ impl<'a> Writer<'a> {
     fn extend(&mut self, bytes: &[u8]) {
         if let Some(hash) = &mut self.hashed {
             hash.update(bytes);
+        } else if let Some(sipping) = &mut self.sipped {
+            sipping.update(bytes);
         } else if let Some(sum) = &mut self.summed {
             for byte in bytes {
                 *sum = (*sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
@@ -225,7 +244,11 @@ impl<'a> Writer<'a> {
     pub fn u64(&mut self, value: u64) {
         if let Some(measured) = &mut self.measured {
             *measured += Self::width(value);
-        } else if self.hashed.is_none() && self.summed.is_none() && self.filled.is_none() {
+        } else if self.hashed.is_none()
+            && self.sipped.is_none()
+            && self.summed.is_none()
+            && self.filled.is_none()
+        {
             Self::varint(&mut self.bytes, value);
         } else {
             let mut spelled = [0u8; 10];

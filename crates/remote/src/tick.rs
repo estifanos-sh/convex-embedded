@@ -375,7 +375,11 @@ impl RemoteTick {
     /// Folds what the same turn did later into this tick: its events after this one's and its
     /// counters added.
     pub(crate) fn merge(&mut self, other: Self) {
-        self.events.extend(other.events);
+        if self.events.is_empty() {
+            self.events = other.events;
+        } else {
+            self.events.extend(other.events);
+        }
         self.rows_applied += other.rows_applied;
         if other.connected.is_some() {
             self.connected = other.connected;
@@ -389,7 +393,11 @@ impl RemoteTick {
         self.push_failed += other.push_failed;
         self.push_rebases += other.push_rebases;
         self.placed += other.placed;
-        self.named.extend(other.named);
+        if self.named.is_empty() {
+            self.named = other.named;
+        } else {
+            self.named.extend(other.named);
+        }
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);

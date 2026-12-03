@@ -7,13 +7,14 @@ use value::{Domain, Hasher, Hex};
 /// inserts is its own lineage.
 #[must_use]
 pub fn reference(table: &str, lineage: &str, field: &str) -> String {
-    let mut body = Vec::new();
-    for part in [table, lineage, field] {
-        let length = u32::try_from(part.len()).unwrap_or(u32::MAX);
-        body.extend_from_slice(&length.to_be_bytes());
-        body.extend_from_slice(part.as_bytes());
-    }
+    let parts = [table, lineage, field];
+    let body = parts.iter().map(|part| 4 + part.len()).sum::<usize>();
     let mut hasher = Hasher::new(Domain::FIELD_LINEAGE_KEY);
-    hasher.fixed(&[0]).bytes(&body);
+    hasher
+        .fixed(&[0])
+        .fixed(&u32::try_from(body).unwrap_or(u32::MAX).to_be_bytes());
+    for part in parts {
+        hasher.bytes(part.as_bytes());
+    }
     Hex::encode(&hasher.finish())
 }

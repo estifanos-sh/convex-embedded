@@ -245,7 +245,10 @@ Carried:
     names is one the device holds (Pending), so an answer's reads follow what its device lacks, never
     the deployment's unsettled backlog. The device holds each row at its stamp and settles or drops it when
     the log answers it, as it does its own, so a row an answer replaces never waits on a row the
-    answer named.
+    answer named. A carried row is the deployment's whichever writer it names, a writer the device
+    retired among them (a live copy's, sync/reclaim.yaml, Copies): the feed settles it as any
+    writer's, never waiting on it as on a record the device authored (sync/reclaim.yaml, Wait), so
+    the field's feed passes it and every later row lands.
   from: [Answered, Ready, Pending]
 
 Unheld:
