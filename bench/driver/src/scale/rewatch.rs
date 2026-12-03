@@ -56,6 +56,11 @@
 //! go of and one subscribed until it answers, and its answer, listing the rows the page holds and
 //! carrying none, swaps it once.
 //!
+//! `settled`: `handover`'s order, the read naming the page's older rows still unanswered when the
+//! replaced read's answer lands newer ones, then answered through a split whose re-run lands the
+//! older rows again, so the page holds what its watch names: the scope owes nothing once the
+//! re-run lands (docs/spec/sync/status.yaml, Scope).
+//!
 //! docs/spec/sync/pages.yaml, Watch
 //! docs/spec/sync/pages.yaml, Unchanged
 //! docs/spec/sync/pages.yaml, Held
@@ -2217,6 +2222,68 @@ pub fn handover_gate(dir: &Path) -> Result<bool, String> {
             "changes landed by the replaced read, stale answers landed",
             (1, 0),
             (u8::from(carried), u8::from(!kept)),
+            "= 1, 0",
+            held
+        )
+    );
+    Ok(held)
+}
+
+/// The scope the driver counted owed while the page was held apart from its unanswered watch,
+/// and once that watch's split was taken up and its re-run landed the rows the watch names.
+fn settled(dir: &Path) -> Result<(usize, usize, bool), String> {
+    let mut deployment = watching(dir, "settled", 1, None)?;
+    let first = deployment.watch("pg0").ok_or("the page is not watched")?;
+    let (_, x) = answered(&[], "x")?;
+    deployment.silent = true;
+    let parting = deployment.version.0;
+    deployment.transition(
+        parting,
+        &[(first, Deployment::page(Some("pg0"), 0, "h", "a"))],
+    );
+    let replaced = deployment.sent();
+    let (_, a) = answered(&[], "a")?;
+    let (changed, b) = answered(&[x], "b")?;
+    deployment.transition(parting, &[(first, changed)]);
+    deployment.reply(&replaced)?;
+    deployment.drain()?;
+    if held_prints(&deployment.store)? != [b] {
+        return Err("the replaced read's answer did not land".to_owned());
+    }
+    let apart = deployment
+        .pending
+        .as_ref()
+        .map_or_default(|pending| pending.scope);
+    let second = deployment.watch("pg0").ok_or("the page is not watched")?;
+    deployment.rerunning = true;
+    deployment.serving = true;
+    deployment.keep(0, &Deployment::page(None, 0, "h", "a"));
+    deployment.transition(
+        deployment.version.0,
+        &[(second, r#"{"split":true}"#.to_owned())],
+    );
+    deployment.drain()?;
+    let owed = deployment
+        .pending
+        .as_ref()
+        .map_or_default(|pending| pending.scope);
+    Ok((apart, owed, held_prints(&deployment.store)? == [a]))
+}
+
+pub fn settled_gate(dir: &Path) -> Result<bool, String> {
+    let (apart, owed, landed) = settled(dir)?;
+    println!(
+        "settled: scope owed {apart} while the page was held apart from its unanswered watch, {owed} once its split's re-run landed the rows it names (landed {landed})"
+    );
+    let held = apart == 1 && owed == 0 && landed;
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "settled: a page owes nothing once its watch's answer is taken up",
+            "scope owed while held apart, after the answer and its re-run",
+            (1, 0),
+            (small(apart), small(owed)),
             "= 1, 0",
             held
         )

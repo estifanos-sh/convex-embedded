@@ -98,8 +98,11 @@ Scope:
     its commit each read `queued`. A watch subscribed again once its answer landed
     (sync/pages.yaml, Watch) owes nothing, as Convex counts no subscription a request in flight,
     but a page holding other rows than its watch names reads `queued` until its read is subscribed
-    again naming them, its watch unanswered on the wire included; a page a reset refused before it
-    answered (sync/reset.md, Loading) reads `queued` until its watch answers once the reset ends.
+    again naming them, or, that watch unanswered on the wire, until its answer is taken up: from
+    then the page owes only what that answer leaves it, a re-run reading `queued` as any does, never
+    the answered watch, whether or not the page has since come to hold the rows it names; a page a
+    reset refused before it answered (sync/reset.md, Loading) reads `queued` until its watch answers
+    once the reset ends.
   from: [Idle, sync/pages.Watch, sync/pages.CatchUp]
   checked: [reread, idle]
 

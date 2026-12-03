@@ -708,7 +708,7 @@ pub(crate) struct RowsLane {
     /// the wire unanswered, watched again once that watch's answer is taken up or it is let go of.
     refollow: BTreeSet<Arc<str>>,
     /// docs/spec/sync/status.yaml, Scope: held pages holding other rows than their watch names,
-    /// that watch on the wire unanswered, subscribed again once it answers.
+    /// that watch on the wire unanswered, until its answer is taken up.
     stale: BTreeSet<Arc<str>>,
     /// docs/spec/sync/pages.yaml, Closing: each lingering page's fields still unanswered or owed,
     /// by reference.
@@ -3627,6 +3627,8 @@ impl RowsLane {
         let Some(fetched) = self.fetched(session, page_id, subscriber_id)? else {
             return Ok(());
         };
+        // docs/spec/sync/status.yaml, Scope
+        self.stale.remove(&**page_id);
         let mut desync = None;
         let mut answer = None;
         let event = match fetched {

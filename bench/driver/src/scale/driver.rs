@@ -1717,7 +1717,7 @@ impl Deployment {
     }
 
     /// Holds `page`, an open's or a re-run's page answer, as the page `at` reads now.
-    fn keep(&mut self, at: usize, page: &str) {
+    pub fn keep(&mut self, at: usize, page: &str) {
         if let Ok(page) = serde_json::from_str(page) {
             self.pages.insert(format!("pg{at}"), page);
         }
@@ -4434,7 +4434,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 26] = [
+const GROUPS: [Group; 27] = [
     ("held", held),
     ("dispatches", dispatches),
     ("begun", begun),
@@ -4445,6 +4445,7 @@ const GROUPS: [Group; 26] = [
     ("rewatch handover", super::rewatch::handover_gate),
     ("rewatch taken", super::rewatch::taken_gate),
     ("rewatch deferral", super::rewatch::deferral_gate),
+    ("rewatch settled", super::rewatch::settled_gate),
     ("standing", super::standing::run),
     ("launch", super::launch::run),
     ("refusal", super::refusal::run),
