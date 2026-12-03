@@ -95,6 +95,9 @@ export interface Prepared {
   /** The digest of `expected` with the items the record added written new, which the judge takes
    * as `expected` too ({@link Unminted}); none where it added none. */
   readonly unminted?: string;
+  /** {@link Respelled}: `expected`'s digest with each id the call found spelled hosted, where that
+   * is not {@link digest}. */
+  readonly spelled?: string;
   /** `expected` is not `read`, so a handler that writes none of the field leaves it apart. */
   readonly moved?: true;
   /** The counter of the call's record before it on the field, whose `expected` `read` is: a run
@@ -837,7 +840,9 @@ export class Heads {
   async prepare(
     record: Pushed,
     value: (place: Place) => Promise<Value | undefined>,
+    hosted: (id: string) => string | undefined,
   ): Promise<Preparing> {
+    const spelling = new Spelling(hosted);
     const again =
       record.held === undefined || record.held.length === 0 ? undefined : this.#stands(record);
     const prep: Prep =
@@ -908,6 +913,7 @@ export class Heads {
       const unkeyed = checked.effects.some((effect) => effect.kind === "unkeyed");
       const expected = await holding.head.render();
       const unminted = new Unminted(kind, read).written(expected);
+      const spelled = spelling.written(expected);
       holding.shown = expected;
       this.#move(holding);
       if (held.edit !== undefined)
@@ -923,6 +929,7 @@ export class Heads {
         ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
         digest: digest(expected),
         ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
+        ...(spelled === expected ? {} : { spelled: digest(spelled) }),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
         ...(before !== undefined && before.expected === read ? { after: before.counter } : {}),
         ...(this.#born(holding.place)
@@ -1103,6 +1110,10 @@ export class Heads {
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
       const { ops } = prepared;
       const left = written(holding.place);
+      const rewritten =
+        left?.respelled === undefined ? undefined : spelling.written(prepared.expected);
+      if (rewritten !== undefined && digest(rewritten) !== left?.respelled)
+        throw hostedError("EMBEDDED_INVARIANT", "a respelled write the call spells otherwise");
       if (left?.seat !== undefined) {
         const { digest: seated, ...row } = left.seat;
         holding.physical = seated;
@@ -1112,6 +1123,7 @@ export class Heads {
         };
       } else if (left?.seated === true) holding.physical = undefined;
       if (left?.written !== undefined) holding.row = digest(left.written);
+      else if (left?.respelled !== undefined) holding.row = left.respelled;
       else if (left !== undefined && left.unwritten !== true)
         holding.row =
           (left.unminted === true ? prepared.prepared.unminted : undefined) ??
@@ -1128,8 +1140,9 @@ export class Heads {
               ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
             };
       const respelled =
-        left?.written !== undefined &&
-        Values.equal(spelling.written(prepared.expected), left.written);
+        rewritten !== undefined ||
+        (left?.written !== undefined &&
+          Values.equal(spelling.written(prepared.expected), left.written));
       const each = Heads.#left(left, respelled);
       const wrote = prepared.unkeyed ? Admit.unkeyed(each) : each;
       const effects = [...this.#step(record, { kind: "wrote", wrote }).effects];
@@ -1176,7 +1189,7 @@ export class Heads {
                 );
             }
             holding.shown = undefined;
-            const next = left?.written;
+            const next = left?.written ?? rewritten;
             if (next === undefined)
               throw hostedError("EMBEDDED_INVARIANT", "a held record corrected unwritten");
             minted = respelled
@@ -1214,7 +1227,7 @@ export class Heads {
   /** {@link Carried}: what the handler left of a field, as its judge takes it. */
   static #left(this: void, left: Wrote | undefined, respelled: boolean): Left {
     if (left?.kept === true) return "kept";
-    if (left?.written === undefined) return "none";
+    if (left?.written === undefined && left?.respelled === undefined) return "none";
     return respelled ? "respelled" : "other";
   }
 

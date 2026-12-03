@@ -1093,7 +1093,11 @@ export class Call {
     );
     if (pushed.held === undefined) return { record: pushed, stood };
     const record = { ...pushed, held };
-    return { record, stood, preparing: await heads.prepare(record, before) };
+    return {
+      record,
+      stood,
+      preparing: await heads.prepare(record, before, (id) => this.#lineages.spelled(id)),
+    };
   }
 
   async #judged(record: Entry, replayed: Replayed): Promise<HeldAnswer[] | undefined> {

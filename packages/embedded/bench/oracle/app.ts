@@ -386,8 +386,13 @@ const notes = {
     },
   }),
   split: replicated.mutation({
-    args: { key: v.string(), into: v.string(), after: v.optional(v.string()) },
-    handler: async (ctx, { key, into, after }) => {
+    args: {
+      key: v.string(),
+      into: v.string(),
+      after: v.optional(v.string()),
+      placed: v.optional(v.id("blocks")),
+    },
+    handler: async (ctx, { key, into, after, placed }) => {
       const block = async (named: string) => {
         const row = await ctx.db
           .query("blocks")
@@ -398,7 +403,12 @@ const notes = {
       };
       const row = await block(into);
       const created = await ctx.db.insert("blocks", { key, order: [] });
-      const at = after === undefined ? -1 : row.order.indexOf((await block(after))._id);
+      const at =
+        placed !== undefined
+          ? row.order.indexOf(placed)
+          : after === undefined
+            ? -1
+            : row.order.indexOf((await block(after))._id);
       const order = [...row.order];
       order.splice(at === -1 ? order.length : at + 1, 0, created);
       await ctx.db.patch("blocks", row._id, { order });

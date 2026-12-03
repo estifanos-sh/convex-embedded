@@ -48,7 +48,12 @@ Respelled:
     author, which the chunks its answer carries hold. So the row holds what plain Convex's run
     writes, and the device keeps no revision of a write that applied (mutations/revisions.yaml,
     Archive). The comparison looks nothing up and is made only where the handler's write is not
-    `render(S + ops)`.
+    `render(S + ops)`. The record's run makes it by digest: the call hands it the digest of
+    `render(S + ops)` with the ids the call found spelled hosted, and the run answers the digest of
+    its write, not the write, where that write with each id the run inserted or found spelled as
+    its device minted it holds that digest and names none of those minted ids; the call spells
+    `render(S + ops)` with every id it found, its run's among them, and holds it to that digest.
+    So a record's answer carries no held value its call already holds.
   from: [Held, Pair, principles.Convex, principles.NoLoss, principles.Cost]
 
 Carried:

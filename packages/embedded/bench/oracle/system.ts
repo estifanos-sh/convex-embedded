@@ -880,7 +880,11 @@ export class System {
         await heads.reads(pushed.counter, new Set(), at === 0, ROWS, async () => undefined),
       );
       const unnamed = stands.get(PLACE.table, PLACE.rowId, ROWS).get(PLACE.name) ?? this.#row.value;
-      const preparing = await heads.prepare(pushed, async () => undefined);
+      const preparing = await heads.prepare(
+        pushed,
+        async () => undefined,
+        () => undefined,
+      );
       if (ended) await System.#ahead(heads, sending.slice(at + 1), fields.slice(at + 1));
       const named = preparing.kind === "ready" ? preparing.held[0] : undefined;
       if (named !== undefined && !Values.equal(unnamed, named.read ?? this.#row.value))
@@ -973,7 +977,16 @@ export class System {
       if (held === undefined) return;
       const pushed = System.#pushed(record, held);
       await heads.reads(pushed.counter, new Set(), false, ROWS, async () => undefined);
-      if ((await heads.prepare(pushed, async () => undefined)).kind !== "refused") continue;
+      if (
+        (
+          await heads.prepare(
+            pushed,
+            async () => undefined,
+            () => undefined,
+          )
+        ).kind !== "refused"
+      )
+        continue;
       heads.drop(pushed);
       return;
     }

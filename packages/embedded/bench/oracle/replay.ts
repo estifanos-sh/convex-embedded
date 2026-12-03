@@ -286,6 +286,8 @@ export interface Split {
   readonly order: Value;
   /** The bytes the device's push and its settle wrote, by table. */
   readonly written: ReadonlyMap<string, number>;
+  /** What crossed each function call of the device's pushes, by name. */
+  readonly crossed: ReadonlyMap<string, { calls: number; args: number; result: number }>;
 }
 
 /** What the `reset` shape left ({@link Replay.reset}): the documents the reset left of each table
@@ -887,9 +889,12 @@ export class Replay {
    * the id the device minted for it (docs/spec/fields/lineage.yaml, Held). Plain Convex's handler
    * places the id its insert returned, the same row, so every record applies, none answered
    * replaced (docs/spec/fields/lineage.yaml, Respelled), and the order holds the new blocks by
-   * their hosted ids where the device placed them.
+   * their hosted ids where the device placed them. `filled` more hosted splits fill the order
+   * between its two first blocks; where `named`, each record names the block it goes after by id, the
+   * one the record before it inserted, as `papers:insert` does, so each runs alone. What crossed
+   * each function call of the device's pushes is counted.
    */
-  async split(splits: number): Promise<Split> {
+  async split(splits: number, filled = 0, named = false): Promise<Split> {
     return await this.#quiet(async () => {
       const key = this.#key();
       const order = (): Value =>
@@ -903,16 +908,18 @@ export class Replay {
       };
       const verdicts: string[] = [];
       const written = new Map<string, number>();
+      const crossed = new Map<string, { calls: number; args: number; result: number }>();
       try {
         await this.#guard(async () => {
           await this.#registry.mutation("notes:block", { key });
           const rowId = hosted(key);
           this.#ids.set(key, rowId);
           const first = this.#key();
+          const middle = Array.from({ length: filled }, () => this.#key());
           const last = this.#key();
-          for (const each of [first, last])
+          for (const each of [first, ...middle, last])
             await this.#registry.mutation("notes:split", { key: each, into: key });
-          for (const each of [first, last]) this.#ids.set(each, hosted(each));
+          for (const each of [first, ...middle, last]) this.#ids.set(each, hosted(each));
           await this.#settle();
           const viewed = await this.#block(rowId);
           const sent: Sent[] = [];
@@ -930,7 +937,9 @@ export class Replay {
             sent.push(
               this.#sent(
                 "split",
-                { key: next, into: key, after },
+                named
+                  ? { key: next, into: key, after, placed: anchor }
+                  : { key: next, into: key, after },
                 this.#counter,
                 next,
                 false,
@@ -944,10 +953,15 @@ export class Replay {
           }
           const before = new Map(this.#store.written);
           let left = sent;
-          for (let pushes = 0; left.length > 0; pushes += 1) {
-            if (pushes >= 8) this.#fail("threw", "the device's splits never answered");
-            const { answered, unstarted } = await this.#push(left);
-            left = await this.#rekey(left.slice(answered), unstarted);
+          this.#registry.crossings = crossed;
+          try {
+            for (let pushes = 0; left.length > 0; pushes += 1) {
+              if (pushes >= 8) this.#fail("threw", "the device's splits never answered");
+              const { answered, unstarted } = await this.#push(left);
+              left = await this.#rekey(left.slice(answered), unstarted);
+            }
+          } finally {
+            this.#registry.crossings = undefined;
           }
           await this.#settle();
           for (const [table, bytes] of this.#store.written)
@@ -965,7 +979,9 @@ export class Replay {
               "refused",
               `${splits} split(s) naming the rows they insert: ${verdicts.join(" ")}, plain Convex applies each`,
             );
-          const want = [first, ...placed, last].map((each) => this.#ids.get(each) ?? each);
+          const want = [first, ...placed, ...middle, last].map(
+            (each) => this.#ids.get(each) ?? each,
+          );
           const render = await this.#store.read(this.#store.now, async (ctx) => {
             const field = await Field.open(
               queried(ctx),
@@ -984,10 +1000,10 @@ export class Replay {
                 `the block's order ${what} holds ${JSON.stringify(held)}, plain Convex ${JSON.stringify(want)}`,
               );
         });
-        return { verdicts, order: order(), written };
+        return { verdicts, order: order(), written, crossed };
       } catch (error) {
         if (error instanceof Stop)
-          return { failure: error.failure, verdicts, order: order(), written };
+          return { failure: error.failure, verdicts, order: order(), written, crossed };
         throw error;
       }
     });

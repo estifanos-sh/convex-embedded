@@ -486,7 +486,15 @@ export class Carry {
           await hand(new Set([...needed, ...missed]));
         }
         const pushed = Carry.#pushed(entry);
-        if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+        if (
+          (
+            await heads.prepare(
+              pushed,
+              async () => undefined,
+              () => undefined,
+            )
+          ).kind !== "ready"
+        )
           throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
         await heads.judge(
           pushed,
@@ -643,7 +651,11 @@ export class Carry {
           clock: counter,
           held: entries,
         };
-        const prepared = await heads.prepare(pushed, async () => undefined);
+        const prepared = await heads.prepare(
+          pushed,
+          async () => undefined,
+          () => undefined,
+        );
         if (prepared.kind !== "ready") {
           if (stand !== "member") throw new EmbeddedInvariantError("carry: a wide record refused");
           refused = true;
@@ -917,7 +929,15 @@ export class Carry {
         new Set(rest.map((rowId) => `${TABLE}\u0000${rowId}`)),
       );
       const pushed = { ...Carry.#pushed(first[0] ?? Carry.#none()), held: first };
-      if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+      if (
+        (
+          await heads.prepare(
+            pushed,
+            async () => undefined,
+            () => undefined,
+          )
+        ).kind !== "ready"
+      )
         throw new EmbeddedInvariantError("carry: the first record refused");
       await heads.judge(
         pushed,
@@ -1061,7 +1081,15 @@ export class Carry {
           clock: counter,
           held: entries,
         };
-        if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+        if (
+          (
+            await heads.prepare(
+              pushed,
+              async () => undefined,
+              () => undefined,
+            )
+          ).kind !== "ready"
+        )
           throw new EmbeddedInvariantError("carry: a sibling push refused");
         await heads.judge(
           pushed,
@@ -1338,7 +1366,15 @@ export class Carry {
           else stands.add(handed);
           if (at === 1) seen = stands.get(TABLE, Carry.#row(0), rows).get("f0") ?? this.shape.items;
           const pushed = Carry.#pushed(entry);
-          if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+          if (
+            (
+              await heads.prepare(
+                pushed,
+                async () => undefined,
+                () => undefined,
+              )
+            ).kind !== "ready"
+          )
             throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
           await heads.judge(
             pushed,
@@ -1376,7 +1412,15 @@ export class Carry {
           new Set([`${TABLE}\u0000${entry.rowId}`]),
           async () => undefined,
         );
-        if ((await heads.prepare(Carry.#pushed(entry), async () => undefined)).kind !== "ready")
+        if (
+          (
+            await heads.prepare(
+              Carry.#pushed(entry),
+              async () => undefined,
+              () => undefined,
+            )
+          ).kind !== "ready"
+        )
           throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
       }
       heads.unrun();

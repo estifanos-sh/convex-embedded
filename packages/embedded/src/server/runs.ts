@@ -374,7 +374,10 @@ export class Runs {
   static #replaced(this: void, replayed: Replayed | Pending): boolean {
     return (
       ("outcome" in replayed && replayed.outcome === "head") ||
-      (replayed.heads ?? []).some(({ written, kept }) => written !== undefined || kept === true)
+      (replayed.heads ?? []).some(
+        ({ written, respelled, kept }) =>
+          written !== undefined || respelled !== undefined || kept === true,
+      )
     );
   }
 

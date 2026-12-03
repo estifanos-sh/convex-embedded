@@ -19,6 +19,7 @@ import type { Value } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
 import { Carry, type Stand } from "./carry";
+import { Replay } from "./replay";
 import { FIELDED } from "./fielded";
 import reds from "./reds.json";
 import { type History, Random, type Step } from "./history";
@@ -26,6 +27,7 @@ import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metering, System } from "./system";
 import type { Versions } from "./store";
+import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 
 export type Axis = "items" | "history" | "records" | "pending" | "writers";
 
@@ -40,6 +42,12 @@ export const AXES: readonly (readonly [Axis, number])[] = [
   ["pending", 20],
   ["writers", 20],
 ];
+/** {@link Growth.answered}'s records a call, and its order's `s` in blocks: two chunks' worth of
+ * ids at `s`. */
+const ANSWERED = 8;
+const ORDER = 200;
+/** The transport the records of {@link Growth.answered} run alone through. */
+const ANSWER = "_embedded/transport/notes:split";
 /** A text's `s` on the items axis, in characters. */
 const CHARACTERS = 2000;
 /** A map's `s` on the items axis, in keys: its `10s` stays under Convex's 1,024 fields an
@@ -384,6 +392,52 @@ export class Growth {
     return { pairs, worst };
   }
 
+  /** {@link Respelled}: a call of {@link ANSWERED} alone records, each inserting a block and
+   * placing it in a held order after the block the record before it inserted, by that block's id
+   * (the live `inserts` check's `papers:insert`), over an order of `s` and `10s` blocks: the bytes
+   * each record's run answers, per record. A run that answers what it wrote whole answers the order
+   * whole each record. */
+  static async answered(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const counted = async (filled: number) => {
+      const left = await new Replay(SEED).split(ANSWERED, filled, true);
+      const run = left.crossed.get(ANSWER);
+      return { failure: left.failure, result: run?.result ?? 0, calls: run?.calls ?? 0 };
+    };
+    const [small, big] = [await counted(ORDER), await counted(10 * ORDER)];
+    for (const [n, ran] of [
+      [ORDER, small],
+      [10 * ORDER, big],
+    ] as const)
+      if (ran.failure !== undefined || ran.calls !== ANSWERED) {
+        print(
+          `growth: RED deployment list answered: at ${n} blocks ${ran.failure === undefined ? `${ran.calls} of ${ANSWERED} records ran alone` : `${ran.failure.check}: ${ran.failure.message}`}; replay: oracle growth answered`,
+        );
+        return { pairs: 0, failed: 1 };
+      }
+    const judged = new Judged([[small.result, small.calls]], [[big.result, big.calls]]);
+    print(
+      `growth: deployment list answered ${ORDER} -> ${10 * ORDER} blocks: ${ANSWERED} alone records' runs answer ${(small.result / small.calls).toFixed(0)} -> ${(big.result / big.calls).toFixed(0)} B a record (${judged.growth.toFixed(2)}x)`,
+    );
+    if (judged.red)
+      found({
+        side: "deployment",
+        kind: "list",
+        axis: "answered",
+        op: "run",
+        counter: "wire",
+        small: judged.small,
+        big: judged.big,
+        growth: judged.growth,
+        units: judged.units,
+        seed: SEED,
+      });
+    return { pairs: 1, failed: 0 };
+  }
+
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
    * kind, over the plain list's and tree's histories at `s` and `10s` items. */
   static async fielded(
@@ -512,6 +566,10 @@ export class Growth {
       print(
         `growth: deployment items, a list and a tree whose items declare a cell: ${fielded.pairs} pairs judged`,
       );
+    }
+    if (kinds.length === KINDS.length && axes.includes("items")) {
+      const answered = await Growth.answered(report, print);
+      reds += answered.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const carried = await Growth.carried(report);

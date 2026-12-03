@@ -49,6 +49,8 @@ import { type Capture, memberKey, type Render } from "./capture";
 import type { Installation } from "./installation";
 import { Digests } from "./digests";
 import { Same } from "./same";
+import { digest } from "../component/chunked/version";
+import { Respelled as Spelling } from "./respelled";
 import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import { Paged } from "./paged";
@@ -73,6 +75,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
@@ -82,6 +85,12 @@ import type {
   Runs,
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
+
+/** {@link Respelled}: a run's hosted ids spelled as their devices minted them, and those minted ids. */
+interface Unspelled {
+  readonly spelling: Spelling;
+  readonly minted: ReadonlySet<string>;
+}
 
 /** {@link Rendered}: a merge's row as its view's cuts render it, rendered once for its push and its store. */
 interface Merged {
@@ -530,8 +539,11 @@ export class Replays {
       })),
     };
     const heads: Wrote[] = [];
+    let unspelled: Unspelled | undefined;
+    const unspelling = (): Unspelled =>
+      (unspelled ??= Replays.#unspelled(minted, capture.lineages.learned(replay.named, took)));
     for (const head of replay.heads ?? []) {
-      const { table, rowId, name, digest: expected, unminted, moved, emptied } = head;
+      const { table, rowId, name, digest: expected, unminted, spelled, moved, emptied } = head;
       const place = { table, rowId, name };
       const held = (await capture.ledger.left(table, rowId, name))?.value;
       const left = held === null && emptied !== true ? this.#empty(table, name) : held;
@@ -552,8 +564,8 @@ export class Replays {
                 place,
                 left,
                 capture.digest(table, rowId, name, left),
-                expected,
-                unminted,
+                { expected, unminted, spelled },
+                unspelling,
               );
       heads.push(wrote);
       const ref = Lineage.ref(table, rowId, name);
@@ -765,7 +777,10 @@ export class Replays {
   /** A record left its field as its `expected` digest names, no other value. */
   static #exact(this: void, wrote: Wrote): boolean {
     return (
-      wrote.written === undefined && wrote.unminted === undefined && wrote.unwritten === undefined
+      wrote.written === undefined &&
+      wrote.respelled === undefined &&
+      wrote.unminted === undefined &&
+      wrote.unwritten === undefined
     );
   }
 
@@ -779,18 +794,48 @@ export class Replays {
   }
 
   /** {@link Carried}: what the handler left of a held field it wrote, judged by `render(S + ops)`'s
-   * digest and by its unminted form's, the items the record added written new. */
+   * digest and by its unminted form's, the items the record added written new; and
+   * ({@link Respelled}) by its spelled form's, the ids the run took or found spelled as their
+   * devices minted them, where the run left none of those minted spellings. */
   static #wrote(
     this: void,
     place: { table: string; rowId: string; name: string },
-    left: unknown,
+    left: Value,
     at: string,
-    expected: string,
-    unminted: string | undefined,
+    { expected, unminted, spelled }: { expected: string; unminted?: string; spelled?: string },
+    unspelling: () => Unspelled,
   ): Wrote {
     if (at === expected) return place;
     if (at === unminted) return { ...place, unminted: true };
+    const { spelling, minted } = unspelling();
+    const minting = spelling.written(left);
+    const found = minting === left ? at : digest(minting);
+    if (found === (spelled ?? expected) && !Replays.#names(left, minted))
+      return { ...place, respelled: at };
     return { ...place, written: left };
+  }
+
+  /** {@link Respelled}: the run's pairs, each hosted id spelled as its device minted it. */
+  static #unspelled(
+    this: void,
+    took: ReadonlyMap<string, string>,
+    learned: readonly { id: string; lineage: string }[],
+  ): Unspelled {
+    const spelled = new Map(took);
+    for (const { id, lineage } of learned) if (lineage !== id) spelled.set(id, lineage);
+    return {
+      spelling: new Spelling((id) => spelled.get(id)),
+      minted: new Set(spelled.values()),
+    };
+  }
+
+  /** Whether `value` holds one of `ids`, as a string or a key. */
+  static #names(this: void, value: unknown, ids: ReadonlySet<string>): boolean {
+    if (ids.size === 0) return false;
+    if (typeof value === "string") return ids.has(value);
+    if (Array.isArray(value)) return value.some((item) => Replays.#names(item, ids));
+    if (typeof value !== "object" || value === null || value instanceof ArrayBuffer) return false;
+    return Object.entries(value).some(([key, item]) => ids.has(key) || Replays.#names(item, ids));
   }
 
   static #field(

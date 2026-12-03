@@ -116,6 +116,9 @@ export const headValidator = () =>
     expected: v.optional(v.any()),
     digest: v.string(),
     unminted: v.optional(v.string()),
+    /** `expected`'s digest with each id the call found spelled hosted, where that is not `digest`
+     * (docs/spec/fields/lineage.yaml, Respelled). */
+    spelled: v.optional(v.string()),
     moved: v.optional(v.literal(true)),
     /** The counter of the call's record before it on the field whose `expected` `read` is. */
     after: v.optional(v.number()),
@@ -170,6 +173,10 @@ export const wroteValidator = () =>
      * `seated`, what the record read of it ({@link SeatedLaw}). */
     unwritten: v.optional(v.literal(true)),
     seated: v.optional(v.literal(true)),
+    /** The handler wrote `expected` spelled hosted, by the ids the call found and those its run
+     * took or found: the digest of what it wrote, which the call's spelling of `expected` holds
+     * to, so the value crosses no call (docs/spec/fields/lineage.yaml, Respelled). */
+    respelled: v.optional(v.string()),
     /** The run left its seat of the field, the call's hold storing over it: the digest of the value
      * it left, and its row as the hold patches it, the bytes beside the field's and its version
      * entries, and its whole size, which the hold's patch reads ({@link SeatedLaw}). */
