@@ -36,7 +36,7 @@ import type {
   System,
   Viewed,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -472,6 +472,49 @@ export class Meter {
       databaseQueries: spend("databaseQueries"),
       documentsRead: spend("documentsRead"),
       bytesRead: spend("bytesRead"),
+    };
+  }
+
+  /**
+   * {@link Nested}: `metrics` as a call handed `budget` starts under them, each metric it names left
+   * no more than the budget (convex-backend `TransactionLimits::from_budget`).
+   */
+  static handed(
+    this: void,
+    metrics: TransactionMetrics,
+    budget: TransactionLimits,
+  ): TransactionMetrics {
+    const out = { ...metrics };
+    for (const metric of Limit.METRICS) {
+      const amount = budget[metric];
+      if (amount === undefined) continue;
+      const { used, remaining } = metrics[metric];
+      out[metric] = { used, remaining: Math.min(remaining, amount) };
+    }
+    return out;
+  }
+
+  /**
+   * {@link Nested}: of `standing`, what plain Convex's run read and this one did not as a call
+   * handed `budget` starts, what the call's run still counts: Convex caps the call at what the
+   * transaction spent as it started and the budget, which `standing` leaves alone, so only what
+   * the room `metrics` show past the budget does not absorb.
+   */
+  static budgeted(
+    this: void,
+    standing: Read,
+    metrics: TransactionMetrics,
+    budget: TransactionLimits,
+  ): Read {
+    const left = (metric: keyof Read) => {
+      const amount = budget[metric];
+      if (amount === undefined) return standing[metric];
+      return Math.max(0, standing[metric] - Math.max(0, metrics[metric].remaining - amount));
+    };
+    return {
+      databaseQueries: left("databaseQueries"),
+      documentsRead: left("documentsRead"),
+      bytesRead: left("bytesRead"),
     };
   }
 

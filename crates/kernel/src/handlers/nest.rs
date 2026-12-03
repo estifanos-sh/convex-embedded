@@ -11,7 +11,7 @@ use storage::StorageError;
 use storage::push::Call;
 use value::{Object, Value};
 
-use super::meter::{COUNT, METRICS, Mark, Meter, carried, filed};
+use super::meter::{COUNT, METRICS, Mark, Meter, Metric, carried, filed};
 use super::registry::{Placement, canonical, component, scope_of};
 use super::revision::RESTORE;
 use super::session::{Fault, Session, fault, invalid, text, typed, unsupported};
@@ -151,19 +151,18 @@ impl Session<'_, '_> {
         // docs/spec/runtime/meta.yaml, Uncharged: a stale query starts on its own meter, so its
         // start, its frame and its narrowed limits are that meter's, never its caller's.
         let stale = stale.then(|| self.enter());
-        // docs/spec/runtime/limits/transactions.yaml, Guarded: Convex sets the limits a call is
-        // handed before its context runs, so its start spends inside them.
-        let limits = match self.budget(argument) {
-            Ok(limits) => limits,
+        let (arguments, limits) = match Self::budget(argument).and_then(|budget| {
+            self.metered(
+                &name,
+                kind == Kind::Mutation,
+                function.context,
+                &args,
+                budget.as_deref(),
+            )
+        }) {
+            Ok(metered) => metered,
             Err(error) => {
                 self.leave(stale);
-                return Err(error);
-            }
-        };
-        let arguments = match self.metered(&name, kind == Kind::Mutation, function.context, &args) {
-            Ok(arguments) => arguments,
-            Err(error) => {
-                self.unbudget(limits, stale);
                 return Err(error);
             }
         };
@@ -220,7 +219,7 @@ impl Session<'_, '_> {
         let args = argument.get("args").unwrap_or(&empty);
         // Convex Auth's modules keep no context (`experimental_reuseContext`), so a call's loads
         // read in the transaction itself, where a later call's dedupe with them.
-        self.metered(SESSION_NAME, false, 0, args)?;
+        self.metered(SESSION_NAME, false, 0, args, None)?;
         let asked = args.get("sessionId").and_then(Value::as_str);
         let own = self
             .state
@@ -273,20 +272,23 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// The bytes of a call's `args`, which the meter counts.
+    /// The bytes of a call's `args`, which the meter counts, and the limits in force before its
+    /// `budget` narrowed them, when it names one.
     fn metered(
         &mut self,
         name: &str,
         mutation: bool,
         context: usize,
         args: &Value,
-    ) -> Result<usize, Fault> {
+        budget: Option<&[(Metric, u64)]>,
+    ) -> Result<(usize, Option<[u64; COUNT]>), Fault> {
         let arguments = 2 + args.size();
-        self.state
+        let limits = self
+            .state
             .meter
-            .called(name, mutation, arguments, context)
+            .called(name, mutation, arguments, context, budget)
             .map_err(typed)?;
-        Ok(arguments)
+        Ok((arguments, limits))
     }
 
     /// docs/spec/mutations/nested.yaml, Framed: a call of an application mutation, counted before
@@ -386,8 +388,8 @@ impl Session<'_, '_> {
         Err(typed(StorageError::Exceeded(refusal)))
     }
 
-    /// The limits in force before the call's `transactionLimits` narrowed them, when it names any.
-    fn budget(&mut self, argument: &Value) -> Result<Option<[u64; COUNT]>, Fault> {
+    /// What the call's `transactionLimits` let each metric it names grow by, when it names any.
+    fn budget(argument: &Value) -> Result<Option<Vec<(Metric, u64)>>, Fault> {
         let Some(budget) = argument.get("transactionLimits") else {
             return Ok(None);
         };
@@ -415,7 +417,7 @@ impl Session<'_, '_> {
                 }
             }
         }
-        Ok(Some(self.state.meter.within(&named)))
+        Ok(Some(named))
     }
 
     /// Undoes a call refused before its frame: the limits its `transactionLimits` narrowed, and the

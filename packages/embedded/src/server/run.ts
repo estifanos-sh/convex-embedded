@@ -1,5 +1,10 @@
 import { getFunctionName } from "convex/server";
-import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+import type {
+  GenericDataModel,
+  GenericMutationCtx,
+  TransactionLimits,
+  TransactionMetrics,
+} from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
@@ -43,7 +48,7 @@ import type { Owned, Run as RunLaw } from "../../../../docs/spec/mutations/repla
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Carried } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Members } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Members, Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Guarded, Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -299,15 +304,17 @@ export class Run {
    * {@link Guarded}: each call the handler makes starts only while its metrics hold back what the
    * module it reaches adds, for every call spends its module's context again as it starts. `called`
    * is the function the call reaches, a replicated mutation's transport, whose call the context's
-   * own guard then counts checked.
+   * own guard then counts checked; a call `handed` `transactionLimits` only while they hold it back
+   * too, for Convex sets them before the call's context runs ({@link Nested}).
    */
-  async #guard(called: unknown): Promise<void> {
+  async #guard(called: unknown, handed?: TransactionLimits): Promise<TransactionMetrics> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
-    Meter.held(
-      Meter.spent(metrics, this.#standing),
-      Meter.plus(this.installation.loads.of(called), this.#owing()),
-    );
+    const spent = Meter.spent(metrics, this.#standing);
+    const load = this.installation.loads.of(called);
+    Meter.held(spent, Meter.plus(load, this.#owing()));
+    if (handed !== undefined) Meter.held(Meter.handed(spent, handed), load);
     this.opened.covered?.add(Meter.module(called));
+    return metrics;
   }
 
   /** {@link Replay}: of what a record still spends, what a nested call's run holds as read, its
@@ -383,14 +390,14 @@ export class Run {
           return await queries(reference, args, options);
         });
       }),
-      runMutation: mutationCall((reference, args) => {
+      runMutation: mutationCall((reference, args, options) => {
         const path = componentPath(reference);
         if (path !== undefined)
           return turn.queue(async () => {
             await this.#guard(reference);
             return await this.revisions.call(path, reference, args);
           });
-        return this.#nested(reference, args);
+        return this.#nested(reference, args, options?.transactionLimits);
       }),
       scheduler: {
         runAfter: (delay, reference, ...args) =>
@@ -419,9 +426,14 @@ export class Run {
   /**
    * A nested call of an application mutation, which the manifest places as replicated: Convex runs
    * it as a subtransaction, joined to this run, on a generator this run's next draw seeds, as the
-   * device runs it ({@link Seated}), once the run's call before it returned ({@link Serial}).
+   * device runs it ({@link Seated}), once the run's call before it returned ({@link Serial}), under
+   * the `transactionLimits` it was `handed` ({@link Nested}).
    */
-  #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
+  #nested(
+    reference: MutationRef,
+    args: Record<string, unknown>,
+    handed: TransactionLimits | undefined,
+  ): Promise<unknown> {
     const application = applicationName(reference);
     const key = application === undefined ? undefined : this.#count(Frames.function(application));
     if (this.#settling)
@@ -438,7 +450,9 @@ export class Run {
       return Promise.reject(error);
     }
     this.#joined = true;
-    return this.capture.turn.queue(async () => await this.#call(reference, args, entropy, key));
+    return this.capture.turn.queue(
+      async () => await this.#call(reference, args, handed, entropy, key),
+    );
   }
 
   /** {@link Framed} */
@@ -461,13 +475,15 @@ export class Run {
   async #call(
     reference: MutationRef,
     args: Record<string, unknown>,
+    handed: TransactionLimits | undefined,
     entropy: number | undefined,
     key: string | undefined,
   ): Promise<unknown> {
     await this.#seat();
     const name = getFunctionName(reference);
     const transport = Transport.reference<"mutation">(name);
-    await this.#guard(transport);
+    const metrics = await this.#guard(transport, handed);
+    const standing = Meter.more(this.#standing, Run.#read(this.#owing()));
     const replay = this.#snapshot(key);
     const carried = {
       ...args,
@@ -476,7 +492,7 @@ export class Run {
           counters: { ...this.counters, contexts: this.opened.count + 1 },
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
-          unmetered: Meter.more(this.#standing, Run.#read(this.#owing())),
+          unmetered: handed === undefined ? standing : Meter.budgeted(standing, metrics, handed),
           ...(this.opened.room === undefined ? {} : { room: this.opened.room }),
           named: this.capture.lineages.given(args),
           numbers: this.capture.lineages.numbers,
@@ -489,7 +505,12 @@ export class Run {
       throw (this.#late ??= inadmissible("limitExceeded", Limit.arguments(name, size)));
     let joined: Joined;
     try {
-      joined = Crossed.decode(joinedValidator(), await this.ctx.runMutation(transport, carried));
+      joined = Crossed.decode(
+        joinedValidator(),
+        handed === undefined
+          ? await this.ctx.runMutation(transport, carried)
+          : await this.ctx.runMutation(transport, carried, { transactionLimits: handed }),
+      );
     } catch (error) {
       this.capture.clearMaterialized();
       this.opened.past ??= Meter.past(error);

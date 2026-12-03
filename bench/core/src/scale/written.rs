@@ -12,8 +12,9 @@
 //! patching the rows of a run plain Convex patches whole in one transaction, which the
 //! deployment's replay must apply. Then a nested call an application hands `transactionLimits`:
 //! its start spends inside them, as Convex sets a call's limits before its context runs, so a call
-//! handed as many index ranges as its handler reads is refused on the device `limitExceeded`, and
-//! one handed room past its start applies.
+//! handed as many index ranges as its handler reads is refused `limitExceeded` on the device and by
+//! the deployment's hosted run, where plain Convex's run of it fails, and one handed room past its
+//! start applies; the least each hands it and applies is one.
 
 use std::process::ExitCode;
 
@@ -350,30 +351,36 @@ impl Written {
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded: `ceilings:narrow`'s nested call
     /// reading `NARROWED` index ranges, handed as many, which its start leaves too few, is refused
-    /// on the device `limitExceeded`, writing nothing; handed `NARROWED` past a load and an eighth of
-    /// Convex's index ranges, more than the module's start reads, its record applies.
+    /// `limitExceeded`, writing nothing, on the device and by the deployment's hosted run alike, where
+    /// plain Convex's run of the same call (`raw:narrow`) fails; handed `NARROWED` past a load and an
+    /// eighth of Convex's index ranges, more than the module's start reads, its record applies. The
+    /// least index ranges each of the device and the deployment's hosted run hands the call and
+    /// applies are one, which the deployment's replay of the device's record at it applies
+    /// (docs/spec/runtime/meta.yaml, Nested).
     fn narrowed(&mut self, failures: &mut Vec<String>) -> Result<(), String> {
-        const NARROWED: u32 = 10;
-        let args = |ranges: u32| {
-            Value::Object({
-                let mut object = Object::new();
-                object.insert("run", text("written-narrowed"));
-                object.insert("reads", number(NARROWED));
-                object.insert("ranges", number(ranges));
-                object
-            })
-        };
-        let tight = self.sent("ceilings:narrow", &args(NARROWED))?;
+        let tight = self.sent("ceilings:narrow", &narrow(NARROWED))?;
         let room = NARROWED
             + u32::try_from(Limits::LOAD_INDEX_RANGES + Limits::INDEX_RANGES / 8)
                 .map_err(|error| error.to_string())?;
-        let roomy = self.sent("ceilings:narrow", &args(room))?;
+        let roomy = self.sent("ceilings:narrow", &narrow(room))?;
+        let hosted = self.respond("ceilings:narrow", &narrowed(NARROWED))?;
+        let plain = self.respond("raw:narrow", &narrowed(NARROWED))?;
         println!(
-            "written narrowed: {NARROWED} reads handed {NARROWED} index ranges, {tight}; handed {room}, {roomy}"
+            "written narrowed: {NARROWED} reads handed {NARROWED} index ranges, {tight}; hosted, {hosted}; plain, {plain}; handed {room}, {roomy}"
         );
         if !(tight.starts_with("device:") && tight.contains("limitExceeded")) {
             failures.push(format!(
                 "narrowed: a nested call handed {NARROWED} index ranges reading {NARROWED}, which plain Convex refuses as its start spends inside them, {tight}"
+            ));
+        }
+        if hosted != "EMBEDDED_INADMISSIBLE limitExceeded" {
+            failures.push(format!(
+                "narrowed: the deployment's hosted run of a nested call handed {NARROWED} index ranges reading {NARROWED}, which plain Convex refuses ({plain}), {hosted}"
+            ));
+        }
+        if plain == "applied" {
+            failures.push(format!(
+                "narrowed: plain Convex's control of a nested call handed {NARROWED} index ranges reading {NARROWED} applied"
             ));
         }
         if roomy != "applied" {
@@ -381,24 +388,85 @@ impl Written {
                 "narrowed: a nested call handed {room} index ranges reading {NARROWED}, {roomy}"
             ));
         }
+        let device = self.least(room, |written, ranges| {
+            Ok(!written
+                .sent("ceilings:narrow", &narrow(ranges))?
+                .starts_with("device:"))
+        })?;
+        let replayed = self.sent("ceilings:narrow", &narrow(device))?;
+        let hosted = self.least(room, |written, ranges| {
+            Ok(written.respond("ceilings:narrow", &narrowed(ranges))? == "applied")
+        })?;
+        let plain = self.least(room, |written, ranges| {
+            Ok(written.respond("raw:narrow", &narrowed(ranges))? == "applied")
+        })?;
+        let below = device.saturating_sub(1);
+        let refused = [
+            self.sent("ceilings:narrow", &narrow(below))?,
+            self.respond("ceilings:narrow", &narrowed(below))?,
+            self.respond("raw:narrow", &narrowed(plain.saturating_sub(1)))?,
+        ];
+        println!(
+            "written narrowed: the least index ranges a nested call reading {NARROWED} applies handed: device {device} (its record {replayed}), deployment hosted {hosted}, plain Convex {plain}; one below, device {}, hosted {}, plain {}",
+            refused[0], refused[1], refused[2]
+        );
+        if !(refused[0].starts_with("device:") && refused[0].contains("limitExceeded")) {
+            failures.push(format!(
+                "narrowed: a nested call handed {below} index ranges, one below the least the device applies, {}",
+                refused[0]
+            ));
+        }
+        if refused[1] != "EMBEDDED_INADMISSIBLE limitExceeded" {
+            failures.push(format!(
+                "narrowed: the deployment's hosted run of a nested call handed {below} index ranges, one below the least it applies, {}",
+                refused[1]
+            ));
+        }
+        if replayed != "applied" {
+            failures.push(format!(
+                "narrowed: the device ran a nested call handed {device} index ranges, which the deployment {replayed}"
+            ));
+        }
+        if device != hosted {
+            failures.push(format!(
+                "narrowed: the device applies a nested call handed {device} index ranges at least, the deployment's hosted run {hosted}"
+            ));
+        }
         Ok(())
     }
 
-    /// How the deployment answers `size` run as another client runs it, hosted: past one of
-    /// Convex's write limits, refused typed, naming the limit
-    /// (docs/spec/runtime/limits/transactions.yaml, Convex).
-    fn hosted(&mut self, size: Size) -> Result<String, String> {
-        self.runs += 1;
-        let response = self.socket.respond(
-            "ceilings:fill",
-            &serde_json::json!({
-                "run": format!("written-{}", self.runs),
-                "rows": size.rows,
-                "bytes": size.bytes,
-                "last": size.last,
-                "dry": false,
-            }),
-        )?;
+    /// The least of `0..=high` that `applies`, which `high` must.
+    fn least(
+        &mut self,
+        high: u32,
+        applies: fn(&mut Self, u32) -> Result<bool, String>,
+    ) -> Result<u32, String> {
+        if !applies(self, high)? {
+            return Err(format!("narrowed: handed {high} index ranges refused"));
+        }
+        let [mut low, mut high] = [0, high];
+        while low < high {
+            let middle = u32::midpoint(low, high);
+            if applies(self, middle)? {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        Ok(low)
+    }
+
+    /// How the deployment answers `name` with `args` run as another client runs it, hosted:
+    /// applied, refused typed by its code and refusal, failed untyped, or its transaction lost and
+    /// the socket closed.
+    fn respond(&mut self, name: &str, args: &serde_json::Value) -> Result<String, String> {
+        let response = match self.socket.respond(name, args) {
+            Ok(response) => response,
+            Err(error) if error.contains("closed its socket") => {
+                return Ok(format!("lost: {error}"));
+            }
+            Err(error) => return Err(error),
+        };
         if response["success"] == true {
             return Ok("applied".to_owned());
         }
@@ -416,6 +484,43 @@ impl Written {
             ),
         })
     }
+
+    /// How the deployment answers `size` run as another client runs it, hosted: past one of
+    /// Convex's write limits, refused typed, naming the limit
+    /// (docs/spec/runtime/limits/transactions.yaml, Convex).
+    fn hosted(&mut self, size: Size) -> Result<String, String> {
+        self.runs += 1;
+        let run = format!("written-{}", self.runs);
+        self.respond(
+            "ceilings:fill",
+            &serde_json::json!({
+                "run": run,
+                "rows": size.rows,
+                "bytes": size.bytes,
+                "last": size.last,
+                "dry": false,
+            }),
+        )
+    }
+}
+
+/// The index ranges `ceilings:narrow`'s nested call reads.
+const NARROWED: u32 = 10;
+
+/// `ceilings:narrow`'s arguments as the device calls it, its nested call handed `ranges`.
+fn narrow(ranges: u32) -> Value {
+    Value::Object({
+        let mut object = Object::new();
+        object.insert("run", text("written-narrowed"));
+        object.insert("reads", number(NARROWED));
+        object.insert("ranges", number(ranges));
+        object
+    })
+}
+
+/// [`narrow`] as another client sends it.
+fn narrowed(ranges: u32) -> serde_json::Value {
+    serde_json::json!({ "run": "written-narrowed", "reads": NARROWED, "ranges": ranges })
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {

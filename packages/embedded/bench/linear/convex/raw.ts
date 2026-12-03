@@ -1,4 +1,8 @@
-import { internalMutationGeneric, internalQueryGeneric } from "convex/server";
+import {
+  internalMutationGeneric,
+  internalQueryGeneric,
+  makeFunctionReference,
+} from "convex/server";
 import { v } from "convex/values";
 
 import { Large } from "../large";
@@ -48,4 +52,34 @@ export const count = internalQueryGeneric({
         .withIndex("by_run", (q) => q.eq("run", run))
         .collect()
     ).length,
+});
+
+const narrowing = makeFunctionReference<"mutation", { run: string; reads: number }>("raw:narrowed");
+
+/** `ceilings:narrowed` as plain Convex runs it: `reads` reads of keys no row holds, each an index
+ * range of its own. */
+export const narrowed = internalMutationGeneric({
+  args: { run: v.string(), reads: v.number() },
+  handler: async (ctx, { run, reads }) => {
+    for (let n = 0; n < reads; n++)
+      await ctx.db
+        .query("ceilings")
+        .withIndex("by_run", (q) => q.eq("run", `${run}:${n}`))
+        .first();
+    return null;
+  },
+});
+
+/** `ceilings:narrow` as plain Convex runs it, the `written` gate's `narrowed` control. */
+export const narrow = internalMutationGeneric({
+  args: { run: v.string(), reads: v.number(), ranges: v.number() },
+  handler: async (ctx, { run, reads, ranges }) => {
+    await ctx.db.insert("ceilings", { run, n: -1, body: "" });
+    await ctx.runMutation(
+      narrowing,
+      { run, reads },
+      { transactionLimits: { databaseQueries: ranges } },
+    );
+    return null;
+  },
 });

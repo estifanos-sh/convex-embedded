@@ -752,12 +752,43 @@ impl Meter {
     /// holds the `context` its module's reused context adds free, as the build counted it, or a
     /// call's load where it counted none, beside what the replay is predicted to spend.
     fn guarded(&self, context: usize) -> Result<(), StorageError> {
-        let held = if context == 0 {
+        self.reserve(&[(Metric::DatabaseQueries, Self::reserved(context) as u64)])
+    }
+
+    /// The index ranges a call's start holds back: its module's `context` as the build counted
+    /// it, or a call's load where it counted none.
+    fn reserved(context: usize) -> usize {
+        if context == 0 {
             Limits::CALL_INDEX_RANGES
         } else {
             context
-        };
-        self.reserve(&[(Metric::DatabaseQueries, held as u64)])
+        }
+    }
+
+    /// docs/spec/runtime/meta.yaml, Nested: refuses a call handed `budget` too few index ranges
+    /// for its start, before its load, as the deployment refuses it before Convex runs the call.
+    fn fits(&self, budget: &[(Metric, u64)], context: usize) -> Result<(), StorageError> {
+        let metric = Metric::DatabaseQueries;
+        match budget.iter().find(|(held, _)| *held == metric) {
+            Some(&(_, amount)) if Self::reserved(context) as u64 > amount => {
+                Err(refuse(metric, self.inside(metric).saturating_add(amount)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Spends `ranges` of a nested call's start: a replay predicts them, inside the limits in
+    /// force; a page's run spends them.
+    fn start(&mut self, replaying: bool, ranges: usize) -> Result<(), StorageError> {
+        if replaying {
+            self.started = self.started.saturating_add(ranges as u64);
+            self.predict(&[(Metric::DatabaseQueries, ranges)])
+        } else {
+            self.charge(&[(
+                Metric::DatabaseQueries,
+                i64::try_from(ranges).unwrap_or(i64::MAX),
+            )])
+        }
     }
 
     /// The index ranges the deployment's calls of the component's `fields` function `name` add:
@@ -1130,22 +1161,26 @@ impl Meter {
 
     /// A nested call of `name` in a guarded run, a replay's or a page's: refused unless its module's
     /// `context` is free, at every call, for each spends its module's context again as it starts
-    /// (docs/spec/runtime/limits/transactions.yaml, Guarded);
-    /// then the modules it loads,
-    /// once a function, since a call's reads of them merge with the last's, and its module's
-    /// `context` at every call, which Convex adds by count, both of which a
-    /// page's run spends and a replay predicts; for a replay, besides, for a mutation of the component's, the
-    /// revision it names; for an application function's, the seat of what the run wrote since its
-    /// last (docs/spec/mutations/nested.yaml, Seated), and a frame of its own once nothing refused it.
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded), and, handed `budget`, unless the
+    /// budget holds it; then the modules it loads, once a function, since a call's reads of them
+    /// merge with the last's, spent before the call's `budget` narrows the limits in force, for
+    /// Convex validates a call in its caller's transaction before it sets the call's limits, and
+    /// its module's `context` at every call, which Convex adds by count inside them
+    /// (docs/spec/runtime/meta.yaml, Nested), both of which a page's run spends and a replay
+    /// predicts; for a replay, besides, for a mutation of the component's, the revision it names;
+    /// for an application function's, the seat of what the run wrote since its last
+    /// (docs/spec/mutations/nested.yaml, Seated), and a frame of its own once nothing refused it.
+    /// Answers the limits to restore with [`Self::restore`] where `budget` narrowed them.
     pub(crate) fn called(
         &mut self,
         name: &str,
         mutation: bool,
         arguments: usize,
         context: usize,
-    ) -> Result<(), StorageError> {
+        budget: Option<&[(Metric, u64)]>,
+    ) -> Result<Option<[u64; COUNT]>, StorageError> {
         if self.replay.is_none() && !self.page {
-            return Ok(());
+            return Ok(budget.map(|budget| self.within(budget)));
         }
         let component = name.starts_with(COMPONENT);
         let replaying = self.replay.is_some();
@@ -1156,29 +1191,40 @@ impl Meter {
             self.seat()?;
         }
         self.guarded(context)?;
-        let load = Self::load(&mut self.loaded, name) + context;
-        if replaying {
-            self.started = self.started.saturating_add(load as u64);
-            self.predict(&[(Metric::DatabaseQueries, load)])?;
-            if mutation && component {
+        if let Some(budget) = budget {
+            self.fits(budget, context)?;
+        }
+        let load = Self::load(&mut self.loaded, name);
+        self.start(replaying, load)?;
+        let held = budget.map(|budget| self.within(budget));
+        let started = self.start(replaying, context).and_then(|()| {
+            if replaying && mutation && component {
                 self.predict(&[
                     (Metric::DocumentsRead, 1),
                     (Metric::BytesRead, Limits::COMPONENT_ROW_BYTES),
                     (Metric::DocumentsWritten, 1),
                     (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
-                ])?;
+                ])
+            } else {
+                Ok(())
             }
-        } else {
-            self.charge(&[(
-                Metric::DatabaseQueries,
-                i64::try_from(load).unwrap_or(i64::MAX),
-            )])?;
+        });
+        if let Err(error) = started {
+            if let Some(held) = held {
+                self.restore(held);
+            }
+            return Err(error);
         }
         if !component && let Some(replay) = &mut self.replay {
-            Self::frame(replay)?;
+            if let Err(error) = Self::frame(replay) {
+                if let Some(held) = held {
+                    self.restore(held);
+                }
+                return Err(error);
+            }
             replay.frames.push(Frame::default());
         }
-        Ok(())
+        Ok(held)
     }
 
     /// A nested mutation attempted, whatever then refuses it: the caller's lookups that found no
@@ -1372,7 +1418,7 @@ impl Meter {
         }];
         for at in 0..calls {
             let id = format!("nests:{at}");
-            replay.called(WRITE, true, size, context)?;
+            replay.called(WRITE, true, size, context, None)?;
             replay.point("nests", &id)?;
             replay.rewritten("nests", &id, size, size, &merged, false)?;
             replay.returned(WRITE);

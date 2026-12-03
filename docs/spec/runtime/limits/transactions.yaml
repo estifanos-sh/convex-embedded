@@ -277,8 +277,8 @@ Guarded:
     replicated mutation's transport); a call the deployment makes of its component counts it
     as Convex does, at each call, but the one call a handler's check covered. The device checks the
     same at each nested call of its run of a record, a dry run's too, and of a page, beside what the
-    replay is predicted to spend, a call handed `transactionLimits` inside them, its start spent
-    within them (runtime/meta.yaml, Nested), and checks the deployment's own calls it predicts (a lookup, a
+    replay is predicted to spend, a call handed `transactionLimits` inside them as the deployment
+    checks it, its load spent before them and its context within them (runtime/meta.yaml, Nested), and checks the deployment's own calls it predicts (a lookup, a
     collection pass) at each; the replay's settle after the handler starts on what the push holds
     back for it (Replay); a run with no record, a job a device that does
     not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none.

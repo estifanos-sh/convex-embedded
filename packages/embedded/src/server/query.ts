@@ -15,6 +15,7 @@ import type {
   GenericQueryCtx,
   QueryBuilder,
   RegisteredQuery,
+  TransactionLimits as Limits,
 } from "convex/server";
 import { getFunctionName } from "convex/server";
 import {
@@ -370,7 +371,11 @@ export function queryCall<DataModel extends GenericDataModel>(
 }
 
 export function mutationCall<DataModel extends GenericDataModel>(
-  call: (reference: Reference<"mutation">, args: Record<string, unknown>) => Promise<unknown>,
+  call: (
+    reference: Reference<"mutation">,
+    args: Record<string, unknown>,
+    options?: { transactionLimits?: Limits | undefined },
+  ) => Promise<unknown>,
 ): GenericMutationCtx<DataModel>["runMutation"] {
   return call as GenericMutationCtx<DataModel>["runMutation"];
 }

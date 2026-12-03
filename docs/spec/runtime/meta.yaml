@@ -15,10 +15,18 @@ Nested:
   rule: >-
     A nested `runQuery` or `runMutation` may grow each metric its `transactionLimits` names that
     much past the transaction's spend before it starts, never past the limit in force, until it
-    ends: Convex sets them before the call's context runs, so the index ranges its start reads
-    (runtime/limits/transactions.yaml, Guarded) spend inside them.
-  from: [principles.Convex]
-  checked: [nested]
+    ends: Convex validates the call in its caller's transaction, then sets them, then runs the
+    call's context, so the reads validating a function the first time (`loadIndexRanges`) spend
+    before them and the index ranges its context reads (runtime/limits/transactions.yaml, Guarded)
+    inside them. A replicated run's call carries them to the deployment's, a record's replay and a
+    hosted run alike, which hands them to Convex's call of the function's transport, its join and
+    answer inside them as its handler's reads are; a call handed fewer index ranges than its
+    context reads is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, on the
+    device and the deployment, where plain Convex's call loses the transaction, and what the
+    deployment read as the call started and plain Convex's run would have read besides spends
+    only the room the transaction had past the budget.
+  from: [principles.Convex, principles.Typed]
+  checked: [nested, ceiling]
 
 Stale:
   rule: >-
