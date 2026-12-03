@@ -184,7 +184,8 @@ Untyped:
     the queue drains, calls carry batches again. A record that fails alone goes as its stub naming
     the failure, which the deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping a
     `rejected` revision. A failure answering the stub, typed or not (Convex answers a mutation
-    untyped only for a deterministic error, closing the socket on any other), or a call of no
+    untyped only for a deterministic error, closing the socket on any other and on a limit a
+    nested call crossed as it started (Closed)), or a call of no
     record, blames none, and ends replication with its code (sync/replication.yaml, Terminal). The
     stub names the failure by the code and message its error carries, never the rest of its data. As
     a failure follows at most a halving or an answer's doubling, a failed call of k records, f of
@@ -224,9 +225,20 @@ Closed:
     last of them is answered (Untyped), from its receipt if the call ran (Lost), and a close
     bounds no later call: Convex closes for a conflict or its load, and a network drop sends
     nothing, so a close says nothing of a size. A call of one record goes again as it was,
-    as Convex's client sends its own, and a close refuses no record.
+    as Convex's client sends its own, and a close refuses no record. A close naming one of
+    Convex's transaction limits is none of these: Convex fails a nested call that crosses a limit
+    as it starts, before its handler can catch it, by upgrading the limit's deterministic error to
+    a system error, which closes the socket with 1011 and the limit's code (`TooManyReads`) as its
+    reason, and its replay crosses it again on every socket. The call on a socket so closed failed
+    as an untyped failure's does (Untyped): its records halved, one record going as its stub, which
+    the deployment refuses `EMBEDDED_REJECTED` unrun, never sent again as it was.
   from: [Batch, Serial, Lost, Untyped, principles.Convex, principles.OnePath, principles.NoLoss]
   source:
+    - name: Convex nested calls and close frames
+      what: >-
+        `run_udf` upgrades a nested call's deterministic error to an operational internal server
+        error, which `close_frame` closes with 1011 and the error's short code
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs
     - name: Convex function runner and sync worker
       what: >-
         a mutation whose commit conflicts past `UDF_EXECUTOR_OCC_MAX_RETRIES` returns its error

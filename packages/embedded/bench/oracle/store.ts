@@ -6,6 +6,7 @@
  * over a few hundred documents stays a few milliseconds.
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
 import { TableNumber } from "../../src/lib/table";
@@ -104,7 +105,7 @@ class Scan implements AsyncIterable<Doc> {
   async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
-    this.txn.used.databaseQueries += 1;
+    this.txn.interval();
     const fields = this.txn.versions.fields(this.table, this.#index);
     const read: Read = {
       table: this.table,
@@ -200,6 +201,8 @@ export type Used = Record<
 class Txn {
   #copied = new Map<string, Map<string, Doc>>();
   readonly written = new Set<Doc>();
+  /** The modules whose context the transaction loaded. */
+  readonly #loaded = new Set<string>();
   readonly reads: Read[] = [];
   readonly writes: Write[] = [];
   readonly used: Used = {
@@ -222,6 +225,30 @@ class Txn {
     readonly writable: boolean,
     private readonly version: number,
   ) {}
+
+  /** One index range or point read, as Convex records an interval: past `indexRanges` the read
+   * fails with Convex's text, and so does every later one, since the count never falls. */
+  interval(): void {
+    this.used.databaseQueries += 1;
+    if (this.versions.limited && this.used.databaseQueries > LIMITS.indexRanges)
+      throw new Error(Limit.text("databaseQueries"));
+  }
+
+  /**
+   * A nested call of `module` starting: its first in the transaction loads the module's context,
+   * `callIndexRanges` reads. A load past `indexRanges` loses the transaction: Convex fails the
+   * nested call before its handler runs and upgrades the deterministic error to a system one no
+   * handler can catch (convex-backend `isolate/src/environment/udf/async_syscall.rs` `run_udf`),
+   * so the whole mutation fails and its socket closes ({@link Versions.lost}).
+   */
+  load(module: string): void {
+    if (!this.versions.limited || this.#loaded.has(module)) return;
+    this.#loaded.add(module);
+    this.used.databaseQueries += LIMITS.callIndexRanges;
+    if (this.used.databaseQueries <= LIMITS.indexRanges) return;
+    this.versions.lost = Versions.LOST;
+    throw new Error(Limit.text("databaseQueries"));
+  }
 
   table(name: string): ReadonlyMap<string, Doc> {
     return this.#copied.get(name) ?? this.base.get(name) ?? new Map<string, Doc>();
@@ -281,6 +308,7 @@ class Txn {
     get: async (table: string, id?: string) => {
       this.versions.counted.gets += 1;
       this.versions.meter("gets", 1);
+      this.interval();
       const name = id === undefined ? this.#owner(table) : table;
       const key = id ?? table;
       this.reads.push({ table: name, id: key });
@@ -384,6 +412,8 @@ export interface Ctx {
   readonly runQuery: (reference: unknown, args: { writers: string[] }) => Promise<number[]>;
   /** {@link Txn.mark} */
   readonly mark: () => () => void;
+  /** {@link Txn.load} */
+  readonly load: (module: string) => void;
   /** What the transaction spent so far. */
   readonly used: Used;
 }
@@ -397,7 +427,13 @@ export class Versions {
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads. */
   readonly counted = { ranges: 0, gets: 0 };
-  /** The newest committed mutation's read and write sets. */
+  /** Whether Convex's limit on index ranges binds ({@link Txn.interval}, {@link Txn.load}): the
+   * deployment behind the in-process sync socket alone holds it. */
+  limited = false;
+  /** The short code of the error that lost the running or last mutation's transaction, as
+   * Convex's close frame names it; none while no nested call lost it ({@link Txn.load}). */
+  lost: string | undefined;
+  static readonly LOST = "TooManyReads";
   /** What the last committed write spent. */
   spent: Readonly<Used> | undefined;
   footprint: { readonly reads: readonly Read[]; readonly writes: readonly Write[] } = {
@@ -526,13 +562,20 @@ export class Versions {
           Object.fromEntries(
             Object.entries(txn.used).map(([metric, used]) => [
               metric,
-              { used, remaining: Number.MAX_SAFE_INTEGER - used },
+              {
+                used,
+                remaining:
+                  (this.limited && metric === "databaseQueries"
+                    ? LIMITS.indexRanges
+                    : Number.MAX_SAFE_INTEGER) - used,
+              },
             ]),
           ),
       },
       // The fold's one nested query, its writers' stale lows: none past 0.
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
       mark: () => txn.mark(),
+      load: (module) => txn.load(module),
       used: txn.used,
     };
   }
@@ -551,10 +594,12 @@ export class Versions {
     const base = this.#versions[this.now];
     if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
     const txn = new Txn(base, this, true, this.now);
+    this.lost = undefined;
     this.#writing += 1;
     const out = await body(this.#ctx(txn, this.now)).finally(() => {
       this.#writing -= 1;
     });
+    if (this.lost !== undefined) throw new Error(Limit.text("databaseQueries"));
     const ts = Versions.ts(this.now + 1);
     for (const doc of txn.written)
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;

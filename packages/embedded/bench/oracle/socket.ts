@@ -16,9 +16,13 @@
  * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
  * true}`: every waiting job run, each answered to the core's session with a transition), every
  * later mutation of one path failed untyped (`{"fail": path}`, `{"fail": null}` to stop), as Convex
- * fails a mutation with a deterministic error such as a transaction limit, or a new connection
+ * fails a mutation with a deterministic error such as a transaction limit, the transaction of
+ * every later mutation calling one path lost (`{"lose": path}`, `{"lose": null}` to stop), as a
+ * nested call crossing a limit as its module loads loses it, or a new connection
  * (`{"connect": true}`, which clears the query set as a new session's); one JSON line
- * out the frames it answers (`{"frames": [text]}`): to another client's mutation its response
+ * out the frames it answers (`{"frames": [text]}`), and the close a lost transaction ends the
+ * core's socket with (`"closed": {code, reason}`, Convex's 1011 and the error's short code, its
+ * frames none); to another client's mutation its response
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
  * the scheduled jobs run so far by name and the documents they read and wrote (`{"frames": [],
  * "ran": {name: runs}, "jobs": {runs, read, written}}`); `{"written": true}` the bytes every
@@ -89,6 +93,13 @@ class Socket {
   readonly #queries = new Map<number, Subscribed>();
   #set = 0;
   #ts = 0;
+  /** convex-backend `errors/src/lib.rs` `close_frame`: a system error closes with 1011. */
+  static readonly INTERNAL = 1011;
+  /** The close the last frame was answered with, instead of frames: a mutation whose
+   * transaction was lost fails as a system error, which Convex's sync worker answers by closing
+   * the socket with the error's code and short message (convex-backend `sync/src/worker.rs`,
+   * `local_backend/src/subs/mod.rs`). */
+  closed: { code: number; reason: string } | undefined;
   /** Whether the scheduler is held: a job a mutation schedules waits for the release. */
   #held = false;
   /** The path every mutation of which fails untyped, run or not. */
@@ -110,6 +121,7 @@ class Socket {
       new Map(tables.map((table, at) => [table, 10_001 + at])),
       installation.indexes,
     );
+    this.#store.limited = true;
     this.#registry = new Registry(this.#store);
     this.#registry.add("embedded:push", push);
     this.#registry.add("embedded:pull", pull);
@@ -230,6 +242,7 @@ class Socket {
     const requestId = counted(frame, "requestId");
     const args: unknown = frame.args;
     const name = String(frame.udfPath);
+    this.#store.lost = undefined;
     let response: Record<string, JSONValue>;
     try {
       if (name === this.#failing)
@@ -255,6 +268,11 @@ class Socket {
         result: error instanceof Error ? error.message : String(error),
         ...(data === undefined ? {} : { errorData: convexToJson(Registry.value(data)) }),
       };
+    }
+    const lost = this.#store.lost;
+    if (lost !== undefined && own) {
+      this.closed = { code: Socket.INTERNAL, reason: lost };
+      return [];
     }
     const frames = [
       JSON.stringify({
@@ -288,6 +306,13 @@ class Socket {
 
   hold(): string[] {
     this.#held = true;
+    return [];
+  }
+
+  /** Loses the transaction of every later mutation that calls `path`, or none once `path` is
+   * absent ({@link Registry.losing}). */
+  lose(path: string | undefined): string[] {
+    this.#registry.losing = path;
     return [];
   }
 
@@ -369,6 +394,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const frame: unknown = Reflect.get(Object(asked), "frame");
   const other: unknown = Reflect.get(Object(asked), "other");
   const failing: unknown = Reflect.get(Object(asked), "fail");
+  const losing: unknown = Reflect.get(Object(asked), "lose");
   if (Reflect.get(Object(asked), "ran") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
     continue;
@@ -384,12 +410,18 @@ for await (const line of createInterface({ input: process.stdin })) {
         ? await socket.other(other)
         : failing !== undefined
           ? socket.fail(typeof failing === "string" ? failing : undefined)
-          : Reflect.get(Object(asked), "hold") === true
-            ? socket.hold()
-            : Reflect.get(Object(asked), "release") === true
-              ? await socket.release()
-              : socket.connect();
-  process.stdout.write(`${JSON.stringify({ frames })}\n`);
+          : losing !== undefined
+            ? socket.lose(typeof losing === "string" ? losing : undefined)
+            : Reflect.get(Object(asked), "hold") === true
+              ? socket.hold()
+              : Reflect.get(Object(asked), "release") === true
+                ? await socket.release()
+                : socket.connect();
+  const closed = socket.closed;
+  socket.closed = undefined;
+  process.stdout.write(
+    `${JSON.stringify(closed === undefined ? { frames } : { frames, closed })}\n`,
+  );
 }
 Object.assign(console, quiet);
 process.stderr.write(`socket pulls ${JSON.stringify(Object.fromEntries(socket.pulls))}\n`);

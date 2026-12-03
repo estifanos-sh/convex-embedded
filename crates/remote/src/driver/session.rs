@@ -135,6 +135,34 @@ enum End {
     Offline,
 }
 
+/// convex-backend `errors/src/lib.rs` `close_frame`: the code a socket closes with for an
+/// operational internal server error, the class `run_udf` upgrades a nested call's deterministic
+/// error to, its short code kept as the close's reason.
+const SYSTEM_CLOSE: u32 = 1011;
+
+/// The short codes of Convex's transaction and execution limits (convex-backend
+/// `database/src/reads.rs`, `database/src/writes.rs`, `model/src/scheduled_jobs/mod.rs`,
+/// `isolate/src/timeout.rs`), each raised as an error Convex holds deterministic.
+const LIMITS: [&str; 10] = [
+    "TooManyReads",
+    "TooManyDocumentsRead",
+    "TooManyBytesRead",
+    "QueryScannedTooManyDocumentsError",
+    "QueryScannedTooMuchDataError",
+    "TooManyWrites",
+    "TooManyBytesWritten",
+    "TooManyFunctionsScheduled",
+    "ScheduledFunctionsArgumentsTooLarge",
+    "SystemTimeoutError",
+];
+
+/// docs/spec/sync/push.yaml, Closed: the limit a close names when the deployment closed with a
+/// system error carrying a limit's code, which a nested call crossing that limit as it starts
+/// raises; none for any other close.
+fn lost(reason: &str, code: Option<u32>) -> Option<String> {
+    (code == Some(SYSTEM_CLOSE) && LIMITS.contains(&reason)).then(|| reason.to_owned())
+}
+
 impl End {
     const fn closed(reason: &str, code: Option<u32>) -> Self {
         if code.is_some() && !reason.is_empty() {
@@ -218,6 +246,9 @@ pub(crate) struct Session {
     pub close: Close,
     pub silence: Silence,
     pub last_close_reason: String,
+    /// docs/spec/sync/push.yaml, Closed: the transaction-limit code the deployment closed the
+    /// session's last open socket with, which only a deterministic failure of a call on it names.
+    pub(crate) lost: Option<String>,
     /// The session's failed attempts in a row, none while a socket the deployment answered stands,
     /// nor a transfer's wait on the shared clock (docs/spec/mutations/online.yaml, Offline).
     drops: u32,
@@ -268,6 +299,7 @@ impl Session {
             close: Close::Unknown,
             silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
+            lost: None,
             drops: 0,
             answered: None,
             results_ts: None,
@@ -455,6 +487,9 @@ impl Session {
     pub(crate) fn closed(&mut self, socket: OpId, reason: String, code: Option<u32>) -> bool {
         match self.link {
             Link::Open { socket: held } | Link::Connecting { socket: held } if held == socket => {
+                if matches!(self.link, Link::Open { .. }) {
+                    self.lost = lost(&reason, code);
+                }
                 let end = End::closed(&reason, code);
                 let reason = match code {
                     Some(code) if reason.is_empty() => format!("closed with code {code}"),

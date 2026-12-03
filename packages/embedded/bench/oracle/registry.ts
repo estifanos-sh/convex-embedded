@@ -23,7 +23,8 @@ import * as rev from "../../src/component/rev";
 import * as rows from "../../src/component/rows";
 import * as steps from "../../src/component/steps";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import type { Ctx, Doc, Used, Versions } from "./store";
+import { Limit } from "../../src/lib/limit";
+import { type Ctx, type Doc, type Used, Versions } from "./store";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
@@ -163,6 +164,7 @@ export class Registry {
       ) => {
         const { name: called, run } = this.#handler(reference);
         const given = crossed(args ?? {});
+        this.#start(ctx, called);
         const answered =
           options?.useStaleSnapshot === true
             ? await this.store.read(this.store.now, async (read) =>
@@ -180,6 +182,7 @@ export class Registry {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
         const { name: called, run } = this.#handler(reference);
         const given = crossed(args ?? {});
+        this.#start(ctx, called);
         const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
         handed.calls += 1;
         handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;
@@ -195,6 +198,19 @@ export class Registry {
         }
       },
     };
+  }
+
+  /** Where set, the function whose every nested call loses its caller's transaction, as one
+   * crossing a limit as its module loads does ({@link Ctx.load}). */
+  losing: string | undefined;
+
+  /** A nested call of `name` starting in `ctx`'s transaction: its module's load. */
+  #start(ctx: Ctx, name: string): void {
+    if (name === this.losing) {
+      this.store.lost = Versions.LOST;
+      throw new Error(Limit.text("databaseQueries"));
+    }
+    ctx.load(name.slice(0, name.lastIndexOf(":")));
   }
 
   #cross(name: string, args: unknown, result: unknown): void {

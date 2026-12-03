@@ -50,6 +50,8 @@
 //!   searched over the same deployment, replication idle after each push (`keeps.rs`).
 //! - `ended <pack> <socket> [dir]`: replication ended for good by a stub's untyped failure while
 //!   calls and watches wait on the deployment, each answered that failure (`ended.rs`).
+//! - `closed <pack> <socket> [dir]`: a record whose replay loses the deployment's transaction,
+//!   which closes the socket with a limit's code, refused once and never sent again (`closed.rs`).
 //! - `collected <pack> <socket> [dir]`: a held field's writes ended by its row's delete, before,
 //!   between and after the device's push, over the same deployment (`collected.rs`).
 //! - `seeded <pack> <socket> [dir]`: the log-kind fields of rows a device inserts, held on the
@@ -87,6 +89,7 @@ mod carried;
 mod carry;
 mod ceiling;
 mod cleared;
+mod closed;
 mod collected;
 mod deleted;
 mod device;
@@ -209,6 +212,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("parts") => parts::run(&args[1..]),
         Some("keeps") => keeps::run(&args[1..]),
         Some("ended") => ended::run(&args[1..]),
+        Some("closed") => closed::run(&args[1..]),
         Some("parity") => parity::run(&args[1..]),
         Some("first") => first::run(&args[1..]),
         Some("foreign") => foreign::run(&args[1..]),
@@ -232,7 +236,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | first | foreign | forwarded | collected | seeded | spread | refiled | unread | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | ended | closed | first | foreign | forwarded | collected | seeded | spread | refiled | unread | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

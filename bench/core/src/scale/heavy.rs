@@ -35,6 +35,10 @@ pub(super) struct Socket {
     /// The documents the last [`Self::write`]'s transaction read and wrote, as the deployment
     /// counted them.
     pub(super) spent: Option<(u64, u64)>,
+    /// The close the last exchange answered instead of frames: its code and reason.
+    closed: Option<(u32, String)>,
+    /// The sockets the deployment closed, each with the reason its close named.
+    pub(super) closes: Vec<String>,
 }
 
 impl Socket {
@@ -55,6 +59,8 @@ impl Socket {
             sent: BTreeMap::new(),
             heard: None,
             spent: None,
+            closed: None,
+            closes: Vec::new(),
         })
     }
 
@@ -98,6 +104,13 @@ impl Socket {
 
     fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
         let answer = self.line(line)?;
+        self.closed = answer["closed"]["code"]
+            .as_u64()
+            .and_then(|code| u32::try_from(code).ok())
+            .map(|code| {
+                let reason = answer["closed"]["reason"].as_str().unwrap_or("");
+                (code, reason.to_owned())
+            });
         Ok(answer["frames"]
             .as_array()
             .into_iter()
@@ -173,6 +186,14 @@ impl Socket {
             .map(drop)
     }
 
+    /// Loses the transaction of every later mutation that calls `path`, as a nested call crossing
+    /// a Convex limit as its module loads does: Convex closes the socket with 1011 and the limit's
+    /// code rather than answer. None once `path` is `None`.
+    pub(super) fn lose(&mut self, path: Option<&str>) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "lose": path }).to_string())
+            .map(drop)
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         self.answering(driven, &|_| false)
@@ -229,6 +250,15 @@ impl Socket {
                             replies.push(CoreInput::Frame {
                                 socket,
                                 text: text.into(),
+                            });
+                        }
+                        if let Some((code, reason)) = self.closed.take() {
+                            self.current = u32::MAX;
+                            self.closes.push(reason.clone());
+                            replies.push(CoreInput::Closed {
+                                socket,
+                                reason,
+                                code: Some(code),
                             });
                         }
                     }
