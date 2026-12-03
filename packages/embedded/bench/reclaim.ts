@@ -45,7 +45,12 @@ export interface Wire {
   batches: { replicaId: string; replicaRoot: string; records: number }[];
   /** How the deployment answered the records of its batches, by outcome. */
   outcomes: Map<string, number>;
-  /** The held fields' writes the deployment answered replaced by its correction. */
+  /**
+   * The held fields' writes the deployment answered replaced by its correction: the answer's
+   * `held` as `encodeAnswer` sends it, pages of `{ verdict, correction? }`, one replaced with no
+   * correction a retraction, which keeps no revision (`docs/spec/mutations/revisions.yaml`,
+   * Archive).
+   */
   replaced: number;
 }
 
@@ -75,9 +80,10 @@ export interface Wire {
  * note's insert, which sends no row of a collaborative field, is answered `none`. A rich text's
  * moved rows render on the deployment what their runs wrote, and keep no revision. A plain text's
  * run at head appends after the twin's keystrokes where the moved rows render beside them, so the
- * deployment replaces each with its correction, and each keeps the after-image the device showed
- * as a revision (`docs/spec/mutations/revisions.yaml`, Archive): the archives are the replaced
- * writes, each one an after-image the device showed. The second note lands under the prefix the first
+ * deployment replaces each with its correction, and each is applied as Head, keeping the
+ * after-image the device showed as a revision (`docs/spec/mutations/revisions.yaml`, Archive): the
+ * archives are the replaced writes, each one an after-image the device showed, and no record is
+ * rejected. The second note lands under the prefix the first
  * note bound: every batch names one root, and the deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
  * and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.reclaim.json` and exits
  * 1 when red.
@@ -117,7 +123,7 @@ export class ReclaimCheck {
         lost: failures.filter((failure) => failure.includes("lost") || failure.includes("neither"))
           .length,
         intended: {
-          heads: 0,
+          heads: played.reduce((sum, one) => sum + one.replaced, 0),
           rejected: 0,
         },
         happened: {
@@ -300,8 +306,9 @@ export class ReclaimCheck {
     return {
       idle,
       matches,
-      heads: 0,
-      rejected: archives.length,
+      heads: archives.length,
+      rejected: wire.outcomes.get("rejected") ?? 0,
+      replaced: wire.replaced,
       reclaim: {
         name: how.name,
         reclaimed,
@@ -361,15 +368,20 @@ export class ReclaimCheck {
     const parsed = ReclaimCheck.parse(message);
     if (parsed?.type !== "MutationResponse" || parsed.success !== true) return;
     const result = parsed.result as
-      | { answers?: { outcome?: string; held?: { each?: string } }[] }
+      | {
+          answers?: {
+            outcome?: string;
+            held?: { verdict?: string; correction?: unknown }[][];
+          }[];
+        }
       | null
       | undefined;
     for (const answer of result?.answers ?? []) {
       if (typeof answer.outcome === "string")
         wire.outcomes.set(answer.outcome, (wire.outcomes.get(answer.outcome) ?? 0) + 1);
-      wire.replaced += Array.from(answer.held?.each ?? "").filter(
-        (verdict) => verdict === "r",
-      ).length;
+      wire.replaced += (answer.held ?? [])
+        .flat()
+        .filter((held) => held.verdict === "replaced" && held.correction !== undefined).length;
     }
   }
 
