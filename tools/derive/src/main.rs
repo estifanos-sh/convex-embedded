@@ -87,13 +87,17 @@ fn answered(path: Option<&String>) -> ExitCode {
         eprintln!("usage: derive answered <fixture.json>");
         return ExitCode::FAILURE;
     };
-    let rows = match storage::json::value(&text) {
-        Ok(value::Value::Object(fixture)) => match fixture.get("rows") {
-            Some(value::Value::Array(rows)) => rows.clone(),
-            _ => Vec::new(),
-        },
-        Ok(_) | Err(_) => Vec::new(),
+    let Ok(value::Value::Object(fixture)) = storage::json::value(&text) else {
+        eprintln!("the answered fixture is not an object");
+        return ExitCode::FAILURE;
     };
+    let (Some(value::Value::String(seed)), Some(value::Value::Array(rows))) =
+        (fixture.get("seed"), fixture.get("rows"))
+    else {
+        eprintln!("the answered fixture names no seed and rows");
+        return ExitCode::FAILURE;
+    };
+    let sip = value::Sip::new(seed);
     if rows.is_empty() {
         eprintln!("the answered fixture names no rows");
         return ExitCode::FAILURE;
@@ -123,7 +127,7 @@ fn answered(path: Option<&String>) -> ExitCode {
             },
         };
         let mut wrote = remote::push::Wrote::new(image);
-        wrote.bind(key);
+        wrote.bind(key, &sip);
         println!("ANSWERED {at} {}", Hex::encode(&wrote.print));
     }
     ExitCode::SUCCESS

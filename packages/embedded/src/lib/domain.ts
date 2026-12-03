@@ -48,6 +48,8 @@ export class Domain {
   static readonly PAGE_ID = new Domain("convex-embedded/remote/page-id");
   /** A page row's fingerprint: its table, id, body, manifests and files. */
   static readonly MEMBER = new Domain("convex-embedded/remote/member");
+  /** The key a record's row prints are keyed by, from its seed. */
+  static readonly PRINT_KEY = new Domain("convex-embedded/remote/print-key");
   /** A queued mutation's logical fingerprint. */
   static readonly FINGERPRINT = new Domain("convex-embedded/remote/fingerprint");
   /** A Convex value's encoding, as a replay or page names it. */
@@ -127,6 +129,7 @@ export class Domain {
     ["SUBSCRIPTION_KEY", Domain.SUBSCRIPTION_KEY],
     ["PAGE_ID", Domain.PAGE_ID],
     ["MEMBER", Domain.MEMBER],
+    ["PRINT_KEY", Domain.PRINT_KEY],
     ["FINGERPRINT", Domain.FINGERPRINT],
     ["VALUE", Domain.VALUE],
     ["PLAIN", Domain.PLAIN],

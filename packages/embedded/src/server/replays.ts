@@ -560,7 +560,7 @@ export class Replays {
               return seat === undefined ? head : { ...head, seat };
             }),
           }),
-      rows: await capture.changes(new Digests(pushed.rows, minted)),
+      rows: await capture.changes(new Digests(pushed.rows, minted, pushed.randomSeed)),
       written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
         (rendering || plain) && !took.has(memberKey(table, id)) ? [{ table, rowId: id }] : [],
       ),

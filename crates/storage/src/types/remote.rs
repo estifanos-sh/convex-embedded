@@ -463,18 +463,27 @@ impl Fingerprint {
         Self { print }
     }
 
-    /// docs/spec/sync/push.yaml, Answered: a row a record wrote, by the first 8 bytes of its plain
-    /// hash crossed with its [`Self::withheld`] fingerprint, as `Prints.wrote`
-    /// (`packages/embedded/src/lib/prints.ts`) computes it: no `member` digest on either side.
+    /// docs/spec/sync/push.yaml, Answered: a row a record wrote, `None` once deleted, by the
+    /// [`value::Sip`] hash under its record's key of its id and then its body but its id and
+    /// creation time, each as the value encoding writes it, as `Prints.wrote`
+    /// (`packages/embedded/src/lib/prints.ts`) computes it.
     #[must_use]
-    pub fn row(table: &str, id: &str, plain: &str) -> Self {
-        let held = plain
-            .get(..16)
-            .and_then(value::Hex::array::<8>)
-            .unwrap_or_default();
-        let named = Self::withheld(table, id).print;
+    pub fn wrote(sip: &value::Sip, id: &str, row: Option<&value::Object>) -> Self {
+        let mut out = value::Writer::new();
+        out.str(id);
+        match row {
+            None => value::Value::Null.write(&mut out),
+            Some(row) => {
+                let kept = |(name, _): &(&str, &value::Value)| AuthoritativeRow::kept(name, &[]);
+                value::Value::object(
+                    &mut out,
+                    row.iter().filter(kept).count(),
+                    row.iter().filter(kept),
+                );
+            }
+        }
         Self {
-            print: std::array::from_fn(|at| held[at] ^ named[at]),
+            print: sip.hash(&out.finish()),
         }
     }
 
@@ -1046,7 +1055,7 @@ impl AuthoritativeRow {
 
     /// Whether the plain hash covers the field `name`: not the id, the creation time or a
     /// collaborative field.
-    fn kept(name: &str, collaborative: &[&str]) -> bool {
+    pub(crate) fn kept(name: &str, collaborative: &[&str]) -> bool {
         name != "_id" && name != "_creationTime" && !collaborative.contains(&name)
     }
 

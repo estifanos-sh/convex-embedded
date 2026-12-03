@@ -832,14 +832,15 @@ impl Wrote {
         }
     }
 
-    /// Names the row by `key`, the id the call names it by, once its values are bound.
-    pub fn bind(&mut self, key: String) {
+    /// Names the row by `key`, the id the call names it by, once its values are bound, its print
+    /// under `sip`, its record's key.
+    pub fn bind(&mut self, key: String, sip: &value::Sip) {
         let row = match &self.value {
             Some(Value::Object(row)) => Some(row),
             _ => None,
         };
         self.plain = storage::AuthoritativeRow::plain(row, &[]);
-        self.print = storage::Fingerprint::row(&self.table, &key, &self.plain).print;
+        self.print = storage::Fingerprint::wrote(sip, &key, row).print;
         self.key = key;
     }
 }

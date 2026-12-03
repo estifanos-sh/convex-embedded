@@ -1082,7 +1082,7 @@ export class Call {
     }
     if (this.#minted.size === 0 || answered.rows.every((change) => "at" in change))
       return answered.rows;
-    const digests = new Digests(pushed.rows, this.#minted);
+    const digests = new Digests(pushed.rows, this.#minted, pushed.randomSeed);
     return answered.rows.map((change) => {
       if ("at" in change) return change;
       return digests.change(

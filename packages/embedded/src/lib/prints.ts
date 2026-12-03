@@ -1,6 +1,7 @@
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
 import { record } from "./record";
+import type { Sip } from "./sip";
 import { Writer } from "./writer";
 import type { Fingerprint, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -23,15 +24,17 @@ export class Prints {
   }
 
   /**
-   * {@link Answered}: a row a record wrote, `null` once deleted, by the first 8 bytes of its
-   * plain hash crossed with the row's {@link withheld} fingerprint, so it costs the body's blocks
-   * alone and no `member` digest.
+   * {@link Answered}: a row a record wrote, `null` once deleted, by the {@link Sip} hash under its
+   * record's key of its id and then its body but its system fields, each as the value encoding
+   * writes it, so it costs the body's encoding and no SHA-256 block. The id names its table: a
+   * hosted id its table's number, a minted one its table's name.
    */
-  wrote(table: string, rowId: string, value: unknown, omitted: readonly string[] = []): Uint8Array {
-    const print = this.#hash(Domain.PLAIN, Prints.#body(value, omitted)).slice(0, 8);
-    const named = this.withheld(table, rowId);
-    for (let at = 0; at < 8; at += 1) print[at] = (print[at] ?? 0) ^ (named[at] ?? 0);
-    return print;
+  wrote(sip: Sip, rowId: string, value: unknown, omitted: readonly string[] = []): Uint8Array {
+    const out = this.#out;
+    out.clear();
+    out.str(rowId);
+    out.value(Prints.#body(value, omitted));
+    return sip.hash(out.finish());
   }
 
   static #body(this: void, value: unknown, omitted: readonly string[]): unknown {

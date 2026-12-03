@@ -39,6 +39,7 @@ const CONVEX_US = 62;
 /** Every cost at most this times its floor: the replay's insert beside plain Convex's. */
 const BOUND = 1.6;
 const ROUNDS = 5;
+const SEED = "0".repeat(32);
 
 type Calls = {
   inserts: number;
@@ -126,10 +127,10 @@ export class InsertCost {
       new DataView(bits.buffer).setUint32(12, at + 1);
       return Minted.text(TABLE, bits);
     });
-    const digests = new Digests(undefined, new Map(ids.map((id) => [id, id])));
+    const digests = new Digests(undefined, new Map(ids.map((id) => [id, id])), SEED);
     const prints = new Uint8Array(rows * 8);
     ids.forEach((id, n) =>
-      prints.set(digests.digest(TABLE, id, { run: "r", n, body: "", _id: id }), n * 8),
+      prints.set(digests.digest(id, { run: "r", n, body: "", _id: id }), n * 8),
     );
     return {
       replicaId: "1".repeat(32),
@@ -160,7 +161,7 @@ export class InsertCost {
             fields: [],
             logicalFingerprint: "",
             mutationTime: 1,
-            randomSeed: "0".repeat(32),
+            randomSeed: SEED,
             rows: prints.buffer,
             inserts: ids.join(","),
             schedules: [],

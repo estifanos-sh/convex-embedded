@@ -96,16 +96,21 @@ Sent:
 Answered:
   rule: >-
     A record goes with the digest of each row it wrote as its device holds it, in its images'
-    order: the first 8 bytes of the plain hash the store keeps of its image (its body but `_id`,
-    `_creationTime` and its collaborative fields, under the `plain` domain; `null` once deleted),
-    each crossed (xor) with the byte of the row's withheld fingerprint (sync/pages.yaml,
-    Fingerprint) at its place, of its table and its hosted id, or the id the device minted for a
-    row the record inserts; its files and fields left out, which its claim does not name. No
-    `member` digest: the deployment hashes each row it wrote once, its body's blocks alone, so a
-    replay of Convex's 16,000 inserts hashes no more than their bodies. A row answered as its
-    device holds it names the same table and id on both sides, so its bodies' plain hashes agree
-    in 64 bits, a preimage as the `member` print asked; two rows' prints collide at random, about
-    n²/2⁶⁵ among a record's n rows, and only within the device's own record. An id
+    order: SipHash-1-3 (Aumasson and Bernstein, 2012) under the key the first 16 bytes of the
+    `remote/print-key` digest of the record's seed's UTF-8 (a declared domain, so the wire contract
+    names the print), over the row's id as the value encoding writes a string's
+    length and UTF-8 (its hosted id, or the id the device minted for a row the record inserts,
+    either of which names its table) and then the value encoding of its image (its body but `_id`, `_creationTime` and its collaborative
+    fields; `null` once deleted); its files and fields left out, which its claim does not name. No
+    SHA-256 block and no `member` digest: the deployment encodes each row it wrote once and hashes
+    its id's and body's 8-byte words, so a replay of Convex's 16,000 inserts costs their encodings
+    and a SipHash round each word. The guarantee rests on the key: the seed is drawn by the device
+    from its entropy and travels only in its own push, so no other party can aim a row its data
+    shapes at another device's digest, against which SipHash is a PRF and a run's row unlike the
+    image matches it with probability 2⁻⁶⁴; the device itself can, and fools only its own copy,
+    which the next page holding the row answers again by its plain hash (sync/pages.yaml,
+    Fingerprint). Two rows' digests collide at random, about n²/2⁶⁵ among a record's n rows, and
+    only within the device's own record. An id
     inside the image of a row the record writes is the id the device minted for a row the call's
     records inserted so far, as the deployment spells it to compare. Its answer names a row the run left as that digest names it
     by the digest's place alone, with the values the row holds of its collaborative fields, which

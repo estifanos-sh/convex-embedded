@@ -57,10 +57,15 @@ export class DocumentSize {
 
   /**
    * The size of `row` stored as a document: its own `_id` and `_creationTime` when it holds them,
-   * else an `_id` of a hosted id `id` characters long and a `_creationTime`.
+   * else an `_id` of a hosted id `id` characters long and a `_creationTime`. `own` is the row's
+   * own size where a walk already measured it.
    */
-  static measure(row: Record<string, unknown>, id: number): number {
-    let bytes = DocumentSize.value(row);
+  static measure(
+    row: Record<string, unknown>,
+    id: number,
+    own: number = DocumentSize.value(row),
+  ): number {
+    let bytes = own;
     if (row._id === undefined) bytes += DocumentSize.id(id);
     if (row._creationTime === undefined) bytes += CREATION_BYTES;
     return bytes;

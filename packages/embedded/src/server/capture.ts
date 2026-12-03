@@ -1256,14 +1256,15 @@ export function bounded(
     );
     break;
   }
-  let nesting: number;
+  let measured: ReturnType<typeof Value.measure>;
   try {
-    ({ nesting } = Value.measure(stored));
+    measured = Value.measure(stored);
   } catch (error) {
     if (error instanceof EmbeddedError) throw hostedFailure(error);
     throw error;
   }
-  const shortest = DocumentSize.measure(stored, LIMITS.shortestId);
+  const { nesting } = measured;
+  const shortest = DocumentSize.measure(stored, LIMITS.shortestId, measured.own);
   const length = typeof id === "number" ? id : id(shortest);
   const bytes = stored._id === undefined ? shortest - LIMITS.shortestId + length : shortest;
   const oversized = DocumentSize.refusal(bytes) ?? Value.nested(nesting);

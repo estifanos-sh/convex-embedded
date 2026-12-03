@@ -49,9 +49,9 @@ interface Digests {
   Digests: new (
     rows: ArrayBuffer | undefined,
     minted: ReadonlyMap<string, string>,
+    seed: string,
   ) => {
     digest(
-      table: string,
       rowId: string,
       row: Record<string, unknown> | null,
       merged: Iterable<string>,
@@ -60,6 +60,7 @@ interface Digests {
 }
 
 interface Answered {
+  seed: string;
   rows: {
     table: string;
     rowId: string;
@@ -97,16 +98,17 @@ if (process.argv[3] === "answered" && process.argv[4] !== undefined) {
         minted === undefined ? [] : [[rowId, minted] as const],
       ),
     ),
+    fixture.seed,
   );
   let out = "";
-  for (const [at, { table, rowId, merge, row }] of fixture.rows.entries()) {
+  for (const [at, { rowId, merge, row }] of fixture.rows.entries()) {
     const fields =
       row === undefined
         ? null
         : Object.fromEntries(
             Object.entries(row).map(([name, value]) => [name, jsonToConvex(value)]),
           );
-    out += `ANSWERED ${at} ${Hex.encode(digests.digest(table, rowId, fields, merge))}\n`;
+    out += `ANSWERED ${at} ${Hex.encode(digests.digest(rowId, fields, merge))}\n`;
   }
   process.stdout.write(out);
   process.exit(0);

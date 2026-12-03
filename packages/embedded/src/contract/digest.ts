@@ -86,6 +86,11 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "A page row's fingerprint: its table, id, body, manifests and files.",
   },
+  printKey: {
+    path: "remote/print-key",
+    hash: "sha256",
+    about: "The key a record's row prints are keyed by, from its seed.",
+  },
   fingerprint: {
     path: "remote/fingerprint",
     hash: "sha256",

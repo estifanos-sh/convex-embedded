@@ -129,12 +129,14 @@ export class Value {
    */
   static measure(fields: Record<string, unknown>): {
     readonly bytes: number;
+    /** The value's own size, as {@link DocumentSize.value} measures it. */
+    readonly own: number;
     readonly nesting: number;
   } {
     const size = new DocumentSize();
     const walk: Walk = new Walk(size);
     walk.visit(fields, "value", 0, false);
-    return { bytes: size.document, nesting: walk.nesting };
+    return { bytes: size.document, own: size.bytes, nesting: walk.nesting };
   }
 
   /** Convex's refusal of a document nested `nesting` levels deep, or `undefined` when within. */
