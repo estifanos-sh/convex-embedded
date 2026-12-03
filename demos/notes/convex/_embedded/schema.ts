@@ -49,4 +49,5 @@ export const contexts: Readonly<Record<string, number>> = {
   "_reference/childComponent/embedded/rev": 6,
   "_reference/childComponent/embedded/rows": 6,
   "_reference/childComponent/embedded/steps": 15,
+  "embedded:push": 25,
 };
