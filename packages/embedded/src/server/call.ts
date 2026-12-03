@@ -386,7 +386,9 @@ export class Call {
     const authored = await lineages.bind(recordOf(args) ?? {});
     const fields = await lineages.bindFields(pushed.fields);
     if (await this.#unviewed(pushed, fields)) return "cut";
-    const limits = await this.#meter.residual(reserve);
+    const limits = await this.#meter.residual(
+      Meter.plus(reserve, Meter.times(Meter.written(this.#terms(pushed).read), -1)),
+    );
     const failed = this.#carried.get(at);
     const plan = this.#plan;
     let shared = false;

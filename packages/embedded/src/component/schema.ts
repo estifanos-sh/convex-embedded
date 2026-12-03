@@ -371,6 +371,9 @@ export default defineSchema({
     bound: v.optional(v.commitTs()),
     narrowed: v.optional(v.number()),
     wedge: v.optional(v.object({ code: v.string(), digest: v.string() })),
+    /** How many adoptions the window logged at `version` (`chunkAdoptions`), absent for none: a
+     * reader reads the log only where it counts one (docs/spec/fields/log.yaml, Adopted). */
+    adopted: v.optional(v.number()),
   })
     .index("by_field", ["field"])
     .index("by_row", ["rowId", "field"]),

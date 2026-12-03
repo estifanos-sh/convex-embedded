@@ -540,7 +540,11 @@ export class Carry {
    * {@link MEMBER}. Every write counts, as Convex counts its 16,000. A call whose transaction cannot
    * hold back the record's settle and its fields' log and hold (`Meter.chunks`) before it runs is
    * refused as the push refuses its first record ({@link Wide.refused}). */
-  async wide(stand: Stand): Promise<Wide> {
+  /** `handler`: the record's handler patches each row it names, as an application's write of a held
+   * field does, under the limits the push leaves it past what it holds back for the record's hold,
+   * less the hold's read of each row, which the handler's patch reads first (`Meter.written`): a
+   * handler that crosses them is refused `limitExceeded`, typed, before the hold runs. */
+  async wide(stand: Stand, handler = false): Promise<Wide> {
     const { store, deployment } = this.#open();
     const rowIds = Array.from({ length: this.rows }, (_, at) => Carry.#row(at));
     const born = stand === "born" || stand === "gone" || stand === "replaced";
@@ -656,6 +660,28 @@ export class Carry {
           };
         }
         read = prepared.held.filter((field) => field.read !== undefined).length;
+        if (handler) {
+          const cap =
+            ctx.used.databaseQueries +
+            LIMITS.indexRanges -
+            charging -
+            (holding.databaseQueries ?? 0) +
+            (Meter.written({ fields, rows: this.rows }).databaseQueries ?? 0);
+          for (const rowId of rowIds) {
+            await ctx.db.get(TABLE, rowId);
+            await ctx.db.patch(TABLE, rowId, { touched: counter });
+            if (ctx.used.databaseQueries <= cap) continue;
+            short = Limit.text("databaseQueries");
+            const check = less(checked, began);
+            return {
+              check,
+              view: deployment.spent.get("chunks:view") ?? none,
+              admit: none,
+              log: none,
+              hold: none,
+            };
+          }
+        }
         const inserting = this.#unborn.size > 0;
         for (const rowId of this.#unborn)
           await ctx.db.insert(TABLE, {

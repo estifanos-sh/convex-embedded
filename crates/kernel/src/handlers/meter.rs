@@ -352,9 +352,11 @@ const LOGGED: usize = 1;
 /// unstarted one's (docs/spec/fields/log.yaml, Started): its control, and a map's entries once more
 /// (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a start since any
 /// answer the device holds (docs/spec/fields/log.yaml, Collected), so the device holds back both
-/// stands' most: these ranges, and the start's documents. An unstarted row's check reads its row
-/// in the transaction besides (`Meter.UNSTARTED`), which a started field of the row, holding
-/// `RESUMED_FIELD` as large, already holds back.
+/// stands' most: these ranges, and the start's documents. An unstarted row's check reads its
+/// controls again in the transaction (`Meter.UNSTARTED`), which a field of the row, holding
+/// `RESUMED_FIELD` as large, already holds back; the hold's read of the row
+/// (`Limits::HELD_ROW_INDEX_RANGES`) is the run's own patch of it, which this meter charged as it
+/// wrote the row (`Meter.written`), Convex counting a document once a transaction.
 const RESUMED_FIELD: usize = 1;
 const RESUMED_KEYED: usize = 1;
 
@@ -380,11 +382,7 @@ impl Hold {
             (
                 Metric::DatabaseQueries,
                 once * Limits::HELD_INDEX_RANGES
-                    + read
-                        * (woke * Limits::HELD_ROW_INDEX_RANGES
-                            + LOGGED
-                            + RESUMED_FIELD
-                            + self.keyed * RESUMED_KEYED),
+                    + read * (LOGGED + RESUMED_FIELD + self.keyed * RESUMED_KEYED),
             ),
             (
                 Metric::DocumentsWritten,

@@ -21,6 +21,7 @@ import type { Kind } from "../sequence/schema";
 import { BOUND } from "./chunked/container";
 import type { Loads } from "./loads";
 import type {
+  Adopted,
   Behind,
   Born,
   Collected,
@@ -239,27 +240,39 @@ export class Meter {
 
   /** {@link Replay}: what a started field's hold reads past an unstarted one's ({@link Begun}): its
    * control, read alone, which an unstarted field's start writes rather than reads, and of a map's,
-   * its entries' slots once more (`component/chunked/reads.ts`, `by_field`); its row's adoptions,
-   * which an unstarted field reads none of, stand in the row's term for the control an unstarted
-   * row's check reads again. The writer's dictionary entry its check read beside the control the
-   * hold takes unread while the control stands at that version ({@link Holding}). A device, which
-   * cannot know the deployment has not collected a start since, holds them for every field
-   * (`crates/kernel/src/handlers/meter.rs`, `RESUMED_*`). */
+   * its entries' slots once more (`component/chunked/reads.ts`, `by_field`). The writer's
+   * dictionary entry its check read beside the control the hold takes unread while the control
+   * stands at that version ({@link Holding}), and its row's adoption log it reads only where the
+   * control counts one, which a view logging one raises in its transaction ({@link Adopted}). A
+   * device, which cannot know the deployment has not collected a start since, holds them for every
+   * field (`crates/kernel/src/handlers/meter.rs`, `RESUMED_*`). */
   static readonly RESUMED: Pick<Resumed, "fields" | "keyed"> = { fields: 1, keyed: 1 };
 
   /** {@link Replay}: what the call's check reads of an unstarted field's row in its transaction past
-   * the row's term: the row itself, where its stale snapshot is older than the transaction's
-   * ({@link Behind}). A started row's check reads nothing in it while its stale snapshot is trusted;
-   * a check that reads one again there spends from the transaction, as Convex counts it, under what
-   * its record holds back for the rest ({@link Viewed}). The device holds a started field's
-   * {@link RESUMED} instead, which is no less a row (`crates/kernel/src/handlers/meter.rs`). */
+   * the row's term: the row's controls again, its stale snapshot trusted for none of them
+   * ({@link Behind}); its read of the row, where that snapshot is older than the transaction's, is
+   * the row term's interval, which the hold's patch reads again at no cost. A started row's check
+   * reads nothing in it while its stale snapshot is trusted; a check that reads one again there
+   * spends from the transaction, as Convex counts it, under what its record holds back for the rest
+   * ({@link Viewed}). The device holds a started field's {@link RESUMED} instead, which is no less
+   * a row (`crates/kernel/src/handlers/meter.rs`). */
   static readonly UNSTARTED = 1;
 
   /** {@link Replay}: of {@link chunks}, what the call's check of `read`'s fields reads in its
-   * transaction: each unstarted row's control range and {@link UNSTARTED}. */
+   * transaction: each unstarted row and {@link UNSTARTED}. */
   static checks(this: void, read: Counted & { readonly started: Counted }): Partial<Usage> {
     const unstarted = read.rows - read.started.rows;
-    return unstarted <= 0 ? {} : { databaseQueries: unstarted * (1 + Meter.UNSTARTED) };
+    return unstarted <= 0
+      ? {}
+      : { databaseQueries: unstarted * (LIMITS.heldRowIndexRanges + Meter.UNSTARTED) };
+  }
+
+  /** {@link Replay}: of {@link chunks}, the hold's read of each of `read`'s rows, which a record
+   * whose handler writes the row reads first, Convex counting a document once a transaction: the
+   * handler runs under limits that leave it these, and its replay refuses the record where a held
+   * row it did not write leaves no room for that read (`server/replays.ts`). */
+  static written(this: void, read: Counted): Partial<Usage> {
+    return read.rows === 0 ? {} : { databaseQueries: read.rows * LIMITS.heldRowIndexRanges };
   }
 
   /**

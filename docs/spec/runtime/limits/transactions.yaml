@@ -188,9 +188,17 @@ Replay:
     it holds. The call holds back the hold's read of a row before its record runs and, once it ran,
     only where the run left no seat over it, the record's answer naming each seat it left; the
     device, which cannot know whether the deployment's run leaves its seat, a seat staying only
-    where the call's check read the row on its transaction's snapshot, holds the read back always. A field the call's
-    check read started writing no start and reading its row's adoptions and names and its control
-    alone; the device, which cannot know a start it holds was not collected since (fields/log.yaml,
+    where the call's check read the row on its transaction's snapshot, holds the read back always. The hold's
+    read of a row is the one interval its check reads the row by in the transaction and its
+    handler patches it by, Convex counting a document once a transaction: the handler runs under
+    the limits the record holds back less that read of each held row, and its replay, run alone,
+    refuses the record `limitExceeded`, writing nothing, where a held row its run did not write
+    leaves no room for it; the device, whose meter charged its run's patch of the row, holds back
+    no more for it. A field the call's
+    check read started writing no start and reading its control alone, its row's adoption log only
+    where the control counts one (fields/log.yaml, Adopted), and the writer's dictionary entry not
+    at all where the control stands at the version the check read it beside, never the first
+    version; the device, which cannot know a start it holds was not collected since (fields/log.yaml,
     Collected), holds back both stands' most. The push holds that back before the record runs,
     through the call's end, so a record the call cannot log and hold ends the call at its boundary,
     or, as its first, settles refused, never failing the call untyped; and once a record ran, the

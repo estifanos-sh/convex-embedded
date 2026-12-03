@@ -68,7 +68,7 @@ impl Limits {
     pub const HELD_BYTES_READ: usize = 1_280;
     pub const HELD_DOCUMENTS_WRITTEN: usize = 2;
     pub const HELD_BYTES_WRITTEN: usize = 512;
-    pub const HELD_ROW_INDEX_RANGES: usize = 2;
+    pub const HELD_ROW_INDEX_RANGES: usize = 1;
     pub const HELD_FIELD_DOCUMENTS_READ: usize = 13;
     pub const HELD_FIELD_BYTES_READ: usize = 4_096;
     pub const HELD_FIELD_DOCUMENTS_WRITTEN: usize = 4;

@@ -25,7 +25,7 @@ import { Own } from "./own";
 import { type Logged, writerTie } from "./records";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
-import { type Pair, type Version, sameVersion } from "./version";
+import { FIRST, type Pair, type Version, sameVersion } from "./version";
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Applied, Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
@@ -55,7 +55,9 @@ export class Head {
     /** The row's value, which the chunks render as the control stands once adopted. */
     private readonly value: Value,
     /** The writer's dictionary index and the version of the control it was read beside, where
-     * the dictionary indexes the writer, which a hold takes unread at that version. */
+     * the dictionary indexes the writer, which a hold takes unread at that version: never
+     * {@link FIRST}, which every control a fold starts idle stands at again after a collection, so
+     * only a version a fold issued identifies the dictionary it was read in. */
     readonly indexed?: { readonly index: number; readonly version: Version },
   ) {
     this.#counter = counter;
@@ -122,7 +124,9 @@ export class Head {
       counter,
       reads,
       adopted,
-      version === undefined || named === null ? undefined : { index: named.index, version },
+      version === undefined || named === null || sameVersion(version, FIRST)
+        ? undefined
+        : { index: named.index, version },
     );
   }
 

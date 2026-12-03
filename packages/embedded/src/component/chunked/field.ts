@@ -317,7 +317,7 @@ export class Field {
       throw new EmbeddedInvariantError("chunked: a control's state parts unstored");
     const state = State.decode(Parts.decode([{ chunk: control.state }, ...rest]));
     const opened = new Field(control, state, kind, store);
-    const logs = started ? [] : await store.adoptions(field);
+    const logs = started || (control.adopted ?? 0) === 0 ? [] : await store.adoptions(field);
     const logged: Doc<"chunkAdoptions">[] = [];
     for (const doc of logs)
       if (doc.counter === control.version.counter && doc.index === control.writers + logged.length)

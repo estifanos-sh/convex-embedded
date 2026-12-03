@@ -568,7 +568,10 @@ export class Replays {
       unmetered: run.unmetered,
       contexts: opened.count,
     });
-    if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
+    if (prepared?.defers === true && !rendering) {
+      await Replays.#unread(ctx, replay, capture);
+      return { deferred, ...(await left()) };
+    }
     const logged =
       log === undefined
         ? (
@@ -590,7 +593,36 @@ export class Replays {
       seats = capture.seats;
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
+    await Replays.#unread(ctx, replay, capture);
     return Replays.logged({ deferred, ...(await left()) }, logged, digests);
+  }
+
+  /** {@link Replay}: a replay run alone ran under limits that left the call's hold the reads of its
+   * record's held rows only past those its run wrote, which the hold reads again at no cost, Convex
+   * counting a document once a transaction (`Meter.written`); a held row it did not write needs
+   * room left for that read, else the record is refused `limitExceeded` and writes nothing. */
+  static async #unread(this: void, ctx: Ctx, replay: Replaying, capture: Capture): Promise<void> {
+    const { held = [], inserts } = replay.pushed;
+    if (replay.run !== undefined || held.length === 0) return;
+    const inserted = new Set(
+      Inserts.decode(inserts).map(({ table, localId }) => memberKey(table, localId)),
+    );
+    const wrote = new Set(
+      [...capture.ledger.rows()].flatMap(({ table, id, inserted: born }) =>
+        born ? [] : [memberKey(table, id)],
+      ),
+    );
+    const unread = new Set(
+      held.flatMap(({ table, rowId }) => {
+        const row = memberKey(table, rowId);
+        return inserted.has(row) || wrote.has(row) ? [] : [row];
+      }),
+    );
+    if (unread.size === 0) return;
+    const short = Meter.short(await new Meter(ctx).metrics(), {
+      databaseQueries: unread.size * LIMITS.heldRowIndexRanges,
+    });
+    if (short !== undefined) throw inadmissible("limitExceeded", short);
   }
 
   /** {@link Needed}: a handler that read a row outside those it was handed ends its replay, with

@@ -28,7 +28,7 @@ import { Field, type Judged, type Stored, type Written } from "./field";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
 import { type Fields, type Patch, type Store, stored } from "./store";
-import { type Cursor, UNFOLDED, type Version, sameVersion } from "./version";
+import { type Cursor, FIRST, UNFOLDED, type Version, sameVersion } from "./version";
 import type {
   Adopted,
   Collected,
@@ -270,6 +270,8 @@ export class Folding {
   async run(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
     const stored = read === undefined ? await this.store.head(asked.field) : read;
     const born = stored === null;
+    if (asked.named !== undefined && sameVersion(asked.named.version, FIRST))
+      throw new EmbeddedInvariantError("chunked: a dictionary index taken at the first version");
     if (
       stored !== null &&
       asked.named !== undefined &&
@@ -436,6 +438,7 @@ export class Folding {
       cursor,
       narrowed: doubled,
       wedge: undefined,
+      adopted: undefined,
       ...(asked.job === undefined ? {} : { job: asked.job, bound: this.store.commit }),
     };
     const id =

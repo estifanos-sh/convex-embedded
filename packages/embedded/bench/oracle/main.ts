@@ -408,6 +408,21 @@ const carry = async (): Promise<boolean> => {
         `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)${born(stand) ? "" : `, ${reserving.text}`}; wrote ${documents(written, rows)}, ${rewritten} chunk document(s) written again${born(stand) ? "" : `, predicted ${predicted} (${all === 0 ? "-" : (predicted / all).toFixed(2)}x)`}, ${scheduled} job(s) scheduled${stand === "kept" ? `, ${moved} field(s) started re-minting an _id` : stand === "replaced" ? `, ${moved} field(s) answered otherwise than the row's digest` : stand === "member" ? `, ${moved} field(s) started not Raw, ${admit.ranges + log.ranges + hold.ranges === 0 ? "its record refused" : "its record admitted"}` : ""}${receipt === undefined ? "" : `; receipt ${receipt.documents} document(s), ${receipt.bytes} B (${(receipt.bytes / rows).toFixed(1)} a row; ${receipt.before} B spelled as before), most ${receipt.most} items an array, ${receipt.verdicts} verdict(s) kept, ${receipt.bare} bare field(s) kept ${receipt.repeated ? "as the push answered them" : "NOT as the push answered them"}`}; ${past.size === 0 ? `every array within Convex's ${LIMITS.arrayItems} items and document within its ${LIMITS.documentBytes} B` : `PAST Convex's ${LIMITS.arrayItems} items an array or ${LIMITS.documentBytes} B a document (fails untyped): ${[...past].map(([what, most]) => `${what} ${most}`).join(", ")}`}\n`,
       );
     }
+  for (const [name, shape] of [SHAPES[0], SHAPES[1]] as const)
+    for (const stand of ["unstarted", "started"] as const) {
+      const rows = 1000;
+      const { reserved, refused, charged, unfolded, past } = await new Carry(
+        1,
+        1,
+        rows,
+        shape,
+      ).wide(stand, true);
+      held &&=
+        refused === undefined && charged <= LIMITS.indexRanges && unfolded === 0 && past.size === 0;
+      process.stdout.write(
+        `carry: handler, 1 record whose handler patches each of ${rows} ${stand} row(s) of ${name} and names its held field: ${refused === undefined ? `the transaction spent ${charged} ranges and gets with the handler's, ${charged <= LIMITS.indexRanges ? "within" : "PAST"} Convex's ${LIMITS.indexRanges}, ${unfolded} field(s) left unfolded` : `REFUSED limitExceeded: ${refused}`}; reserved ${reserved} for the hold, its read of each row the handler's patch (plain Convex's run reads ${rows})\n`,
+      );
+    }
   for (const rows of [100, 1000, 10_000]) {
     const viewed = await new Carry(1, 1, rows + 1).viewed().catch((error: unknown) => {
       const text = errorMessage(error);

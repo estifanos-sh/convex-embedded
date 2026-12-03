@@ -177,14 +177,14 @@ export const LIMITS_DECLARATION = {
    * what they read and write of the writer's once (its markers and admission row, the state's
    * stamp, the receipt its verdicts are kept on, the capability secret the hold opens);
    * `heldRowIndexRanges`, each row of those fields: the hold's read of the row, whose patch Convex
-   * counts a read, and one range of the row's: an unstarted row's controls, which the check reads
-   * again in its transaction (its stale snapshot is trusted for nothing there), or a started row's
-   * adoptions, which the hold reads (`component/chunked/reads.ts`, `by_row`); an unstarted row's
-   * check reads besides the row itself where its stale snapshot is older than the transaction's
-   * and none where it is the same (`Meter.UNSTARTED`, `runtime/meta.yaml`, Stale); a field's hold
+   * counts a read, the one interval an unstarted row's check reads it by in its transaction where
+   * its stale snapshot is older (`runtime/meta.yaml`, Stale) and the record's handler patches it
+   * by, which runs under limits that leave it this term (`Meter.written`); an unstarted row's
+   * controls range, which the check reads again in its transaction (its stale snapshot is trusted
+   * for nothing there, `Meter.UNSTARTED`, `component/chunked/reads.ts`, `by_row`); a field's hold
    * reads its log past its control's cursor (`Meter.LOGGED`), and a started field's hold its control
    * alone and a map's entries, the writer's dictionary entry taken unread from the check at the
-   * control's version
+   * control's version and its row's adoption log read only where the control counts one
    * (`Meter.RESUMED`); `heldField*`, each held field the record
    * writes: its containers' documents the fold reads, its logged rows, its fold's
    * documents, the patch of its value into its row, and the wake that settles it
@@ -208,7 +208,9 @@ export const LIMITS_DECLARATION = {
    * naming one held field of each of 1,000 rows spent 3,008 unstarted and reborn, 1,006 deferred
    * (logged, never held) and 4,005 started, held back 4,085 (1.36x, 4.06x, 1.02x); a started map's
    * entries hold back one more a row, 5,085, past Convex's 4,096. A started field's hold read 4
-   * ranges and a point read a row before it took the writer's dictionary entry from the check. The documents and bytes read are counted from the reads
+   * ranges and a point read a row before it took the writer's dictionary entry from the check, and
+   * 3 ranges and a point read once it read its row's adoption log only where its control counts
+   * one (2026-12-03). The documents and bytes read are counted from the reads
    * `component/chunked/reads.ts` names, not measured. `heldFieldDocumentsWritten` is what
    * one held field's hold writes past the documents of its containers, which both meters add from
    * the value it holds (`Meter.bodies`, `sequence::chunk::fold::documents`: a container's first
@@ -254,7 +256,7 @@ export const LIMITS_DECLARATION = {
   heldBytesRead: 1280,
   heldDocumentsWritten: 2,
   heldBytesWritten: 512,
-  heldRowIndexRanges: 2,
+  heldRowIndexRanges: 1,
   heldFieldDocumentsRead: 13,
   heldFieldBytesRead: 4096,
   heldFieldDocumentsWritten: 4,
