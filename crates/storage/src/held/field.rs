@@ -33,6 +33,8 @@ pub struct Recorded<'a> {
     pub emptied: bool,
     /// Whether the deployment ran it (docs/spec/fields/log.yaml, Removed).
     pub answered: bool,
+    /// Whether the deployment answered it retracted (docs/spec/fields/log.yaml, Prepared).
+    pub retracted: bool,
 }
 
 impl Field {
@@ -320,6 +322,21 @@ impl Field {
         }
     }
 
+    /// docs/spec/fields/log.yaml, Prepared: the deployment answered the record `counter`
+    /// retracted, which the store keeps across a reopen.
+    pub fn retracted(&mut self, counter: i64) {
+        match self {
+            Self::Text(chars) => {
+                if let Some(record) = chars.records.get_mut(&counter) {
+                    record.answered = true;
+                    record.retracted = true;
+                    chars.unsaved.record(counter);
+                }
+            }
+            Self::Kinds(containers) => containers.retracted(counter),
+        }
+    }
+
     /// The field's plain value as the device shows it: head ⊕ pending, or the row's value while
     /// the field stands raw, which no record folds into (docs/spec/fields/log.yaml, Raw). `null`
     /// where it stands removed: its latest pending record removed it and nothing beside it left a
@@ -404,6 +421,7 @@ impl Field {
                 stamp: 0,
                 emptied: record.emptied != Emptied::No,
                 answered: record.answered,
+                retracted: record.retracted,
             })),
             Self::Kinds(containers) => {
                 Box::new(containers.records.values().map(|record| Recorded {
@@ -415,6 +433,7 @@ impl Field {
                     stamp: record.stamp,
                     emptied: record.emptied != Emptied::No,
                     answered: record.answered,
+                    retracted: record.retracted,
                 }))
             }
         }
@@ -432,6 +451,7 @@ impl Field {
                 stamp: 0,
                 emptied: record.emptied != Emptied::No,
                 answered: record.answered,
+                retracted: record.retracted,
             }),
             Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
                 counter,
@@ -442,6 +462,7 @@ impl Field {
                 stamp: record.stamp,
                 emptied: record.emptied != Emptied::No,
                 answered: record.answered,
+                retracted: record.retracted,
             }),
         }
     }

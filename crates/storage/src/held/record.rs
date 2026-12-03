@@ -224,7 +224,25 @@ impl Emptied {
             _ => None,
         }
     }
+
+    /// Its byte with whether its record was answered retracted in the bit above it, the one byte
+    /// its record's store holds for both (docs/spec/fields/log.yaml, Prepared).
+    #[must_use]
+    pub const fn flags(self, retracted: bool) -> u8 {
+        self.byte() | if retracted { RETRACTED } else { 0 }
+    }
+
+    /// The removal and the retraction a record's [`Self::flags`] byte holds.
+    #[must_use]
+    pub const fn unflag(flags: u8) -> Option<(Self, bool)> {
+        match Self::decode(flags & !RETRACTED) {
+            Some(emptied) => Some((emptied, flags & RETRACTED != 0)),
+            None => None,
+        }
+    }
 }
+
+const RETRACTED: u8 = 4;
 
 #[derive(Clone, Debug)]
 pub struct Record {
@@ -241,6 +259,9 @@ pub struct Record {
     /// The deployment ran it, whose run wrote the row's key in its own transaction, so the row's
     /// key decides from then (docs/spec/fields/log.yaml, Removed).
     pub answered: bool,
+    /// The deployment answered it retracted: it stays in the view until the rows its call wrote
+    /// are released, across a reopen (docs/spec/fields/log.yaml, Prepared).
+    pub retracted: bool,
     pub pushed: Option<Box<Pushed>>,
 }
 
@@ -256,6 +277,7 @@ impl Record {
             phase: Phase::Local,
             emptied: Emptied::No,
             answered: false,
+            retracted: false,
             pushed: (mutation != Mutation::default()).then(|| {
                 Box::new(Pushed {
                     mutation,

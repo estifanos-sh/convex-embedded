@@ -1546,11 +1546,11 @@ Prepared:
     reverted, and a later record that names what it minted applies with that part no work
     (fields/conflicts.yaml, Retracted); `S` stands as the record found it for the call's later
     records, and its answer is `replaced` with no correction, on which its device takes the record
-    out of its view in the turn the rows it wrote are released (sync/pages.yaml, Applied), so a
-    row it wrote moves from its device's write to the deployment's answer whole: at the answer
-    while no held page is named (sync/pages.yaml, CatchUp), at the transition while a mismatch
-    stops the pages (sync/hosted.yaml, Resolved), and else once every held page has answered at or
-    after its commit (`lean/Embedded/Kept.lean`). A record that reads a held field it does not name
+    out of its view in the turn the rows it wrote are released (sync/pages.yaml, Applied), by the
+    one decision that releases them (sync/pages.yaml, Quiet), whatever the scope, so a row it wrote
+    moves from its device's write to the deployment's answer whole; its store keeps it answered
+    retracted, so a reopen between the answer and that release takes it out at the reopened
+    session's first release, never at a fold (`lean/Embedded/Kept.lean`). A record that reads a held field it does not name
     of a row it names (its held fields' and its fields' rows, the rows it writes) reads the same `S`
     a record naming it would, the head on the push's snapshot as the call's records before it left
     it, the first record included, under the same rule: the row is the settle's render and holds

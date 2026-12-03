@@ -613,6 +613,8 @@ pub struct Resumed {
     pub writer: Option<Writer>,
     /// Whether its push was answered before the store closed.
     pub answered: bool,
+    /// Whether that answer retracted it (docs/spec/fields/log.yaml, Prepared).
+    pub retracted: bool,
 }
 
 /// What a holding keeps across a reopen beside its field's store.
@@ -726,9 +728,6 @@ pub struct Held {
     /// rows its record wrote are released, so a row it wrote moves from its device's write to the
     /// deployment's answer whole (docs/spec/sync/pages.yaml, Applied).
     retracting: Vec<(String, i64, u64)>,
-    /// Whether a held page is named, so a record answered retracted waits for its rows' release
-    /// rather than leaving the view at its answer (docs/spec/sync/pages.yaml, `CatchUp`).
-    pub scoped: bool,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -760,7 +759,6 @@ impl Held {
             heard: None,
             admitted: BTreeMap::new(),
             retracting: Vec::new(),
-            scoped: false,
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -771,7 +769,8 @@ impl Held {
     /// one whose push was answered before the store closed and which no fold has yet settled
     /// pending again under the writer it was minted under, a writer a rotation retired being
     /// retired again. Its push's commit precedes every transition of the reopened session, so each
-    /// judges it.
+    /// judges it, and one answered retracted leaves at the session's first release
+    /// (docs/spec/fields/log.yaml, Prepared).
     #[must_use]
     pub fn resume(writer: Writer, minted: &[Resumed]) -> Self {
         let mut held = Self::new(writer);
@@ -787,9 +786,17 @@ impl Held {
             let Some(holding) = held.fields.get_mut(&record.name) else {
                 continue;
             };
-            holding
-                .pending
-                .insert(Dot::own(record.counter), Pending::own(under, 0, None));
+            holding.pending.insert(
+                Dot::own(record.counter),
+                Pending {
+                    retracted: record.retracted,
+                    ..Pending::own(under, 0, None)
+                },
+            );
+            if record.retracted {
+                held.retracting
+                    .push((record.name.clone(), record.counter, 0));
+            }
         }
         held
     }
@@ -976,6 +983,11 @@ impl Held {
             if self.lagged.remove(&from) {
                 self.lagged.insert(to.clone());
             }
+            for (name, _, _) in &mut self.retracting {
+                if *name == from {
+                    to.clone_into(name);
+                }
+            }
             if self.gated.remove(&from) {
                 self.gated.insert(to);
             }
@@ -1110,9 +1122,9 @@ impl Held {
         self.flight.is_some()
     }
 
-    /// The own record `counter` of `name` answered retracted at `ts` under `writer`: out of the
-    /// view at once while no held page is named, else answered and kept in it until
-    /// [`Self::retract`] (docs/spec/fields/log.yaml, Prepared).
+    /// The own record `counter` of `name` answered retracted at `ts` under `writer`: answered and
+    /// kept in the view, its store keeping it so across a reopen, until [`Self::retract`]
+    /// (docs/spec/fields/log.yaml, Prepared).
     fn retracted_answer(
         &mut self,
         fields: &mut Fields,
@@ -1120,12 +1132,7 @@ impl Held {
         counter: i64,
         (writer, ts): (Writer, u64),
     ) -> Out<()> {
-        if !self.scoped {
-            field(fields, name)?.refuse(counter)?;
-            mark(&mut self.dirty, name);
-            return Ok(());
-        }
-        field(fields, name)?.answered(counter);
+        field(fields, name)?.retracted(counter);
         self.holding(name)?.pending.insert(
             Dot::own(counter),
             Pending {
@@ -1137,8 +1144,8 @@ impl Held {
         Ok(())
     }
 
-    /// The fields holding a record answered retracted whose commit every held page has
-    /// answered at or after by `through`.
+    /// The fields holding a record answered retracted whose commit the release through `through`
+    /// releases the rows of.
     #[must_use]
     pub fn retracted(&self, through: u64) -> Vec<String> {
         let names: BTreeSet<&String> = self
@@ -1150,8 +1157,9 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// Takes each record answered retracted whose commit every held page has answered at or
-    /// after by `through` out of its field's view, in the turn its rows are released.
+    /// Takes each record answered retracted whose commit the release through `through` releases
+    /// the rows of out of its field's view, in that release's turn; a field the store holds no
+    /// more has no view to leave.
     pub fn retract(&mut self, fields: &mut Fields, through: u64) -> Out<()> {
         let (due, kept) = std::mem::take(&mut self.retracting)
             .into_iter()
@@ -1161,7 +1169,9 @@ impl Held {
             if let Some(holding) = self.fields.get_mut(&name) {
                 holding.pending.remove(&Dot::own(counter));
             }
-            field(fields, &name)?.refuse(counter)?;
+            if let Some(held) = fields.get_mut(&name) {
+                held.refuse(counter)?;
+            }
             mark(&mut self.dirty, &name);
         }
         Ok(())
@@ -2004,11 +2014,16 @@ impl Held {
 
     /// docs/spec/fields/sequencer.yaml, Lag: whether the field holds an own record the deployment
     /// answered and no settle has folded into its row, short of a field whose chunk read the
-    /// deployment refused, which no answer of a fold reaches.
+    /// deployment refused, which no answer of a fold reaches, and of a record answered retracted,
+    /// which waits on its rows' release, never on a fold.
     #[must_use]
     pub fn lags(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(|holding| {
-            !holding.refused && holding.pending.keys().any(|dot| dot.owned().is_some())
+            !holding.refused
+                && holding
+                    .pending
+                    .iter()
+                    .any(|(dot, pending)| dot.owned().is_some() && !pending.retracted)
         })
     }
 

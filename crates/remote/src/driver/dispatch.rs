@@ -912,6 +912,7 @@ impl PushLane {
                             counter: record.counter,
                             writer: record.writer,
                             answered: record.answered,
+                            retracted: record.retracted,
                         });
                     }
                     if local {
@@ -1039,24 +1040,18 @@ impl PushLane {
         })
     }
 
-    /// [`crate::held::Held::scoped`], as the rows lane states it each turn.
-    pub(super) fn scope(&mut self, scoped: bool) {
-        if let Some(held) = self.held.as_mut() {
-            held.scoped = scoped;
-        }
-    }
-
-    /// Takes each record answered retracted out of its field's view once every held page has
-    /// answered at or after its commit, `through`, the turn the rows its record wrote are released
-    /// (docs/spec/sync/pages.yaml, Applied).
+    /// Takes each record answered retracted out of its field's view in the turn the release
+    /// through `through` releases the rows its record wrote (docs/spec/sync/pages.yaml, Applied),
+    /// named by the id the store files its row under.
     pub(super) fn held_retract(&mut self, session: &Session, through: u64) -> RemoteResult<Taken> {
         let Some(held) = self.held.as_mut() else {
             return Ok(Taken::default());
         };
-        let names = held.retracted(through);
-        if names.is_empty() {
+        if held.retracted(through).is_empty() {
             return Ok(Taken::default());
         }
+        Self::refiled(held, &mut self.watch, session)?;
+        let names = held.retracted(through);
         session.store.write(|store| {
             Ok(store.fields().held(&names, |holds| {
                 held.retract(&mut holds.fields, through)

@@ -824,6 +824,7 @@ impl Device {
                     counter: record.counter,
                     writer: record.writer,
                     answered: record.phase == Phase::Sent,
+                    retracted: record.retracted,
                 });
             }
         }
@@ -2288,6 +2289,12 @@ impl<'a> System<'a> {
         });
         probe.add(device.store.as_ref());
         let settled = settled.map_err(|error| format!("its answer: {error}"))?;
+        // The twin holds no rows, so the release a record answered retracted waits on is its
+        // answer (docs/spec/fields/log.yaml, Prepared).
+        device
+            .held
+            .retract(&mut device.fields, u64::MAX)
+            .map_err(|error| format!("its retraction: {error}"))?;
         let rekeyed = device.rekeyed() > was;
         self.aligned
             .landed(&mut self.phased, rekeyed, (usage, answer), foreign);

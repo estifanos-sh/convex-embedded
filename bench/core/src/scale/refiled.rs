@@ -19,9 +19,15 @@
 //! and the transition that releases its rows. The rewritten cases split the block the refused and
 //! the unwritten splits rewrote, with no unheld block between, as the check does: the device runs
 //! every one of them itself, the unwritten split's record leaving its fields' view only with the
-//! rows it wrote (docs/spec/fields/log.yaml, Prepared), never a row half its write. A block still
-//! named, or a forwarded one never named, once the core and the deployment quiet waits on an
-//! event that never comes.
+//! rows it wrote (docs/spec/fields/log.yaml, Prepared), never a row half its write: every page the
+//! core publishes shows each block's `stamp` and its children's alike. The refiled cases split, with
+//! the unwritten gate, the block the last split created once it refiled, so a record answered
+//! retracted waits on the release under the block's hosted id. The reopened cases close the core
+//! once the unwritten split's push is answered, before its transition, and the relaunched cases
+//! before it is sent, its answer landing before the app subscribes again, then split again before
+//! it does: either way the record leaves its view only with its rows. A block still named, or a
+//! forwarded one never named, once the core and the deployment quiet waits on an event that never
+//! comes.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -61,6 +67,33 @@ fn shown(driven: &Driven, watch: u32) -> Option<Value> {
         .and_then(|bytes| Value::decode(bytes).ok())
 }
 
+/// Each block the page last published shows with its `stamp` apart from its children's, which
+/// every write of the bench application's sets alike (`rewritten`).
+fn tear(driven: &Driven, write: &str, torn: &mut Vec<String>) {
+    let Some(Value::Object(page)) = shown(driven, 2) else {
+        return;
+    };
+    let Some(Value::Array(items)) = page.get("page") else {
+        return;
+    };
+    for item in items {
+        let Value::Object(block) = item else {
+            continue;
+        };
+        let stamp = block.get("stamp");
+        let children = match block.get("children") {
+            Some(Value::Object(children)) => children.get("stamp"),
+            _ => None,
+        };
+        if stamp != children && torn.len() < 8 {
+            torn.push(format!(
+                "{write}: {:?} stamp {stamp:?} children {children:?}",
+                block.get("_id")
+            ));
+        }
+    }
+}
+
 #[derive(Default)]
 struct Refiled {
     /// Each split whose block the outline still named by the id the device minted once its push
@@ -76,6 +109,10 @@ struct Refiled {
     page: usize,
     deployed: usize,
     failures: Vec<String>,
+    /// Each block a published page showed with its `stamp` apart from its children's, a row half
+    /// the device's write and half the deployment's answer: the write being split, the block and
+    /// both stamps.
+    torn: Vec<String>,
 }
 
 impl Refiled {
@@ -83,6 +120,7 @@ impl Refiled {
         let forwarded: &[&str] = if forced { &["forwarded"] } else { &[] };
         let blocks = AFTER as usize + 1 + 2 * usize::from(forced);
         self.unrefiled.is_empty()
+            && self.torn.is_empty()
             && self.thrown.is_empty()
             && self.failures.is_empty()
             && self.forwarded == forwarded
@@ -175,6 +213,17 @@ enum Answered {
     Framed,
 }
 
+/// When the core closes and reopens over its store around the unwritten split, as a relaunch does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reopen {
+    Never,
+    /// Once its push is answered and before the transition after it.
+    Answered,
+    /// Once it ran and before its push is sent: the push is answered before the app watches
+    /// anything again, and the next split runs before it does.
+    Unsent,
+}
+
 /// A run of the stage: the deployment's scheduler held until a release or not, each mutation's
 /// transition handed before its response or after, how the core is answered, and whether a split
 /// of an unheld block comes between the unwritten split and the rest, or the rest split the block
@@ -189,9 +238,10 @@ struct Case {
     early: bool,
     answered: Answered,
     forced: bool,
-    /// Whether the core closes and reopens over its store once the unwritten split's push is
-    /// answered and before the transition after it, as a relaunch between them does.
-    reopened: bool,
+    reopen: Reopen,
+    /// Whether the first later split is followed by one of the block it created under the
+    /// unwritten split's gate, once that block refiled.
+    refiled: bool,
 }
 
 /// Whether the outline shows the split that answered `created` settled: a block the device minted
@@ -208,8 +258,9 @@ fn landed(driven: &Driven, created: &str) -> bool {
 fn eager(
     socket: &mut Socket,
     driven: &mut Driven,
-    created: &str,
+    (write, created): (&str, &str),
     case: &Case,
+    torn: &mut Vec<String>,
 ) -> Result<bool, String> {
     loop {
         if landed(driven, created) {
@@ -220,6 +271,7 @@ fn eager(
             Answered::Framed => socket.framed(driven)?,
             Answered::Quiet | Answered::Stepped => socket.step(driven)?,
         };
+        tear(driven, write, torn);
         if answered {
             continue;
         }
@@ -253,8 +305,9 @@ fn split(driven: &mut Driven, id: &str, gate: u32) -> Result<u32, String> {
 fn resolved(
     socket: &mut Socket,
     driven: &mut Driven,
-    call: u32,
+    (write, call): (&str, u32),
     case: &Case,
+    torn: &mut Vec<String>,
 ) -> Result<Option<CoreAnswer>, String> {
     loop {
         if let Some(answer) = driven.settled(call) {
@@ -265,6 +318,7 @@ fn resolved(
             Answered::Framed => socket.framed(driven)?,
             Answered::Quiet | Answered::Stepped => socket.step(driven)?,
         };
+        tear(driven, write, torn);
         if answered {
             continue;
         }
@@ -292,23 +346,35 @@ fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled
         let mut out = Refiled::default();
         let mut last = first;
         let forwarded = case.forced.then_some(("forwarded", 2));
+        let refiled = case.refiled.then_some(("refiled", 1));
         let writes = [("refused", 0), ("unwritten", 1)]
             .into_iter()
             .chain(forwarded)
-            .chain(std::iter::repeat_n(("after", 2), AFTER as usize));
+            .chain([("after", 2)])
+            .chain(refiled)
+            .chain(std::iter::repeat_n(("after", 2), AFTER as usize - 1));
+        let mut unwatched = false;
         for (write, gate) in writes {
             if write == "forwarded" {
                 last = unheld(&mut socket, &paper)?;
             }
             let call = split(&mut driven, &last, gate)?;
+            if case.reopen == Reopen::Unsent && write == "unwritten" {
+                relaunch(&mut socket, &mut driven)?;
+                unwatched = true;
+                continue;
+            }
             if !eagerly {
                 socket.answer(&mut driven)?;
                 if scheduled {
                     socket.release(&mut driven)?;
                 }
             }
-            let answer = resolved(&mut socket, &mut driven, call, case)?;
-            if case.reopened && write == "unwritten" {
+            let answer = resolved(&mut socket, &mut driven, (write, call), case, &mut out.torn)?;
+            if std::mem::take(&mut unwatched) {
+                rewatch(&mut socket, &mut driven, &paper, &mut out.torn)?;
+            }
+            if case.reopen == Reopen::Answered && write == "unwritten" {
                 reopen(&mut socket, &mut driven, &paper, answer.as_ref(), &mut out)?;
             }
             let created = match answer {
@@ -329,7 +395,13 @@ fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled
                 out.forwarded.push(write.to_owned());
             }
             let unsettled = if eagerly {
-                eager(&mut socket, &mut driven, &created, case)?
+                eager(
+                    &mut socket,
+                    &mut driven,
+                    (write, &created),
+                    case,
+                    &mut out.torn,
+                )?
             } else {
                 !landed(&driven, &created)
             };
@@ -347,25 +419,38 @@ fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled
                 socket.release(&mut driven)?;
             }
         }
-        out.outline = shown(&driven, 1).map_or_default(|value| ids(&value).len());
-        out.page = match shown(&driven, 2) {
-            Some(Value::Object(page)) => match page.get("page") {
-                Some(Value::Array(items)) => items.len(),
-                _ => 0,
-            },
-            _ => 0,
-        };
-        out.deployed = deployed(&mut socket, &paper)?;
-        let heard = driven.heard.take().into_iter().flatten();
-        out.failures.extend(heard.filter_map(|effect| match effect {
-            CoreEffect::Status { status } => status.failure.map(|failure| failure.message),
-            _ => None,
-        }));
+        ended(&mut socket, &mut driven, &paper, &mut out)?;
         Ok(out)
     })();
     socket.close();
     drop(driven);
     ran
+}
+
+/// What the core and the deployment hold once the stage quieted: the outline, the page and the
+/// deployment's outline, and every failure the core stated.
+fn ended(
+    socket: &mut Socket,
+    driven: &mut Driven,
+    paper: &str,
+    out: &mut Refiled,
+) -> Result<(), String> {
+    tear(driven, "end", &mut out.torn);
+    out.outline = shown(driven, 1).map_or_default(|value| ids(&value).len());
+    out.page = match shown(driven, 2) {
+        Some(Value::Object(page)) => match page.get("page") {
+            Some(Value::Array(items)) => items.len(),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    out.deployed = deployed(socket, paper)?;
+    let heard = driven.heard.take().into_iter().flatten();
+    out.failures.extend(heard.filter_map(|effect| match effect {
+        CoreEffect::Status { status } => status.failure.map(|failure| failure.message),
+        _ => None,
+    }));
+    Ok(())
 }
 
 /// Whether the device's own run of a split throws when it runs between the answer and the
@@ -407,19 +492,31 @@ fn corrected(pack: &str, program: &str, dir: &Path) -> Result<String, String> {
             early: false,
             answered: Answered::Framed,
             forced: false,
-            reopened: false,
+            reopen: Reopen::Never,
+            refiled: false,
         };
-        Ok(match resolved(&mut socket, &mut driven, call, &case)? {
-            Some(CoreAnswer::Returned { value }) => match Value::decode(&value) {
-                Ok(Value::String(created)) if Minted::decode(&created).is_some() => {
-                    "ran".to_owned()
+        let mut torn = Vec::new();
+        Ok(
+            match resolved(
+                &mut socket,
+                &mut driven,
+                ("corrected", call),
+                &case,
+                &mut torn,
+            )? {
+                Some(CoreAnswer::Returned { value }) => match Value::decode(&value) {
+                    Ok(Value::String(created)) if Minted::decode(&created).is_some() => {
+                        "ran".to_owned()
+                    }
+                    Ok(other) => format!("forwarded {other:?}"),
+                    Err(error) => error.to_string(),
+                },
+                Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                    failure.message
                 }
-                Ok(other) => format!("forwarded {other:?}"),
-                Err(error) => error.to_string(),
+                _ => "unsettled".to_owned(),
             },
-            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => failure.message,
-            _ => "unsettled".to_owned(),
-        })
+        )
     })();
     socket.close();
     drop(driven);
@@ -454,7 +551,32 @@ fn reopen(
     driven.heard = Some(Vec::new());
     online(driven, socket)?;
     watched(driven, paper)?;
-    socket.answer(driven)?;
+    while socket.framed(driven)? {
+        tear(driven, "reopened", &mut out.torn);
+    }
+    Ok(())
+}
+
+/// Closes and reopens the core once the unwritten split ran and before its push is sent, and
+/// brings it online watching nothing, so its push is answered before the app subscribes again.
+fn relaunch(socket: &mut Socket, driven: &mut Driven) -> Result<(), String> {
+    socket.drop_queued();
+    driven.reopen()?;
+    driven.heard = Some(Vec::new());
+    online(driven, socket)
+}
+
+/// Watches the paper again after a relaunch, one frame at a time, each page checked whole.
+fn rewatch(
+    socket: &mut Socket,
+    driven: &mut Driven,
+    paper: &str,
+    torn: &mut Vec<String>,
+) -> Result<(), String> {
+    watched(driven, paper)?;
+    while socket.framed(driven)? {
+        tear(driven, "rewatched", torn);
+    }
     Ok(())
 }
 
@@ -509,28 +631,71 @@ fn deployed(socket: &mut Socket, paper: &str) -> Result<usize, String> {
 }
 
 /// Each case: its name, whether the scheduler is held, whether transitions come early, how the
-/// core is answered, whether an unheld block's split comes between, and whether the core reopens
-/// between the unwritten split's answer and the transition after it.
-const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
-    ("inline", false, false, Answered::Quiet, true, false),
-    ("scheduled", true, false, Answered::Quiet, true, false),
-    ("eager", false, false, Answered::Stepped, true, false),
+/// core is answered, whether an unheld block's split comes between, when the core reopens around
+/// the unwritten split, and whether a refiled block's split under its gate follows the first later
+/// split.
+const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 29] = [
+    (
+        "inline",
+        false,
+        false,
+        Answered::Quiet,
+        true,
+        Reopen::Never,
+        false,
+    ),
+    (
+        "scheduled",
+        true,
+        false,
+        Answered::Quiet,
+        true,
+        Reopen::Never,
+        false,
+    ),
+    (
+        "eager",
+        false,
+        false,
+        Answered::Stepped,
+        true,
+        Reopen::Never,
+        false,
+    ),
     (
         "eager scheduled",
         true,
         false,
         Answered::Stepped,
         true,
+        Reopen::Never,
         false,
     ),
-    ("early", false, true, Answered::Quiet, true, false),
-    ("eager early", false, true, Answered::Stepped, true, false),
+    (
+        "early",
+        false,
+        true,
+        Answered::Quiet,
+        true,
+        Reopen::Never,
+        false,
+    ),
+    (
+        "eager early",
+        false,
+        true,
+        Answered::Stepped,
+        true,
+        Reopen::Never,
+        false,
+    ),
     (
         "eager coalesced",
         false,
         false,
         Answered::Batched,
         true,
+        Reopen::Never,
         false,
     ),
     (
@@ -539,15 +704,25 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         false,
         Answered::Batched,
         true,
+        Reopen::Never,
         false,
     ),
-    ("rewritten", false, false, Answered::Quiet, false, false),
+    (
+        "rewritten",
+        false,
+        false,
+        Answered::Quiet,
+        false,
+        Reopen::Never,
+        false,
+    ),
     (
         "scheduled rewritten",
         true,
         false,
         Answered::Quiet,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -556,6 +731,7 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         false,
         Answered::Stepped,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -564,6 +740,7 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         false,
         Answered::Stepped,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -572,6 +749,7 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         true,
         Answered::Quiet,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -580,6 +758,7 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         true,
         Answered::Stepped,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -588,6 +767,7 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         false,
         Answered::Batched,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -596,24 +776,43 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         false,
         Answered::Batched,
         false,
+        Reopen::Never,
         false,
     ),
-    ("framed", false, false, Answered::Framed, true, false),
+    (
+        "framed",
+        false,
+        false,
+        Answered::Framed,
+        true,
+        Reopen::Never,
+        false,
+    ),
     (
         "framed scheduled",
         true,
         false,
         Answered::Framed,
         true,
+        Reopen::Never,
         false,
     ),
-    ("framed early", false, true, Answered::Framed, true, false),
+    (
+        "framed early",
+        false,
+        true,
+        Answered::Framed,
+        true,
+        Reopen::Never,
+        false,
+    ),
     (
         "framed rewritten",
         false,
         false,
         Answered::Framed,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -622,6 +821,7 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         false,
         Answered::Framed,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -630,6 +830,7 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         true,
         Answered::Framed,
         false,
+        Reopen::Never,
         false,
     ),
     (
@@ -638,7 +839,8 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         false,
         Answered::Framed,
         false,
-        true,
+        Reopen::Answered,
+        false,
     ),
     (
         "framed scheduled rewritten reopened",
@@ -646,6 +848,52 @@ const CASES: [(&str, bool, bool, Answered, bool, bool); 24] = [
         false,
         Answered::Framed,
         false,
+        Reopen::Answered,
+        false,
+    ),
+    (
+        "eager rewritten reopened",
+        false,
+        false,
+        Answered::Stepped,
+        false,
+        Reopen::Answered,
+        false,
+    ),
+    (
+        "rewritten relaunched",
+        false,
+        false,
+        Answered::Quiet,
+        false,
+        Reopen::Unsent,
+        false,
+    ),
+    (
+        "framed rewritten relaunched",
+        false,
+        false,
+        Answered::Framed,
+        false,
+        Reopen::Unsent,
+        false,
+    ),
+    (
+        "framed rewritten refiled",
+        false,
+        false,
+        Answered::Framed,
+        false,
+        Reopen::Never,
+        true,
+    ),
+    (
+        "eager coalesced rewritten refiled",
+        false,
+        false,
+        Answered::Batched,
+        false,
+        Reopen::Never,
         true,
     ),
 ];
@@ -660,14 +908,15 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let mut red = Vec::new();
-    for (name, scheduled, early, answered, forced, reopened) in CASES {
+    for (name, scheduled, early, answered, forced, reopen, split) in CASES {
         let case = Case {
             name,
             scheduled,
             early,
             answered,
             forced,
-            reopened,
+            reopen,
+            refiled: split,
         };
         let pass = match refiled(pack, program, &dir, &case) {
             Ok(refiled) => {
@@ -682,6 +931,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "page": refiled.page,
                         "deployed": refiled.deployed,
                         "failures": refiled.failures,
+                        "torn": refiled.torn,
                     })
                 );
                 refiled.pass(case.forced)

@@ -283,6 +283,16 @@ impl Containers {
         self.collect();
     }
 
+    /// docs/spec/fields/log.yaml, Prepared: the deployment answered the own record `counter`
+    /// retracted, which its store keeps across a reopen.
+    pub fn retracted(&mut self, counter: i64) {
+        if let Some(record) = self.records.get_mut(&counter) {
+            record.answered = true;
+            record.retracted = true;
+            self.unsaved_records.push(record.dot());
+        }
+    }
+
     /// Whether its store holds it as it stands.
     #[must_use]
     pub fn flushed(&self) -> bool {

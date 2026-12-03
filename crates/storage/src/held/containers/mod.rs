@@ -389,6 +389,9 @@ pub struct Draft {
     /// The deployment ran it, whose run wrote the row's key in its own transaction, so the row's
     /// key decides from then (docs/spec/fields/log.yaml, Removed).
     pub answered: bool,
+    /// The deployment answered it retracted: it stays in the view until the rows its call wrote
+    /// are released, across a reopen (docs/spec/fields/log.yaml, Prepared).
+    pub retracted: bool,
 }
 
 /// A pending record's place in the fold: by stamp, then author, then its writer's tie, then
@@ -1628,6 +1631,7 @@ impl Draft {
             hidden: false,
             emptied: Emptied::No,
             answered: false,
+            retracted: false,
         }
     }
 
@@ -1653,7 +1657,7 @@ impl Draft {
         .map_err(crate::fields::engine)
     }
 
-    /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) u8(emptied) opt(u32 author)
+    /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) u8(emptied, retracted) opt(u32 author)
     /// [u32(slot) opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
@@ -1662,7 +1666,7 @@ impl Draft {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
-        out.byte(self.emptied.byte());
+        out.byte(self.emptied.flags(self.retracted));
         out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
         if self.author.is_some() {
             out.u32(self.slot);
@@ -1705,7 +1709,7 @@ impl Draft {
             time: f64::from_bits(reader.u64()?),
         };
         let at = reader.at();
-        let emptied = Emptied::decode(reader.byte()?)
+        let (emptied, retracted) = Emptied::unflag(reader.byte()?)
             .ok_or_else(|| reader.refusal_at(at, "a record's removal"))?;
         let author = reader.option(&mut |reader| reader.u32())?;
         let placed = match author {
@@ -1727,6 +1731,7 @@ impl Draft {
         }
         let mut record = Self::new(counter, mutation, 0, sequence, edits);
         record.emptied = emptied;
+        record.retracted = retracted;
         record.author = author;
         record.stamp = stamp;
         record.frame = frame;

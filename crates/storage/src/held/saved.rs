@@ -31,6 +31,8 @@ pub struct Kept {
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: Emptied,
+    /// docs/spec/fields/log.yaml, Prepared: whether the deployment answered it retracted.
+    pub retracted: bool,
     pub inserts: Vec<(Anchor, String)>,
     pub deletes: Vec<Target>,
     /// Its minted row, sent again byte for byte after a crash past the call's fence.
@@ -149,6 +151,7 @@ impl Chars {
             counter: record.counter,
             mutation: record.mutation().clone(),
             emptied: record.emptied,
+            retracted: record.retracted,
             inserts,
             deletes,
             row: (record.phase != Phase::Local).then(|| record.row().to_vec()),
@@ -362,6 +365,7 @@ impl Chars {
         for kept in &saved.records {
             let mut record = Record::new(kept.counter, kept.mutation.clone());
             record.emptied = kept.emptied;
+            record.retracted = kept.retracted;
             record.sequence = kept.sequence;
             match &kept.row {
                 Some(row) => {
@@ -560,7 +564,7 @@ impl Kept {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
-        out.byte(self.emptied.byte());
+        out.byte(self.emptied.flags(self.retracted));
         out.count(self.inserts.len());
         for (anchor, text) in &self.inserts {
             match anchor {
@@ -644,7 +648,7 @@ impl Kept {
             time: f64::from_bits(reader.u64()?),
         };
         let at = reader.at();
-        let emptied = Emptied::decode(reader.byte()?)
+        let (emptied, retracted) = Emptied::unflag(reader.byte()?)
             .ok_or_else(|| reader.refusal_at(at, "a kept record's removal"))?;
         let n = reader.count()?;
         let mut inserts = Vec::with_capacity(n.min(reader.rest().len()));
@@ -711,6 +715,7 @@ impl Kept {
             counter,
             mutation,
             emptied,
+            retracted,
             inserts,
             deletes,
             row,
