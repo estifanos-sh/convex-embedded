@@ -2336,7 +2336,8 @@ fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
 /// docs/spec/fields/log.yaml, Unlanded: a push's answer that a field it held stands unstarted, the
 /// field bare (docs/spec/fields/log.yaml, Born): the row holds what the call's records left and the
 /// field keeps no document, so no status will show them folded. Each own record that push judged
-/// folds into the head here. Where the answer names the digest of the view as the last of them
+/// folds into the head here, save one answered retracted, which leaves at [`Held::retract`]
+/// (docs/spec/fields/log.yaml, Prepared). Where the answer names the digest of the view as the last of them
 /// left it, the head's render now with this writer's items under the index `own` the answer names
 /// (the one the deployment's judge gave it, which the row's `_id`s name), the head becomes that
 /// value's seed, the deployment's first state: at once over the records written since, each keyed
@@ -2355,7 +2356,10 @@ fn bare(
         .pending
         .iter()
         .filter(|(_, pending)| {
-            pending.writer == writer && pending.folded.is_none() && pending.judged(ts)
+            pending.writer == writer
+                && pending.folded.is_none()
+                && !pending.retracted
+                && pending.judged(ts)
         })
         .map(|(dot, _)| *dot)
         .collect();
