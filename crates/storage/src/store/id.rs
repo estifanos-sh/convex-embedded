@@ -248,6 +248,26 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// Files each kept `(table, from, to)` the store neither files a row under nor keys an entry
+    /// by: a pair when `to` is hosted, a rename when it is minted (docs/spec/storage/ids.md, Reset).
+    pub(super) fn id_keep(&self, pairs: &[(String, String, String)]) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        for (table, from, to) in pairs {
+            if self.id_content(table, from)?.is_some() || self.lineage_entry(table, from)?.is_some()
+            {
+                continue;
+            }
+            self.driver.keys(&mut |keys| {
+                if Self::renaming(from, to) {
+                    keys.lineage_rename(&identity, table, from, to)
+                } else {
+                    keys.lineage_write(&identity, table, to, from)
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     /// The row `id` names in `table` (`Filing`): a minted id by the mapping of the row filed
     /// under it, else by its lineage once its settlement filed the row under its hosted id; a
     /// hosted id by the mapping it resolves to (`id_hosted`). A minted id of another table, or of

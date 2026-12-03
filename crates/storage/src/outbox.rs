@@ -29,7 +29,10 @@ use crate::json;
 use crate::push::Image;
 
 /// The format's version this build writes.
-const VERSION: u8 = 9;
+const VERSION: u8 = 10;
+/// docs/spec/storage/outbox.md, Version: the format before it, laid as this one but holding no
+/// kept pair, read as it lies and written again as this one.
+const RECORDED: u8 = 9;
 /// docs/spec/storage/outbox.md, Version: the sealed format before it, each frame one JSON record.
 const SEALED: u8 = 8;
 /// docs/spec/storage/outbox.md, Version: the summed formats before it, read and written again as
@@ -1166,6 +1169,13 @@ pub(crate) enum Keep {
         created: i64,
         size: u64,
     },
+    /// docs/spec/storage/outbox.md, Items: a device id of `table` and the id its row is filed
+    /// under or reached by, a hosted id or one minted again (docs/spec/storage/ids.md, Reset).
+    Pair {
+        table: String,
+        from: String,
+        to: String,
+    },
 }
 
 impl Keep {
@@ -1194,6 +1204,17 @@ impl Keep {
                 } else {
                     Value::Null
                 },
+            });
+        }
+        if let Some(pair) = field("pair") {
+            let parts = json::array(pair)?;
+            let [table, from, to] = parts.as_slice() else {
+                return Err(unreadable("a kept pair is not [table, from, to]"));
+            };
+            return Ok(Self::Pair {
+                table: string(table.get())?,
+                from: string(from.get())?,
+                to: string(to.get())?,
             });
         }
         if let Some(id) = field("file") {
@@ -1259,6 +1280,18 @@ fn base_payload(identity: &str, table: &str, row: &str, value: &Object, out: &mu
     json::write_text(row, out);
     out.push(',');
     json::write_object(value, out);
+    out.push_str("],\"identity\":");
+    json::write_text(identity, out);
+    out.push('}');
+}
+
+fn pair_payload(identity: &str, table: &str, from: &str, to: &str, out: &mut String) {
+    out.push_str("{\"pair\":[");
+    json::write_text(table, out);
+    out.push(',');
+    json::write_text(from, out);
+    out.push(',');
+    json::write_text(to, out);
     out.push_str("],\"identity\":");
     json::write_text(identity, out);
     out.push('}');
@@ -1485,7 +1518,10 @@ impl Header {
             return Ok(None);
         }
         let version = head[8];
-        if !(version == VERSION || version == SEALED || SUMMED.contains(&version))
+        if !(version == VERSION
+            || version == RECORDED
+            || version == SEALED
+            || SUMMED.contains(&version))
             || head[9] > u8::from(seals(version))
             || head[10..12] != [0, 0]
         {
@@ -2040,7 +2076,7 @@ impl Items {
             self.from = at;
             self.rest = match &keep {
                 Keep::File { size, .. } => *size,
-                Keep::Row { .. } => 0,
+                Keep::Row { .. } | Keep::Pair { .. } => 0,
             };
             self.open = true;
             return Ok(Some(keep));
@@ -4221,6 +4257,9 @@ impl Outbox {
                         });
                     })?;
                 }
+                Some(Keep::Pair { table, from, to }) => {
+                    writer.plain(&mut |out| pair_payload(&identity, &table, &from, &to, out))?;
+                }
                 Some(Keep::File { .. }) => {
                     let Ok((at, length)) = items.done() else {
                         writer.rewind(from);
@@ -4332,6 +4371,29 @@ impl Outbox {
                     json::write_object(value, out);
                 });
             })?;
+        }
+        writer.flush()?;
+        self.filled[file] = writer.end();
+        extend(&mut self.keeping, identity, from, writer.end() - from);
+        Ok(())
+    }
+
+    /// Writes each pair of `identity`'s partition, `(table, from, to)`, at the end of the kept file
+    /// (docs/spec/storage/outbox.md, Kept).
+    pub(crate) fn keep_pairs(
+        &mut self,
+        identity: &str,
+        pairs: &[(String, String, String)],
+    ) -> Result<(), StorageError> {
+        let file = self.index.kept.file;
+        let mut writer = Writer::new(
+            self.shelves[file].as_ref(),
+            self.filled[file],
+            self.sealing(Place::Kept(Self::kept(file))),
+        );
+        let from = writer.end();
+        for (table, id, to) in pairs {
+            writer.plain(&mut |out| pair_payload(identity, table, id, to, out))?;
         }
         writer.flush()?;
         self.filled[file] = writer.end();

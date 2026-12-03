@@ -12,7 +12,9 @@
 //! connection. Its `reset` case first stamps the deployment's state with another contract before
 //! the stage that splits, as the check's reset stage does, so that stage's calls are replayed past
 //! the reset under ids minted again, and the id the split answered reaches its block through the
-//! rename (docs/spec/storage/ids.md, Renamed). Each record sent again
+//! rename (docs/spec/storage/ids.md, Renamed). Last it types into the first block by the id its
+//! insert answered, which settled before the reset: online, then offline, then raised, so that id
+//! reaches its row after the reset as before it (docs/spec/sync/reset.md, Ids). Each record sent again
 //! is answered from its receipt, the claim it settled under (docs/spec/mutations/admission.yaml,
 //! Resend, Claim): judged, no write settles refused, a refusal carries its code's text, and the
 //! device's watches show the deployment's every keystroke. Each push the deployment failed is
@@ -34,6 +36,10 @@ const FOREIGN: &str = "000000000000000000000000000000000000000000000000000000000
 const RECONNECTS: u32 = 4;
 /// The blocks the last offline stage inserts, each after the one before it minted.
 const CHAINED: usize = 3;
+/// Typed online last into the first block, named by the id its insert answered before the reset.
+const AGAIN: &str = " again";
+/// Typed into the first block offline after [`AGAIN`].
+const OFFLINE: &str = " offline";
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -55,7 +61,7 @@ struct Resent {
 
 impl Resent {
     fn pass(&self, expected: &[&str]) -> bool {
-        self.lost == 4
+        self.lost == 5
             && self.refused.is_empty()
             && !self
                 .failed
@@ -302,7 +308,7 @@ fn resent(pack: &str, program: &str, dir: &Path, reset: bool) -> Result<Resent, 
             "",
             "This is someone typing",
         )?;
-        let second = split(&mut driven, &first, head.chars().count(), head)?;
+        let second = split(&mut driven, &first, head.chars().count(), head.clone())?;
         let king = typing(&mut driven, &mut socket, &second, "", "I am king")?;
         socket.answer(&mut driven)?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
@@ -332,6 +338,13 @@ fn resent(pack: &str, program: &str, dir: &Path, reset: bool) -> Result<Resent, 
             chained = insert(&mut driven, &paper, chained)?;
         }
         typing(&mut driven, &mut socket, &chained, "", "chained")?;
+        raised(&mut driven, &mut socket)?;
+        let again = typing(&mut driven, &mut socket, &first, &head, AGAIN)
+            .map_err(|error| format!("online, by the first block's id: {error}"))?;
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        typing(&mut driven, &mut socket, &first, &again, OFFLINE)
+            .map_err(|error| format!("offline, by the first block's id: {error}"))?;
         raised(&mut driven, &mut socket)?;
         let (refused, failures) = heard(&mut driven);
         Ok(Resent {
@@ -364,7 +377,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         "",
         "",
         "chained",
-        "This is someone typing",
+        "This is someone typing again offline",
         "I am king",
         "",
         "this is not actually syncing",

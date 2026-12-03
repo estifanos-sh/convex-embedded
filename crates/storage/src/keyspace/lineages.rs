@@ -52,6 +52,45 @@ impl Keys<'_> {
         self.lineage_read_at(self.generation, identity, table, id)
     }
 
+    /// Up to `limit` of `identity`'s entries keyed by a minted id, past `after`, the key the last
+    /// page ended on, as `(table, minted, other)`: each pair once, by its minted side, and each
+    /// rename (docs/spec/storage/outbox.md, Kept). Answers the key it ended on, `None` past the last.
+    pub(crate) fn lineage_minted(
+        &self,
+        identity: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+        out: &mut Vec<(String, String, String)>,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let prefix = self.scoped(Table::Lineages, identity)?;
+        let mut last = None;
+        let mut read = 0;
+        self.range(
+            prefix,
+            after,
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                read += 1;
+                let (table, id) = self.row_of(&mut fields)?;
+                if matches!(value::RowId::decode(&id), Some(value::RowId::Minted { .. })) {
+                    let other = Values::new(value).packed()?;
+                    out.push((table.clone(), id.clone(), other));
+                }
+                last = Some((table, id));
+                Ok(true)
+            },
+        )?;
+        if read < limit {
+            return Ok(None);
+        }
+        last.map(|(table, id)| {
+            self.rowed(Table::Lineages, identity, &table, &id)
+                .map(super::key::Key::into_bytes)
+        })
+        .transpose()
+    }
+
     /// [`Self::lineage_read`] in `generation`'s partition `identity`.
     pub(crate) fn lineage_read_at(
         &mut self,

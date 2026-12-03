@@ -286,7 +286,8 @@ meets another (a reset ran while it stood open, closed or offline, or the store 
 another deployment) as a release's store meets a rotated contract: the core keeps in its outbox what
 only the store holds (storage/outbox.md, Kept), ends the instance, empties it, and opens it afresh,
 its outbox carrying every write it had not sent and everything it kept (storage/outbox.md, Frozen,
-Restored), so no record, page, pin, capability or field seq of the earlier epoch reaches the new one.
+Restored), so no record, page, pin, capability or field seq of the earlier epoch reaches the new one;
+the pairs of ids it kept come back, since each row's `_id` stands (Ids; storage/ids.md, Reset).
 A keep that fails empties nothing: replication ends with its failure (sync/replication.yaml,
 Terminal).
 A store that never read an epoch takes the one named.
@@ -332,7 +333,8 @@ store keeps every row, write, revision and file it holds.
 
 The store empties under the one lease its reopen takes, so no other open comes between, and the
 engine's manifest goes first, so an emptying cut short leaves a store that opens empty, never one
-holding part of the earlier epoch.
+holding part of the earlier epoch: what the outbox kept, pairs of ids among it, comes back by the
+restore alone (storage/outbox.md, Restored).
 
 ## Carried
 

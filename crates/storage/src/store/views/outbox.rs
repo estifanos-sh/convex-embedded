@@ -301,6 +301,8 @@ impl Txn<'_> {
 struct Restoring<'a> {
     device: WriteBatch<'a>,
     remote: WriteBatch<'a>,
+    /// docs/spec/storage/ids.md, Reset: `(table, from, to)`.
+    pairs: Vec<(String, String, String)>,
     restored: Vec<(u64, u64)>,
     bytes: usize,
 }
@@ -319,9 +321,32 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.names_of(Kind::Identity))?;
         for identity in identities {
+            kept += self.keep_pairs(&identity)?;
             kept += self.keep_files(&identity)?;
         }
         Ok(kept)
+    }
+
+    /// docs/spec/storage/ids.md, Reset: each id of `identity`'s partition minted on a device that
+    /// the store files under or reaches by another, read in one walk of its lineage entries.
+    fn keep_pairs(&self, identity: &str) -> Result<usize, StorageError> {
+        let mut after: Option<Vec<u8>> = None;
+        let mut kept = 0;
+        loop {
+            let mut pairs = Vec::new();
+            let next = self.driver.keys(&mut |keys| {
+                keys.lineage_minted(identity, after.as_deref(), lsm::STEP, &mut pairs)
+            })?;
+            kept += pairs.len();
+            if !pairs.is_empty() {
+                self.driver
+                    .outbox_keep(&mut |outbox| outbox.keep_pairs(identity, &pairs))?;
+            }
+            let Some(next) = next else {
+                return Ok(kept);
+            };
+            after = Some(next);
+        }
     }
 
     fn restore_all(
@@ -354,6 +379,17 @@ impl Txn<'_> {
                         if rows.bytes >= lsm::STEP {
                             self.restore_flush(&mut rows, held)?;
                         }
+                    }
+                }
+                Keep::Pair { table, from, to } => {
+                    if self.store().validate_id_mapping_table(&table).is_err() {
+                        continue;
+                    }
+                    rows.bytes += table.len() + from.len() + to.len();
+                    rows.pairs.push((table, from, to));
+                    rows.restored.push(items.done()?);
+                    if rows.bytes >= lsm::STEP {
+                        self.restore_flush(&mut rows, held)?;
                     }
                 }
                 Keep::File {
@@ -552,8 +588,10 @@ impl Txn<'_> {
         let device = std::mem::take(&mut rows.device);
         let remote = std::mem::take(&mut rows.remote);
         let restored = std::mem::take(&mut rows.restored);
+        let pairs = std::mem::take(&mut rows.pairs);
         rows.bytes = 0;
         self.atomic(|| {
+            self.id_keep(&pairs)?;
             for (batch, source) in [
                 (device, CommitSource::Device),
                 (remote, CommitSource::Remote),

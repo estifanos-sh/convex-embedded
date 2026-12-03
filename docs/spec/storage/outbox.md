@@ -59,7 +59,7 @@ store leaves them.
 
 ## Version
 
-This version writes format 9 and reads 6, 7, 8 and 9 (1 to 5 were never released), 6 being 7 with
+This version writes format 10 and reads 6, 7, 8, 9 and 10 (1 to 5 were never released), 6 being 7 with
 no call naming a receipt: big-endian integers,
 checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header at byte 0, the same
 header again at byte 16384, zeros between, then frames from byte 16420; a kept file is frames alone,
@@ -67,15 +67,15 @@ read in the format of the file of calls whose kept index names them. The copy is
 files once a header goes bad, since only the header holds the epoch; 16 KiB apart, no page of the
 flash or of a 16 KiB kernel's cache holds both.
 
-| Bytes | Header field                                                       |
-| ----- | ------------------------------------------------------------------ |
-| 0–7   | `CEOUTBOX`                                                         |
-| 8     | the version, `0x07` (`0x08` in format 8, `0x09` in format 9)       |
-| 9–11  | zero                                                               |
-| 12–19 | the file's epoch, `u64`                                            |
-| 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
-| 28–31 | the region's checksum, `u32`                                       |
-| 32–35 | the checksum of bytes 0–31, `u32`                                  |
+| Bytes | Header field                                                        |
+| ----- | ------------------------------------------------------------------- |
+| 0–7   | `CEOUTBOX`                                                          |
+| 8     | the version, `0x07` (`0x08` in format 8, `0x09` in 9, `0x0A` in 10) |
+| 9–11  | zero                                                                |
+| 12–19 | the file's epoch, `u64`                                             |
+| 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote  |
+| 28–31 | the region's checksum, `u32`                                        |
+| 32–35 | the checksum of bytes 0–31, `u32`                                   |
 
 Format 8 is 7 with byte 8 `0x08`, byte 9 `0x01` when the other file of calls is left (Left) and
 `0x00` otherwise, and bytes 10–11 zero, each header copy 80 bytes, frames from byte
@@ -91,7 +91,10 @@ epoch mix and it confirms no guess of a payload without the key, and every frame
 Bytes 0–35 keep format 7's layout and checksum, so a build that reads 7 finds a holding header of
 another version and refuses it, every byte left (Incompatible). Format 9 is 8 with byte 8 `0x09`
 and each payload its records (Records); its header, frame envelope, nonces and additional data are
-8's, so a build that reads 8 refuses 9 by its header, every byte left.
+8's, so a build that reads 8 refuses 9 by its header, every byte left. Format 10 is 9 with byte 8
+`0x0A`, whose kept files may hold pairs (Items); a file of 9 an open finds current is read as it
+lies, its kept runs where they lie, and written again as 10 by a compaction, as 8 is as 9, and a
+build that reads 9 refuses 10 by its header, every byte left.
 
 ## Frame
 
@@ -198,10 +201,11 @@ while its call does, a compaction laying it after the call, and a carry reads it
 A kept file holds items, each reached only through the kept index: a frame whose payload is one
 UTF-8 JSON object of one kind, a file's followed by its bytes.
 
-| Payload                                                            | Holds                                                                                                                        |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `{"row":[TABLE,ID,VALUE],"identity":KEY}`                          | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                                                     |
-| `{"file":ID,"identity":KEY,"meta":[TYPE,SOURCE,CREATED],"size":N}` | a kept file (Kept): its content type and source or `null`, its creation time, and its `N` bytes as the chunk frames after it |
+| Payload                                                            | Holds                                                                                                                                            |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `{"row":[TABLE,ID,VALUE],"identity":KEY}`                          | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                                                                         |
+| `{"file":ID,"identity":KEY,"meta":[TYPE,SOURCE,CREATED],"size":N}` | a kept file (Kept): its content type and source or `null`, its creation time, and its `N` bytes as the chunk frames after it                     |
+| `{"pair":[TABLE,FROM,TO],"identity":KEY}`                          | a kept pair (Kept), format 10 on: a device id `FROM` of `TABLE` and the hosted id its row is filed under, or the id a replay minted again for it |
 
 A chunk frame's payload is the file's bytes as they stand, never encoded; the chunks after a file's
 item hold its `N` bytes in order, each of any length, so a keep or a restore holds one chunk at a
@@ -453,8 +457,9 @@ once.
 Before an emptying of a store this build reads (sync/reset.md, Epoch), the outbox takes, in frames
 written outside any transaction and made durable by one fence, what no page brings back and only the
 store holds, in every partition: each row of a local table, each `rejected` revision
-(mutations/revisions.yaml, Kept), and each file stored on the device whose upload waits, with its
-bytes; one deleted while its upload waits is not kept. A store this build cannot read (another
+(mutations/revisions.yaml, Kept), each file stored on the device whose upload waits, with its
+bytes, one deleted while its upload waits not kept, and each pair and rename keyed by a device id
+(storage/ids.md, Reset), read in one walk of the partition's lineage entries. A store this build cannot read (another
 layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with nothing kept: its
 own bytes cannot be read, and only what the outbox already holds survives it. A keep first lands any
 kept index waiting and runs any compaction due, so what it then appends moves nothing; it writes its
@@ -467,7 +472,11 @@ written over, synced, by the one before it.
 Once the store stands in a partition, after the calls it carries are queued again (Reconcile) and
 any kept index waiting is written, so that nothing moves the runs under it, each live kept row or
 file of the partition the store does not hold is written under its id, a row's values read through
-every rename and a file awaiting its upload as when it was stored, streamed a chunk at a time. A row
+every rename and a file awaiting its upload as when it was stored, streamed a chunk at a time, and
+each live kept pair whose device id the store neither files a row under nor holds an entry of is
+filed as its lineage, a rename where its other id is a device id too (storage/ids.md, Reset), in the
+transaction of the rows read beside it; a pair of a table the schema no longer replicates stays
+kept, as such a row does. A row
 kept twice (a keep whose emptying a crash stopped, kept again before its partition restored) is read
 first for where each row's last copy lies, so only that copy is ever written and an older one leaves
 with it, whatever a failure stops between them; a row the store holds stands over every copy, an
