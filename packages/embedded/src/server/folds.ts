@@ -8,6 +8,7 @@
  * value beside the component's `S` on one snapshot.
  */
 import {
+  type FunctionArgs,
   type GenericDataModel,
   type GenericDocument,
   type GenericMutationCtx,
@@ -31,7 +32,7 @@ import type { Logging as Adoption } from "../component/chunked/adoptions";
 import type { Driving } from "../component/chunked/answer";
 import type { Owned } from "../component/chunked/fold";
 import { Chain } from "../component/chunked/chain";
-import type { Framed } from "../component/chunked/patched";
+import { type Framed, Patched } from "../component/chunked/patched";
 import type { Snap } from "../component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../component/chunked/version";
 import type { Doc } from "../component/server";
@@ -46,6 +47,7 @@ import { Meter } from "../component/meter";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import type { Landed } from "./batch";
+import type { EmbeddedComponent } from "./define";
 import type { Installation } from "./installation";
 import { entryOf, Settles, shows, valueOf } from "./settles";
 import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
@@ -186,7 +188,7 @@ async function live(ctx: Query, named: string | undefined): Promise<boolean> {
 export interface Seated {
   readonly base: Value;
   readonly digest: string;
-  readonly row?: { readonly rest: number; readonly entries?: Value };
+  readonly row?: { readonly rest: number; readonly entries?: Value; readonly bytes: number };
 }
 
 /** {@link Checked} as it crosses the call, its fields {@link Paged}: a field asked by its
@@ -723,7 +725,10 @@ export class Folds {
    * the value the call's check judged its records on, never on what the call's own runs left in
    * the row since ({@link Holding}). Each row is patched once, whatever fields of it the hold
    * shows, since Convex counts every patch's write at the row's whole size (convex-backend
-   * `database/src/writes.rs` `Writes::update`). */
+   * `database/src/writes.rs` `Writes::update`), a seat's restore too, though it writes back what
+   * the row held before the run: a hold that rolled back measures its restores and the log of
+   * every field before it writes them, refusing the call typed where they would not fit
+   * ({@link Replay}). */
   static async hold(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
@@ -739,15 +744,22 @@ export class Folds {
       read: Value;
       answer?: Asked;
       seat?: Seated;
+      logged: number;
     }[],
+    marks: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>["marks"],
     keep: { bytes: number; documents: number },
-  ): Promise<{ landed: Landed[]; held: ReadonlySet<string> }> {
-    const out: { landed: Landed[]; held: Set<string> } = { landed: [], held: new Set() };
+  ): Promise<{ landed: Landed[]; held: ReadonlySet<string>; marked: boolean }> {
+    const out = { landed: new Array<Landed>(), held: new Set<string>(), marked: false };
     const holding = [];
     const read = new Map<string, GenericDocument | null>();
+    const kept = { ...keep };
     for (const { place, seat, ...rest } of fields) {
       const id = ctx.db.normalizeId(place.table, place.rowId);
-      if (id === null) continue;
+      if (id === null) {
+        kept.bytes += rest.logged;
+        kept.documents += 1;
+        continue;
+      }
       if (seat?.row !== undefined) {
         holding.push({
           ...rest,
@@ -756,6 +768,7 @@ export class Folds {
           value: seat.base,
           entries: seat.row.entries,
           rest: seat.row.rest,
+          seated: { bytes: seat.row.bytes },
           present: true,
           restore: seat.base,
           left: seat.digest,
@@ -765,7 +778,11 @@ export class Folds {
       const key = `${place.table}\u0000${place.rowId}`;
       const row = read.has(key) ? (read.get(key) ?? null) : await ctx.db.get(place.table, id);
       read.set(key, row);
-      if (row === null) continue;
+      if (row === null) {
+        kept.bytes += rest.logged;
+        kept.documents += 1;
+        continue;
+      }
       const value = valueOf(row, place.name, rest.kind);
       const seated = seat !== undefined && digest(value) === seat.digest;
       holding.push({
@@ -780,30 +797,11 @@ export class Folds {
       });
     }
     if (holding.length === 0) return out;
-    const names = new Map<string, string[]>();
-    for (const { place } of holding) {
-      const key = `${place.table}\u0000${place.rowId}`;
-      if (read.get(key) === undefined) continue;
-      const held = names.get(key);
-      if (held === undefined) names.set(key, [place.name]);
-      else held.push(place.name);
-    }
-    const bases = new Map<string, number>();
-    for (const [key, held] of names) {
-      const row = read.get(key);
-      if (row !== undefined && row !== null) bases.set(key, Folds.#framed(row, held));
-    }
-    const framed = (each: { place: Place; rest: number; present: boolean }): Framed => {
-      const key = `${each.place.table}\u0000${each.place.rowId}`;
-      const base = bases.get(key);
-      const absent = each.present ? {} : { absent: true as const };
-      return base === undefined
-        ? { row: each.place.field, base: Folds.#unframed(each.rest, each.place.name), ...absent }
-        : { row: key, base, ...absent };
-    };
+    const framed = Folds.#frames(holding, read);
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
-        keep,
+        keep: kept,
+        marks,
         fields: Paged.encode(
           holding.map((each) => {
             const {
@@ -839,6 +837,7 @@ export class Folds {
               ...(answer === undefined ? {} : { answer }),
               ...(left === undefined ? {} : { left }),
               framed: framed(each),
+              logged: each.logged,
             };
           }),
         ),
@@ -846,9 +845,36 @@ export class Folds {
       .catch((error: unknown) => {
         if (Folds.unread(error)) throw error;
         Transport.why("hold", "rolled");
-        return [];
+        return undefined;
       });
-    const decoded = Paged.decode(answers);
+    out.marked = answers !== undefined;
+    if (answers === undefined) {
+      const restored = new Patched();
+      for (const each of holding)
+        if (each.restore !== undefined)
+          restored.add(
+            {
+              name: each.place.name,
+              kind: each.kind,
+              value: each.restore,
+              entry: entryOf(
+                each.entries === undefined ? null : { embedded: each.entries },
+                each.place.name,
+              ),
+              restored: true,
+              framed: framed(each),
+            },
+            { kind: "idle" },
+          );
+      Meter.held(await ctx.meta.getTransactionMetrics(), {
+        bytesWritten: holding.reduce(
+          (bytes, { logged }) => bytes + logged,
+          restored.bytes + kept.bytes,
+        ),
+        documentsWritten: restored.documents + kept.documents + holding.length,
+      });
+    }
+    const decoded = Paged.decode(answers ?? []);
     const patches = new Map<GenericId<string>, { table: string; patch: Record<string, Value> }>();
     const patchOf = (table: string, id: GenericId<string>): Record<string, Value> => {
       const held = patches.get(id) ?? { table, patch: {} };
@@ -877,24 +903,83 @@ export class Folds {
     return out;
   }
 
-  /** {@link Replay}: `row`'s size as the hold's patch of it frames it ({@link Framed}), its held
-   * fields `names` and their version entries left out and its version entries kept. */
-  static #framed(this: void, row: GenericDocument, names: readonly string[]): number {
-    const framed: Record<string, unknown> = { ...row };
-    const entries: Record<string, unknown> = { ...recordOf(row.embedded) };
-    for (const name of names) {
-      delete framed[name];
-      delete entries[name];
+  /** {@link Replay}: how each of `holding`'s rows stands before the push patches it
+   * ({@link Framed}), at its size as Convex measures it: a row the hold read from that document,
+   * and a row a seat stands over, which the hold does not read, from the row as the run left it
+   * ({@link Folds.rest}), the seats of one row standing on the one document their run left. Each
+   * row's version entries are kept beside its fields' values, the `embedded` object counted
+   * though the patch writes none into it. */
+  static #frames(
+    this: void,
+    holding: readonly {
+      place: Place;
+      present: boolean;
+      rest: number;
+      entries: unknown;
+      seated?: { bytes: number };
+    }[],
+    read: ReadonlyMap<string, GenericDocument | null>,
+  ): (each: { place: Place; present: boolean }) => Framed {
+    const names = new Map<string, Set<string>>();
+    for (const { place } of holding) {
+      const key = `${place.table}\u0000${place.rowId}`;
+      names.set(key, (names.get(key) ?? new Set()).add(place.name));
     }
-    return DocumentSize.value({ ...framed, embedded: entries });
+    const stored = new Map<string, number>();
+    const bases = new Map<string, number>();
+    for (const [key, held] of names) {
+      const row = read.get(key);
+      if (row === undefined || row === null) continue;
+      const framed: Record<string, unknown> = { ...row };
+      const entries: Record<string, unknown> = { ...recordOf(row.embedded) };
+      for (const name of held) {
+        const value: unknown = row[name];
+        stored.set(
+          `${key}\u0000${name}`,
+          value === undefined ? 0 : Folds.#key(name) + DocumentSize.value(value),
+        );
+        delete framed[name];
+        delete entries[name];
+      }
+      bases.set(key, DocumentSize.value({ ...framed, embedded: entries }));
+    }
+    for (const { place, rest, entries, seated } of holding) {
+      const key = `${place.table}\u0000${place.rowId}`;
+      if (seated === undefined || read.has(key)) continue;
+      const at = `${key}\u0000${place.name}`;
+      const entry: unknown = recordOf(entries)?.[place.name];
+      const named = Folds.#key(place.name);
+      const was =
+        entries === undefined || entries === null
+          ? Folds.#key("embedded") + DocumentSize.value({})
+          : 0;
+      const field =
+        seated.bytes -
+        rest +
+        named +
+        DocumentSize.value("") +
+        was +
+        (entry === undefined
+          ? named + DocumentSize.value(ENTRY)
+          : DocumentSize.value(ENTRY) - DocumentSize.value(entry));
+      stored.set(at, field);
+      const base = bases.get(key) ?? seated.bytes + was;
+      bases.set(key, base - field - (entry === undefined ? 0 : named + DocumentSize.value(entry)));
+    }
+    return ({ place, present }) => {
+      const key = `${place.table}\u0000${place.rowId}`;
+      return {
+        row: key,
+        base: bases.get(key) ?? 0,
+        stored: stored.get(`${key}\u0000${place.name}`) ?? 0,
+        ...(present ? {} : { absent: true as const }),
+      };
+    };
   }
 
-  /** {@link #framed} of a row a seat stands over, which the hold does not read, from the field's
-   * `rest` ({@link Folds.rest}): a row seated in more than one field counted as though each held
-   * the rest of it alone, at most what its patch writes. */
-  static #unframed(this: void, rest: number, name: string): number {
+  static #key(this: void, name: string): number {
     const size = new DocumentSize();
     size.key(name);
-    return rest - 2 * size.bytes - DocumentSize.value("") - DocumentSize.value(ENTRY);
+    return size.bytes;
   }
 }

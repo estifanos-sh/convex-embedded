@@ -9,8 +9,9 @@
  * which its next call's check reads in place of its rows ({@link Applied}). Nothing shared is read or written,
  * but the window's adoption log by a row whose view adopted past it ({@link Adopted}).
  */
-import { ConvexError } from "convex/values";
+import { ConvexError, type CommitTsPlaceholder } from "convex/values";
 
+import { commitTsPlaceholder } from "../../lib/commit";
 import { inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
@@ -20,6 +21,7 @@ import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
 import type { Adopted, Applied, Behind, Holding } from "../../../../../docs/spec/fields/log.yaml";
+import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export interface Logging {
   readonly writer: string;
@@ -59,11 +61,30 @@ export interface Logging {
   readonly trusted?: { readonly logged: number | null; readonly stamp: string };
 }
 
+/** What a log's marks take of its rows: their records' counters and the adoptions their views
+ * derived ({@link Adopted}). */
+export type Marked = Pick<
+  Logging["rows"][number],
+  "field" | "rowId" | "last" | "stood" | "level" | "adoption"
+>;
+
+/** {@link Logging} but the rows it inserts: what a call's log writes whatever its hold folds. */
+export type Marks = Omit<Logging, "rows"> & { readonly rows: readonly Marked[] };
+
 export class Log {
   constructor(private readonly store: Store) {}
 
   /** `stood`: whether the state stands at the stamp the call's trusted view read. */
   async write(logging: Logging, stood = true): Promise<Id<"chunkRows">[]> {
+    await this.mark(logging, stood);
+    return await this.insert(logging.writer, logging.rows);
+  }
+
+  /** What the log writes whatever its hold folds, so the hold measures it as it writes it
+   * ({@link Holding}): the trusted view checked again, the rows' adoptions, the forgotten markers
+   * and the writer's admission row, `held` the newest counter of every row the call logged or
+   * held. */
+  async mark(logging: Marks, stood = true): Promise<void> {
     if (
       logging.trusted !== undefined &&
       (!stood ||
@@ -83,40 +104,6 @@ export class Log {
           )))
       )
         throw new ConvexError({ embeddedUnread: true });
-    const ids: Id<"chunkRows">[] = [];
-    const seqs = new Map<string, number>();
-    for (const row of logging.rows) {
-      const seq = seqs.get(row.field) ?? 0;
-      seqs.set(row.field, seq + 1);
-      const logged = {
-        field: row.field,
-        rowId: row.rowId,
-        ts: this.store.commit,
-        seq,
-        writer: logging.writer,
-        records: row.records,
-        wake: row.wake,
-        ...(row.pair === undefined ? {} : { pair: row.pair }),
-        ...(row.seed === undefined ? {} : { seed: row.seed }),
-        ...(row.principal === undefined ? {} : { principal: row.principal }),
-        ...(row.stood === undefined ? {} : { stood: row.stood }),
-        ...(row.level === undefined ? {} : { level: row.level }),
-      };
-      const crossed = DocumentSize.refusal(DocumentSize.measure(logged, LIMITS.longestId));
-      if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
-      // A row its kept state would take past a document's bytes goes without it: the next check
-      // then reads the writer's rows, as it does for a row logged with none.
-      const kept = row.kept === undefined ? undefined : { ...logged, kept: row.kept };
-      ids.push(
-        await this.store.insert(
-          "chunkRows",
-          kept !== undefined &&
-            DocumentSize.refusal(DocumentSize.measure(kept, LIMITS.longestId)) === undefined
-            ? kept
-            : logged,
-        ),
-      );
-    }
     for (const id of logging.forget) {
       const marker = await this.store.marker(id);
       if (marker !== null && marker.writer === logging.writer)
@@ -124,7 +111,7 @@ export class Log {
     }
     let logged = logging.held;
     for (const row of logging.rows) logged = Math.max(logged ?? row.last, row.last);
-    if (logging.deployed === undefined && logged === undefined) return ids;
+    if (logging.deployed === undefined && logged === undefined) return;
     const admission = await this.store.admission(logging.writer);
     const held = {
       ...(logging.deployed === undefined ? {} : { deployed: logging.deployed }),
@@ -142,6 +129,62 @@ export class Log {
       (held.logged !== undefined && admission.logged !== held.logged)
     )
       await this.store.patch("admissions", admission._id, held);
+  }
+
+  /** Each of `rows` inserted, one document a row, as {@link Log.document} spells it. */
+  async insert(writer: string, rows: Logging["rows"]): Promise<Id<"chunkRows">[]> {
+    const ids: Id<"chunkRows">[] = [];
+    const seqs = new Map<string, number>();
+    for (const row of rows) {
+      const seq = seqs.get(row.field) ?? 0;
+      seqs.set(row.field, seq + 1);
+      ids.push(
+        await this.store.insert("chunkRows", Log.document(writer, row, seq, this.store.commit)),
+      );
+    }
     return ids;
+  }
+
+  /** The document `row` is logged as, with its kept state where that still fits a document: a
+   * row its kept state would take past a document's bytes goes without it, and the next check
+   * then reads the writer's rows, as it does for a row logged with none. */
+  static document(
+    this: void,
+    writer: string,
+    row: Logging["rows"][number],
+    seq: number,
+    ts: CommitTsPlaceholder,
+  ) {
+    const logged = {
+      field: row.field,
+      rowId: row.rowId,
+      ts,
+      seq,
+      writer,
+      records: row.records,
+      wake: row.wake,
+      ...(row.pair === undefined ? {} : { pair: row.pair }),
+      ...(row.seed === undefined ? {} : { seed: row.seed }),
+      ...(row.principal === undefined ? {} : { principal: row.principal }),
+      ...(row.stood === undefined ? {} : { stood: row.stood }),
+      ...(row.level === undefined ? {} : { level: row.level }),
+    };
+    const crossed = DocumentSize.refusal(DocumentSize.measure(logged, LIMITS.longestId));
+    if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
+    const kept = row.kept === undefined ? undefined : { ...logged, kept: row.kept };
+    return kept !== undefined &&
+      DocumentSize.refusal(DocumentSize.measure(kept, LIMITS.longestId)) === undefined
+      ? kept
+      : logged;
+  }
+
+  /** {@link Replay}: the bytes Convex counts {@link insert}'s write of `row` at, its id and its
+   * wake's at the longest an id spells, before the call schedules the wake it names. */
+  static bytes(this: void, writer: string, row: Omit<Logging["rows"][number], "wake">): number {
+    const wake = "0".repeat(LIMITS.longestId);
+    return DocumentSize.measure(
+      Log.document(writer, { ...row, wake }, 0, commitTsPlaceholder),
+      LIMITS.longestId,
+    );
   }
 }

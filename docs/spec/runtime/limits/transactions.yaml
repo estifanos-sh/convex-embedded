@@ -183,11 +183,18 @@ Replay:
     it holds. What the hold writes past its log's is measured, never held back, by the device or
     the deployment, whatever the value it folds: its component call writes its containers'
     documents as a nested call, a write past Convex's bytes or documents written failing there and
-    rolled back with it, and before it answers it counts the push's patches of the rows it shows,
-    a document each row once whatever fields of it it shows, at the row's new size, as Convex
-    counts a patch's write, against what the
-    transaction has left past the log's writes and the call's after it, refusing itself where they
-    would not fit, rolled back with every write it made; either way the hold folds nothing and the
+    rolled back with it. What its log writes whatever it folds (the receipts' verdicts, the
+    forgotten markers, the adoptions of the rows it is not handed and the writer's admission row)
+    it writes first, inside its call, and before it answers it counts, exactly as Convex counts
+    each write, every write the push makes after it: its patches of the rows it shows, a document
+    each row once whatever fields of it it shows, at the row's new size from the row as it stands
+    (a seat's row from the row its run left), each field it does not show keeping what the row
+    holds; the log's row of each field it does not hold, as the log spells it, its id and wake at
+    the longest an id spells; and the birth the call holds back for the rows its records inserted
+    (fields/log.yaml, Born). Where they would leave the transaction less than those, or a patched
+    row past a document's bytes, it refuses itself, rolled back with every write it made, and a
+    log the call then writes past a limit refuses the call typed (`EMBEDDED_INADMISSIBLE`
+    `limitExceeded`); either way the hold folds nothing and the
     call logs every field it would have held for the settle (fields/log.yaml, Holding), so a hold
     neither refuses a record nor fails its call, and the call's records stand as plain Convex's
     runs of them do. The call holds back the hold's read of a row before its record runs and, once it ran,

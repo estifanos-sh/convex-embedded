@@ -553,11 +553,12 @@ const large = async (texts: readonly number[]): Promise<boolean> => {
 /** `holds`: what a call's hold of its records' held rows spends and where it crosses
  * ({@link Replay.holds}): records of a 12,000-character text on rows of their own or on one row,
  * at 1 and 10 records, pushed in one call against each in a push of its own (reported, not
- * gated); and two records of 900,000-character texts on 4 and 2 rows whose holds together would
+ * gated); two records of 900,000-character texts on 4 and 2 rows whose holds together would
  * cross Convex's bytes written where each alone fits, which a call must answer both applied, its
  * hold logging the fields for the settle rather than failing the call, every row then holding
  * plain Convex's run of them and no settle's transaction past Convex's bytes written
- * (docs/spec/fields/log.yaml, Holding). */
+ * (docs/spec/fields/log.yaml, Holding); and one such record on 4 rows beside a record inserting a
+ * row whose rich text of that length the device writes as its field's log, every record applied. */
 const holds = async (): Promise<boolean> => {
   let held = true;
   const said = (label: string, ran: Awaited<ReturnType<Replay["holds"]>>): void => {
@@ -588,14 +589,15 @@ const holds = async (): Promise<boolean> => {
           await new Replay(1).holds(12_000, writes, alone, same),
         );
       }
-  for (const [text, writes, alone] of [
-    [900_000, [4, 2], false],
-    [900_000, [4, 2], true],
-    [36_000, [SPREAD], false],
+  for (const [text, writes, alone, born] of [
+    [900_000, [4, 2], false, 0],
+    [900_000, [4, 2], true, 0],
+    [36_000, [SPREAD], false, 0],
+    [900_000, [4], false, 1],
   ] as const) {
-    const ran = await new Replay(1).holds(text, writes, alone);
+    const ran = await new Replay(1).holds(text, writes, alone, false, born);
     said(
-      `${writes.length} record(s) of ${text.toLocaleString("en-US")}-character texts on ${writes.join(" and ")} rows, ${alone ? "each in a push of its own" : "one push"}`,
+      `${writes.length} record(s) of ${text.toLocaleString("en-US")}-character texts on ${writes.join(" and ")} rows${born === 0 ? "" : ` and ${born} inserting a row of a rich text each`}, ${alone ? "each in a push of its own" : "one push"}`,
       ran,
     );
     held &&=
@@ -605,7 +607,9 @@ const holds = async (): Promise<boolean> => {
         ({ answers, failed }) =>
           failed === undefined &&
           answers.length > 0 &&
-          answers.every((answer) => answer === "merge" || answer === "head"),
+          answers.every((answer, at) =>
+            at < writes.length ? answer === "merge" || answer === "head" : answer === "none",
+          ),
       );
   }
   process.stdout.write(`holds: ${held ? "within" : "past"} its bounds\n`);

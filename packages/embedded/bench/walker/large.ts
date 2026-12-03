@@ -367,11 +367,13 @@ export class LargeCost {
                 seat: {
                   base: body(at),
                   digest: seat.digest,
-                  row: { rest: seat.rest, entries: seat.entries },
+                  row: { rest: seat.rest, entries: seat.entries, bytes: seat.bytes },
                 },
               }),
+          logged: 0,
         };
       }),
+      { writer: "1".repeat(32), rows: [], forget: [], verdicts: [] },
       { bytes: 0, documents: 0 },
     );
     return { plain, check, run, hold, reserve, landed: ran.answers.length };

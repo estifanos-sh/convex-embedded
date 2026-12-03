@@ -50,7 +50,7 @@ import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
-import { Writer } from "../../src/sequence/id";
+import { Id, Writer } from "../../src/sequence/id";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
@@ -134,6 +134,8 @@ interface Sent {
   readonly held: HeldSent[];
   /** Its writes of fields the sequenced log holds (`w`, fields/log.yaml, Written). */
   readonly logged?: readonly LoggedSent[];
+  /** The ids it mints past its inserts' (`m`): a written text's characters. */
+  readonly minted?: number;
   /** What plain Convex's run of it does to the model's rows. */
   readonly apply: (rows: Map<string, Row>) => void;
 }
@@ -602,13 +604,17 @@ export class Replay {
    * function and what the pushes' transactions wrote, which a call's hold of its records' rows
    * writes beside their runs, then settled, every row held to plain Convex's run of the records
    * answered applied (docs/spec/fields/log.yaml, Holding;
-   * docs/spec/runtime/limits/transactions.yaml, Replay).
+   * docs/spec/runtime/limits/transactions.yaml, Replay). `born` records, sent in the last push
+   * after the held ones, each insert a row holding a rich text of `text` characters, which the
+   * device writes as the field's log (`w`) and the call's birth folds after its hold
+   * (docs/spec/fields/log.yaml, Born).
    */
   async holds(
     text: number,
     writes: readonly number[],
     alone: boolean,
     same = false,
+    born = 0,
   ): Promise<Holds> {
     return await this.#quiet(async () => {
       const pushes: { answers: string[]; failed?: string }[] = [];
@@ -690,6 +696,53 @@ export class Replay {
           }
           pushes.push(await this.#counted([record], crossed, written));
           this.#settled = false;
+        }
+        for (let n = 0; n < born; n += 1) {
+          const key = this.#key();
+          this.#counter += 1;
+          const counter = this.#counter;
+          const local = this.#local();
+          const value = { marks: [], text: String.fromCharCode(0x61 + (n % 26)).repeat(text) };
+          const writer = Writer.replica(REPLICA);
+          const row = new LogRow(writer, counter + 1, 0, new Frontier([]), [
+            {
+              path: [],
+              form: {
+                kind: "insert",
+                left: undefined,
+                right: undefined,
+                side: "right",
+                first: new Id(writer, counter + 1),
+                text: value.text,
+              },
+            },
+          ]);
+          const record = {
+            ...this.#sent(
+              "born",
+              { key, field: "rich", value },
+              counter,
+              key,
+              false,
+              [],
+              local,
+              (model) => {
+                model.set(key, { ...EMPTY, key, rich: value });
+              },
+            ),
+            logged: [
+              {
+                table: App.TABLE,
+                rowId: local,
+                field: "rich",
+                row: buffer(row.encode()),
+                argument: "value",
+              },
+            ],
+            minted: 1 + value.text.length,
+          };
+          if (alone) pushes.push(await this.#counted([record], crossed, written));
+          else sent.push(record);
         }
         if (!alone) pushes.push(await this.#counted(sent, crossed, written));
         this.#settled = false;
@@ -2120,7 +2173,9 @@ export class Replay {
           s: "0".repeat(32),
           t: EPOCH + record.counter,
           p: new ArrayBuffer(8),
-          ...(inserts.length > 0 ? { i: inserts.join(","), m: inserts.length } : {}),
+          ...(inserts.length > 0
+            ? { i: inserts.join(","), m: record.minted ?? inserts.length }
+            : {}),
           ...(record.held.length > 0
             ? {
                 h: Paged.encode(

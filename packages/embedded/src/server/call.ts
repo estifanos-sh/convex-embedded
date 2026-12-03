@@ -166,6 +166,9 @@ export class Call {
   /** {@link HeldLaw}: the replica's admission row as the call's last settle left it. */
   #admission: HeldAdmission | undefined;
   #folds: Partial<Usage> = {};
+  /** {@link Born}: of {@link #folds}, what the call holds back for its birth of the fields its
+   * records' rows were born with, which writes after its hold. */
+  #births: Partial<Usage> = {};
   #hold: Partial<Usage> = {};
   #costliest = 0;
   #cut = false;
@@ -825,7 +828,7 @@ export class Call {
       ...((await this.#heads?.log(
         (place) => this.#written.has(Call.#at(this.#hosted(place))),
         this.#identity,
-        this.#born.size > 0 ? Meter.SETTLE : {},
+        this.#born.size > 0 ? this.#births : {},
       )) ?? []),
     ];
     if (this.#born.size > 0) {
@@ -1126,9 +1129,10 @@ export class Call {
       this.#logged.fields.add(field);
       this.#logged.rows.add(`${table}\u0000${rowId}`);
     }
-    if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
+    if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field))) {
+      this.#births = Meter.plus(this.#births, this.#folding(pushed));
       this.#folds = Meter.plus(this.#folds, Meter.plus(this.#folding(pushed), holds));
-    else this.#folds = Meter.plus(this.#folds, holds);
+    } else this.#folds = Meter.plus(this.#folds, holds);
     // {@link Replay}: where what the records ran leaves less than the log the call holds back, it
     // refuses typed, writing nothing, rather than cross a limit in its log untyped.
     Meter.held(await this.#meter.metrics(), this.#reserve);

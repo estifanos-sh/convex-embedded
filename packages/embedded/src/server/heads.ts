@@ -26,7 +26,8 @@ import type { Further } from "../component/chunked/further";
 import type { Doc } from "../component/server";
 import { Head } from "../component/chunked/head";
 import { Judged } from "../component/sequenced/judged";
-import type { Logging } from "../component/chunked/log";
+import { Log, type Logging } from "../component/chunked/log";
+import { Meter } from "../component/meter";
 import { type Logged, Records, writerTie } from "../component/chunked/records";
 import { type Snap, Snapshot } from "../component/chunked/snapshot";
 import { type Pair, type Version, digest } from "../component/chunked/version";
@@ -1227,9 +1228,11 @@ export class Heads {
    * ({@link Behind}). A call that trusted its view and refused a held record logs with no row, so
    * its view is checked again. A row whose view adopted an outside write names the control version
    * it stood on and how many of the window's adoptions, and carries the one its view derived past
-   * the window's log, which the hold or the log writes ({@link Adopted}). The hold leaves the
-   * transaction room for the log's writes and `after`, what the call writes past its log, or logs
-   * every field it would have held ({@link Replay}). */
+   * the window's log, which the hold or the log writes ({@link Adopted}). The hold writes what the
+   * log writes whatever it folds, and leaves the transaction room for the log's rows of the fields
+   * it does not hold, each as the log writes it, and `after`, what the call writes past its log,
+   * or logs every field it would have held; a log past a limit then refuses the call typed
+   * ({@link Replay}). */
   async log(
     holds: (place: Place) => boolean,
     identity?: string,
@@ -1293,6 +1296,12 @@ export class Heads {
     )
       return [];
     const bare = logged.filter(({ holding }) => this.#bare(holding.place, holds));
+    const { writer } = this.call;
+    const unhanded = logged.filter(({ holding }) => !handed.has(holding));
+    let last: number | undefined;
+    for (const { holding, last: counter } of logged)
+      if (handed.has(holding)) last = Math.max(last ?? counter, counter);
+    const verdicts = Paged.encode(this.#kept(bare.map(({ holding }) => holding)));
     const folded = await Folds.hold(
       this.ctx,
       this.installation,
@@ -1336,18 +1345,34 @@ export class Heads {
               : {}),
             read: holding.checked.value,
             answer,
+            logged: Log.bytes(writer, row),
           },
         ];
       }),
       {
-        bytes:
-          LIMITS.heldBytesWritten +
-          logged.length * LIMITS.heldFieldBytesWritten +
-          (after.bytesWritten ?? 0),
-        documents:
-          LIMITS.heldDocumentsWritten +
-          logged.length * LIMITS.heldFieldDocumentsWritten +
-          (after.documentsWritten ?? 0),
+        writer,
+        rows: Paged.encode(
+          unhanded.map(({ row: { field, rowId, last: counter, stood, level, adoption } }) => ({
+            field,
+            rowId,
+            last: counter,
+            ...(stood === undefined ? {} : { stood }),
+            ...(level === undefined ? {} : { level }),
+            ...(adoption === undefined ? {} : { adoption }),
+          })),
+        ),
+        forget: Paged.encode(this.call.forget),
+        ...(deployed === undefined ? {} : { deployed }),
+        ...(last === undefined ? {} : { held: last }),
+        ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
+        verdicts,
+      },
+      {
+        bytes: unhanded.reduce(
+          (bytes, { row }) => bytes + Log.bytes(writer, row),
+          after.bytesWritten ?? 0,
+        ),
+        documents: unhanded.length + (after.documentsWritten ?? 0),
       },
     );
     const held = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
@@ -1379,15 +1404,24 @@ export class Heads {
     let through: number | undefined;
     for (const { holding, last } of logged)
       if (held.has(holding.place.field)) through = Math.max(through ?? last, last);
-    await this.ctx.runMutation(this.installation.component.chunks.log, {
-      writer: this.call.writer,
-      rows: Paged.encode(rows),
-      forget: Paged.encode(this.call.forget),
-      ...(deployed === undefined ? {} : { deployed }),
-      ...(through === undefined ? {} : { held: through }),
-      ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
-      verdicts: Paged.encode(this.#kept(bare.map(({ holding }) => holding))),
-    });
+    await this.ctx
+      .runMutation(
+        this.installation.component.chunks.log,
+        folded.marked
+          ? { writer, rows: Paged.encode(rows), forget: [], marked: true }
+          : {
+              writer,
+              rows: Paged.encode(rows),
+              forget: Paged.encode(this.call.forget),
+              ...(deployed === undefined ? {} : { deployed }),
+              ...(through === undefined ? {} : { held: through }),
+              ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
+              verdicts,
+            },
+      )
+      .catch(async (error: unknown) => {
+        throw (await new Meter(this.ctx).refuse(error)) ?? error;
+      });
     return landed;
   }
 

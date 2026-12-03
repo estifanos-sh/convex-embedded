@@ -8,7 +8,8 @@
 import { ConvexError, type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import { EmbeddedInvariantError, hostedError } from "../lib/error";
+import { EmbeddedInvariantError, hostedError, inadmissible } from "../lib/error";
+import { DocumentSize } from "../lib/size";
 import type { Usage } from "../lib/limit";
 import { type Id, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./server";
 import { Adoptions } from "./chunked/adoptions";
@@ -50,6 +51,17 @@ import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export const experimental_reuseContext = true;
+
+/** Each record's held verdicts where one is not applied, and the fields its call held bare, kept
+ * on its receipt so a resend is answered them. */
+const verdictsValidator = () =>
+  pagedValidator(
+    v.object({
+      counter: v.number(),
+      held: v.optional(judgedValidator()),
+      bare: v.optional(pagedValidator(bareValidator())),
+    }),
+  );
 
 const rowValidator = () =>
   v.object({
@@ -293,30 +305,22 @@ export const log = mutation({
       deployed: v.optional(v.number()),
       held: v.optional(v.number()),
       trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
-      /** Each record's held verdicts where one is not applied, and the fields its call held bare,
-       * kept on its receipt so a resend is answered them. */
-      verdicts: v.optional(
-        pagedValidator(
-          v.object({
-            counter: v.number(),
-            held: v.optional(judgedValidator()),
-            bare: v.optional(pagedValidator(bareValidator())),
-          }),
-        ),
-      ),
+      verdicts: v.optional(verdictsValidator()),
+      /** Whether the call's hold wrote the log's marks ({@link Log.mark}), leaving it the rows. */
+      marked: v.optional(v.literal(true)),
     };
   },
   get returns() {
     return pagedValidator(v.id("chunkRows"));
   },
-  handler: async (ctx, { verdicts, rows, forget, ...args }) => {
+  handler: async (ctx, { verdicts, rows, forget, marked, ...args }) => {
+    const log = new Log(new ConvexStore(ctx));
+    const decoded = Paged.decode(rows);
+    if (marked === true) return Paged.encode(await log.insert(args.writer, decoded));
     await new Receipts(ctx.db, args.writer).hold(Paged.decode(verdicts ?? []));
     const stood = args.trusted === undefined || (await new Stamp(ctx.db).since(args.trusted.stamp));
     return Paged.encode(
-      await new Log(new ConvexStore(ctx)).write(
-        { ...args, rows: Paged.decode(rows), forget: Paged.decode(forget) },
-        stood,
-      ),
+      await log.write({ ...args, rows: decoded, forget: Paged.decode(forget) }, stood),
     );
   },
 });
@@ -438,9 +442,12 @@ export const attempt = internalMutation({
  * reaches, its chunks at the call's version for it, which the push answers so the device lands
  * its own write without a chunks read. A field `unstarted` is one the push's check read holding
  * no control on the push's own snapshot, in its read set, which the fold starts without reading
- * the control again. Before it answers it measures the push's patches of the rows it showed
- * ({@link Patched}) and refuses, rolled back with every write it made, where they would leave the
- * transaction less than `keep` written, which the push then logs for the settle ({@link Replay}). */
+ * the control again. It writes the call's log's `marks` first ({@link Log.mark}), whatever it
+ * folds; before it answers it measures the push's patches of the rows it showed ({@link Patched})
+ * and the log rows of the fields it did not hold, as their call logs them (`logged`, each), and
+ * refuses, rolled back with every write it made, where they would leave the transaction less than
+ * `keep` written or a patched row past a document's bytes, the push then logging every field for
+ * the settle ({@link Replay}). */
 export const hold = mutation({
   get args() {
     return {
@@ -457,8 +464,14 @@ export const hold = mutation({
           read: v.optional(v.any()),
           left: v.optional(v.string()),
           framed: v.optional(
-            v.object({ row: v.string(), base: v.number(), absent: v.optional(v.literal(true)) }),
+            v.object({
+              row: v.string(),
+              base: v.number(),
+              stored: v.number(),
+              absent: v.optional(v.literal(true)),
+            }),
           ),
+          logged: v.number(),
           answer: v.optional(
             v.object({
               version: v.optional(versionValidator()),
@@ -472,6 +485,24 @@ export const hold = mutation({
         }),
       ),
       keep: v.object({ bytes: v.number(), documents: v.number() }),
+      marks: v.object({
+        writer: v.string(),
+        rows: pagedValidator(
+          v.object({
+            field: v.string(),
+            rowId: v.string(),
+            last: v.number(),
+            stood: v.optional(v.number()),
+            level: v.optional(v.number()),
+            adoption: v.optional(adoptionValidator()),
+          }),
+        ),
+        forget: pagedValidator(v.id("chunkMarkers")),
+        deployed: v.optional(v.number()),
+        held: v.optional(v.number()),
+        trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
+        verdicts: verdictsValidator(),
+      }),
     };
   },
   get returns() {
@@ -483,16 +514,34 @@ export const hold = mutation({
       }),
     );
   },
-  handler: async (ctx, { fields: pages, keep }) => {
+  handler: async (ctx, { fields: pages, keep, marks: { verdicts, rows, forget, ...marks } }) => {
+    await new Receipts(ctx.db, marks.writer).hold(Paged.decode(verdicts));
+    const stood =
+      marks.trusted === undefined || (await new Stamp(ctx.db).since(marks.trusted.stamp));
+    await new Log(new ConvexStore(ctx)).mark(
+      { ...marks, rows: Paged.decode(rows), forget: Paged.decode(forget) },
+      stood,
+    );
     const fields = Paged.decode(pages);
     const answers = [];
     const patched = new Patched();
+    const left = { bytes: 0, documents: 0 };
     const capabilities = await Capabilities.open(ctx.db);
     const reads = new Answers(new ConvexReads(ctx));
     const ready = new Map<string, number | undefined>();
     const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
     const adoptions = new Adoptions(store);
-    for (const { answer, stood, level, adoption, unstarted, left, framed, ...asked } of fields) {
+    for (const {
+      answer,
+      stood,
+      level,
+      adoption,
+      unstarted,
+      left: seated,
+      framed,
+      logged,
+      ...asked
+    } of fields) {
       if (
         adoption !== undefined &&
         (stood === undefined ||
@@ -531,7 +580,7 @@ export const hold = mutation({
       const told: Held =
         folded.kind === "folded" &&
         folded.shown &&
-        folding.control?.digest === (left ?? folding.handed)
+        folding.control?.digest === (seated ?? folding.handed)
           ? Folding.kept(folded)
           : folded;
       if (framed !== undefined)
@@ -541,11 +590,15 @@ export const hold = mutation({
             kind,
             value: asked.value,
             entry: asked.entry,
-            restored: left !== undefined,
+            restored: seated !== undefined,
             framed,
           },
           told,
         );
+      if (!held) {
+        left.bytes += logged;
+        left.documents += 1;
+      }
       if (chunks?.kind !== "started") {
         answers.push({ folded: told, held });
         continue;
@@ -567,9 +620,11 @@ export const hold = mutation({
         chunks: ship.members === undefined ? ship : { ...ship, members },
       });
     }
+    const crossed = DocumentSize.refusal(patched.largest);
+    if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
     await new Meter(ctx).hold({
-      bytesWritten: patched.bytes + keep.bytes,
-      documentsWritten: patched.documents + keep.documents,
+      bytesWritten: patched.bytes + left.bytes + keep.bytes,
+      documentsWritten: patched.documents + left.documents + keep.documents,
     });
     return Paged.encode(answers);
   },

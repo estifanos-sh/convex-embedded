@@ -726,9 +726,9 @@ Holding:
     logged by the fold before it folds (Adopted). A fold that does not reach the end leaves the
     call's records logged for the settle, and the row takes the value the fold reached; a record the
     fold would flip rolls back the call's folds of every field, one transaction for them all, their
-    rows logged for the settle to flip (Settled), and so does a fold that throws or whose writes and
-    the push's patches of the rows it shows would leave the transaction less than its log and what
-    the call writes after it (runtime/limits/transactions.yaml, Replay): the settle folds them in
+    rows logged for the settle to flip (Settled), and so does a fold that throws or whose writes,
+    and the log's marks it writes first, would leave the transaction less than what the push writes
+    after it, each write counted as Convex counts it (runtime/limits/transactions.yaml, Replay): the settle folds them in
     transactions of its own, which narrow, flip or wedge typed as any settle's fold (Wedged). The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
     Versioned); the hold answers a field's folded value only where its digest differs from what the
