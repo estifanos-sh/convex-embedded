@@ -937,9 +937,9 @@ impl Session {
     /// docs/spec/sync/reset.md, Denied: the writer is named from the store's first read, for
     /// the deployment answers this subscription again across a reset without its arguments
     /// moving, and a store that authored nothing yet holds the replica's writer all the same.
-    /// Each writer a fresh writer at an open retired is named beside it while a field holds a
-    /// record of it, so its answered records a reset cleared reach the store under the writer they
-    /// were pushed under.
+    /// Each writer a rotation or a fresh writer at an open retired is named beside it while a
+    /// field holds a record of it, so its answered records a reset cleared reach the store under
+    /// the writer they were pushed under.
     fn named(&self) -> RemoteResult<Named> {
         let replica = ReplicaId::decode(self.store.replica()?);
         self.store.read(|store| {

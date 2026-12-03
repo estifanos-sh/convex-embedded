@@ -12,7 +12,7 @@
 //! begun, and every held job run: the settles, and the slices waiting on them. The device then
 //! comes online, meets the new epoch, and its store empties and opens afresh.
 //!
-//! Three cases: `online`, the driver that pushed reconnecting idle, its standing identity read
+//! The cases: `online`, the driver that pushed reconnecting idle, its standing identity read
 //! answered anew with the reset's end and no write of its own sent (sync/reset.md, Identity);
 //! `reopened`, the core closed and reopened over the same store before it, so the driver holds no
 //! read of its own yet, and a note created once it met the new epoch; `crashed`, the core ended with no close
@@ -20,7 +20,11 @@
 //! one (sync/reclaim.yaml, Fresh); `rotated`, the store a copy of one closed clean whose other copy
 //! pushed a write to a third note at the counter its own write to it took, so its push is answered `taken` and it
 //! rotates to a fresh writer while its identity read stands, the writes then going under that
-//! writer (sync/reclaim.yaml, Copies, Taken). Judged: the store keeps one `rejected` revision for
+//! writer (sync/reclaim.yaml, Copies, Taken); `taken`, the three writes answered under the
+//! store's writer and the store, closed clean, copied, its other copy then pushing a write to a
+//! third note at the counter the store's own write to it takes next, so the store's push is
+//! answered `taken` and it rotates before the reset, idle, the writes standing under the writer it
+//! retired (sync/reclaim.yaml, Rotate). Judged: the store keeps one `rejected` revision for
 //! each write the reset cleared untold and none more (principles.NoLoss, principles.Typed), and no
 //! push stays queued.
 
@@ -45,6 +49,7 @@ enum Case {
     Reopened,
     Crashed,
     Rotated,
+    Taken,
 }
 
 impl Case {
@@ -53,7 +58,7 @@ impl Case {
     /// other two, unanswered when the device goes offline, run on the new state.
     const fn writes(self) -> u64 {
         match self {
-            Self::Online | Self::Reopened | Self::Crashed => WRITES,
+            Self::Online | Self::Reopened | Self::Crashed | Self::Taken => WRITES,
             Self::Rotated => 1,
         }
     }
@@ -64,6 +69,7 @@ impl Case {
             Self::Reopened => "reopened",
             Self::Crashed => "crashed",
             Self::Rotated => "rotated",
+            Self::Taken => "taken",
         }
     }
 }
@@ -125,8 +131,10 @@ fn typed(socket: &mut Socket) -> Result<(String, String), String> {
 }
 
 fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, String> {
-    if matches!(case, Case::Rotated) {
-        return rotated(pack, program, dir);
+    match case {
+        Case::Rotated => return rotated(pack, program, dir),
+        Case::Taken => return taken(pack, program, dir),
+        Case::Online | Case::Reopened | Case::Crashed => {}
     }
     let path = dir.join(case.name());
     let (mut driven, root) = Driven::prepared(pack, None, &path, true, &|_| Ok(()))?;
@@ -174,6 +182,18 @@ fn wrote(
     wedged: &str,
     flipped: &str,
 ) -> Result<(), String> {
+    pushed(driven, socket, wedged, flipped)?;
+    reset(socket, wedged, flipped)
+}
+
+/// The device's three writes, offline, pushed with the deployment's scheduler held and answered
+/// before it goes offline again.
+fn pushed(
+    driven: &mut Driven,
+    socket: &mut Socket,
+    wedged: &str,
+    flipped: &str,
+) -> Result<(), String> {
     driven.call(
         CallKind::Mutation,
         "notes:retitle",
@@ -203,6 +223,12 @@ fn wrote(
     socket.answer(driven)?;
     driven.drive(vec![CoreInput::Network { online: false }])?;
     socket.answer(driven)?;
+    Ok(())
+}
+
+/// The first note's held text wedged, both rows' patches refused, the stamp rotated and a reset
+/// begun, and every held job run.
+fn reset(socket: &mut Socket, wedged: &str, flipped: &str) -> Result<(), String> {
     socket.tell(&serde_json::json!({
         "wedge": { "table": "notes", "id": wedged, "name": "plain" },
     }))?;
@@ -353,6 +379,60 @@ fn rotated(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
     Ok(rotated)
 }
 
+/// The `taken` case: the three writes answered under the store's writer, then the store closed
+/// clean and copied; the first copy, reopened, pushes a write to a third note at the next counter,
+/// which the second's own write to it then takes, so the second's push is answered `taken` and it
+/// rotates; the reset then begins and ends while it idles.
+fn taken(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
+    let path = dir.join(Case::Taken.name());
+    let copy = dir.join("taken-copy");
+    std::fs::remove_dir_all(&copy).ok();
+    let (mut driven, root) = Driven::prepared(pack, None, &path, true, &|_| Ok(()))?;
+    start(&mut driven, &root)?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<Driven, String> {
+        socket.answer(&mut driven)?;
+        let (wedged, flipped) = typed(&mut socket)?;
+        let spare = created(&mut socket)?;
+        held(
+            &mut driven,
+            &mut socket,
+            &[&wedged, &flipped, &spare].map(String::as_str),
+        )?;
+        pushed(&mut driven, &mut socket, &wedged, &flipped)?;
+        let step = closed(driven)?;
+        copied(&path, &copy)?;
+        let db = |at: &Path| at.join("device.db").to_string_lossy().into_owned();
+        let mut first = Driven::after(&db(&path), true, 8, step + 1)?;
+        start(&mut first, &root)?;
+        online(&mut first, &mut socket)?;
+        let retitled =
+            |title: &str| object(&[id(&spare), ("title", Value::String(title.to_owned()))]);
+        first.call(CallKind::Mutation, "notes:retitle", &retitled("first"))?;
+        socket.answer(&mut first)?;
+        let step = closed(first)?;
+        let mut driven = Driven::after(&db(&copy), true, 9, step + 1)?;
+        start(&mut driven, &root)?;
+        online(&mut driven, &mut socket)?;
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        socket.answer(&mut driven)?;
+        driven.call(CallKind::Mutation, "notes:retitle", &retitled("copy"))?;
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        socket.answer(&mut driven)?;
+        reset(&mut socket, &wedged, &flipped)?;
+        online(&mut driven, &mut socket)?;
+        Ok(driven)
+    })();
+    let identities = identities(&socket);
+    socket.close();
+    drop(ran?);
+    let taken = kept(pack, &copy, identities)?;
+    std::fs::remove_dir_all(&copy).ok();
+    Ok(taken)
+}
+
 /// The core ended, closed or crashed as `case` names, and a fresh one opened over its store at
 /// `path`, installing `root` and starting, as a host's relaunch does.
 fn relaunched(mut driven: Driven, case: Case, path: &Path, root: &str) -> Result<Driven, String> {
@@ -397,7 +477,7 @@ fn kept(pack: &str, path: &Path, identities: u64) -> Result<Denied, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale denied <pack> <socket.mjs> [dir]");
+        eprintln!("usage: bench-core scale denied <pack> <socket.mjs> [dir] [case]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(2).map_or_else(
@@ -405,7 +485,17 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let mut red = Vec::new();
-    for case in [Case::Online, Case::Reopened, Case::Crashed, Case::Rotated] {
+    let only = args.get(3).map(String::as_str);
+    for case in [
+        Case::Online,
+        Case::Reopened,
+        Case::Crashed,
+        Case::Rotated,
+        Case::Taken,
+    ]
+    .into_iter()
+    .filter(|case| only.is_none_or(|only| only == case.name()))
+    {
         match denied(pack, program, &dir, case) {
             Ok(denied) => {
                 println!(
@@ -432,7 +522,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "the device's answered writes a reset cleared untold, a wedged held text, a wedged rich text and a flip it never read, are each kept rejected and nothing more, learned idle online, across a reopen before the identity answer, across a crash that retired their writer, and across a rotation while the identity read stood",
+            "gate": "the device's answered writes a reset cleared untold, a wedged held text, a wedged rich text and a flip it never read, are each kept rejected and nothing more, learned idle online, across a reopen before the identity answer, across a crash that retired their writer, across a rotation while the identity read stood, and across a rotation that retired their writer",
             "red": red,
             "pass": red.is_empty(),
         })

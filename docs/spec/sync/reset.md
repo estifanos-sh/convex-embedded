@@ -122,13 +122,14 @@ answers the asking writers' records (`denied`), each with its writer. A device n
 every identity read, its replica's before it authored any, for the deployment answers that
 subscription again across a reset without its arguments moving, beside the newest counter it holds
 an answer of, `0` for none, the counter the deployment reads for a writer it holds no row of, so
-naming none never reads as diverged (sync/drift.yaml, Diverged), and each writer a fresh writer at
-an open retired while a field holds a record of it (`retired`, sync/reclaim.yaml, Fresh, Owners):
-a crash after the push that answered a record rotates the writer, and the record stands under the
-retired one. The standing read is subscribed again as these move: at once when the writer rotates
-(sync/reclaim.yaml, Taken), or a read outstanding then once it stands, so the records answered under
-the fresh writer are the ones its denials name, and the counter at each connect, whose query set
-goes whole. Its device, meeting another epoch, refuses each
+naming none never reads as diverged (sync/drift.yaml, Diverged), and each writer a rotation or a
+fresh writer at an open retired while a field holds a record of it (`retired`, sync/reclaim.yaml,
+Rotate, Fresh, Owners): a `taken` answer, or a crash, after the push that answered a record
+rotates the writer, and the record stands under the retired one. The standing read is subscribed
+again as these move: at once when the writer rotates (sync/reclaim.yaml, Taken), or a read
+outstanding then once it stands, so the records answered under the fresh writer are the ones its
+denials name, and the counter at each connect, whose query set goes whole. Its device, meeting
+another epoch, refuses each
 it still holds unsettled with that code, a held field's record as its held state holds it and a
 sequenced log's as its deferred row, each found by the field's reference over the rows the store
 holds, never by a read the driver holds open, so a store reopened before the answer refuses them

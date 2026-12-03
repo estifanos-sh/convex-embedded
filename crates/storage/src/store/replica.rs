@@ -144,8 +144,8 @@ impl Txn<'_> {
         self.ensure_replica_for_identity(&self.identity_key.read(), false)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh: the replica `writer` derives from, the current one or a
-    /// retired one the replica still names; none for any other writer.
+    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed: the replica `writer` derives from, the current
+    /// one or a retired one the replica still names; none for any other writer.
     pub(super) fn replica_named(&self, writer: &Writer) -> Result<Option<[u8; 16]>, StorageError> {
         let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
             return Ok(None);
@@ -155,8 +155,8 @@ impl Txn<'_> {
             .find(|id| Writer::replica(&Hex::encode(id)) == *writer))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh: the store's own writers, the current one and each
-    /// retired one the replica still names.
+    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed: the store's own writers, the current one and
+    /// each retired one, at an open or a rotation, the replica still names.
     pub(super) fn replica_writers(&self) -> Result<Vec<Writer>, StorageError> {
         let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
             return Ok(Vec::new());
@@ -218,13 +218,29 @@ impl Txn<'_> {
     }
 
     /// A fresh id for this identity's replica, under the root it keeps, in one transaction with
-    /// the replica's records going again under the fresh id's writer (`fields_rotate`).
+    /// the replica's records going again under the fresh id's writer (`fields_rotate`); the id it
+    /// leaves retires sealed, named while a field holds a row of it (docs/spec/sync/reclaim.yaml,
+    /// Sealed).
     pub(super) fn replica_rotate(&self) -> Result<[u8; 16], StorageError> {
         let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
         self.atomic(|| {
             let replica = match self.read_replica_for_identity(&identity_key)? {
                 Some(mut left) => {
+                    let fields = self.fields_replica()?;
+                    // Below every queued record, each of which moves to the fresh writer, so
+                    // `retired_of` names it for none.
+                    let through = left
+                        .retired
+                        .last()
+                        .map_or_default(|retired| retired.through);
+                    left.retired.push(Retired {
+                        id: left.id,
+                        through,
+                        sealed: true,
+                        draw: fields.draw,
+                        from: fields.base - fields.drawn,
+                    });
                     left.id = id;
                     left
                 }

@@ -9,9 +9,10 @@ use crate::error::StorageError;
 
 /// An identity's replica: the id it pushes under now, the root it was first minted as, its
 /// marker (docs/spec/storage/durability.md, Marker) and the writers a fresh one succeeded whose
-/// records the queue may still hold (docs/spec/sync/reclaim.yaml, Fresh). A rotation (a reclaim) changes the id and keeps
-/// the root, and the deployment binds the id prefixes a replica inserts under to its root, so
-/// they keep authoring across a reclaim.
+/// records the queue may still hold (docs/spec/sync/reclaim.yaml, Fresh), or whose rows a field
+/// may still hold (docs/spec/sync/reclaim.yaml, Sealed). A rotation (a reclaim) changes the id and
+/// keeps the root, and the deployment binds the id prefixes a replica inserts under to its root,
+/// so they keep authoring across a reclaim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReplicaRecord {
     pub(crate) id: [u8; 16],
@@ -20,9 +21,10 @@ pub(crate) struct ReplicaRecord {
     pub(crate) retired: Vec<Retired>,
 }
 
-/// A writer a fresh one succeeded at an open: every queued record at or below `through`, a commit
-/// sequence, that no earlier retired writer holds is its, for it retired before the fresh writer
-/// wrote anything. Once `sealed`, it stays only while a field holds a row of it
+/// A writer a fresh one succeeded at an open or a rotation: every queued record at or below
+/// `through`, a commit sequence, that no earlier retired writer holds is its, for it retired
+/// before the fresh writer wrote anything; a rotation's holds none. Once `sealed`, as a rotation's
+/// is from the start, it stays only while a field holds a row of it
 /// (docs/spec/sync/reclaim.yaml, Sealed). Its record `counter` keeps the frame its commit took,
 /// `(draw, from + counter + 1)`, whatever draw the store frames under now
 /// (docs/spec/sync/peers.yaml, Stamp).

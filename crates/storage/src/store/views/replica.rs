@@ -20,7 +20,9 @@ impl Replica<'_> {
     /// itself takes a new id once a push of it is answered reclaimed, rather than reuse counters
     /// the deployment has already consumed: every record it holds unresolved goes again under the
     /// fresh id's writer, counted from 0 on the wire, and it holds no pin. A record its push
-    /// answered stays the retired writer's (docs/spec/sync/reclaim.yaml, Rotate).
+    /// answered stays the retired writer's (docs/spec/sync/reclaim.yaml, Rotate), which the
+    /// replica names, sealed, while a field holds a row of it (docs/spec/sync/reclaim.yaml,
+    /// Sealed).
     pub fn rotate(&self) -> Result<[u8; 16], StorageError> {
         self.store.lock().replica_rotate()
     }
@@ -63,8 +65,9 @@ impl Replica<'_> {
             .read(|txn| Ok(txn.replica_record()?.writer_of(commit_seq)))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh, Owners: the store's own writers, the current one and
-    /// each retired one the replica names while a field holds a row of it.
+    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed, Owners: the store's own writers, the current one
+    /// and each retired one, at an open or a rotation, the replica names while a field holds a row
+    /// of it.
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's receiver lifetimes are not general enough for a path"

@@ -71,10 +71,11 @@
 //!   of it folded, shown with no key on the device, over the same deployment (`removed.rs`).
 //! - `first <pack> <socket> [dir]`: a hosted watch added on a core's first connection, opened and
 //!   handed the same deployment's rows (`first.rs`).
-//! - `denied <pack> <socket> [dir]`: the device's answered writes a reset cleared untold (a wedged
-//!   held text, a wedged rich text, a flip it never read) each kept `rejected` and nothing more,
-//!   learned idle online, across a reopen before the identity answer, across a crash that
-//!   retired their writer and across a rotation while the identity read stood (`denied.rs`).
+//! - `denied <pack> <socket> [dir] [case]`: the device's answered writes a reset cleared untold (a
+//!   wedged held text, a wedged rich text, a flip it never read) each kept `rejected` and nothing
+//!   more, learned idle online, across a reopen before the identity answer, across a crash that
+//!   retired their writer, across a rotation while the identity read stood and across a rotation
+//!   that retired their writer (`denied.rs`).
 //! - `foreign <pack> <socket> [dir]`: a store meeting another epoch of the deployment's state,
 //!   reopened with no `closed` status, its unsent write settled on the new state (`foreign.rs`).
 //! - `standing <pack> <socket> [dir]`: a device open across a reset an import began under it, its

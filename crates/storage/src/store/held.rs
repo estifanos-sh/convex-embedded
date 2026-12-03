@@ -1005,15 +1005,19 @@ impl Txn<'_> {
 
     /// docs/spec/sync/reclaim.yaml, Peered: the writer the current one succeeded at its store's
     /// open, which the frame of its first record, push `counter` 0, names; none for any later
-    /// record, or where the store retired none (`lean/Embedded/Cut.lean`, `Peers.write`).
+    /// record, or where the store retired none (`lean/Embedded/Cut.lean`, `Peers.write`). A writer
+    /// a rotation retired framed under the current draw, and none succeeded it at an open.
     pub(super) fn held_succeeds(&self, counter: u64) -> Result<Option<Vec<u8>>, StorageError> {
         if counter != 0 {
             return Ok(None);
         }
+        let draw = self.fields_replica()?.draw;
         Ok(self
             .replica_record()?
             .retired
-            .last()
+            .iter()
+            .rev()
+            .find(|retired| retired.draw != draw)
             .map(|retired| own_writer(&retired.id).0.to_vec()))
     }
 
