@@ -1455,8 +1455,9 @@ export class Replay {
 
   /**
    * {@link skipped} where the row's value lags the field's log (docs/spec/fields/hosted.yaml,
-   * Unnamed): another device's write of `props` is logged and unfolded, so a hosted write of `props`
-   * to `y` is refused its fold and only logged, the row still holding `x`; then a record naming its
+   * Unnamed): a settle's fold of another device's write of `props` failed and narrowed the field's
+   * slice, and that device's next write is logged and unfolded, so a hosted write of `props` to
+   * `y` is refused its fold and only logged, the row still holding `x`; then a record naming its
    * row through its text patches, blind, `props` to the `x` the row holds. Plain Convex's patch
    * writes `x` last, so `props` settles to `x`. A second row takes the hosted write past the push's
    * snapshot instead: the push's transaction reads what that logged-only write wrote.
@@ -1489,20 +1490,50 @@ export class Replay {
         const id = this.#ids.get(key);
         if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
         const viewed = await this.#view(key, "body", new Map(), new Map());
-        const body = `${Values.text(await viewed.field.render())}!`;
+        const found = Values.text(await viewed.field.render());
+        const body = `${found}!`;
         this.#counter += 1;
         const held = [await this.#held(viewed, "body", body, this.#counter)];
         const other = await this.#view(key, "props", new Map(), new Map(), OTHER);
-        // The state between a settle's narrow after a failed fold and its next fold
-        // (docs/spec/fields/log.yaml, Slice): no fold holds a push's or hosted run's own row.
-        const head = this.#store.docs("chunkHeads").find((each) => each.field === other.ref);
-        if (head === undefined) this.#fail("threw", `no control holds ${key}'s props`);
-        await this.#store.write(async (ctx) => {
-          await ctx.db.patch("chunkHeads", head._id, { narrowed: 1 });
-        });
+        // The other device's records stand on its own view: a blind write of `p` its push defers,
+        // then `z` over it.
+        others += 1;
+        const poison = this.#sent(
+          "blind",
+          { id, value: found, props: { a: "p" } },
+          others,
+          key,
+          false,
+          [{ ...(await this.#held(other, "props", { a: "p" }, others)), argument: "props" }],
+          undefined,
+          (model) => {
+            const was = model.get(key);
+            if (was !== undefined) model.set(key, { ...was, props: { a: "p" } });
+          },
+        );
         const written = { a: "z" };
         others += 1;
         const props = [await this.#held(other, "props", written, others)];
+        await this.#push([poison], OTHER);
+        this.#settled = false;
+        // A settle whose write of the row a validator refuses (a deploy's, since reverted) fails
+        // its fold, and its settle narrows the slice (docs/spec/fields/log.yaml, Slice): until
+        // the next fold, no fold holds a push's or hosted run's own row.
+        const narrowed = (): unknown =>
+          this.#store.docs("chunkHeads").find((each) => each.field === other.ref)?.narrowed;
+        this.#store.validator = (table, doc) =>
+          table === App.TABLE &&
+          doc.key === key &&
+          Values.text(Values.get(Registry.value(doc.props ?? null), "a")) === "p"
+            ? "Value does not match validator."
+            : undefined;
+        for (let steps = 0; narrowed() === undefined; steps += 1) {
+          if (steps >= JOBS_A_ROW) this.#fail("threw", `no settle of ${key}'s props narrowed`);
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a settle failed whole: ${failed}`);
+        }
+        this.#store.validator = undefined;
+        this.#say(`${key}'s props: a failed fold narrowed its slice to ${String(narrowed())}`);
         await this.#push(
           [
             this.#sent(
@@ -1521,8 +1552,6 @@ export class Replay {
           ],
           OTHER,
         );
-        this.#settled = false;
-        this.#unfolded.get(key)?.delete("props");
         return { id, ref: other.ref, held, body };
       };
       const blind = (key: string, id: string, held: HeldSent[], body: string): Sent =>
@@ -3178,7 +3207,7 @@ export class Replay {
     for (const [at, each] of answers.entries()) {
       const record = records[at];
       if (record === undefined) this.#fail("threw", "a push answered more records than it sent");
-      this.#judge(record, each);
+      this.#judge(record, each, replica);
     }
     const unstarted = new Map<string, string>();
     for (const landed of Paged.decode(
@@ -3244,7 +3273,7 @@ export class Replay {
   }
 
   /** A record's answer: the outcome its draw expects, the model moved where it applied. */
-  #judge(record: Sent, answer: Value): void {
+  #judge(record: Sent, answer: Value, replica = REPLICA): void {
     const outcome = Values.text(Values.get(answer, "outcome"));
     const code = Values.text(Values.get(Values.get(answer, "error") ?? null, "code"));
     this.#outcomes[outcome] = (this.#outcomes[outcome] ?? 0) + 1;
@@ -3280,7 +3309,7 @@ export class Replay {
       );
     record.apply(this.#model);
     this.#applied.add(record.counter);
-    for (const each of record.held) {
+    for (const each of replica === REPLICA ? record.held : []) {
       const fields = this.#unfolded.get(record.key) ?? new Set<string>();
       fields.add(each.name);
       this.#unfolded.set(record.key, fields);

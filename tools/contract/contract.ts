@@ -105,7 +105,7 @@ const format = (declaration: Declaration): Record<string, string> => {
   const sources: Record<string, string> = {
     [FILES["call.rs"]]: new Rust(declaration.binding, HEADER).source(),
     [FILES["domain.rs"]]: declaration.digests.rust(HEADER),
-    [FILES["codes.rs"]]: Rust.codes(HEADER, declaration.data.codes),
+    [FILES["codes.rs"]]: Rust.codes(HEADER, declaration.data.codes, declaration.data.refusals),
   };
   for (const [name, record] of declaration.records) {
     sources[RECORDS[name]] = new Rust(record, HEADER).record(WRITTEN.has(name));

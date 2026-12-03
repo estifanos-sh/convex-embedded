@@ -38,3 +38,47 @@ impl Codes {
     pub const EMBEDDED_HOSTED_INDETERMINATE: &str =
         "a hosted write returned no definitive result; the deployment may have committed it";
 }
+
+/// Each code as a refusal states it, `code: text`, and each admission refusal
+/// (`packages/embedded/src/lib/refusal.ts`) as `EMBEDDED_INADMISSIBLE: refusal: text`.
+pub struct Stated;
+
+impl Stated {
+    pub const EMBEDDED_CLOSED: &str = "EMBEDDED_CLOSED: method called after shutdown began";
+    pub const EMBEDDED_OFFLINE: &str =
+        "EMBEDDED_OFFLINE: hosted-only work has no reachable deployment";
+    pub const EMBEDDED_DEPENDENCY_FAILED: &str =
+        "EMBEDDED_DEPENDENCY_FAILED: required insert, upload, or schedule producer cannot apply";
+    pub const EMBEDDED_PROTOCOL_MISMATCH: &str =
+        "EMBEDDED_PROTOCOL_MISMATCH: client and deployment wire contracts differ";
+    pub const EMBEDDED_STORAGE: &str =
+        "EMBEDDED_STORAGE: local durable storage could not open or commit";
+    pub const EMBEDDED_COMMIT_INDETERMINATE: &str = "EMBEDDED_COMMIT_INDETERMINATE: local commit outcome requires reopening and mutation-id recovery";
+    pub const EMBEDDED_STORE_ENDED: &str = "EMBEDDED_STORE_ENDED: the local store instance ended after a durable sync failed, a store job panicked or the engine met corrupt bytes, and must reopen; a corrupt store reopens emptied, its unsent writes replayed";
+    pub const EMBEDDED_STORE_INCOMPATIBLE: &str = "EMBEDDED_STORE_INCOMPATIBLE: the local store's outbox of unsent writes cannot be read; it was preserved and opens only after a reset";
+    pub const EMBEDDED_RUNTIME: &str =
+        "EMBEDDED_RUNTIME: the device-local runtime could not start, or has since failed";
+    pub const EMBEDDED_REPLICATION: &str =
+        "EMBEDDED_REPLICATION: replication failed while the device-local runtime stayed usable";
+    pub const EMBEDDED_DESYNC: &str =
+        "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica";
+    pub const EMBEDDED_UNSUPPORTED: &str = "EMBEDDED_UNSUPPORTED: the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated";
+    pub const EMBEDDED_PENDING: &str = "EMBEDDED_PENDING: a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived";
+    pub const EMBEDDED_INVALID_ARGUMENT: &str =
+        "EMBEDDED_INVALID_ARGUMENT: a caller passed input the called API does not accept";
+    pub const EMBEDDED_INVARIANT: &str =
+        "EMBEDDED_INVARIANT: an internal engine or binding assumption broke; this is a bug";
+    pub const EMBEDDED_DEFINITION: &str =
+        "EMBEDDED_DEFINITION: a schema or function definition is invalid, or could not be bundled";
+    pub const EMBEDDED_REJECTED: &str =
+        "EMBEDDED_REJECTED: the application's own handler refused the write on the deployment";
+    pub const EMBEDDED_INADMISSIBLE: &str =
+        "EMBEDDED_INADMISSIBLE: the write crossed a bound, which its refusal names";
+    pub const EMBEDDED_REPLAY_RECLAIMED: &str =
+        "EMBEDDED_REPLAY_RECLAIMED: the deployment already settled and reclaimed the write";
+    pub const EMBEDDED_PEER_REFUSED: &str = "EMBEDDED_PEER_REFUSED: a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written";
+    pub const EMBEDDED_SEALED: &str = "EMBEDDED_SEALED: a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares)";
+    pub const EMBEDDED_HOSTED_INDETERMINATE: &str = "EMBEDDED_HOSTED_INDETERMINATE: a hosted write returned no definitive result; the deployment may have committed it";
+    pub const EMBEDDED_INADMISSIBLE_LIMIT_EXCEEDED: &str =
+        "EMBEDDED_INADMISSIBLE: limitExceeded: the write crossed a bound, which its refusal names";
+}

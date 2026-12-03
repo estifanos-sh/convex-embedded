@@ -181,7 +181,7 @@ fn settle(
 fn respelled(tick: &mut RemoteTick, refused: &[storage::Rejection]) {
     for rejection in refused {
         tick.push_failed += 1;
-        tick.push_error(Code::rejecting(*rejection).stated());
+        tick.push_error(Code::rejecting(*rejection).stated().to_owned());
     }
 }
 

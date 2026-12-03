@@ -75,6 +75,7 @@ export class Declaration {
         clocks: await load("CLOCKS_DECLARATION", "./limits.ts"),
         digest: await load("DIGEST_DECLARATION", "./digest.ts"),
         codes: await load("EMBEDDED_ERROR_CODES", "./codes.ts"),
+        refusals: await load("ADMISSION_CODES", "../lib/refusal.ts"),
       }),
     );
     if (typeof data.surface === "object" && data.surface !== null) {
@@ -104,6 +105,8 @@ export class Declaration {
           .every((first) => Number(first) <= Number(data.clocks.longestMs)) &&
         Object.keys(data.codes).length > 0 &&
         Object.keys(data.codes).every((code) => /^EMBEDDED(_[A-Z]+)+$/.test(code)) &&
+        Array.isArray(data.refusals) &&
+        data.refusals.every((refusal: unknown) => /^[a-z][A-Za-z]*$/.test(String(refusal))) &&
         Digests.decode(data.digest) !== undefined &&
         Binding.decode(data.binding) !== undefined &&
         Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined);

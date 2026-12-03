@@ -190,14 +190,11 @@ impl Code {
 
     /// The refusal as a push error carries it, `code: message`.
     #[must_use]
-    pub fn stated(self) -> String {
+    pub const fn stated(self) -> &'static str {
         match self {
-            Self::Invariant => format!("EMBEDDED_INVARIANT: {}", value::Codes::EMBEDDED_INVARIANT),
-            Self::Rejected => format!("EMBEDDED_REJECTED: {}", value::Codes::EMBEDDED_REJECTED),
-            Self::LimitExceeded => format!(
-                "EMBEDDED_INADMISSIBLE: limitExceeded: {}",
-                value::Codes::EMBEDDED_INADMISSIBLE
-            ),
+            Self::Invariant => value::Stated::EMBEDDED_INVARIANT,
+            Self::Rejected => value::Stated::EMBEDDED_REJECTED,
+            Self::LimitExceeded => value::Stated::EMBEDDED_INADMISSIBLE_LIMIT_EXCEEDED,
         }
     }
 }

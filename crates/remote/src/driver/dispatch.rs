@@ -2338,7 +2338,7 @@ pub(super) fn told(tick: &mut RemoteTick, (settled, written): Taken) {
     for settled in settled {
         if let Settled::Refused { code, .. } = settled {
             tick.push_failed += 1;
-            tick.push_error(code.stated());
+            tick.push_error(code.stated().to_owned());
         }
     }
 }

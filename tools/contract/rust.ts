@@ -2,6 +2,7 @@
 // every declared type with the encoder and decoder the artifact uses; `answer`, which reads a store
 // call and answers it through the `Handler` trait; and `CoreCall`, which the core answers itself.
 import type { Binding, Expression, Fields, Operation, Shape } from "./binding.ts";
+import { constant } from "./digests.ts";
 
 const KEYWORDS = new Set([
   "type",
@@ -148,15 +149,40 @@ export class Rust {
     this.#lent = Rust.lending(binding);
   }
 
-  /** `Codes`, `crates/value/src/codes.rs`: each code's text, declared once for the crates that state a refusal. */
-  static codes(header: string, declared: Record<string, string>): string {
-    const constants = Object.entries(declared)
-      .map(([code, about]) => `    pub const ${code}: &str = ${JSON.stringify(about)};\n`)
+  /** `Codes` and `Stated`, `crates/value/src/codes.rs`: each code's text, and each refusal as a
+   * push error states it (`code: text`, an admission refusal between them), declared once for the
+   * crates that state a refusal, so stating one formats nothing. */
+  static codes(
+    header: string,
+    declared: Record<string, string>,
+    refusals: readonly string[],
+  ): string {
+    const literal = (name: string, text: string): string =>
+      `    pub const ${name}: &str = ${JSON.stringify(text)};\n`;
+    const texts = Object.entries(declared)
+      .map(([code, about]) => literal(code, about))
       .join("");
+    const inadmissible = declared.EMBEDDED_INADMISSIBLE;
+    if (inadmissible === undefined) throw new Error("codes: no EMBEDDED_INADMISSIBLE declared");
+    const stated =
+      Object.entries(declared)
+        .map(([code, about]) => literal(code, `${code}: ${about}`))
+        .join("") +
+      refusals
+        .map((refusal) =>
+          literal(
+            `EMBEDDED_INADMISSIBLE_${constant(refusal)}`,
+            `EMBEDDED_INADMISSIBLE: ${refusal}: ${inadmissible}`,
+          ),
+        )
+        .join("");
     return (
       `${header}/// What each \`EMBEDDED_*\` code means, declared once\n` +
       "/// (`packages/embedded/src/contract/codes.ts`).\n" +
-      `pub struct Codes;\n\nimpl Codes {\n${constants}}\n`
+      `pub struct Codes;\n\nimpl Codes {\n${texts}}\n\n` +
+      "/// Each code as a refusal states it, `code: text`, and each admission refusal\n" +
+      "/// (`packages/embedded/src/lib/refusal.ts`) as `EMBEDDED_INADMISSIBLE: refusal: text`.\n" +
+      `pub struct Stated;\n\nimpl Stated {\n${stated}}\n`
     );
   }
 
