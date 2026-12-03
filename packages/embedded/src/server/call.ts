@@ -87,8 +87,6 @@ import type {
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Entry = Batch["records"][number];
-/** A row a record's insert took ({@link Inserts.taken}). */
-type Took = ReturnType<typeof Inserts.taken>[number];
 
 /** What a shared run holds of each record it runs, to settle it and to cut the run to size. */
 interface Held {
@@ -137,19 +135,28 @@ export class Call {
   readonly #guarded: Ctx;
   readonly #writer: ArrayBuffer;
   readonly #marked: { carried?: true };
-  readonly #lineages: Lineages;
+  /**
+   * The lineage pairs the call knows, the rows it wrote, and each row its records inserted by
+   * hosted id to the id its device minted ({@link Answered}), each read through its getter, which
+   * first takes in what {@link #taking} holds.
+   */
+  readonly #known: {
+    readonly lineages: Lineages;
+    readonly written: Map<string, { table: string; rowId: string }>;
+    readonly minted: Map<string, string>;
+  };
+  /** {@link Shared}: what each record's inserts took, as its device and its replay named them,
+   * held undecoded until a read of the call asks, so a call of one record decodes none of it. */
+  readonly #taking: { readonly inserts: string; readonly taken: string }[] = [];
   readonly #plan: Plan;
   readonly #answers: RecordAnswer[] = [];
   readonly #result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
-  readonly #written = new Map<string, { table: string; rowId: string }>();
   readonly #tails = new Map<string, Handed>();
   readonly #woken = new Map<string, string>();
   readonly #born = new Map<string, unknown>();
   /** {@link Born}: each row a record the call runs inserts, by table and the id its replica
    * minted, and once its insert ran by its hosted id too. */
   readonly #inserted = new Set<string>();
-  /** {@link Answered}: each row this call's records inserted, by hosted id, to the id its device minted. */
-  readonly #minted = new Map<string, string>();
   readonly #carried = new Map<number, NonNullable<Ran["refused"]>>();
   /** {@link Needed}: each row a record's replays alone missed, by the record's place in the call. */
   readonly #missed = new Map<number, Map<string, Miss>>();
@@ -196,7 +203,11 @@ export class Call {
       fields.resent,
       fields.born,
     ]);
-    this.#lineages = new Lineages(this.#guarded, installation);
+    this.#known = {
+      lineages: new Lineages(this.#guarded, installation),
+      written: new Map(),
+      minted: new Map(),
+    };
     this.#plan = new Plan(
       ctx,
       this.#guarded,
@@ -208,6 +219,38 @@ export class Call {
       this.#written,
       this.#tails,
     );
+  }
+
+  get #lineages(): Lineages {
+    this.#take();
+    return this.#known.lineages;
+  }
+
+  get #written(): Map<string, { table: string; rowId: string }> {
+    this.#take();
+    return this.#known.written;
+  }
+
+  get #minted(): ReadonlyMap<string, string> {
+    this.#take();
+    return this.#known.minted;
+  }
+
+  /** Takes in the rows each record in {@link #taking} took, in the records' order. */
+  #take(): void {
+    if (this.#taking.length === 0) return;
+    const { lineages, written, minted } = this.#known;
+    for (const { inserts, taken } of this.#taking.splice(0)) {
+      const took = Inserts.taken(inserts, taken);
+      for (const { table, id, localId } of took) {
+        written.set(`${table}\u0000${id}`, { table, rowId: id });
+        minted.set(id, localId);
+      }
+      lineages.hand(
+        took.map(({ table, id, localId }) => ({ table, id, lineage: localId })),
+        [],
+      );
+    }
   }
 
   async run(): Promise<BatchAnswer> {
@@ -503,9 +546,9 @@ export class Call {
         ),
       );
       this.#marks.add("alone", alone);
-      const took = this.#counted(began, replayed, pushed);
+      this.#counted(began, replayed, pushed);
       Transport.why("record", at, "alone");
-      await this.#settled(pushed, replayed, took, await this.#judged(holdingRecord, replayed));
+      await this.#settled(pushed, replayed, await this.#judged(holdingRecord, replayed));
       return 0;
     } catch (error) {
       return await this.#failed(error, at, pushed, shared, failed, fields);
@@ -704,13 +747,8 @@ export class Call {
     for (const [k, replayed] of done.answers.entries()) {
       const record = held[k];
       if (record === undefined) break;
-      const took = this.#learned(replayed, record.pushed);
-      await this.#settled(
-        record.pushed,
-        replayed,
-        took,
-        await this.#judged(record.record, replayed),
-      );
+      this.#learned(replayed, record.pushed);
+      await this.#settled(record.pushed, replayed, await this.#judged(record.record, replayed));
     }
     this.#heads?.unrun();
     const chain = new Chain(run.chain);
@@ -1094,12 +1132,7 @@ export class Call {
     return `${table}\u0000${rowId}`;
   }
 
-  async #settled(
-    pushed: Entry,
-    replayed: Replayed,
-    took: readonly Took[],
-    held?: readonly HeldAnswer[],
-  ): Promise<void> {
+  async #settled(pushed: Entry, replayed: Replayed, held?: readonly HeldAnswer[]): Promise<void> {
     const {
       heads: _heads,
       written: wrote,
@@ -1114,7 +1147,8 @@ export class Call {
       ...replied
     } = replayed;
     this.#admission = admission;
-    const named = Call.#refs(await this.#lineages.bindFields(pushed.fields));
+    const named =
+      pushed.fields.length === 0 ? [] : Call.#refs(await this.#lineages.bindFields(pushed.fields));
     for (const row of wrote) this.#written.set(`${row.table}\u0000${row.rowId}`, row);
     if (this.#inserted.size > 0)
       for (const { table, localId } of Inserts.decode(pushed.inserts))
@@ -1136,7 +1170,10 @@ export class Call {
     // {@link Replay}: where what the records ran leaves less than the log the call holds back, it
     // refuses typed, writing nothing, rather than cross a limit in its log untyped.
     Meter.held(await this.#meter.metrics(), this.#reserve);
-    const digested = { ...replied, ...this.#digested(pushed, replied, took) };
+    const digested = {
+      ...replied,
+      ...this.#digested(pushed, replied, replayed.effects?.inserts ?? ""),
+    };
     this.#answer(
       held === undefined || held.length === 0
         ? digested
@@ -1152,15 +1189,18 @@ export class Call {
   #digested(
     pushed: Entry,
     answered: Pick<RecordAnswer, "rows" | "same">,
-    took: readonly Took[],
+    effects: string,
   ): Pick<RecordAnswer, "rows" | "same"> {
+    if (answered.rows.every((change) => "at" in change)) return answered;
+    const minted = this.#minted;
+    if (minted.size === 0) return answered;
     const taken = new Map<string, number>();
-    for (const { id, localId, ordinal } of took) {
-      taken.set(id, ordinal);
-      this.#minted.set(id, localId);
-    }
-    if (this.#minted.size === 0 || answered.rows.every((change) => "at" in change)) return answered;
-    const digests = new Digests(pushed.rows, this.#minted, pushed.randomSeed, taken);
+    for (const { id, ordinal } of Inserts.taken(pushed.inserts, effects)) taken.set(id, ordinal);
+    const digests = new Digests(pushed.rows, minted, pushed.randomSeed, taken);
+    digests.claim([
+      ...Same.decode(answered.same ?? []),
+      ...answered.rows.flatMap((change) => ("at" in change ? [change.at] : [])),
+    ]);
     const rows: RecordAnswer["rows"] = [];
     for (const change of answered.rows) {
       const named =
@@ -1181,27 +1221,17 @@ export class Call {
   }
 
   /** What a record's replay learned, and the rows its inserts took, which its answer names by its
-   * effects alone (`Inserts.taken`). */
-  #learned(
-    { unmetered: snapshot, named: known, numbers, effects }: Replayed,
-    pushed: Entry,
-  ): Took[] {
+   * effects alone (`Inserts.taken`) and {@link #take} takes in once a read asks. */
+  #learned({ unmetered: snapshot, named: known, numbers, effects }: Replayed, pushed: Entry): void {
     this.#unmetered = Meter.more(this.#unmetered, snapshot);
-    const took = Inserts.taken(pushed.inserts, effects?.inserts ?? "");
-    for (const { table, id } of took)
-      this.#written.set(`${table}\u0000${id}`, { table, rowId: id });
     this.#lineages.hand(known, numbers);
-    this.#lineages.hand(
-      took.map(({ table, id, localId }) => ({ table, id, lineage: localId })),
-      [],
-    );
-    return took;
+    this.#taking.push({ inserts: pushed.inserts, taken: effects?.inserts ?? "" });
   }
 
-  #counted(began: number, replayed: Replayed, pushed: Entry): Took[] {
+  #counted(began: number, replayed: Replayed, pushed: Entry): void {
     this.#opened.count += replayed.contexts;
     this.#costliest = Math.max(this.#costliest, this.#opened.count - began);
-    return this.#learned(replayed, pushed);
+    this.#learned(replayed, pushed);
   }
 
   /** {@link Born} */

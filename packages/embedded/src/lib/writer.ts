@@ -309,6 +309,25 @@ export class Writer {
   }
 
   /**
+   * A row's body as {@link value} writes the row, its fields but `_id`, `_creationTime` and those
+   * `omitted` names left out, so no copy of the row is made to leave them out.
+   */
+  body(row: object, omitted: readonly string[], spelling?: ReadonlyMap<string, string>): void {
+    this.#spelled = spelling;
+    try {
+      const keys = this.keys(row, omitted);
+      this.byte(Tag.OBJECT);
+      this.count(keys.length);
+      for (const key of keys) {
+        this.field(spelling?.get(key) ?? key);
+        this.nested(Reflect.get(row, key), 1);
+      }
+    } finally {
+      this.#spelled = undefined;
+    }
+  }
+
+  /**
    * {@link value}, each array or object a page answered (its `StoredMark` names its `source`)
    * written as its records (`Tag.RECORDS`), copied rather than encoded again, an array's
    * consecutive ones as one run. Only a collaborative field's write admits a run, which the store
@@ -492,13 +511,19 @@ export class Writer {
       this.run(source, first, last, count);
   }
 
-  /** The object's present fields in the order an object writes their names. */
-  private keys(value: object): string[] {
+  /** The object's present fields in the order an object writes their names, a {@link body}'s
+   * system fields and `omitted` left out. */
+  private keys(value: object, omitted?: readonly string[]): string[] {
     const keys: string[] = [];
     let ordered = true;
     let last = "";
     for (const key of Object.keys(value)) {
       if (Reflect.get(value, key) === undefined) continue;
+      if (
+        omitted !== undefined &&
+        (key === "_id" || key === "_creationTime" || omitted.includes(key))
+      )
+        continue;
       const name = this.#spelled?.get(key) ?? key;
       // A stored object holds its fields in ascending order already, so most need no sort.
       if (ordered && keys.length > 0 && last > name) ordered = false;

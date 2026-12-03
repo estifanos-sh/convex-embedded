@@ -61,16 +61,23 @@ export class Digests {
   }
 
   /** The places of the rows {@link change} found as their digests name them, holding no
-   * collaborative value, which the answer names as {@link Same} runs. */
+   * collaborative value, which the answer names as {@link Same} runs, each once. */
   get places(): readonly number[] {
     return this.#places;
+  }
+
+  /** Leaves `places`, which rows of the answer already name, to no later {@link change}. */
+  claim(places: Iterable<number>): void {
+    const claimed = new Set(places);
+    for (const [key, at] of this.#at) if (claimed.has(at)) this.#at.delete(key);
   }
 
   /**
    * Row `rowId` of `table` as the run left it, `null` once deleted: the device's own where its
    * digest names it, by its place with the collaborative values it holds, or kept in
    * {@link places} where it holds none; else whole, a row the run inserted without the creation
-   * time its device holds it by.
+   * time its device holds it by. A place names one row of the answer: once a row takes it, a later
+   * row with that digest goes whole.
    */
   change(
     { mergeFields }: Installation,
@@ -81,13 +88,15 @@ export class Digests {
   ): Change | undefined {
     const merged = mergeFields.get(table);
     const omitted = merged === undefined ? Digests.#NONE : [...merged.keys()];
-    const at = this.#at.get(Digests.#key(this.digest(rowId, row, omitted), 0));
+    const key = Digests.#key(this.digest(rowId, row, omitted), 0);
+    const at = this.#at.get(key);
     if (at === undefined) {
       if (row === null) return { table, rowId };
       if (!inserted) return { table, rowId, fields: row };
       const { _creationTime: _created, ...made } = row;
       return { table, rowId, fields: made };
     }
+    this.#at.delete(key);
     if (row === null) {
       this.#places.push(at);
       return undefined;

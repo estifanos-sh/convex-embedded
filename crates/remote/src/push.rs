@@ -1135,6 +1135,7 @@ impl RecordAnswer {
             AuthoritativeChange::decode(shared, row)
         })?;
         let same = same(&wire.paged("same")?, record.rows.len())?;
+        once(&authoritative, &same)?;
         let stamp = wire.optional_count("stamp")?;
         let named = Self::named(wire.paged("fields")?)?;
         let held = each(wire.paged("held")?, held_verdict)?;
@@ -1360,6 +1361,27 @@ fn same(runs: &[&[u8]], rows: usize) -> RemoteResult<Vec<std::ops::Range<usize>>
         next = end;
     }
     Ok(ranges)
+}
+
+/// docs/spec/sync/push.yaml, Answered: a place names one row of an answer, so no entry names one
+/// another entry or a `same` range names too.
+fn once(
+    authoritative: &[AuthoritativeChange],
+    same: &[std::ops::Range<usize>],
+) -> RemoteResult<()> {
+    let mut places = std::collections::BTreeSet::new();
+    for change in authoritative {
+        let AuthoritativeChange::Same { at, .. } = change else {
+            continue;
+        };
+        let after = same.partition_point(|range| range.end <= *at);
+        if !places.insert(*at) || same.get(after).is_some_and(|range| range.start <= *at) {
+            return Err(RemoteError::protocol(
+                "an answer names one of its record's rows twice",
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl AuthoritativeChange {

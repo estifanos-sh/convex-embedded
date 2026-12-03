@@ -125,7 +125,9 @@ Answered:
     the image leaves out; and every such row holding none of them in its `same` runs, in places'
     order how many places to pass and then how many to take, alternately, so a run that left each
     row as its device wrote it is answered in two numbers however many rows it wrote, and builds
-    and sends no entry a row. The device takes up a row an answer names, and the row each record it
+    and sends no entry a row. A place names one row of an answer: once a row takes it, a later row
+    with that digest goes whole, and the device refuses an answer naming a place twice, in its `same`
+    runs or beside an entry, as a protocol error. The device takes up a row an answer names, and the row each record it
     answers wrote, by the id it files the row under when it takes the answer up: a row an earlier
     record of the same call inserted, by the hosted id that record's settlement bound it to. No answer names a creation time: a row the record inserted keeps the one
     its device gave it, whole or not, until a page answers the row as the deployment holds it

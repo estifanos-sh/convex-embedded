@@ -2,8 +2,9 @@ import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 
 /**
  * {@link Answered}: the places of the rows a run left as their digests name them, holding no
- * collaborative value, as runs in places' order: how many places to pass, then how many to take,
- * alternately, so a run that wrote its rows as its device did answers them in two numbers.
+ * collaborative value, each named once, as runs in places' order: how many places to pass, then
+ * how many to take, alternately, so a run that wrote its rows as its device did answers them in two
+ * numbers.
  */
 export class Same {
   static encode(this: void, places: readonly number[]): number[] {

@@ -44,7 +44,9 @@ export class Prints {
       out.byte(0);
       out.count(name);
     } else out.str(name);
-    out.value(Prints.#body(value, omitted), spelling);
+    const fields = record(value);
+    if (fields === undefined) out.value(value, spelling);
+    else out.body(fields, omitted, spelling);
     return sip.hash(out.finish());
   }
 
