@@ -4,13 +4,14 @@
 import { Settle } from "@estifanos-sh/convex-embedded/internal/settle";
 
 import { components } from "../../mount";
-import { analysis } from "../schema.js";
+import { analysis, contexts } from "../schema.js";
 
 export const experimental_reuseContext = true;
 
 const settled = new Settle({
   component: components.embedded,
   analysis,
+  contexts,
 });
 
 export const { run, fold, rows, driving } = settled;
