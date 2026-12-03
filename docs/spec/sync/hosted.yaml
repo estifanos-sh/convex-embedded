@@ -39,7 +39,10 @@ Resolved:
     first (mutations/settlement.yaml, Answered). With no scope written, or while a mismatch stops
     the pages (sync/replication.yaml, Mismatch), no page waits, and the transition alone decides,
     for a mutation of the deployment's own runs on the session as online then
-    (queries/watches.yaml, Mismatch). A collaborative field the deployment renders at the fold may
+    (queries/watches.yaml, Mismatch). So a resolved mutation's writes are readable on the device
+    outside a mismatch window; within one, a hosted watch answers from the store as offline, which
+    no page refreshes, until an identity is accepted, and a mutation of the deployment's own
+    resolves on its transition without its rows landed. A collaborative field the deployment renders at the fold may
     still read its last fold when the call resolves (fields/sequencer.yaml, Lag).
   from:
     [

@@ -179,6 +179,18 @@ impl Socket {
         self.answer(driven).map(drop)
     }
 
+    /// Runs every job the held scheduler kept, answering the frames the core's session would be
+    /// handed, none of them handed yet.
+    pub(super) fn released(&mut self) -> Result<Vec<String>, String> {
+        self.exchange(r#"{"release":true}"#)
+    }
+
+    /// The frames the deployment answers `message`, a frame the core sent on its socket, none of
+    /// them handed to the core yet.
+    pub(super) fn sent(&mut self, message: &str) -> Result<Vec<String>, String> {
+        self.exchange(&serde_json::json!({ "frame": message }).to_string())
+    }
+
     /// Fails every later mutation of `path` untyped, as Convex answers a mutation whose error is
     /// deterministic (a transaction limit), or none once `path` is `None`.
     pub(super) fn fail(&mut self, path: Option<&str>) -> Result<(), String> {

@@ -1,7 +1,7 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `ceilings`, `notes`, `history`, `joined`, `nests`,
+ * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `nests`,
  * `papers`, `parts`, `settled`, `spreads` and `watch` modules, their transports and run, the settle module, `embedded:push` and
  * `embedded:pull`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -40,6 +40,7 @@ import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/v
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import * as borns from "../linear/convex/borns";
 import * as ceilings from "../linear/convex/ceilings";
 import * as history from "../linear/convex/history";
 import * as joined from "../linear/convex/joined";
@@ -51,6 +52,7 @@ import * as raw from "../linear/convex/raw";
 import * as reads from "../linear/convex/reads";
 import * as spreads from "../linear/convex/spreads";
 import * as watch from "../linear/convex/watch";
+import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
 import * as joinedTransport from "../linear/convex/_embedded/transport/joined";
@@ -127,6 +129,7 @@ class Socket {
     this.#registry.add("embedded:pull", pull);
     for (const [module, app, transport] of [
       ["reads", reads, readsTransport],
+      ["borns", borns, bornsTransport],
       ["ceilings", ceilings, ceilingsTransport],
       ["notes", notes, notesTransport],
       ["history", history, historyTransport],
