@@ -580,6 +580,18 @@ const split = async (): Promise<boolean> => {
   return held;
 };
 
+/** `reset`: a contract rotation over a window holding a device push's adoption of a plain write,
+ * then the text adopted twice more in one window ({@link Replay.reset}). */
+const reset = async (): Promise<boolean> => {
+  const replay = new Replay(1);
+  const ran = await replay.reset();
+  process.stdout.write(
+    `reset: the reset left ${ran.left.size === 0 ? "no document a field keys" : [...ran.left].map(([table, docs]) => `${docs} ${table}`).join(", ")}, the text ${JSON.stringify(ran.body)}${ran.dropped === undefined ? "" : `; the slice outran the device write's settle: ${ran.dropped}`}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+  );
+  if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  return ran.failure === undefined;
+};
+
 /** `planted [device] [blocks]`: a tree a hosted run inserts, its parents named by index, read
  * back by `_id` and written under by a device ({@link Replay.planted}); `device`, the device
  * inserting it; `blocks`, a list the field log holds, read back by `_id`. */
@@ -643,6 +655,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "behind") return (await behind()) ? 0 : 1;
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
+  if (args[0] === "reset") return (await reset()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
       args.includes("device") ? "device" : "hosted",
@@ -784,10 +797,19 @@ const main = async (args: readonly string[]): Promise<number> => {
     (await planted("hosted", "blocks")) &&
     (await planted("device", "blocks"));
   const splits = await split();
+  const rotated = await reset();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
-  return failures.size === 0 && carried && rerun && behinds && removal && plant && splits && grown
+  return failures.size === 0 &&
+    carried &&
+    rerun &&
+    behinds &&
+    removal &&
+    plant &&
+    splits &&
+    rotated &&
+    grown
     ? 0
     : 1;
 };

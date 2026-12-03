@@ -49,6 +49,7 @@ export const CLEARED = [
   "chunkRows",
   "chunkMarkers",
   "chunkHosted",
+  "chunkAdoptions",
   "admissions",
   "receipts",
   "ancestry",

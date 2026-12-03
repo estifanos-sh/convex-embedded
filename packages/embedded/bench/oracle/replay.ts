@@ -42,6 +42,7 @@ import { Field, PENDING } from "../../src/component/chunked/field";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
+import schema from "../../src/component/schema";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
@@ -262,6 +263,17 @@ export interface Split {
   readonly written: ReadonlyMap<string, number>;
 }
 
+/** What the `reset` shape left ({@link Replay.reset}): the documents the reset left of each table
+ * a field keys, and the row's text. */
+export interface Reset {
+  readonly failure?: Failure;
+  readonly left: ReadonlyMap<string, number>;
+  readonly body: string;
+  /** Where the reset's slice outran the settle of the device's write, what that write's row lost:
+   * the reset clears the unfolded log (docs/spec/sync/reset.md, Cleared). */
+  readonly dropped: string | undefined;
+}
+
 /** What the `planted` shape left ({@link Replay.planted}): the row's tree. */
 export interface Planted {
   readonly failure?: Failure;
@@ -306,6 +318,9 @@ export class Replay {
   /** The row the call's last nested call read, which its next record edits as often as not. */
   #follow: string | undefined;
   #step = 0;
+  /** The epoch the device's store replicates, which its pushes name: none until a reset's
+   * (docs/spec/sync/reset.md, Pushed). */
+  #epoch: string | undefined;
   readonly #log: string[] = [];
 
   constructor(private readonly seed: number) {
@@ -858,6 +873,147 @@ export class Replay {
   }
 
   /**
+   * A contract rotation over a window holding an adoption (docs/spec/sync/reset.md, Cleared): a
+   * row's text started by a hosted run and settled, written by a plain mutation, then edited by a
+   * device's push, whose view logs its adoption of the plain write (docs/spec/fields/log.yaml,
+   * Adopted), and the stamp rotated and the reset run before the settle the push scheduled. The reset leaves no document of any table a
+   * field keys; after it the text starts again from the row's value, and two more plain writes,
+   * each adopted by a device's push in one window, settle to what plain Convex holds, the field
+   * rendering the row's value.
+   */
+  async reset(): Promise<Reset> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const left = new Map<string, number>();
+      let dropped: string | undefined;
+      const body = (): string => Values.text(this.#model.get(key)?.body ?? "");
+      const typing = async (text: string): Promise<void> => {
+        const pos = body().length;
+        await this.#registry.mutation("notes:type", { key, pos, text });
+        this.#model.set(key, { ...EMPTY, key, body: typed(body(), pos, text) });
+        this.#say(`hosted type ${key} at ${pos}: ${text}`);
+      };
+      // A plain write appends to what the row holds, which an unfolded edit has not reached yet:
+      // the edit merges with it, so plain Convex's row is the model's with the same append.
+      const plain = async (text: string): Promise<void> => {
+        const id = this.#ids.get(key) ?? "";
+        const row = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        const value = `${Values.text(Registry.value(row?.body ?? ""))}${text}`;
+        await this.#store.write(async (ctx) => {
+          await ctx.db.patch(App.TABLE, id, { body: value });
+        });
+        this.#model.set(key, { ...EMPTY, key, body: `${body()}${text}` });
+        this.#say(`plain write ${key}: ${JSON.stringify(value)}`);
+      };
+      const counters = new Map<string, number>();
+      const edit = async (merged: (row: string) => string, replica = REPLICA): Promise<void> => {
+        const counter = (counters.get(replica) ?? -1) + 1;
+        counters.set(replica, counter);
+        const viewed = await this.#view(key, "body", new Map(), new Map(), replica);
+        const view = Values.text(await viewed.field.render());
+        const value = merged(view);
+        const held = [await this.#held(viewed, "body", value, counter)];
+        let sent = [
+          this.#sent(
+            "edit",
+            { key, field: "body", value },
+            counter,
+            key,
+            false,
+            held,
+            undefined,
+            () => undefined,
+          ),
+        ];
+        for (let pushes = 0; sent.length > 0; pushes += 1) {
+          if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+          const { answered, unstarted } = await this.#push(sent, replica);
+          sent = await this.#rekey(sent.slice(answered), unstarted);
+        }
+        this.#model.set(key, { ...EMPTY, key, body: merged(body()) });
+        this.#say(
+          `device ${replica.slice(0, 2)} edit ${key} over ${JSON.stringify(view)}: ${JSON.stringify(value)}`,
+        );
+      };
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:note", { key, insert: true });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          this.#model.set(key, { ...EMPTY, key });
+          await typing("a");
+          await this.#settle();
+          await plain("b");
+          await edit((row) => `c${row}`);
+          this.#say(`adoptions logged before the rotation: ${this.#store.count("chunkAdoptions")}`);
+          await this.#store.write(async (ctx) => {
+            const stamp = await ctx.db.query("contracts").first();
+            if (stamp === null) this.#fail("threw", "no call stamped the state");
+            await ctx.db.patch("contracts", stamp._id, { wire: "rotated" });
+          });
+          await this.#registry.mutation("contracts:reset", {});
+          for (let slice = this.#store.docs("slices")[0]; slice?.job !== undefined;) {
+            const job = this.#store
+              .docs("_scheduled_functions")
+              .find((each) => each._id === slice?.job);
+            if (Reflect.get(Object(job?.state), "kind") !== "pending") break;
+            await this.#registry.mutation("steps:reset", {
+              stamp: slice.stamp,
+              slice: slice.slice,
+            });
+            const next = this.#store.docs("slices")[0];
+            if (next?.slice === slice.slice) break;
+            slice = next;
+          }
+          this.#say(
+            `reset ran ahead of the settle the push scheduled: ${this.#store.count("chunkAdoptions")} adoption(s) left`,
+          );
+          const row = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          const stood = Values.text(Registry.value(row?.body ?? ""));
+          if (stood !== body()) {
+            dropped = `the row holds ${JSON.stringify(stood)}, the device's write answered merge ${JSON.stringify(body())}`;
+            this.#model.set(key, { ...EMPTY, key, body: stood });
+          }
+          await this.#settle();
+          const stamp = this.#store.docs("contracts")[0];
+          this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
+          counters.clear();
+          for (const [table, definition] of Object.entries(schema.tables))
+            if ("field" in definition.validator.fields && this.#store.count(table) > 0)
+              left.set(table, this.#store.count(table));
+          if (left.size > 0)
+            this.#fail(
+              "lost",
+              `the reset left ${[...left].map(([table, docs]) => `${docs} ${table}`).join(", ")}`,
+            );
+          await typing("d");
+          await this.#settle();
+          await plain("e");
+          await edit((row) => `f${row}`);
+          await plain("g");
+          await edit((row) => row.replace("abd", "abhd"), OTHER);
+          await this.#settle();
+          const ref = Lineage.ref(App.TABLE, this.#ids.get(key) ?? "", "body");
+          const render = await this.#store.read(this.#store.now, async (ctx) => {
+            const field = await Field.open(queried(ctx), ref, this.#kind("body"));
+            return field === undefined ? undefined : await field.render();
+          });
+          if (render !== body())
+            this.#fail(
+              "lost",
+              `the field renders ${JSON.stringify(render)}, the row holds ${JSON.stringify(body())}`,
+            );
+        });
+        return { left, body: body(), dropped };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, left, body: body(), dropped };
+        throw error;
+      }
+    });
+  }
+
+  /**
    * The live `reset` check's bulk seed (`bench/reset.ts`) over the whole push path: `rows` rows a
    * device inserts holding a text (`body`) or a rich text (`rich`) of `size` characters, `batch`
    * records a push, then settled; the bytes every mutation wrote, by table, beside the texts' own.
@@ -1156,6 +1312,7 @@ export class Replay {
       replicaId: replica,
       partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       ...(this.#acked >= 0 && replica === REPLICA ? { acked: this.#acked } : {}),
+      ...(this.#epoch === undefined ? {} : { epoch: this.#epoch }),
       ...(held ? { held: { writer, forget: [], members: [], whole: false } } : {}),
       records: records.map((record) => {
         const inserts = record.local === undefined ? [] : [record.local];
