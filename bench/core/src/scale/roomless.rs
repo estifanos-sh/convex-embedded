@@ -343,6 +343,9 @@ struct Saved {
     calls: u32,
     own: Option<f64>,
     hosted: Option<f64>,
+    /// Each port's `queries` and `predicted` apart: what its handler's metrics show spent, and
+    /// what was held back past them.
+    parts: [Option<[f64; 2]>; 2],
     answered: Answered,
 }
 
@@ -356,9 +359,12 @@ impl Saved {
         ])
     }
 
-    fn spent(value: Option<&Value>) -> Option<f64> {
+    fn parts(value: Option<&Value>) -> Option<[f64; 2]> {
         let value = value?;
-        Some(number(value.get("queries")?)? + number(value.get("predicted")?)?)
+        Some([
+            number(value.get("queries")?)?,
+            number(value.get("predicted")?)?,
+        ])
     }
 
     fn run(driven: &mut Driven, socket: &mut Socket, calls: u32) -> Result<Self, String> {
@@ -394,17 +400,19 @@ impl Saved {
             .shown(2)
             .and_then(|bytes| Value::decode(bytes).ok())
             .and_then(|rows| {
-                Self::spent(
+                Self::parts(
                     rows.as_array()?
                         .iter()
                         .find(|row| row.get("n").and_then(number) == Some(0.0))?
                         .get("spent"),
                 )
             });
+        let own = Self::parts(returned.as_ref());
         Ok(Self {
             calls,
-            own: Self::spent(returned.as_ref()),
-            hosted,
+            own: own.map(|[queries, predicted]| queries + predicted),
+            hosted: hosted.map(|[queries, predicted]| queries + predicted),
+            parts: [own, hosted],
             answered,
         })
     }
@@ -445,6 +453,7 @@ impl Saved {
             "calls": self.calls,
             "device": self.own,
             "deployment": self.hosted,
+            "queries and predicted": self.parts,
             "pushed": match &self.answered {
                 Answered::Applied => "applied".to_owned(),
                 Answered::Rejected(said) => format!("rejected {said}"),

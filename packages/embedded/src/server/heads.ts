@@ -422,7 +422,6 @@ export class Heads {
                 false,
                 rowsOf(own),
                 first.reserve,
-                this.installation.loads,
               );
         if (checked === undefined || checked.fields.length < mine.length)
           throw inadmissible("limitExceeded", Limit.text("databaseQueries"));
@@ -437,7 +436,6 @@ export class Heads {
         false,
         rowsOf(rest),
         reserve,
-        this.installation.loads,
       );
       const answered = checked?.fields.length ?? 0;
       if (checked !== undefined) {

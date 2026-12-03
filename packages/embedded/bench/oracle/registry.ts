@@ -202,10 +202,11 @@ export class Registry {
         const { name: called, run } = this.#handler(reference);
         const given = crossed(args ?? {});
         const stale = options?.useStaleSnapshot === true;
-        if (!stale) this.#start(ctx, called);
         const ranges = options?.transactionLimits?.databaseQueries;
-        const nested = async (): Promise<unknown> =>
-          crossed(await run(this.ctx(ctx, called, false, job), given));
+        const nested = async (): Promise<unknown> => {
+          this.#start(ctx, called);
+          return crossed(await run(this.ctx(ctx, called, false, job), given));
+        };
         // A stale query runs in a transaction of its own, which its context's reads apply to
         // (convex-backend `run_udf`, `clone_for_snapshot_query`; docs/spec/runtime/meta.yaml, Uncharged).
         const answered = stale
@@ -231,15 +232,16 @@ export class Registry {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
         const { name: called, run } = this.#handler(reference);
         const given = crossed(args ?? {});
-        this.#start(ctx, called);
         const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
         handed.calls += 1;
         handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;
         this.handed.set(called, handed);
         const ranges = options?.transactionLimits?.databaseQueries;
-        const nested = async (): Promise<unknown> =>
-          crossed(await run(this.ctx(ctx, called, true, job), given));
         const restore = ctx.mark();
+        const nested = async (): Promise<unknown> => {
+          this.#start(ctx, called);
+          return crossed(await run(this.ctx(ctx, called, true, job), given));
+        };
         try {
           const answered = ranges === undefined ? await nested() : await ctx.bound(ranges, nested);
           this.#cross(called, given, answered);
@@ -256,7 +258,9 @@ export class Registry {
    * crossing a limit as its module loads does ({@link Ctx.load}). */
   losing: string | undefined;
 
-  /** A nested call of `name` starting in `ctx`'s transaction: its module's context, at every call. */
+  /** A nested call of `name` starting in `ctx`'s transaction: its module's context, at every call,
+   * inside the limits it was handed, which Convex sets before the call's context runs
+   * (convex-backend `run_udf`, `set_transaction_limits`, then `execute_nested_udf`). */
   #start(ctx: Ctx, name: string): void {
     if (name === this.losing) {
       this.store.lost = Versions.LOST;
@@ -281,10 +285,14 @@ export class Registry {
     crossings.set(name, held);
   }
 
-  /** The mutation `name` run on its own, committed unless it throws. */
+  /** The mutation `name` run on its own, committed unless it throws: its transaction starts with
+   * the context of its module where the build counted the function's own, the push endpoint's, as
+   * Convex adds a root function's module reads to its transaction (docs/spec/runtime/limits/transactions.yaml,
+   * Replay). */
   async mutation(name: string, args: unknown): Promise<unknown> {
     const { run } = this.#handler(Registry.reference(name));
     return await this.store.write(async (ctx) => {
+      ctx.load(this.contexts[name] ?? 0);
       const answered = crossed(await run(this.ctx(ctx, name, true), crossed(args)));
       this.used = { ...ctx.used };
       return answered;

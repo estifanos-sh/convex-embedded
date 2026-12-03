@@ -220,18 +220,6 @@ export class Meter {
   }
 
   /**
-   * {@link Replay}: `limits` less `start`, what a call handed them spends as it starts (its
-   * module's context, {@link Guarded}), which Convex applies before the limits cap the call, so
-   * the call ends within them and what the caller held back past it stays held.
-   */
-  static started(this: void, limits: Usage, start: Partial<Usage>): Usage {
-    const out = { ...limits };
-    for (const metric of Limit.METRICS)
-      out[metric] = Math.max(0, limits[metric] - (start[metric] ?? 0));
-    return out;
-  }
-
-  /**
    * {@link Owed}: what `embedded:pull` `owed` reads of one named row at most: its log row and a
    * flagged row, each as large as a document may be, the field's live and shown marks, its
    * field's control and its replica's admission row.
@@ -280,14 +268,16 @@ export class Meter {
   static readonly LOGGED = 1;
 
   /** {@link Replay}: what a started field's hold reads past an unstarted one's ({@link Begun}): its
-   * control, read alone, which an unstarted field's start writes rather than reads, and of a map's,
+   * control, read alone by its field and again by its `_id` as the hold patches it (convex-backend
+   * `patch_inner` reads through `get_inner`), which an unstarted field's start writes rather than
+   * reads, and of a map's,
    * its entries' slots once more (`component/chunked/reads.ts`, `by_field`). The writer's
    * dictionary entry its check read beside the control the hold takes unread while the control
    * stands at that version ({@link Holding}), and its row's adoption log it reads only where the
    * control counts one, which a view logging one raises in its transaction ({@link Adopted}). A
    * device, which cannot know the deployment has not collected a start since, holds them for every
    * field (`crates/kernel/src/handlers/meter.rs`, `RESUMED_*`). */
-  static readonly RESUMED: Pick<Resumed, "fields" | "keyed"> = { fields: 1, keyed: 1 };
+  static readonly RESUMED: Pick<Resumed, "fields" | "keyed"> = { fields: 2, keyed: 1 };
 
   /** {@link Replay}: what the call's check reads of an unstarted field's row in its transaction past
    * the row's term: the row's controls again, its stale snapshot trusted for none of them
@@ -380,7 +370,9 @@ export class Meter {
 
   /**
    * What the transaction may still spend of each metric less `reserve`, never below none: the
-   * limits a nested call runs under.
+   * limits a nested call runs under, its module's context among what it spends, since Convex sets
+   * a call's limits before its context runs ({@link Guarded}), so what the caller held back past
+   * it stays held.
    */
   async residual(reserve: Partial<Usage> = {}): Promise<Usage> {
     return this.#hand(await this.ctx.meta.getTransactionMetrics(), reserve);
@@ -390,15 +382,6 @@ export class Meter {
     const left = Meter.#left(metrics, reserve);
     for (const metric of Limit.METRICS) left[metric] = Math.max(0, left[metric]);
     return left;
-  }
-
-  /**
-   * {@link Guarded}: the limits a call of `called` runs under, which hold `reserve` back past it:
-   * what the transaction has left past `reserve`, less what the call spends as it starts, its
-   * module's context as `loads` counts it ({@link started}).
-   */
-  async handed(called: unknown, loads: Loads, reserve: Partial<Usage> = {}): Promise<Usage> {
-    return Meter.started(await this.residual(reserve), loads.of(called));
   }
 
   /**

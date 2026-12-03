@@ -777,7 +777,17 @@ export class Carry {
       });
     if (born) for (const rowId of rowIds) this.#unborn.add(rowId);
     const jobs = deployment.jobs;
-    const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1);
+    const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1).catch(
+      (error: unknown) => {
+        const data: unknown = Reflect.get(Object(error), "data");
+        const message: unknown = Reflect.get(Object(data), "message");
+        if (Reflect.get(Object(data), "refusal") !== "limitExceeded" || typeof message !== "string")
+          throw error;
+        short = message;
+        const none = { ranges: 0, gets: 0 };
+        return { check: none, view: none, admit: none, log: none, hold: none };
+      },
+    );
     if (short !== undefined)
       return {
         fields: this.fields,

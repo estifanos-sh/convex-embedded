@@ -5,9 +5,10 @@ import { pathToFileURL } from "node:url";
 
 import type { Plugin } from "esbuild";
 
+import { WIRE_SURFACE } from "../contract/generated";
 import { compare } from "../lib/compare";
 import { EmbeddedDefinitionError } from "../lib/error";
-import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Guarded, Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** The files Convex bundles an entry point from (convex `bundler/index.ts`, `ENTRY_POINT_EXTENSIONS`). */
 const EXTENSIONS = [".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".jsx"];
@@ -25,6 +26,10 @@ const INITIALIZED = 3;
 /** The component the package installs as, whose functions a device names `_component/embedded/`. */
 const COMPONENT = "_component/embedded";
 
+/** The push endpoint, the root of every replay's transaction, whose module's context Convex adds
+ * to that transaction as the push starts; keyed by its name, which no module id spells. */
+const PUSH = WIRE_SURFACE.endpoints.push;
+
 /** One output file of a bundle: the entry point it is, if any, and the outputs it imports. */
 interface Output {
   readonly entry: string | undefined;
@@ -34,7 +39,8 @@ interface Output {
 /**
  * {@link Guarded}: the index ranges each call of a module's function adds to its transaction as
  * Convex applies the reads that built the module's reused context, by the module a device names
- * the call by: an application module by its transport's, a component module by its own. Each is
+ * the call by: an application module by its transport's, a component module by its own, and the
+ * push endpoint's module, which starts every replay's transaction, by the endpoint ({@link Replay}). Each is
  * one `_modules` read for every module the entry's static imports reach in the bundle Convex
  * deploys, itself among them, plus what initialization reads; the bundle is built as the Convex
  * CLI builds it (`bundler/debugBundle.ts`, `innerEsbuild`), with the esbuild the CLI loads.
@@ -57,9 +63,11 @@ export class Contexts {
     const named: Record<string, number> = {};
     for (const [module, count] of Object.entries(this.reads))
       named[
-        module.startsWith(`${COMPONENT}/`)
-          ? `_reference/childComponent/${mount}/${module.slice(COMPONENT.length + 1)}`
-          : `${transports}/${module}`
+        module === PUSH
+          ? module
+          : module.startsWith(`${COMPONENT}/`)
+            ? `_reference/childComponent/${mount}/${module.slice(COMPONENT.length + 1)}`
+            : `${transports}/${module}`
       ] = count;
     return named;
   }
@@ -79,8 +87,10 @@ export class Contexts {
     const build = await Contexts.#esbuild(require);
     const reads: Record<string, number> = {};
     const prefix = `${path.relative(convexDir, transports).split(path.sep).join("/")}/`;
+    const pushed = PUSH.slice(0, PUSH.indexOf(":"));
     for (const [module, count] of await Contexts.#bundled(build, convexDir, node))
       if (module.startsWith(prefix)) reads[module.slice(prefix.length)] = count;
+      else if (module === pushed) reads[PUSH] = count;
     for (const [module, count] of await Contexts.#bundled(build, component, new Set()))
       reads[`${COMPONENT}/${module}`] = count;
     return new Contexts(reads);

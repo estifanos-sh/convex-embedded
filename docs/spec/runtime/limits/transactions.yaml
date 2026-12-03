@@ -237,9 +237,11 @@ Replay:
     or, as its first, settles refused, never failing the call untyped; and once a record ran, the
     hold its run grew is held back again, the call refusing typed (`EMBEDDED_INADMISSIBLE`
     `limitExceeded`) and writing nothing past it. The record's call, alone or its run's, is handed
-    what the push leaves it less what its start spends (Guarded), which Convex applies to the
-    transaction before the limits it hands the call cap it, so what the push holds back past the
-    call stays held. The device's prediction (Predicted) holds the same terms: the
+    what the push leaves it, its start spent within it (Guarded), for Convex sets the limits it
+    hands a call before the call's context runs, so what the push holds back past the call stays
+    held. The push endpoint's own module context Convex adds to the transaction as the push
+    starts, before any record, as the build counted it. The device's prediction (Predicted) holds
+    the same terms: the push's context, the
     admit, the record's call's load, the replay's settle and the refusal's, its log, each insert's lineage,
     and a held field's check, log and hold, so it never admits a record the deployment refuses.
   from: [Convex, principles.NoLoss]
@@ -252,9 +254,9 @@ Guarded:
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a
     limit as its context's reads apply fails the transaction uncatchably; only the push's settles
     and births (Replay; fields/log.yaml, Born) start on what the push holds back for them instead,
-    less what their start spends, as every call a run hands limits does (a fold's settle and check,
-    a page's query), so a call loading its context never eats what the transaction holds back past
-    it,
+    their start spent within it, as every call a run hands limits does (a fold's settle and check,
+    a page's query): Convex sets a call's limits before its context runs, so a call loading its
+    context never eats what the transaction holds back past it,
     and a query on a stale snapshot, whose context's reads its own transaction spends
     (runtime/meta.yaml, Uncharged), starts free. Each call is checked once, as it starts, never held to
     the end. Every

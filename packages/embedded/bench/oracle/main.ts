@@ -421,9 +421,11 @@ const carry = async (): Promise<boolean> => {
         shape,
       ).wide(stand, true);
       held &&=
-        refused === undefined && charged <= LIMITS.indexRanges && unfolded === 0 && past.size === 0;
+        refused === undefined
+          ? charged <= LIMITS.indexRanges && unfolded === 0 && past.size === 0
+          : refused === Limit.text("databaseQueries") && reserved + rows > LIMITS.indexRanges;
       process.stdout.write(
-        `carry: handler, 1 record whose handler patches each of ${rows} ${stand} row(s) of ${name} and names its held field: ${refused === undefined ? `the transaction spent ${charged} ranges and gets with the handler's, ${charged <= LIMITS.indexRanges ? "within" : "PAST"} Convex's ${LIMITS.indexRanges}, ${unfolded} field(s) left unfolded` : `REFUSED limitExceeded: ${refused}`}; reserved ${reserved} for the hold, its read of each row the handler's patch (plain Convex's run reads ${rows})\n`,
+        `carry: handler, 1 record whose handler patches each of ${rows} ${stand} row(s) of ${name} and names its held field: ${refused === undefined ? `the transaction spent ${charged} ranges and gets with the handler's, ${charged <= LIMITS.indexRanges ? "within" : "PAST"} Convex's ${LIMITS.indexRanges}, ${unfolded} field(s) left unfolded` : `refused limitExceeded, the hold's reserve and the handler's ${rows} reads ${reserved + rows} past Convex's ${LIMITS.indexRanges}: ${refused}`}; reserved ${reserved} for the hold, its read of each row the handler's patch (plain Convex's run reads ${rows})\n`,
       );
     }
   for (const rows of [100, 1000, 10_000]) {

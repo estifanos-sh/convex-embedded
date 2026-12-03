@@ -349,15 +349,16 @@ struct Hold {
 const LOGGED: usize = 1;
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay: what a started field's hold reads past an
-/// unstarted one's (docs/spec/fields/log.yaml, Started): its control, and a map's entries once more
-/// (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a start since any
+/// unstarted one's (docs/spec/fields/log.yaml, Started): its control, by its field and again by its
+/// `_id` as the hold patches it (convex-backend `patch_inner` reads through `get_inner`), and a
+/// map's entries once more (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a start since any
 /// answer the device holds (docs/spec/fields/log.yaml, Collected), so the device holds back both
 /// stands' most: these ranges, and the start's documents. An unstarted row's check reads its
 /// controls again in the transaction (`Meter.UNSTARTED`), which a field of the row, holding
 /// `RESUMED_FIELD` as large, already holds back; the hold's read of the row
 /// (`Limits::HELD_ROW_INDEX_RANGES`) is the run's own patch of it, which this meter charged as it
 /// wrote the row (`Meter.written`), Convex counting a document once a transaction.
-const RESUMED_FIELD: usize = 1;
+const RESUMED_FIELD: usize = 2;
 const RESUMED_KEYED: usize = 1;
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay: what an unstarted field's hold reads past its
@@ -591,7 +592,9 @@ impl Meter {
 
     /// Holds the run to its record's replay from here on, starting with what the push spends and
     /// holds back for the record past its handler, each term the deployment's own
-    /// (docs/spec/runtime/limits/transactions.yaml, Replay): the call's admit, its first component
+    /// (docs/spec/runtime/limits/transactions.yaml, Replay): the `push` endpoint module's context,
+    /// which Convex adds to the transaction as the push starts, before any record, held for every
+    /// record as its call's first meets it; the call's admit, its first component
     /// call, before any handler, which loads the component and reads the stamp's row and the
     /// replica's admission, and stamps the state only while the device's pushes name no epoch; the
     /// load of the record's own call and the `context` its module's reused context adds
@@ -613,7 +616,7 @@ impl Meter {
         &mut self,
         args: &Value,
         held: Held,
-        [context, fields]: [usize; 2],
+        [context, fields, push]: [usize; 3],
     ) -> Result<(), StorageError> {
         self.replay = Some(Replay::default());
         self.fields = fields;
@@ -638,7 +641,7 @@ impl Meter {
             ),
             (
                 Metric::DatabaseQueries,
-                admit
+                push + admit
                     + Limits::LOAD_INDEX_RANGES
                     + context
                     + Limits::SETTLE_INDEX_RANGES
@@ -1250,7 +1253,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            [0, 0],
+            [0, 0, 0],
         )?;
         let mut page = Self::new(true);
         page.pages();
@@ -1283,7 +1286,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            [0, 0],
+            [0, 0, 0],
         )?;
         let merged = [RunMerged {
             field: Arc::from("body"),
@@ -1316,7 +1319,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            [0, 0],
+            [0, 0, 0],
         )?;
         for at in 0..rows {
             let mut bits = [7u8; 16];
@@ -1353,7 +1356,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            [context, 0],
+            [context, 0, 0],
         )?;
         let merged = [RunMerged {
             field: Arc::from("body"),

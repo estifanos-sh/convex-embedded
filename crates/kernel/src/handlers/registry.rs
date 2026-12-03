@@ -254,11 +254,19 @@ impl Registry {
         self.tables.contains(table)
     }
 
-    /// The index ranges the reused context of the component's `fields` module, whose lookups and
-    /// collection passes a replay predicts, adds at each call, as the build counted it, none where
-    /// it counted none (docs/spec/runtime/limits/transactions.yaml, Guarded).
-    pub(crate) fn fields(&self) -> usize {
-        self.contexts.get(FIELDS).copied().unwrap_or(0)
+    /// The counted contexts a replay of a record whose own module counted `context` predicts, as
+    /// the build counted them, none where it counted none: `context`; the index ranges the reused
+    /// context of the component's `fields` module, whose lookups and collection passes a replay
+    /// predicts, adds at each call (docs/spec/runtime/limits/transactions.yaml, Guarded); and those
+    /// the push endpoint's module adds to every replay's transaction as the push starts
+    /// (docs/spec/runtime/limits/transactions.yaml, Replay).
+    pub(crate) fn replayed(&self, context: usize) -> [usize; 3] {
+        let counted = |module: &str| self.contexts.get(module).copied().unwrap_or(0);
+        [
+            context,
+            counted(FIELDS),
+            counted(storage::WIRE_ENDPOINT_PUSH),
+        ]
     }
 
     /// The kind of the deployment's function at `name`, which the device never runs.

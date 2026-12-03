@@ -8,7 +8,9 @@
 //! within Convex's limit, the write a page under it, pushed, must be applied by the deployment, and
 //! the write a page over it must be refused on the device `limitExceeded`, writing nothing. The
 //! largest, run hosted as another client runs it, must be refused by the deployment
-//! `EMBEDDED_INADMISSIBLE` `limitExceeded`.
+//! `EMBEDDED_INADMISSIBLE` `limitExceeded`. Then the `parity` check's `patches` op: a record
+//! patching the rows of a run plain Convex patches whole in one transaction, which the
+//! deployment's replay must apply.
 
 use std::process::ExitCode;
 
@@ -36,6 +38,20 @@ impl Size {
         (rows, bytes)
     }
 }
+
+/// The `parity` check's `patches` op at its `m` (`packages/embedded/bench/ceiling.ts`, `PARITY`):
+/// the rows the run holds, the most plain Convex patches in one transaction, and the patches the
+/// replicated record makes, that less its epsilon (`PARITY_EPSILON`), the loads a push's calls make
+/// past a plain mutation's.
+struct Patched {
+    rows: u32,
+    patched: u32,
+}
+
+const PATCHED: Patched = Patched {
+    rows: 4_000,
+    patched: 3_968,
+};
 
 /// A family of writes ordered by one number between `low` and `high`: `high` past one of
 /// Convex's write limits, `low` within all of them. Where a write's ids fall among the
@@ -169,6 +185,31 @@ impl Written {
         if ran != Met::Fits {
             return Ok(format!("device: {}", ran.told()));
         }
+        self.settle("ceilings:fill")
+    }
+
+    /// The device's run of `name` with `args`, and, where it ran, how the deployment settled its
+    /// push once replication went idle.
+    fn sent(&mut self, name: &str, args: &Value) -> Result<String, String> {
+        let call = self.driven.next_call();
+        self.driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, name, args),
+        }])?;
+        self.socket.answer(&mut self.driven)?;
+        match self.driven.settled(call) {
+            Some(CoreAnswer::Returned { .. }) => self.settle(name),
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => Ok(format!(
+                "device: {} {:?}",
+                failure.message.chars().take(160).collect::<String>(),
+                failure.refusal
+            )),
+            other => Err(format!("{name} answered {other:?}")),
+        }
+    }
+
+    /// How the deployment settled the last push of `name`, once replication went idle.
+    fn settle(&mut self, name: &str) -> Result<String, String> {
         self.socket.answer(&mut self.driven)?;
         let heard = self.driven.heard.as_mut().map_or_default(std::mem::take);
         let settled = heard
@@ -182,7 +223,7 @@ impl Written {
                 TickEvent::Settlement { settlement } => Some(settlement),
                 _ => None,
             })
-            .rfind(|settlement| settlement.function_name == "ceilings:fill");
+            .rfind(|settlement| settlement.function_name == name);
         Ok(match settled {
             Some(settlement) if settlement.outcome == Outcome::Applied => "applied".to_owned(),
             Some(settlement) => format!(
@@ -261,6 +302,49 @@ impl Written {
         Ok(())
     }
 
+    /// The `parity` check's `patches` op at `PATCHED` (`packages/embedded/bench/ceiling.ts`): the
+    /// run's rows the device inserted, each pushed and applied, then patched by one record, which the
+    /// deployment's replay must apply as plain Convex's run of the same patches applies, reading what
+    /// plain reads, each row's interval, besides what its loads and settle spend
+    /// (docs/spec/runtime/limits/transactions.yaml, Replay).
+    fn patches(&mut self, failures: &mut Vec<String>) -> Result<(), String> {
+        let run = "written-patched";
+        for from in (0..PATCHED.rows).step_by(1_000) {
+            let rows = (PATCHED.rows - from).min(1_000);
+            let args = Value::Object({
+                let mut object = Object::new();
+                object.insert("run", text(run));
+                object.insert("rows", number(rows));
+                object.insert("bytes", number(0));
+                object.insert("last", number(0));
+                object.insert("dry", Value::Boolean(false));
+                object
+            });
+            let seeded = self.sent("ceilings:fill", &args)?;
+            if seeded != "applied" {
+                return Err(format!("patches: seeding {rows} rows {seeded}"));
+            }
+        }
+        let args = Value::Object({
+            let mut object = Object::new();
+            object.insert("run", text(run));
+            object.insert("count", number(PATCHED.patched));
+            object
+        });
+        let patched = self.sent("ceilings:patch", &args)?;
+        println!(
+            "written patches: {} of {} rows patched by one record, plain Convex's run of {} applying, {patched}",
+            PATCHED.patched, PATCHED.rows, PATCHED.rows
+        );
+        if patched != "applied" {
+            failures.push(format!(
+                "patches: the device's record of {} patches, which plain Convex applies, {patched}",
+                PATCHED.patched
+            ));
+        }
+        Ok(())
+    }
+
     /// How the deployment answers `size` run as another client runs it, hosted: past one of
     /// Convex's write limits, refused typed, naming the limit
     /// (docs/spec/runtime/limits/transactions.yaml, Convex).
@@ -326,7 +410,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Ok(mut written) => {
             let searched = SHAPES
                 .iter()
-                .try_for_each(|shape| written.shape(shape, &mut failures));
+                .try_for_each(|shape| written.shape(shape, &mut failures))
+                .and_then(|()| written.patches(&mut failures));
             let steps = std::mem::take(&mut written.steps);
             written.socket.close();
             (searched, steps)

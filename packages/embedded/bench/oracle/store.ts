@@ -398,6 +398,7 @@ class Txn {
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id) ?? this.versions.outside(table, this.version, id) ?? undefined;
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
+      this.#rewrites(table, id, held);
       const doc: Doc = { ...held };
       for (const [key, next] of Object.entries(value))
         if (next === undefined) Reflect.deleteProperty(doc, key);
@@ -416,6 +417,7 @@ class Txn {
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id);
       if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
+      this.#rewrites(table, id, held);
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
       for (const [key, next] of Object.entries(doc))
         if (next === undefined) Reflect.deleteProperty(doc, key);
@@ -430,7 +432,9 @@ class Txn {
       const table = args.length >= 2 ? String(args[0]) : this.#owner(String(args[0]));
       const id = String(args.length >= 2 ? args[1] : args[0]);
       const tableOf = this.#mutable(table);
-      this.writes.push({ table, id, before: tableOf.get(id), after: undefined });
+      const held = tableOf.get(id);
+      if (held !== undefined) this.#rewrites(table, id, held);
+      this.writes.push({ table, id, before: held, after: undefined });
       this.versions.meter("written", 1);
       this.#wrote(table, undefined);
       tableOf.delete(id);
@@ -442,6 +446,16 @@ class Txn {
     },
     vars: { commitTs: PENDING },
   };
+
+  /** A patch, replace or delete's read of the row `id` it rewrites, `held`: its `_id` interval and
+   * the document whole, as a `get` reads them (convex-backend `database/src/transaction.rs`,
+   * `patch_inner`, `replace_inner` and `delete_inner` each `get_inner`). */
+  #rewrites(table: string, id: string, held: Doc): void {
+    this.interval(`${table}\0_id\0${id}`);
+    this.reads.push({ table, id });
+    this.used.documentsRead += 1;
+    this.used.bytesRead += DocumentSize.value(held);
+  }
 
   /** A `patch` or `replace`'s arguments, with the table named or not, as Convex takes them. */
   #args(args: readonly unknown[]): [string, string, Record<string, unknown>] {

@@ -42,7 +42,6 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { record as recordOf } from "../lib/record";
 import type { Usage } from "../lib/limit";
-import { Loads } from "../component/loads";
 import { Meter } from "../component/meter";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
@@ -248,7 +247,7 @@ export class Folds {
     Promise<{ rows: (GenericDocument | null)[]; at: bigint }>
   >;
 
-  constructor(installation: Pick<Installation, "component" | "kinds" | "loads">) {
+  constructor(installation: Pick<Installation, "component" | "kinds">) {
     const { component } = installation;
     const kindOf = ({ table, name }: { table: string; name: string }): Kind => {
       const kind = installation.kinds.get(table)?.get(name);
@@ -436,11 +435,7 @@ export class Folds {
             Folds.SETTLE,
             { table, rowId, fields: folding, link: next },
             {
-              transactionLimits: await new Meter(ctx).handed(
-                Folds.SETTLE,
-                installation.loads,
-                reserve,
-              ),
+              transactionLimits: await new Meter(ctx).residual(reserve),
             },
           )
           .catch(async (error: unknown) => {
@@ -545,7 +540,6 @@ export class Folds {
     stale: boolean,
     rows: readonly (Stored | undefined)[] | undefined,
     reserve: Partial<Usage>,
-    loads: Loads,
   ): Promise<Checked | undefined>;
   static async check(
     this: void,
@@ -554,7 +548,6 @@ export class Folds {
     stale = false,
     rows?: readonly (Stored | undefined)[],
     reserve?: Partial<Usage>,
-    loads: Loads = Loads.NONE,
   ): Promise<Checked | undefined> {
     const meter = new Meter(ctx);
     const page = async (from: number) => {
@@ -572,7 +565,7 @@ export class Folds {
         : reserve === undefined
           ? ctx.runQuery(Folds.CHECK, args)
           : ctx.runQuery(Folds.CHECK, args, {
-              transactionLimits: await meter.handed(Folds.CHECK, loads, reserve),
+              transactionLimits: await meter.residual(reserve),
             }));
       return { ...checked, fields: Paged.decode(fields) };
     };

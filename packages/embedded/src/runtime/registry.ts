@@ -187,7 +187,8 @@ export class Registry {
    * placement, validators; then each of the deployment's own functions the pack names but never
    * runs, by path and kind, which a replicated mutation may schedule, each of its tables, kind
    * `table`, and each module of the embedded component, kind `context`, with its counted context,
-   * which a device predicts the deployment's own calls of ({@link Guarded}). It evaluates every module, which only the pack compiler asks.
+   * which a device predicts the deployment's own calls of ({@link Guarded}), and the push
+   * endpoint's, by its name, which starts every replay's transaction. It evaluates every module, which only the pack compiler asks.
    */
   describe(): Described[] {
     for (const module of this.unloaded.keys()) this.load(module);
@@ -210,7 +211,7 @@ export class Registry {
       })),
       ...this.hosted.tables.map((name) => ({ name, kind: "table", placement: "hosted" })),
       ...Object.entries(this.hosted.contexts)
-        .filter(([module]) => module.startsWith(COMPONENT))
+        .filter(([module]) => module.startsWith(COMPONENT) || module.includes(":"))
         .map(([name, context]) => ({ name, kind: "context", context })),
     ];
   }

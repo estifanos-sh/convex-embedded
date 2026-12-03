@@ -344,7 +344,7 @@ export class Settle {
               ...(limit === undefined ? {} : { limit }),
               ...(entered === undefined ? {} : { entered }),
             },
-            { transactionLimits: Meter.started(limits, installation.loads.of(fold)) },
+            { transactionLimits: limits },
           );
           if (folded.kind === "flipped" && !folded.flipped)
             throw hostedError("EMBEDDED_INVARIANT", failure ?? "a row no fold passes");
