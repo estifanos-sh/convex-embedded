@@ -132,15 +132,24 @@ export class PagedCheck {
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
     const verdict = new Verdict(out, scale, this.workload);
+    const run = crypto.randomUUID().slice(0, 8);
+    const wire = new Wire();
+    const device = new Replica(join(stores, `${this.workload}-${run}.db`), url, {
+      taps: { sent: (text) => wire.sent(text), received: (text) => wire.received(text) },
+    });
     let stage = "seed";
+    let opened = false;
+    const enter = (named: string): void => {
+      stage = named;
+      console.error(`stage: ${this.workload} ${named}`);
+    };
     const guard = setTimeout(
       () =>
         verdict.fail(
-          `${this.workload} stalled past its guard at ${stage}: ${JSON.stringify(device.state())} ${JSON.stringify(wire.report())}`,
+          `${this.workload} stalled past its guard at ${stage}: ${opened ? JSON.stringify(device.state()) : "the device not yet open"} ${JSON.stringify(wire.report())}`,
         ),
       guardMs,
     );
-    const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const bytes = this.workload === "persisted" ? SMALL : BODY;
     /** Seeds `count` rows of `into` from `from`. */
@@ -153,17 +162,20 @@ export class PagedCheck {
     // Each paged query reads rows of its own, so neither finds the other's on the device.
     const runs = { paged: run, wrapped: `${run}:wrapped`, titled: `${run}:titled` };
     const chains = Array.from({ length: CHAINS }, (_, k) => `${run}:chain${k}`);
+    enter("seed rows");
     if (this.workload === "priority") {
       for (const chain of chains) await seeded(chain, Math.ceil(scale / CHAINS));
       await seeded(run, 2);
     } else await seeded(run, scale);
     if (this.workload === "paged" || this.workload === "resumed") await seeded(runs.wrapped, scale);
     if (this.workload === "resumed") {
+      enter("seed titles");
       const title = "x".repeat(LINE);
       for (let from = 0; from < WHOLE; from += TITLES)
         await hosted.mutation(titles, { run: runs.titled, n: TITLES, title, from });
     }
     if (this.workload === "paged") {
+      enter("seed whole and titles");
       await seeded(`${run}:whole`, WHOLE, 0, LINE);
       const title = "x".repeat(LINE);
       for (const into of [`${run}:titles`, `${run}:fartitles`])
@@ -172,6 +184,7 @@ export class PagedCheck {
     }
     let note = "";
     if (this.workload === "paged" || this.workload === "resumed") {
+      enter("seed paper");
       note = String(await hosted.mutation(paper, { run: `${run}:note` }));
       for (let from = 0; from < WHOLE; from += TITLES) {
         const ids: string[] = await hosted.mutation(blocks, {
@@ -181,11 +194,8 @@ export class PagedCheck {
         await hosted.mutation(bold, { ids: ids.filter((_, k) => (from + k) % 3 === 0) });
       }
     }
+    enter("seed control");
     await hosted.mutation(seed, { run: `${run}:ctl`, count: 1, bytes: SMALL });
-    const wire = new Wire();
-    const device = new Replica(join(stores, `${this.workload}-${run}.db`), url, {
-      taps: { sent: (text) => wire.sent(text), received: (text) => wire.received(text) },
-    });
     const failures: string[] = [];
     const bounded = async <T>(what: string, wait: Promise<T>): Promise<T | undefined> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -207,8 +217,9 @@ export class PagedCheck {
     let phases: Json = {};
     /** Each reopen's span, in epoch seconds, for what the backend ran over it. */
     const windows: Record<string, [number, number]> = {};
-    stage = "open";
+    enter("open");
     await device.open(true);
+    opened = true;
     /** Loads each list page by page as a mounted paginated list does, each page from the cursor the one before answered. */
     const load = async (phase: string, on = device, noted = false) => {
       for (const [name, query, numItems, list] of noted
@@ -250,14 +261,14 @@ export class PagedCheck {
       const remote = new Replica(join(stores, `paged-far-${run}.db`), via, {
         taps: { sent: (text) => far.sent(text), received: (text) => far.received(text) },
       });
-      stage = "far open";
+      enter("far open");
       await remote.open(true);
       const lagged = await PagedCheck.opened(remote, far, run, bounded);
-      stage = "whole list";
+      enter("whole list");
       const whole = await PagedCheck.whole(device, wire, paged, { run: `${run}:whole` }, bounded);
-      stage = "far whole list";
+      enter("far whole list");
       const farWhole = await PagedCheck.whole(remote, far, paged, { run: `${run}:whole` }, bounded);
-      stage = "fielded list";
+      enter("fielded list");
       const fielded = await PagedCheck.whole(
         device,
         wire,
@@ -265,7 +276,7 @@ export class PagedCheck {
         { run: `${run}:titles` },
         bounded,
       );
-      stage = "second fielded list";
+      enter("second fielded list");
       const secondFrom = Date.now() / 1000;
       const second = await PagedCheck.whole(
         device,
@@ -275,7 +286,7 @@ export class PagedCheck {
         bounded,
       );
       windows["second fielded list"] = [secondFrom, Date.now() / 1000];
-      stage = "far fielded list";
+      enter("far fielded list");
       const farFielded = await PagedCheck.whole(
         remote,
         far,
@@ -283,9 +294,9 @@ export class PagedCheck {
         { run: `${run}:fartitles` },
         bounded,
       );
-      stage = "block list";
+      enter("block list");
       const noted = await PagedCheck.whole(device, wire, paragraphs, { paper: note }, bounded);
-      stage = "text opens";
+      enter("text opens");
       const readings: Json[] = [];
       for (const id of [await hosted.mutation(create, {}), await hosted.mutation(create, {})]) {
         const opens = wire.noted("opens");
@@ -309,7 +320,7 @@ export class PagedCheck {
       });
       await remote.close();
       hop.close();
-      stage = "pinned page";
+      enter("pinned page");
       const pinned = await PagedCheck.pinned(device, hosted, run, bounded, failures);
       phases = {
         "text opens": readings,
@@ -342,11 +353,11 @@ export class PagedCheck {
         tap.closed();
         await on.close();
         if (cold) {
-          stage = `${phase} restart`;
+          enter(`${phase} restart`);
           await PagedCheck.restarted();
         }
         tap.reset();
-        stage = `${phase} reopen`;
+        enter(`${phase} reopen`);
         const first = Date.now() / 1000;
         await on.open(true);
         await load(`${phase} `, on, on === noter);
@@ -392,7 +403,7 @@ export class PagedCheck {
       const head = (await hosted.query(titleIds, { run: runs.titled, count: 1 }))[0];
       const typed = async (text: string) => {
         await hosted.mutation(retype, { id: head.id, pos: 0, remove: 0, text });
-        stage = `field shows ${text}`;
+        enter(`field shows ${text}`);
         await bounded(
           stage,
           device.until<Page>(
@@ -423,7 +434,7 @@ export class PagedCheck {
         if (bodies(report) > 0)
           failures.push(`${phase} reopen received ${bodies(report)} row bodies`);
       const moved = await reopen("changed");
-      stage = "field moved while closed";
+      enter("field moved while closed");
       await bounded(
         stage,
         device.until<Page>(
@@ -449,28 +460,28 @@ export class PagedCheck {
           ),
         );
       wire.reset();
-      stage = "signin";
+      enter("signin");
       if (!(await signedIn())) failures.push("signin: the deployment did not admit the token");
       await load("signed in ");
       await load("signed in ", device, true);
       const fresh = wire.report();
       await device.close();
       wire.reset();
-      stage = "signed out reopen";
+      enter("signed out reopen");
       await device.open(true);
       device.signOut();
       await load("signed out ");
       await load("signed out ", device, true);
       const out = wire.report();
       wire.reset();
-      stage = "signin again";
+      enter("signin again");
       if (!(await signedIn()))
         failures.push("signin again: the deployment did not admit the token");
       await load("signed in again ");
       await load("signed in again ", device, true);
       const again = wire.report();
       // The user who leaves stores a file in a row the next user's list also reads.
-      stage = "stored";
+      enter("stored");
       const file = new Uint8Array(1024);
       crypto.getRandomValues(file);
       await device.mutation(store, { run, n: 0, bytes: file.buffer, type: "image/png" });
@@ -485,11 +496,11 @@ export class PagedCheck {
       // another user signs in, whose partition reads the lists whole.
       await device.close();
       wire.reset();
-      stage = "relogin reopen";
+      enter("relogin reopen");
       await device.open(true);
       device.signOut();
       const other = new SignIn(`resumed-${run}-other`);
-      stage = "relogin";
+      enter("relogin");
       const admitted = await bounded(
         stage,
         new Promise<boolean>((changed) =>
@@ -501,14 +512,14 @@ export class PagedCheck {
       );
       if (admitted !== true) failures.push("relogin: the other user was not admitted");
       await load("relogin ");
-      stage = "relogin list";
+      enter("relogin list");
       await bounded(
         stage,
         device.until<{ n: number; file: string | null }[]>(stored, { run }, (rows) =>
           rows.some((row) => row.n === 0 && row.file !== null),
         ),
       );
-      stage = "relogin idle";
+      enter("relogin idle");
       await bounded(stage, device.idle());
       const relogin = wire.report();
       wire.reset();
@@ -551,7 +562,7 @@ export class PagedCheck {
       const begun = new Promise<void>((resolve) => {
         paging = resolve;
       });
-      stage = "hold";
+      enter("hold");
       // Each list loads page by page from the cursor the page before answered, all at once.
       const held = Promise.all(
         chains.map(async (chain) => {
@@ -587,7 +598,7 @@ export class PagedCheck {
             body: `churn ${k}`,
           });
       })();
-      stage = "paging";
+      enter("paging");
       await bounded(stage, begun);
       const calls: Record<string, Json> = {};
       /**
@@ -595,11 +606,11 @@ export class PagedCheck {
        * waited, and those sent before its first page's read.
        */
       const timed = async (name: string, own: number, call: () => Promise<unknown>) => {
-        stage = `${name} paging`;
+        enter(`${name} paging`);
         const asking = wire.next();
         allow(1);
         await bounded(stage, asking);
-        stage = name;
+        enter(name);
         const before = wire.asked();
         const from = wire.sequenced();
         const started = performance.now();
@@ -626,9 +637,9 @@ export class PagedCheck {
       allow(Infinity);
       churning = false;
       await churn;
-      stage = "held";
+      enter("held");
       await bounded(stage, held);
-      stage = "idle";
+      enter("idle");
       await bounded(stage, device.idle());
       phases = calls;
     } else {
@@ -641,14 +652,14 @@ export class PagedCheck {
             admitted,
           ),
         );
-      stage = "signin";
+      enter("signin");
       if (!(await auth())) failures.push("signin: the deployment did not admit the token");
       /** Page `cursor` of a paginated list whose items wrap their rows, in pagination session `id`. */
       const listed = (id: number, cursor: string | null) => ({
         run,
         paginationOpts: { numItems: LISTED, cursor, id },
       });
-      stage = "hold";
+      enter("hold");
       for (let n = 0; n < scale; n += 1) {
         device.watch(gated, window(n), () => {});
         await device.until<unknown[]>(gated, window(n), (rows) => rows.length === 1);
@@ -664,16 +675,16 @@ export class PagedCheck {
         cursor = page.continueCursor;
       }
       await device.idle();
-      stage = "closed";
+      enter("closed");
       await device.close();
       await hosted.mutation(bump, { run: `${run}:ctl`, n: 0, body: "changed" });
       wire.reset();
-      stage = "reopen";
+      enter("reopen");
       // As an application starts: it signs in at once and asks its queries before the deployment
       // has admitted the token.
       await device.open(true);
       const admitted = auth();
-      stage = "held query";
+      enter("held query");
       const written = bounded("mutation", device.mutation(bump, { run, n: 1, body: "signed in" }));
       const held = bounded(stage, device.query(gated, window(0)));
       const unheld = bounded("unheld query", device.query(gated, window(scale)));
@@ -683,15 +694,15 @@ export class PagedCheck {
       await unheld;
       await list;
       await written;
-      stage = "admitted";
+      enter("admitted");
       await bounded(stage, admitted);
-      stage = "new watch";
+      enter("new watch");
       await seeded(run, 1, scale + 1);
       await bounded(
         stage,
         device.until<unknown[]>(gated, window(scale + 1), (rows) => rows.length === 1),
       );
-      stage = "idle";
+      enter("idle");
       await bounded(stage, device.idle());
     }
     await device.close();

@@ -92,7 +92,8 @@ export class Workspace {
 
   /**
    * Run a program to its end with the terminal; resolve its exit code. With `message`, the program
-   * is given a channel, and each message it sends is handed over with a way to answer it.
+   * is given a channel, and each message it sends is handed over with a way to answer it. With
+   * `signal`, the program is killed when it aborts.
    */
   run(
     program: string,
@@ -102,6 +103,7 @@ export class Workspace {
       env?: NodeJS.ProcessEnv;
       message?: (sent: unknown, answer: (reply: Serializable) => void) => void;
       tails?: readonly LogTail[];
+      signal?: AbortSignal;
     } = {},
   ): Promise<number> {
     return new Promise((done, fail) => {
@@ -115,6 +117,7 @@ export class Workspace {
           message === undefined
             ? [input, "inherit", "inherit"]
             : [input, "inherit", "inherit", "ipc"],
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
       const wake = child.stdin;
       if (wake !== null)
@@ -136,10 +139,44 @@ export class Workspace {
   async must(
     program: string,
     args: readonly string[],
-    options: { cwd?: string; env?: NodeJS.ProcessEnv; tails?: readonly LogTail[] } = {},
+    options: {
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      tails?: readonly LogTail[];
+      signal?: AbortSignal;
+    } = {},
   ): Promise<void> {
     const code = await this.run(program, args, options);
     if (code !== 0) throw new Error(`${program} ${args.join(" ")} exited ${code}`);
+  }
+
+  /** A program's standard output and error as one transcript, and its exit code; the program is
+   * killed when `signal` aborts. */
+  transcript(
+    program: string,
+    args: readonly string[],
+    options: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal },
+  ): Promise<{ text: string; code: number }> {
+    return new Promise((done, fail) => {
+      const measured = this.measure(program, args);
+      const child = spawn(measured.program, measured.args, {
+        cwd: options.cwd,
+        env: options.env,
+        signal: options.signal,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const chunks: Buffer[] = [];
+      child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+      child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
+      child.once("error", fail);
+      child.once("close", (code, signal) => {
+        measured.done();
+        done({
+          text: Buffer.concat(chunks).toString("utf8"),
+          code: code ?? (signal === null ? 1 : 128),
+        });
+      });
+    });
   }
 
   /** A program's standard output; `check` fails the bench when the program fails, and its

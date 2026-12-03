@@ -21,13 +21,12 @@
  * appending a cell (the `relinked` shape), and `skim`: the row's text written or not, then reads
  * until its transaction has no index range left (the `unwritten` shape), and `put`: one field of a
  * row patched by its id unread, a write that defers its fold (the `wedge` shape), and `parent`,
-`rank` and `child`: a `parents` row, which holds no collaborative field, inserted and its number
-set, and a `notes` row inserted copying the number of the parent its argument names by id, refused
-where that parent is not found, as an application refuses a parent its lookup cannot find (the
-`child` shape). Each
- * is registered in a
- * {@link Registry} as Convex registers the application's modules: its functions, their
- * transports, the module's run, the settle module and the push endpoint.
+ * `rank` and `child`: a `parents` row, which holds no collaborative field, inserted and its number
+ * set, and a `notes` row inserted copying the number of the parent its argument names by id, refused
+ * where that parent is not found, as an application refuses a parent its lookup cannot find (the
+ * `child` shape). Each is registered in a {@link Registry} as Convex registers the application's
+ * modules: its functions, their transports, the module's run, the settle module and the push
+ * endpoint.
  */
 import { componentsGeneric, makeFunctionReference } from "convex/server";
 import { ConvexError, type Value, v } from "convex/values";

@@ -3,7 +3,7 @@
  * the fold and chunk parity, the scale gates, and the product checks against a private local
  * backend. SPEC.md specifies them; each report lands under `target/bench`.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -371,24 +371,27 @@ const vitest = (project: string, env: NodeJS.ProcessEnv): Promise<number> =>
  * device's `reset` begins it ({@link Begin}), and waited for until the stamp reads current, a
  * stalled slice rescheduled.
  */
-const current = async (url: string, stall: Stall): Promise<void> => {
+const current = async (url: string, stall: Stall, signal: AbortSignal): Promise<void> => {
   const live = new ConvexClient(url);
   const reset = makeFunctionReference<"mutation">("sequencer:reset");
   try {
-    await live.mutation(reset, {});
     await new Promise<void>((done, failed) => {
-      const stop = live.onUpdate(
-        makeFunctionReference<"query">("sequencer:standing"),
-        {},
-        (standing) => {
-          stall.see(String(standing));
-          if (standing === "current" || standing === "unsealed") {
-            stop();
-            done();
-          } else if (standing === "stalled") live.mutation(reset, {}).catch(failed);
-        },
-        failed,
-      );
+      signal.addEventListener("abort", () => failed(signal.reason), { once: true });
+      live.mutation(reset, {}).then(() => {
+        stall.enter("current: standing");
+        const stop = live.onUpdate(
+          makeFunctionReference<"query">("sequencer:standing"),
+          {},
+          (standing) => {
+            stall.see(String(standing));
+            if (standing === "current" || standing === "unsealed") {
+              stop();
+              done();
+            } else if (standing === "stalled") live.mutation(reset, {}).catch(failed);
+          },
+          failed,
+        );
+      }, failed);
     });
   } finally {
     await live.close();
@@ -397,6 +400,7 @@ const current = async (url: string, stall: Stall): Promise<void> => {
 
 const deploy = async (
   backend: Backend | Cloud,
+  signal: AbortSignal,
   functions = join(workspace.package, "bench/linear/convex"),
 ): Promise<string> => {
   const cache = join(workspace.package, "node_modules/.cache");
@@ -418,18 +422,18 @@ const deploy = async (
       await workspace.must(workspace.bin("convex"), args, {
         cwd: project,
         env: workspace.environment(backend.env),
+        signal,
       });
     } else {
-      const ran = spawnSync(workspace.bin("convex"), args, {
+      const ran = await workspace.transcript(workspace.bin("convex"), args, {
         cwd: project,
         env: workspace.environment(backend.env),
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 600_000,
+        signal,
       });
-      const transcript = `${ran.stdout}${ran.stderr}`;
-      if (ran.status !== 0 || !backend.deployed(transcript))
-        throw new Error(`the deploy to ${backend.url} did not land there:\n${transcript}`);
+      if (ran.code !== 0 || !backend.deployed(ran.text))
+        throw new Error(
+          `the deploy to ${backend.url} did not land there (exit ${ran.code}):\n${ran.text}`,
+        );
     }
   } catch (error) {
     rmSync(project, { recursive: true, force: true });
@@ -477,7 +481,9 @@ const EMPTY_ZIP = Buffer.concat([Buffer.from([0x50, 0x4b, 0x05, 0x06]), Buffer.a
  * application, whose state is its own, as another deployment a device's store was not synced with;
  * on a cloud venue the plain preview is that deployment.
  */
-const foreignVenue = async (): Promise<{
+const foreignVenue = async (
+  stall: Stall,
+): Promise<{
   env: Record<string, string>;
   close: () => Promise<void>;
 }> => {
@@ -488,7 +494,7 @@ const foreignVenue = async (): Promise<{
   );
   let project: string | undefined;
   try {
-    project = await deploy(backend);
+    project = await stall.guard("foreign deploy", (signal) => deploy(backend, signal));
     const made = project;
     return {
       env: { EMBEDDED_BENCH_FOREIGN_URL: backend.url },
@@ -556,6 +562,9 @@ const backendRace = async (
   const strange = browsers?.filter((browser) => browser !== "chromium" && browser !== "webkit");
   if (strange !== undefined && strange.length > 0)
     throw new Error(`browser devices run in chromium or webkit, not ${strange.join(", ")}`);
+  const stall = new Stall(Number(process.env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000));
+  stall.watch();
+  stall.enter("build");
   const relay = browsers !== undefined && names.includes("shared") ? await relayVenue() : undefined;
   const built: Record<string, string> =
     browsers === undefined
@@ -581,27 +590,30 @@ const backendRace = async (
   const [backend, plain] =
     cloud ??
     ([
-      await Backend.open(`bench-${process.pid}`, workspace.bin("convex"), workspace.package),
+      await stall.guard("backend open", () =>
+        Backend.open(`bench-${process.pid}`, workspace.bin("convex"), workspace.package),
+      ),
       undefined,
     ] as const);
   let project: string | undefined;
   let plainProject: string | undefined;
   const foreign =
-    names.includes("foreign") && cloud === undefined ? await foreignVenue() : undefined;
+    names.includes("foreign") && cloud === undefined ? await foreignVenue(stall) : undefined;
   try {
-    const stall = new Stall(Number(process.env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000));
-    project = await stall.guard("deploy", deploy(backend));
-    await stall.guard("current", current(backend.url, stall));
+    project = await stall.guard("deploy", (signal) => deploy(backend, signal));
+    const deployed = project;
+    await stall.guard("current", (signal) => current(backend.url, stall, signal));
     if (relay !== undefined)
-      await stall.guard(
-        "env set",
+      await stall.guard("env set", (signal) =>
         workspace.must(
           workspace.bin("convex"),
           ["env", "set", "CONVEX_EMBEDDED_RELAYS", relay.tap.url],
-          { cwd: project, env: workspace.environment(backend.env) },
+          { cwd: deployed, env: workspace.environment(backend.env), signal },
         ),
       );
-    if (plain !== undefined) plainProject = await stall.guard("plain deploy", deploy(plain));
+    if (plain !== undefined)
+      plainProject = await stall.guard("plain deploy", (signal) => deploy(plain, signal));
+    stall.enter("log tails");
     const empty = join(project, "empty.zip");
     writeFileSync(empty, EMPTY_ZIP);
     // Without `--history` the CLI drops its first poll's entries, a check's mark among them.
@@ -674,6 +686,8 @@ const backendRace = async (
             const report = at(out, `backend.${scale}.${workload}.json`);
             rmSync(report, { force: true });
             const runner = workload === "revisions" ? "revisions.mjs" : "checks.mjs";
+            const name = native ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
+            stall.enter(`check ${name}`);
             const code = await workspace.run(
               native ? runtime : "node",
               [join(nodeRunners(), runner)],
@@ -690,7 +704,6 @@ const backendRace = async (
                 tails: plainLogs === undefined ? [logs] : [logs, plainLogs],
               },
             );
-            const name = native ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
             if (backend instanceof Backend && deduplicated !== undefined) {
               const reran = (await backend.metric(DEDUPLICATED)) - deduplicated;
               if (reran >= 0) unchanged.set(name, reran);
@@ -704,6 +717,7 @@ const backendRace = async (
         }
       }
     } finally {
+      stall.enter("log tails close");
       // The CLI streams what the backend logged; the last runs' lines land meanwhile.
       await new Promise((done) => setTimeout(done, Functions.SETTLE_MS));
       await logs.close();
