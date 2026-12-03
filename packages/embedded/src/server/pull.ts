@@ -17,6 +17,7 @@ import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
 import { listedValidator } from "../component/listed";
 import { statusAnswerValidator } from "../component/status";
+import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
 import { contractValidator, startedValidator, unstartedValidator } from "./batch";
 import { placeArgs } from "./folds";
@@ -41,6 +42,7 @@ import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Owed, Spent, Wedged } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
+  Denied,
   Epoch,
   Refused,
   Identity as ResetIdentity,
@@ -98,7 +100,7 @@ const pullRequestValidator = () =>
 
 /**
  * What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}), the
- * state's epoch ({@link Epoch}), and the user the identity's Convex Auth session belongs to
+ * state's epoch ({@link Epoch}), the asking writer's writes a reset denied ({@link Denied}), and the user the identity's Convex Auth session belongs to
  * ({@link PrincipalRule}).
  */
 const pullReturnsValidator = () =>
@@ -118,6 +120,13 @@ const pullReturnsValidator = () =>
        * and while a reset runs.
        */
       epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
+      /**
+       * The asking writer's answered records resets cleared unfolded, their fields wedged, by field
+       * and counter, each with its code ({@link Denied}); absent for none.
+       */
+      denied: v.optional(
+        v.array(v.object({ field: v.string(), counter: v.number(), code: v.string() })),
+      ),
       diverged: v.optional(v.literal(true)),
       deployment: v.object({
         name: v.string(),
@@ -203,6 +212,12 @@ export class Pull {
       // waits on and send it to begin the reset again.
       const epoch =
         standing === "current" ? await ctx.runQuery(component.contracts.epoch, {}) : null;
+      const denied =
+        epoch === null || args.answered === undefined
+          ? []
+          : await ctx.runQuery(component.contracts.denied, {
+              writer: Hex.encode(args.answered.writer),
+            });
       const diverged =
         standing === "current" &&
         args.answered !== undefined &&
@@ -215,6 +230,7 @@ export class Pull {
         contractId,
         ...(standing === "current" ? {} : { resetting: standing === "stalled" ? "stalled" : true }),
         epoch,
+        ...(denied.length === 0 ? {} : { denied }),
         ...(diverged ? { diverged } : {}),
         deployment: { name, region, class: deploymentClass },
       };

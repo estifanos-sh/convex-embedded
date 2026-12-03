@@ -1073,6 +1073,42 @@ impl PushLane {
         })
     }
 
+    /// docs/spec/sync/reset.md, Denied: the records of this writer a reset cleared unfolded, as
+    /// the identity answer `result` names them, kept as `rejected` revisions in one transaction
+    /// before the store empties for the epoch it named.
+    pub(crate) fn denied(
+        &mut self,
+        session: &Session,
+        result: Option<&FunctionResult>,
+    ) -> RemoteResult<()> {
+        let records: Vec<(String, i64, Code)> = Session::denied(result)?
+            .iter()
+            .filter_map(|(field, counter, code)| Some((self.watch.named(field)?, *counter, *code)))
+            .collect();
+        if records.is_empty() {
+            return Ok(());
+        }
+        let Some(held) = self.held.as_mut() else {
+            return Ok(());
+        };
+        let fields: Vec<String> = records
+            .iter()
+            .map(|(name, ..)| name.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        session.store.write(|store| {
+            Ok(store.fields().held(&fields, |holds| {
+                let settled = held
+                    .denied(&mut holds.fields, &records)
+                    .map_err(storage::StorageError::from)?;
+                super::held::reject(holds, &settled);
+                Ok(settled)
+            })?)
+        })?;
+        Ok(())
+    }
+
     /// docs/spec/sync/reclaim.yaml, Taken: the store rotated, and the held state takes its fresh
     /// writer over ([`Self::held_of`]) before the answers held back land ([`Self::held_heard`]).
     fn rotated(&mut self, session: &Session) -> RemoteResult<Taken> {

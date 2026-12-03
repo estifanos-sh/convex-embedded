@@ -274,6 +274,13 @@ export interface Reset {
   readonly rich: string;
 }
 
+/** What the `wedge` shape left ({@link Replay.wedge}): each write the identity answer denied, its
+ * counter and code. */
+export interface Wedge {
+  readonly failure?: Failure;
+  readonly denied: readonly string[];
+}
+
 /** What the `unwritten` shape answered ({@link Replay.unwritten}): each record's outcome and code,
  * in order, and the runs its pushes formed. */
 export interface Unwritten {
@@ -1171,6 +1178,111 @@ export class Replay {
       } catch (error) {
         if (error instanceof Stop)
           return { failure: error.failure, left, body: body(), rich: rich(key) };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A reset over two fields whose settles cannot fold a device's answered write
+   * (docs/spec/sync/reset.md, Folded, Denied): one row's text whose settle's write of the row the
+   * application's schema refuses (its validator after a deploy), and another row's text whose
+   * field is wedged. The first settle narrows and flips the write rather than failing its job, so
+   * the waiting reset ends; the wedged field's write is denied beside the epoch, and the device's
+   * identity read names it, so its device archives it `rejected` before its store empties.
+   */
+  async wedge(): Promise<Wedge> {
+    return await this.#quiet(async () => {
+      const denied: string[] = [];
+      const edit = async (key: string, counter: number): Promise<void> => {
+        const viewed = await this.#view(key, "body", new Map(), new Map());
+        const view = Values.text(await viewed.field.render());
+        const value = `c${view}`;
+        const held = [await this.#held(viewed, "body", value, counter)];
+        let sent = [
+          this.#sent(
+            "edit",
+            { key, field: "body", value },
+            counter,
+            key,
+            false,
+            held,
+            undefined,
+            () => undefined,
+          ),
+        ];
+        for (let pushes = 0; sent.length > 0; pushes += 1) {
+          if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+          const { answered, unstarted } = await this.#push(sent, REPLICA);
+          sent = await this.#rekey(sent.slice(answered), unstarted);
+        }
+        this.#say(`device edit ${key} over ${JSON.stringify(view)}: ${JSON.stringify(value)}`);
+      };
+      try {
+        await this.#guard(async () => {
+          const [refused, wedged] = [this.#key(), this.#key()];
+          for (const key of [refused, wedged]) {
+            await this.#registry.mutation("notes:note", { key, insert: true });
+            const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+            if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+            this.#ids.set(key, String(doc._id));
+            await this.#registry.mutation("notes:type", { key, pos: 0, text: "a" });
+            this.#model.set(key, { ...EMPTY, key, body: "a" });
+          }
+          await this.#settle();
+          await edit(refused, 0);
+          await edit(wedged, 1);
+          const ref = Lineage.ref(App.TABLE, this.#ids.get(wedged) ?? "", "body");
+          const head = this.#store.docs("chunkHeads").find((each) => each.field === ref);
+          if (head === undefined) this.#fail("threw", `no control holds ${wedged}'s text`);
+          await this.#store.write(async (ctx) => {
+            await ctx.db.patch("chunkHeads", head._id, {
+              wedge: { code: "fold", digest: CURRENT_WIRE_CONTRACT_ID },
+            });
+            const stamp = await ctx.db.query("contracts").first();
+            if (stamp === null) this.#fail("threw", "no call stamped the state");
+            await ctx.db.patch("contracts", stamp._id, { wire: "rotated" });
+          });
+          this.#say(`${wedged}'s text wedged, the stamp rotated`);
+          this.#store.validator = (table, doc) =>
+            table === App.TABLE &&
+            doc.key === refused &&
+            Values.text(Registry.value(doc.body)).startsWith("c")
+              ? `Value does not match validator. Path: .body`
+              : undefined;
+          await this.#registry.mutation("contracts:reset", {});
+          const { runs, failed } = await this.#registry.drain(JOBS);
+          this.#store.validator = undefined;
+          this.#say(`the reset and the settles ran ${runs} job(s)`);
+          if (failed.length > 0) this.#fail("lost", `a scheduled job failed: ${failed.join("; ")}`);
+          const stamp = this.#store.docs("contracts")[0];
+          if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
+          this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
+          const writer = Writer.replica(REPLICA);
+          const answer = await this.#registry.query("embedded:pull", {
+            request: {
+              kind: "identity",
+              contractIds: [CURRENT_WIRE_CONTRACT_ID],
+              answered: { writer: writer.bytes.buffer, through: 1 },
+            },
+          });
+          const listed: unknown = Reflect.get(Object(answer), "denied");
+          for (const each of Array.isArray(listed) ? listed : [])
+            denied.push(
+              `${String(Reflect.get(Object(each), "counter"))} ${String(Reflect.get(Object(each), "code"))}`,
+            );
+          this.#say(`the identity answer denies ${JSON.stringify(denied)}`);
+          if (!denied.includes("1 EMBEDDED_INVARIANT"))
+            this.#fail(
+              "lost",
+              `the device's write the reset cleared from ${wedged}'s wedged text is denied to it as ${JSON.stringify(denied)}`,
+            );
+          if (denied.some((each) => each.startsWith("0 ")))
+            this.#fail("lost", `the write the refused row's settle flipped is denied too`);
+        });
+        return { denied };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, denied };
         throw error;
       }
     });

@@ -1447,6 +1447,20 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/reset.md, Epoch, Denied: an identity answer naming another epoch than the
+    /// store replicated ends the instance, the writes it denied the store kept `rejected` first.
+    fn moved(
+        session: &Session,
+        pushes: &mut PushLane,
+        result: Option<&FunctionResult>,
+    ) -> RemoteResult<()> {
+        if session.epoch_moved(result)? {
+            pushes.denied(session, result)?;
+            return Err(RemoteError::Epoch);
+        }
+        Ok(())
+    }
+
     /// Takes up each query round trip whose result a transition brought.
     fn ready(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         while self.ended.is_none() {
@@ -1503,8 +1517,8 @@ impl RemoteDriver {
             {
                 return Err(mismatch);
             }
-            if identity && self.session.epoch_moved(results.get(&subscriber))? {
-                return Err(RemoteError::Epoch);
+            if identity {
+                Self::moved(&self.session, &mut self.pushes, results.get(&subscriber))?;
             }
             // docs/spec/sync/reset.md, Adopted
             let kept = identity

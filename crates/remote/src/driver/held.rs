@@ -223,6 +223,14 @@ impl Watch {
             .collect()
     }
 
+    /// The held name a field's wire reference was asked under; none for a reference no read
+    /// named.
+    pub(crate) fn named(&self, field: &str) -> Option<String> {
+        self.wired
+            .iter()
+            .find_map(|(name, wired)| (wired == field).then(|| name.clone()))
+    }
+
     /// docs/spec/storage/ids.md, Settled: each held field the store refiled, `(minted, hosted)`,
     /// keeps its wire reference under the hosted name unless that name holds its own, so an
     /// answer naming the reference finds the field where the held state holds it.

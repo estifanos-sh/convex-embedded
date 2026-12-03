@@ -1,10 +1,12 @@
 import { v } from "convex/values";
 
+import { Reset } from "./reset";
 import { Secret } from "./sequenced/secret";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 import type { Rotated } from "../../../../docs/spec/sync/drift.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Denied } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
@@ -43,6 +45,18 @@ export const epoch = query({
     return v.union(v.object({ id: v.string(), first: v.boolean() }), v.null());
   },
   handler: async (ctx) => await new Stamp(ctx.db).epoch(),
+});
+
+/** {@link Denied}: the answered records of `writer` (hex) resets cleared unfolded, their fields
+ * wedged, which an identity read naming the epoch answers beside it. */
+export const denied = query({
+  get args() {
+    return { writer: v.string() };
+  },
+  get returns() {
+    return v.array(v.object({ field: v.string(), counter: v.number(), code: v.string() }));
+  },
+  handler: async (ctx, { writer }) => await Reset.denied(ctx.db, writer),
 });
 
 /**

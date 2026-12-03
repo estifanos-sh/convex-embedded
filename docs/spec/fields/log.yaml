@@ -1884,7 +1884,10 @@ Wedged:
     limits, is one. The settle's shell runs the fold in a nested mutation under limits that hold back the
     failure's own reads, since a failed call's reads stay counted, and catches it, recording
     `EMBEDDED_INVARIANT` on the control with the wedge pair: the component's code digest and the
-    application settle module's. A settle that reads the same pair exits, with no retry and no spin;
+    application settle module's. A held field's settle runs its folds and its one write of their row
+    in a nested call of its own too, under limits that hold back each field's narrowing, and a throw
+    there (the application's validator refusing the folded value) narrows each field it folded, so
+    the row's write failing ends as a fold's failure does (sync/reset.md, Folded). A settle that reads the same pair exits, with no retry and no spin;
     what ends the wait is a deploy that changes either digest, after which the field's next write, a
     device's push or a hosted write, wakes a settle that folds again. A device's call waiting at its
     barrier for the field to be folded waits on nothing that ends it: `embedded:pull` `owed` answers

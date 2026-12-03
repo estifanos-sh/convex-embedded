@@ -79,6 +79,12 @@ const MODULE = `${Transport.MODULE}/_settle`;
 /** This deployment's wedge pair: a fold that failed past one record wedges the field under it,
  * and a later deploy's contract retries it ({@link Wedged}). */
 const CODE = { code: "fold", digest: CURRENT_WIRE_CONTRACT_ID };
+/** What a settle holds back for each field it narrows once its folds' call threw ({@link Wedged}). */
+const HELD: Partial<Usage> = {
+  ...Meter.FOLD,
+  documentsWritten: Meter.STEP.documentsWritten,
+  bytesWritten: Meter.STEP.bytesWritten,
+};
 /** A version entry as the fold writes one, by its size: a counter and 8 random bytes in hex. */
 const ENTRY: Version = { counter: 0, nonce: "0".repeat(16) };
 
@@ -90,6 +96,14 @@ export const placeArgs = () => ({
 });
 export type Place = ObjectType<ReturnType<typeof placeArgs>>;
 
+/** What a settle asks the component's fold, or narrowing, of a field of a row it read. */
+interface Fold extends Place {
+  readonly kind: Kind;
+  readonly value?: Value;
+  readonly rest: number;
+  readonly entry?: Version;
+}
+
 const wakeArgs = () => ({
   table: v.string(),
   rowId: v.string(),
@@ -100,7 +114,12 @@ export type Wake = ObjectType<ReturnType<typeof wakeArgs>>;
 
 /** A settle's job: its row, and the rows of the same wake past it, which it hands on in place of
  * settling any ({@link Woken}). */
-const rowArgs = () => ({ ...wakeArgs(), rest: v.optional(v.array(v.object(wakeArgs()))) });
+const rowArgs = () => ({
+  ...wakeArgs(),
+  rest: v.optional(v.array(v.object(wakeArgs()))),
+  /** The settle's own call of its folds, under the link it scheduled ({@link Wedged}). */
+  link: v.optional(v.string()),
+});
 export type Job = ObjectType<ReturnType<typeof rowArgs>>;
 
 /** `digest`, the field's value as the call read its row on the stale snapshot, which the check
@@ -184,6 +203,9 @@ export class Folds {
     { field: string; incs: number[]; version: Version },
     Doc<"chunkBodies">[] | null
   >(`${MODULE}:further`);
+  static readonly SETTLE = makeFunctionReference<"mutation", Job, boolean | null>(
+    `${MODULE}:settle`,
+  );
   static readonly DECIDE = makeFunctionReference<
     "query",
     { fields: string[]; job: string },
@@ -212,7 +234,7 @@ export class Folds {
   >;
   /** A wake or a link of a row's held fields: each one's stale decision, then the fold of each
    * that does not exit, and the row written once ({@link Woken}). */
-  readonly settle: RegisteredMutation<"internal", Job, Promise<null>>;
+  readonly settle: RegisteredMutation<"internal", Job, Promise<boolean | null>>;
   /** {@link Stale}: the rows a record named, in one read ({@link Room}); under `standing`, only
    * each row's `_id`, for a caller that asks only whether it stands. */
   readonly rows: RegisteredQuery<
@@ -363,11 +385,24 @@ export class Folds {
         return out;
       },
     });
+    const asking = (row: GenericDocument | null, place: Place): Fold => {
+      const kind = kindOf(place);
+      const entry = entryOf(row, place.name);
+      return {
+        ...place,
+        kind,
+        ...(row === null ? {} : { value: valueOf(row, place.name, kind) }),
+        rest: Folds.rest(row, place.name),
+        ...(entry === undefined ? {} : { entry }),
+      };
+    };
     this.settle = internalMutationGeneric({
       get args() {
         return rowArgs();
       },
-      handler: async (ctx: Mutation, { table, rowId, fields, rest = [] }) => {
+      handler: async (ctx: Mutation, { table, rowId, fields, rest = [], link }) => {
+        if (link !== undefined)
+          return await Folds.#fold(ctx, component, asking, link, table, rowId, fields);
         if (rest.length > 0) {
           await new Settles(ctx.scheduler).hand([{ table, rowId, fields }, ...rest]);
           return null;
@@ -389,55 +424,83 @@ export class Folds {
           return decided !== undefined && decided.exit === undefined;
         });
         if (folding.length === 0) return null;
-        const id = ctx.db.normalizeId(table, rowId);
-        const row = id === null ? null : await ctx.db.get(table, id);
-        const link = await new Settles(ctx.scheduler).row({ table, rowId, fields: folding });
-        const patch: Record<string, Value> = {};
-        const entries: unknown = row?.embedded;
-        const versions: Record<string, Version> = {};
-        let ended = true;
-        for (const { field, name } of folding) {
-          const place = { field, table, rowId, name };
-          const entry = entryOf(row, name);
-          const kind = kindOf(place);
-          const asked = {
-            ...place,
-            kind,
-            ...(row === null ? {} : { value: valueOf(row, name, kind) }),
-            rest: Folds.rest(row, name),
-            ...(entry === undefined ? {} : { entry }),
-          };
-          const answer = await ctx
-            .runMutation(component.chunks.fold, { ...asked, job: link })
-            .catch(async (error: unknown) => {
-              await ctx.runMutation(component.chunks.narrow, { ...asked, ...CODE });
-              return { kind: "failed" as const, why: errorMessage(error) };
-            });
-          Transport.why(
-            "fold",
-            `${table}.${name}`,
-            answer.kind,
-            answer.kind === "folded" && answer.shown ? "shown" : "unshown",
-          );
-          if (answer.kind === "folded" && answer.shown) {
-            if (shows(row, name, kind, answer.value)) patch[name] = answer.value;
-            versions[name] = answer.version;
-          }
-          if (!(answer.kind === "idle" || (answer.kind === "collected" && !answer.more)))
-            ended = false;
-        }
-        if (Object.keys(versions).length > 0 && id !== null && row !== null)
-          await ctx.db.patch(table, id, {
-            ...patch,
-            embedded: {
-              ...(typeof entries === "object" && entries !== null ? entries : {}),
-              ...versions,
-            },
+        const next = await new Settles(ctx.scheduler).row({ table, rowId, fields: folding });
+        const reserve = folding.reduce<Partial<Usage>>((held) => Meter.plus(held, HELD), {});
+        const ended = await ctx
+          .runMutation(
+            Folds.SETTLE,
+            { table, rowId, fields: folding, link: next },
+            { transactionLimits: await new Meter(ctx).residual(reserve) },
+          )
+          .catch(async (error: unknown) => {
+            const row = await rowOf(ctx, table, rowId);
+            for (const { field, name } of folding) {
+              Transport.why("fold", `${table}.${name}`, "failed", errorMessage(error));
+              await ctx.runMutation(component.chunks.narrow, {
+                ...asking(row, { field, table, rowId, name }),
+                ...CODE,
+              });
+            }
+            return false;
           });
-        if (ended) await ctx.scheduler.cancel(link);
+        if (ended === true) await ctx.scheduler.cancel(next);
         return null;
       },
     });
+  }
+
+  /**
+   * {@link Wedged}: a settle's folds of `folding` and its one write of their row, in a call of
+   * their own, so a throw there (the row's write refused, a fold's narrowing failing) rolls them
+   * back and the settle narrows each field instead, keeping its link: every settle ends in a fold,
+   * a flip or a wedge, each of which a reset waiting on the field wakes on (sync/reset.md,
+   * Folded). Answers whether every field ended, so the link is not needed.
+   */
+  static async #fold(
+    this: void,
+    ctx: Mutation,
+    component: Installation["component"],
+    asking: (row: GenericDocument | null, place: Place) => Fold,
+    link: string,
+    table: string,
+    rowId: string,
+    folding: readonly { field: string; name: string }[],
+  ): Promise<boolean> {
+    const id = ctx.db.normalizeId(table, rowId);
+    const row = id === null ? null : await ctx.db.get(table, id);
+    const patch: Record<string, Value> = {};
+    const entries: unknown = row?.embedded;
+    const versions: Record<string, Version> = {};
+    let ended = true;
+    for (const { field, name } of folding) {
+      const asked = asking(row, { field, table, rowId, name });
+      const answer = await ctx
+        .runMutation(component.chunks.fold, { ...asked, job: link })
+        .catch(async (error: unknown) => {
+          await ctx.runMutation(component.chunks.narrow, { ...asked, ...CODE });
+          return { kind: "failed" as const, why: errorMessage(error) };
+        });
+      Transport.why(
+        "fold",
+        `${table}.${name}`,
+        answer.kind,
+        answer.kind === "folded" && answer.shown ? "shown" : "unshown",
+      );
+      if (answer.kind === "folded" && answer.shown) {
+        if (shows(row, name, asked.kind, answer.value)) patch[name] = answer.value;
+        versions[name] = answer.version;
+      }
+      if (!(answer.kind === "idle" || (answer.kind === "collected" && !answer.more))) ended = false;
+    }
+    if (Object.keys(versions).length > 0 && id !== null && row !== null)
+      await ctx.db.patch(table, id, {
+        ...patch,
+        embedded: {
+          ...(typeof entries === "object" && entries !== null ? entries : {}),
+          ...versions,
+        },
+      });
+    return ended;
   }
 
   /** {@link Viewed}: the most a field's check reads in the transaction with the load of the call

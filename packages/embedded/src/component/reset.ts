@@ -1,18 +1,35 @@
-import { UNFOLDED } from "./chunked/version";
+import type { EmbeddedErrorCode } from "../lib/error";
+import { Records } from "./chunked/records";
 import { Meter } from "./meter";
 import { Log, ORIGIN, type Past } from "./sequenced/log";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Stamp } from "./stamp";
-import type { Cost, Folded, Slices } from "../../../../docs/spec/sync/reset.md";
+import type { Cost, Denied, Folded, Slices } from "../../../../docs/spec/sync/reset.md";
 
 /** The logs a reset reads before it clears, in order ({@link Folded}). */
 const LOGS = ["chunkRows", "fieldLog"] as const;
 
+/** A chunked field's wedge, whose pair names no code of the lexicon ({@link Denied}). */
+const WEDGED: EmbeddedErrorCode = "EMBEDDED_INVARIANT";
+
+/** A log row past its field's cursor: one its settle folds yet, or one of a wedged field, which
+ * the reset clears unfolded, its answered records named ({@link Denied}). */
+type Unfolded =
+  | "waits"
+  | {
+      readonly row: string;
+      readonly writer: string;
+      readonly counters: number[];
+      readonly code: string;
+    };
+
 interface Read {
   readonly field: string;
   readonly created: number;
-  readonly unfolded: boolean;
+  readonly unfolded?: Unfolded;
 }
+
+type Cursor = Past & { readonly wedged?: string };
 
 /** {@link Slices} */
 export class Reset {
@@ -38,10 +55,11 @@ export class Reset {
         const rows = log === "chunkRows" ? this.#chunked(after) : this.#logged(after);
         for await (const { field, created, unfolded } of rows) {
           const at = { table: log, after: created, read: true } as const;
-          if (unfolded) {
+          if (unfolded === "waits") {
             await ctx.db.patch("slices", progress._id, { resume: at, waits: field });
             return;
           }
+          if (unfolded !== undefined) await this.#deny(field, unfolded);
           if ((await meter.shortfall(line)) !== undefined) {
             await Stamp.start(ctx, at);
             return;
@@ -70,8 +88,9 @@ export class Reset {
     await ctx.db.patch("contracts", row._id, { resetting: false });
   }
 
-  /** {@link Folded}: each chunk row from `after`, and whether it lies past its field's cursor, of
-   * a field no wedge holds. */
+  /** {@link Folded}, {@link Denied}: each chunk row from `after`, and where it lies past its
+   * field's cursor, whether a settle folds it yet, of a field a control holds: a wedged field's
+   * answered records, those past the cursor's `through` and not retracted, are denied. */
   async *#chunked(after: number): AsyncGenerator<Read> {
     const controls = new Map<string, Doc<"chunkHeads"> | null>();
     for await (const doc of this.ctx.db
@@ -84,20 +103,38 @@ export class Reset {
             .withIndex("by_field", (q) => q.eq("field", doc.field))
             .first();
       controls.set(doc.field, control);
-      const { ts, seq } = control?.cursor ?? UNFOLDED;
+      const read = { field: doc.field, created: doc._creationTime };
+      if (control === null) {
+        yield read;
+        continue;
+      }
+      const { ts, seq, through } = control.cursor;
       const at = doc.ts;
-      const unfolded =
-        control?.wedge === undefined &&
-        (typeof at !== "bigint" || at > ts || (at === ts && doc.seq > seq));
-      yield { field: doc.field, created: doc._creationTime, unfolded };
+      const past = typeof at !== "bigint" || at > ts || (at === ts && doc.seq > seq);
+      if (!past) yield read;
+      else if (control.wedge === undefined) yield { ...read, unfolded: "waits" };
+      else {
+        const resumed = at === ts && doc.seq === seq + 1 ? through : undefined;
+        const counters = Records.decode(doc.records, doc.writer)
+          .records.filter(
+            ({ counter, retracted }) =>
+              retracted !== true && (resumed === undefined || counter > resumed),
+          )
+          .map(({ counter }) => counter);
+        yield {
+          ...read,
+          unfolded: { row: doc._id, writer: doc.writer, counters, code: WEDGED },
+        };
+      }
     }
   }
 
-  /** {@link Folded}: each row of the sequenced log from `after`, and whether it lies past its
-   * field's cursor, of a field a control holds unwedged: a collected field's control goes with
-   * its rows (fields/log.yaml, Collected). */
+  /** {@link Folded}, {@link Denied}: each row of the sequenced log from `after`, and where it
+   * lies past its field's cursor, whether a settle folds it yet, of a field a control holds: a
+   * collected field's control goes with its rows (fields/log.yaml, Collected), and a wedged
+   * field's answered record, one no fold refused, is denied. */
   async *#logged(after: number): AsyncGenerator<Read> {
-    const cursors = new Map<string, Past | null>();
+    const cursors = new Map<string, Cursor | null>();
     for await (const doc of this.ctx.db
       .query("fieldLog")
       .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
@@ -105,26 +142,71 @@ export class Reset {
         ? (cursors.get(doc.field) ?? null)
         : await this.#cursor(doc.field);
       cursors.set(doc.field, cursor);
+      const read = { field: doc.field, created: doc._creationTime };
       const at = Log.past(doc);
-      const unfolded =
-        cursor !== null && (at.ts > cursor.ts || (at.ts === cursor.ts && at.seq > cursor.seq));
-      yield { field: doc.field, created: doc._creationTime, unfolded };
+      if (cursor === null || !(at.ts > cursor.ts || (at.ts === cursor.ts && at.seq > cursor.seq)))
+        yield read;
+      else if (cursor.wedged === undefined) yield { ...read, unfolded: "waits" };
+      else if (doc.refused !== true)
+        yield {
+          ...read,
+          unfolded: {
+            row: doc._id,
+            writer: doc.writer,
+            counters: [doc.counter],
+            code: cursor.wedged,
+          },
+        };
+      else yield read;
     }
   }
 
-  /** The cursor of `field`'s folds, or `null` where no control holds it or a wedge does. */
-  async #cursor(field: string): Promise<Past | null> {
+  /** The cursor of `field`'s folds, and the code of a wedge holding it; `null` where no control
+   * holds it. */
+  async #cursor(field: string): Promise<Cursor | null> {
     const { db } = this.ctx;
     const control = await db
       .query("fieldControl")
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
-    if (control === null || control.failure !== undefined) return null;
+    if (control === null) return null;
     const root = await db
       .query("fieldRoots")
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
-    return root === null ? ORIGIN : Log.past(root.upTo);
+    const past = root === null ? ORIGIN : Log.past(root.upTo);
+    return control.failure === undefined ? past : { ...past, wedged: control.failure.code };
+  }
+
+  /** {@link Denied}: `unfolded`'s records, once however often a slice reads its row again. */
+  async #deny(
+    field: string,
+    { row, writer, counters, code }: Exclude<Unfolded, "waits">,
+  ): Promise<void> {
+    const { db } = this.ctx;
+    if (counters.length === 0) return;
+    if (
+      (await db
+        .query("denials")
+        .withIndex("by_row", (q) => q.eq("row", row))
+        .first()) !== null
+    )
+      return;
+    await db.insert("denials", { row, writer, field, counters, code });
+  }
+
+  /** {@link Denied}: the records of `writer` (hex) resets cleared unfolded, by field. */
+  static async denied(
+    this: void,
+    db: QueryCtx["db"],
+    writer: string,
+  ): Promise<{ field: string; counter: number; code: string }[]> {
+    const out = [];
+    for await (const { field, counters, code } of db
+      .query("denials")
+      .withIndex("by_writer", (q) => q.eq("writer", writer)))
+      for (const counter of counters) out.push({ field, counter, code });
+    return out;
   }
 
   /**

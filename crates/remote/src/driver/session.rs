@@ -16,6 +16,7 @@ use crate::{
     chunk::TransitionChunkDecoder,
     codec::Object,
     config::{EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, RemoteConfig, RemoteFunction},
+    held::Code,
     protocol,
     push::{CAPABILITY_REFUSALS, ReplicaId},
     store::Store,
@@ -977,6 +978,42 @@ impl Session {
         })
     }
 
+    /// docs/spec/sync/reset.md, Denied: the asking writer's answered records an identity answer
+    /// names as cleared unfolded, each by its field's wire reference, counter and code.
+    pub(crate) fn denied(
+        result: Option<&FunctionResult>,
+    ) -> RemoteResult<Vec<(String, i64, Code)>> {
+        let Some(FunctionResult::Value(value)) = result else {
+            return Ok(Vec::new());
+        };
+        let value = &value.value()?;
+        let Some(denied) = value.get("denied") else {
+            return Ok(Vec::new());
+        };
+        let Value::Array(denied) = denied else {
+            return Err(denial_unread());
+        };
+        let mut out = Vec::with_capacity(denied.len());
+        for record in denied {
+            let counter = match record.get("counter") {
+                Some(Value::Float64(number)) => crate::codec::Number::decode(*number),
+                Some(Value::Int64(integer)) => Some(*integer),
+                _ => None,
+            };
+            let (Some(Value::String(field)), Some(counter), Some(Value::String(code))) =
+                (record.get("field"), counter, record.get("code"))
+            else {
+                return Err(denial_unread());
+            };
+            out.push((
+                field.clone(),
+                counter,
+                Code::decode(code).unwrap_or(Code::Invariant),
+            ));
+        }
+        Ok(out)
+    }
+
     /// The epoch of the deployment's state the store replicated, which each push names; none
     /// before the store read one (docs/spec/sync/reset.md, Pushed).
     pub(crate) fn epoch(&self) -> RemoteResult<Option<Epoch>> {
@@ -1206,6 +1243,13 @@ fn convex_error_code(data: &Value) -> Option<&str> {
         },
         _ => None,
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn denial_unread() -> RemoteError {
+    RemoteError::protocol("embedded:pull identity denied is no list of denied records")
 }
 
 #[cold]

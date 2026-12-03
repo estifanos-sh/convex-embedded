@@ -251,6 +251,23 @@ export default defineSchema({
   }),
 
   /**
+   * The answered writes of one log row (`row`, its id) a reset cleared unfolded, its field wedged:
+   * the writer (hex), the field, the records' counters and their code, no content
+   * (docs/spec/sync/reset.md, Denied). Kept beside the epoch, as no reset clears it: an identity
+   * read naming the epoch answers the asking writer's, which its device archives `rejected` before
+   * its store empties.
+   */
+  denials: defineTable({
+    row: v.string(),
+    writer: v.string(),
+    field: v.string(),
+    counters: v.array(v.number()),
+    code: v.string(),
+  })
+    .index("by_row", ["row"])
+    .index("by_writer", ["writer"]),
+
+  /**
    * The reset's progress, one document beside the `stamp` it runs under (`Stamp.start`): its next
    * slice `job`, the `slice` it counted, the one that runs, and where that slice `resume`s: the
    * cleared table the slice before it was deleting and the creation time of the last row it

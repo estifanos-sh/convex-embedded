@@ -96,8 +96,24 @@ after. A row of a field no control holds is not waited on: nothing folds it, and
 deletes the control after the field's log, its write going with the row (fields/log.yaml,
 Collected). A wedged field's rows are not waited on: its fold met a failure no record ends, a bug
 reported on its control (fields/log.yaml, Wedged), and only a write, which the reset refuses, wakes
-its settle; so the reset clears them unfolded, an open loss its devices are not yet told of. A reset
+its settle; so the reset clears them unfolded, each answered record in them denied first (Denied).
+Every settle ends in one of those commits: a throw in a settle's folds or in its one write of the
+row (the application's validator refusing the folded value) rolls back that call alone, and the
+settle narrows each field it folded in its own transaction, keeping its next link, so the field
+folds a narrower slice, flips the record no slice passes, or wedges (fields/log.yaml, Settled,
+Wedged), and a settle exits only where a live job of the field's will fold what it would. A reset
 waiting on a settle is not stalled (Identity).
+
+## Denied
+
+Before it clears a wedged field's log, the reset records each answered record of it past the
+field's cursor, by writer, field and counter, with its code (`EMBEDDED_INVARIANT`, the wedge's), no
+content (mutations/revisions.yaml, Denial), beside the epoch, where no reset clears it, once however
+often a slice reads its row again. An identity read naming the epoch answers the asking writer's
+records (`denied`), and its device, meeting another epoch, refuses each its held state holds with
+that code, kept as a `rejected` revision, before its store empties, so the keep carries it
+(storage/outbox.md, Kept): an answered write the reset cleared unfolded is refused, typed, on its
+device, never vanished (principles.NoLoss).
 
 ## Cleared
 
@@ -110,7 +126,7 @@ rendered in them (fields/log.yaml, Rendered).
 ## Kept
 
 It keeps each row's lineage, the revisions, the deployment's secret, the epoch (the `contracts` row,
-Epoch) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
+Epoch), the writes it denied (Denied) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
 it reads, and the field's next read at a push or a settle compiles a row from the empty value to it
 (fields/log.yaml, Adopted).
 

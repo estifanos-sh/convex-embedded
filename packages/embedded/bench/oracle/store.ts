@@ -388,6 +388,8 @@ class Txn {
       for (const [key, next] of Object.entries(value))
         if (next === undefined) Reflect.deleteProperty(doc, key);
         else doc[key] = next;
+      const refused = this.versions.validator?.(table, doc);
+      if (refused !== undefined) throw new EmbeddedInvariantError(refused);
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
       this.#wrote(doc);
@@ -469,6 +471,9 @@ export class Versions {
    * Convex's close frame names it; none while no nested call lost it ({@link Txn.load}). */
   lost: string | undefined;
   static readonly LOST = "TooManyReads";
+  /** Where set, the application's schema as a patch meets it: Convex's words refusing `doc`, which
+   * the patch throws, or none. */
+  validator: ((table: string, doc: Doc) => string | undefined) | undefined;
   /** What the last committed write spent. */
   spent: Readonly<Used> | undefined;
   footprint: { readonly reads: readonly Read[]; readonly writes: readonly Write[] } = {

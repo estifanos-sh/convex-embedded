@@ -998,6 +998,29 @@ impl Held {
         self.release(fields)
     }
 
+    /// docs/spec/sync/reset.md, Denied: this writer's answered records a reset cleared unfolded,
+    /// each by its field's name and counter, refused with its code before the store empties, so
+    /// the keep carries each as a `rejected` revision; a field or record held here no more names
+    /// nothing.
+    pub fn denied(
+        &mut self,
+        fields: &mut Fields,
+        denied: &[(String, i64, Code)],
+    ) -> Out<Vec<Settled>> {
+        let mut settled = Vec::new();
+        for (name, counter, code) in denied {
+            if !fields.contains_key(name) {
+                continue;
+            }
+            mark(&mut self.dirty, name);
+            if let Some(holding) = self.fields.get_mut(name) {
+                holding.pending.remove(&Dot::own(*counter));
+            }
+            settled.extend(refused(fields, name, *counter, *code)?);
+        }
+        Ok(settled)
+    }
+
     /// The fields a transition may move: those it answers.
     #[must_use]
     pub fn touched(transition: &Transition) -> Vec<String> {

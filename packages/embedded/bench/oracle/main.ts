@@ -592,6 +592,19 @@ const reset = async (): Promise<boolean> => {
   return ran.failure === undefined;
 };
 
+/** `wedge`: a reset waiting on a settle whose write of the row the schema refuses, and on a wedged
+ * field: the reset ends and the wedged field's write is denied to its device
+ * ({@link Replay.wedge}). */
+const wedge = async (): Promise<boolean> => {
+  const replay = new Replay(1);
+  const ran = await replay.wedge();
+  process.stdout.write(
+    `wedge: the identity answer denies ${JSON.stringify(ran.denied)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+  );
+  for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  return ran.failure === undefined;
+};
+
 /** `unwritten`: a record holding its row's text that reads until its metrics leave no index range,
  * its handler writing the text and not, first in a shared run before a plain edit and alone: each
  * applies ({@link Replay.unwritten}). */
@@ -676,6 +689,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
   if (args[0] === "reset") return (await reset()) ? 0 : 1;
+  if (args[0] === "wedge") return (await wedge()) ? 0 : 1;
   if (args[0] === "unwritten") return (await unwritten()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
@@ -819,6 +833,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     (await planted("device", "blocks"));
   const splits = await split();
   const rotated = await reset();
+  const wedged = await wedge();
   const unwrote = await unwritten();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
@@ -831,6 +846,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     plant &&
     splits &&
     rotated &&
+    wedged &&
     unwrote &&
     grown
     ? 0
