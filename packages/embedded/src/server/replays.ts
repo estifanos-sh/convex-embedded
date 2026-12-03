@@ -619,7 +619,7 @@ export class Replays {
         contexts: opened.count,
       };
     };
-    await run.owe(false);
+    await run.owe(false, rendering);
     if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
     const logged =
       log === undefined

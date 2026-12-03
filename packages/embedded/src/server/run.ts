@@ -294,10 +294,15 @@ export class Run {
   }
 
   /** {@link Replay}: refuses the record `limitExceeded`, writing nothing, unless its transaction
-   * holds back what it still spends ({@link #owing}), so its log never crosses a limit as its
-   * module loads, which fails the transaction uncatchably. */
-  async owe(logged: boolean): Promise<void> {
-    Meter.held(await this.ctx.meta.getTransactionMetrics(), this.#owing(logged));
+   * holds back what it still spends ({@link #owing}) and, where it renders, the component
+   * module's second call, so neither crosses a limit as its module loads, which fails the
+   * transaction uncatchably. */
+  async owe(logged: boolean, rendering = false): Promise<void> {
+    const rendered = this.installation.loads.of(this.installation.component.fields.rendered);
+    Meter.held(
+      await this.ctx.meta.getTransactionMetrics(),
+      Meter.plus(this.#owing(logged), rendering && !logged ? rendered : {}),
+    );
   }
 
   /**

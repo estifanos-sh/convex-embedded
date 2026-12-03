@@ -9,6 +9,12 @@
 //! Applied): while the watch is held, a call of the query offline answers its held result whole
 //! (docs/spec/queries/watches.yaml, Unreturned); once the app drops it, a run reads the store,
 //! which holds none of the rows (docs/spec/queries/watches.yaml, Shown), at 3,000 and 30,000 rows.
+//!
+//! Then the `patches` stage at `m`: plain Convex patches 4,000 rows in one mutation, an index range
+//! each, so `ceilings:patch` of 4,000 less the check's 32 (`PARITY_EPSILON`) must apply, its push
+//! holding back past the handler only what the record's log spends: the component's load once
+//! and its settle, the second load only where the record renders
+//! (docs/spec/runtime/limits/transactions.yaml, Replay).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -21,6 +27,8 @@ use super::heavy::Socket;
 
 /// The rows one `ceilings:fill` call inserts, as the check seeds them.
 const BATCH: u32 = 1_000;
+/// The `patches` stage at `m`: the rows plain Convex patches, and what the replicated op must.
+const PATCHES: (u32, u32) = (4_000, 4_000 - 32);
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -121,6 +129,74 @@ fn counted(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<Counted, 
     ran
 }
 
+/// The `patches` stage's push: what the device's run answered, the record's outcome as the
+/// deployment answered it, and the index ranges its push transaction spent.
+struct Patched {
+    device: Result<Option<Value>, String>,
+    refused: Option<String>,
+    ranges: Option<u64>,
+}
+
+fn fill(driven: &mut Driven, socket: &mut Socket, run: &str, rows: u32) -> Result<(), String> {
+    let fill = object(&[
+        ("run", Value::String(run.to_owned())),
+        ("rows", Value::Float64(f64::from(BATCH))),
+        ("bytes", Value::Float64(0.0)),
+        ("last", Value::Float64(0.0)),
+        ("dry", Value::Boolean(false)),
+    ]);
+    for _ in 0..rows / BATCH {
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "ceilings:fill", &fill),
+        }])?;
+        socket.answer(driven)?;
+    }
+    Ok(())
+}
+
+fn patched(pack: &str, program: &str, dir: &Path) -> Result<Patched, String> {
+    let (rows, count) = PATCHES;
+    let run = format!("patches-{rows}");
+    let mut driven = Driven::opened(pack, &dir.join(&run), true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<Patched, String> {
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        fill(&mut driven, &mut socket, &run, rows)?;
+        socket.heard = Some(Vec::new());
+        let args = object(&[
+            ("run", Value::String(run.clone())),
+            ("count", Value::Float64(f64::from(count))),
+        ]);
+        let device = driven.call(CallKind::Mutation, "ceilings:patch", &args);
+        socket.answer(&mut driven)?;
+        let response = socket
+            .heard
+            .take()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+            .find(|frame| frame["type"] == "MutationResponse");
+        let text = response
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string);
+        let refused = text
+            .find("Too many")
+            .or_else(|| text.find("rejected"))
+            .map(|at| text[at..].chars().take(80).collect());
+        Ok(Patched {
+            device,
+            refused,
+            ranges: response.and_then(|frame| frame["spent"]["ranges"].as_u64()),
+        })
+    })();
+    socket.close();
+    ran
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale parity <pack> <socket.mjs> [dir]");
@@ -158,6 +234,32 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 pass = false;
                 eprintln!("parity: {error}");
             }
+        }
+    }
+    match patched(pack, program, &dir) {
+        Ok(patched) => {
+            let (rows, count) = PATCHES;
+            let applied = matches!(patched.device, Ok(Some(_))) && patched.refused.is_none();
+            pass &= applied;
+            println!(
+                "gate {}",
+                serde_json::json!({
+                    "gate": format!(
+                        "a patch of {count} rows applies where plain Convex patches {rows} in one mutation"
+                    ),
+                    "device": match &patched.device {
+                        Ok(value) => format!("{value:?}"),
+                        Err(error) => error.clone(),
+                    },
+                    "refused": patched.refused,
+                    "ranges": patched.ranges,
+                    "pass": applied,
+                })
+            );
+        }
+        Err(error) => {
+            pass = false;
+            eprintln!("parity patches: {error}");
         }
     }
     std::fs::remove_dir_all(&dir).ok();

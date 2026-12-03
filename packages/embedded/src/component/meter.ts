@@ -204,9 +204,10 @@ export class Meter {
    * {@link Replay}: what a log of `records` records spends in the transaction of the replay that
    * makes it, a call of the component's module that adds `load` as it starts ({@link Guarded}): the
    * admit where the call made none (`admits`, the component's load among its terms) and each
-   * record's settle; and, where the record renders, `fields.rendered`, the module's second call,
-   * which adds `load` again. A record's run holds it back past its handler, for a replay's log
-   * starts on what its transaction has left, not on what the push holds back outside it.
+   * record's settle. A record's run holds it back past its handler, for a replay's log starts on
+   * what its transaction has left, not on what the push holds back outside it; where the record
+   * renders, its run holds back `fields.rendered` too, the module's second call, which adds `load`
+   * again (`Run.owe`).
    */
   static log(
     this: void,
@@ -214,10 +215,7 @@ export class Meter {
     admits: Partial<Usage>,
     records: number,
   ): Partial<Usage> {
-    return Meter.plus(
-      Meter.plus(Meter.max(load, admits), load),
-      Meter.times(Meter.SETTLE, records),
-    );
+    return Meter.plus(Meter.max(load, admits), Meter.times(Meter.SETTLE, records));
   }
 
   /**

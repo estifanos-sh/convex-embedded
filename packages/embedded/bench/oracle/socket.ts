@@ -290,7 +290,13 @@ class Socket {
         result: convexToJson(Registry.value(value)),
         ...(spent === undefined
           ? {}
-          : { spent: { read: spent.documentsRead, written: spent.documentsWritten } }),
+          : {
+              spent: {
+                read: spent.documentsRead,
+                written: spent.documentsWritten,
+                ranges: spent.databaseQueries,
+              },
+            }),
       };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
