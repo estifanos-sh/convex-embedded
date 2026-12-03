@@ -215,6 +215,11 @@ export interface Wide {
   readonly scheduled: number;
   /** The index ranges `Meter.chunks` reserves for the record's held fields. */
   readonly reserved: number;
+  /** Convex's text for the limit the push's meter found its call short of, holding back the
+   * record's settle and its fields' log and hold before it ran (`server/call.ts`, `#record`): the
+   * record's call, or the one before it that started or bore its rows, refused it
+   * `EMBEDDED_INADMISSIBLE` `limitExceeded` and ran nothing of it; none where every call ran. */
+  readonly refused?: string;
   /** The documents the meters predict the call writes for the record's held fields
    * (`Meter.chunks`): the once term and each field's, a started one's writing no start, and its
    * containers' as the value its row holds takes them (`Meter.bodies`); none of rows the record
@@ -274,6 +279,19 @@ export interface Lists {
   /** One held field writing one row a container, as many as the call's rows, in a record as its
    * device sends it. */
   readonly entry: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
+}
+
+/** A call of two records whose check reads the second's fields in its transaction as the first's
+ * turn begins: the second's fields, how many of them the check viewed, whether the second ends
+ * the call at its boundary, the index ranges the transaction spent through the check and through
+ * the first record's log and hold, and what the check held back for the first record. */
+export interface Unviewed {
+  readonly rows: number;
+  readonly viewed: number;
+  readonly cut: boolean;
+  readonly checked: number;
+  readonly spent: number;
+  readonly reserved: number;
 }
 
 /** One record writing the held fields of a call's rows past Convex's 16,000 documents written:
@@ -516,7 +534,9 @@ export class Carry {
    * the record's run inserts each row after its check, its held fields left to the hold as the
    * replay's capture leaves them; where `reborn`, a call before it did so; where `kept` or
    * `member`, a plain write before it inserted each row holding {@link NAMED} or
-   * {@link MEMBER}. Every write counts, as Convex counts its 16,000. */
+   * {@link MEMBER}. Every write counts, as Convex counts its 16,000. A call whose transaction cannot
+   * hold back the record's settle and its fields' log and hold (`Meter.chunks`) before it runs is
+   * refused as the push refuses its first record ({@link Wide.refused}). */
   async wide(stand: Stand): Promise<Wide> {
     const { store, deployment } = this.#open();
     const rowIds = Array.from({ length: this.rows }, (_, at) => Carry.#row(at));
@@ -540,6 +560,29 @@ export class Carry {
       ranges: after.ranges - before.ranges,
       gets: after.gets - before.gets,
     });
+    const fields = this.fields * this.rows;
+    const reserved = Meter.chunks(
+      born
+        ? { ...NONE, bodies: 0, bytes: 0, started: { ...NONE, keyed: 0 } }
+        : {
+            fields,
+            rows: this.rows,
+            bodies: fields * Meter.bodies(this.shape.kind, plain ?? this.shape.items),
+            bytes: 0,
+            started:
+              stand === "started"
+                ? {
+                    fields,
+                    rows: this.rows,
+                    keyed: Fold.content(this.shape.kind) === "keyed" ? fields : 0,
+                  }
+                : { ...NONE, keyed: 0 },
+          },
+      born ? { fields, rows: this.rows } : NONE,
+      true,
+    );
+    const holding = Meter.plus(Meter.SETTLE, reserved);
+    let short: string | undefined;
     let read = 0;
     let refused = false;
     let answered: Bare[] = [];
@@ -573,6 +616,11 @@ export class Carry {
           new Set([...this.#unborn].map((rowId) => `${TABLE}\u0000${rowId}`)),
         ]);
         deployment.spent.clear();
+        const none = { ranges: 0, gets: 0 };
+        if (ctx.used.databaseQueries + (holding.databaseQueries ?? 0) > LIMITS.indexRanges) {
+          short = Limit.text("databaseQueries");
+          return { check: none, view: none, admit: none, log: none, hold: none };
+        }
         const began = spent();
         await heads.reads(
           counter,
@@ -589,7 +637,6 @@ export class Carry {
           held: entries,
         };
         const prepared = await heads.prepare(pushed, async () => undefined);
-        const none = { ranges: 0, gets: 0 };
         if (prepared.kind !== "ready") {
           if (stand !== "member") throw new EmbeddedInvariantError("carry: a wide record refused");
           refused = true;
@@ -692,6 +739,22 @@ export class Carry {
     if (born) for (const rowId of rowIds) this.#unborn.add(rowId);
     const jobs = deployment.jobs;
     const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1);
+    if (short !== undefined)
+      return {
+        fields: this.fields,
+        rows: this.rows,
+        stand,
+        ...phases,
+        written: {},
+        rewritten: 0,
+        scheduled: 0,
+        reserved: reserved.databaseQueries ?? 0,
+        predicted: born ? 0 : (reserved.documentsWritten ?? 0),
+        unfolded: 0,
+        moved: 0,
+        past: new Map(),
+        refused: short,
+      };
     const written: Record<string, number> = {};
     const chunks = new Set<string>();
     let rewritten = 0;
@@ -703,27 +766,6 @@ export class Carry {
     }
     const raw = store.docs("chunkHeads").filter((doc) => doc.raw === true).length;
     const receipt = born ? Carry.#receipt(store.docs("receipts"), answered) : undefined;
-    const fields = this.fields * this.rows;
-    const reserved = Meter.chunks(
-      born
-        ? { ...NONE, bodies: 0, bytes: 0, started: { ...NONE, keyed: 0 } }
-        : {
-            fields,
-            rows: this.rows,
-            bodies: fields * Meter.bodies(this.shape.kind, plain ?? this.shape.items),
-            bytes: 0,
-            started:
-              stand === "started"
-                ? {
-                    fields,
-                    rows: this.rows,
-                    keyed: Fold.content(this.shape.kind) === "keyed" ? fields : 0,
-                  }
-                : { ...NONE, keyed: 0 },
-          },
-      born ? { fields, rows: this.rows } : NONE,
-      true,
-    );
     return {
       ...(receipt === undefined ? {} : { receipt }),
       fields: this.fields,
@@ -749,6 +791,95 @@ export class Carry {
             : 0,
       past: store.past,
     };
+  }
+
+  /** {@link Unviewed}: a call of two records, the first naming the held field of one row and the
+   * second that of each other row, every one unstarted, so the call's check reads each again in its
+   * transaction (docs/spec/fields/log.yaml, Behind) as the first record's turn begins, holding back
+   * the first record's settle, log and hold and Convex's warning line as the push does
+   * (`server/call.ts`, `#holding`; docs/spec/runtime/limits/transactions.yaml, Viewed). */
+  async viewed(): Promise<Unviewed> {
+    const { store, deployment } = this.#open();
+    await store.write(async (ctx) => {
+      await ctx.db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "carry",
+        first: true,
+      });
+      await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
+    });
+    const seed = digest(this.shape.items);
+    const entry = (rowId: string, counter: number): HeldField => ({
+      table: TABLE,
+      rowId,
+      name: "f0",
+      field: Lineage.ref(TABLE, rowId, "f0"),
+      counter,
+      rows: [],
+      pair: { seed },
+    });
+    const rowIds = Array.from({ length: this.rows }, (_, at) => Carry.#row(at));
+    const [head = "", ...rest] = rowIds;
+    const first = [entry(head, 1)];
+    const second = rest.map((rowId) => entry(rowId, 2));
+    const reserve = Meter.plus(
+      Meter.plus(Meter.SETTLE, Meter.LINE),
+      Meter.chunks(
+        {
+          fields: 1,
+          rows: 1,
+          bodies: Meter.bodies(this.shape.kind, this.shape.items),
+          bytes: 0,
+          started: { ...NONE, keyed: 0 },
+        },
+        NONE,
+        true,
+      ),
+    );
+    return await store.write(async (ctx) => {
+      const heads: Heads = Reflect.construct(Heads, [
+        deployment.ctx(ctx, store.now),
+        deployment.installation,
+        CALL,
+        Carry.#places(deployment, [...first, ...second]),
+        [first, second],
+      ]);
+      await heads.reads(
+        1,
+        new Set([Lineage.ref(TABLE, head, "f0")]),
+        true,
+        new Set([`${TABLE}\u0000${head}`]),
+        async () => undefined,
+        undefined,
+        new Set(),
+        new Set(),
+        reserve,
+      );
+      const checked = ctx.used.databaseQueries;
+      const viewed = second.filter(({ field }) => heads.held(field) !== undefined).length;
+      const cut = heads.unviewed(
+        new Set(second.map(({ field }) => field)),
+        new Set(rest.map((rowId) => `${TABLE}\u0000${rowId}`)),
+      );
+      const pushed = { ...Carry.#pushed(first[0] ?? Carry.#none()), held: first };
+      if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
+        throw new EmbeddedInvariantError("carry: the first record refused");
+      await heads.judge(
+        pushed,
+        () => undefined,
+        () => undefined,
+      );
+      await heads.log(() => true);
+      return {
+        rows: second.length,
+        viewed,
+        cut,
+        checked,
+        spent: ctx.used.databaseQueries,
+        reserved: reserve.databaseQueries ?? 0,
+      };
+    });
   }
 
   /** {@link Crossing}: one record naming the held field of each of the call's rows, unstarted, as

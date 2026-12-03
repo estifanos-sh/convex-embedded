@@ -80,6 +80,7 @@ import type {
   Room,
   Started,
   System,
+  Viewed,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 const PUSH = "embedded:push";
@@ -101,6 +102,8 @@ interface Bound {
   rows: Partial<Usage>;
   authored: Record<string, unknown>;
   limits: Awaited<ReturnType<Meter["residual"]>>;
+  /** What the record holds back past its handler ({@link Viewed}). */
+  reserve: Partial<Usage>;
   began: number;
   room: number;
 }
@@ -377,6 +380,7 @@ export class Call {
     await lineages.find(ids, inserting);
     const authored = await lineages.bind(recordOf(args) ?? {});
     const fields = await lineages.bindFields(pushed.fields);
+    if (await this.#unviewed(pushed, fields)) return "cut";
     const limits = await this.#meter.residual(reserve);
     const failed = this.#carried.get(at);
     const plan = this.#plan;
@@ -393,7 +397,15 @@ export class Call {
       if (plan.stale(at, at)) plan.prepared.delete(at);
       if (!plan.prepared.has(at)) await plan.prepare(at, room, this.#through);
       if (plan.prepared.has(at) && plan.prepared.has(at + 1) && at + 1 < this.#bound)
-        return await this.#shared(at, pushed, { fields, rows, authored, limits, began, room });
+        return await this.#shared(at, pushed, {
+          fields,
+          rows,
+          authored,
+          limits,
+          reserve,
+          began,
+          room,
+        });
       shared = false;
       plan.prepared.delete(at);
       const need = this.#needed(at, pushed);
@@ -401,7 +413,7 @@ export class Call {
         record: holdingRecord,
         preparing,
         stood,
-      } = await this.#holding(pushed, true, fields, new Set(need.keys()));
+      } = await this.#holding(pushed, true, fields, reserve, new Set(need.keys()));
       const withheld = this.#heads?.withheld(pushed.counter) ?? [];
       const refs = new Set([
         ...Call.#refs(fields),
@@ -489,11 +501,12 @@ export class Call {
       const seen = plan.prepared.get(next)?.seen;
       if (record === undefined || seen === undefined || (next > at && plan.stale(next, at))) break;
       const fields = next === at ? first.fields : await lineages.bindFields(record.fields);
+      if (next > at && (await this.#unviewed(record, fields))) break;
       const {
         record: holdingRecord,
         preparing,
         stood,
-      } = await this.#holding(record, next === at, fields);
+      } = await this.#holding(record, next === at, fields, first.reserve);
       if (preparing?.kind === "refused") {
         if (next === at) unheld = holdingRecord;
         else this.#heads?.drop(holdingRecord);
@@ -956,13 +969,36 @@ export class Call {
     return value;
   }
 
+  /** {@link Viewed}: whether `pushed`, `fields` its fields bound, names a held field the call's
+   * check left unread, so it ends the call at its boundary and runs first in the next. */
+  async #unviewed(
+    pushed: Entry,
+    fields: readonly { table: string; rowId: string }[],
+  ): Promise<boolean> {
+    const heads = this.#heads;
+    if (heads === undefined) return false;
+    const held = pushed.held === undefined ? [] : await this.#lineages.bindFields(pushed.held);
+    return heads.unviewed(
+      new Set(held.map(({ field }) => field)),
+      new Set(
+        [
+          ...fields,
+          ...held,
+          ...this.#lineages.found([...(pushed.reads ?? []), ...(pushed.unfolded ?? [])]),
+        ].map(({ table, rowId }) => `${table}\u0000${rowId}`),
+      ),
+    );
+  }
+
   /** The record prepared, and what it reads of each held field it does not name of the rows it
    * names, `fields` its fields bound: every one where its replay begins a run (`whole`), past that
-   * what moved ({@link Heads.reads}). */
+   * what moved ({@link Heads.reads}); `reserve`, what the record holds back past its handler, which
+   * the call's check of the fields of the records after it leaves with the line ({@link Viewed}). */
   async #holding(
     pushed: Entry,
     whole: boolean,
     fields: readonly { table: string; rowId: string }[],
+    reserve: Partial<Usage>,
     need?: ReadonlySet<string>,
   ): Promise<{ record: Entry; preparing?: Preparing; stood?: Stood[] }> {
     const heads = this.#heads;
@@ -980,6 +1016,7 @@ export class Call {
       need,
       new Set(this.#lineages.found([...(pushed.reads ?? []), ...(pushed.unfolded ?? [])]).map(at)),
       new Set((pushed.unfolded ?? []).map(({ field }) => field)),
+      Meter.plus(reserve, Call.#LATER),
     );
     if (pushed.held === undefined) return { record: pushed, stood };
     const record = { ...pushed, held };

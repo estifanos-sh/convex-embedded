@@ -128,7 +128,6 @@ class Socket {
       new Map(tables.map((table, at) => [table, 10_001 + at])),
       installation.indexes,
     );
-    this.#store.limited = true;
     this.#registry = new Registry(this.#store);
     this.#registry.add("embedded:push", push);
     this.#registry.add("embedded:pull", pull);

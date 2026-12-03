@@ -361,6 +361,13 @@ const carry = async (): Promise<boolean> => {
         );
         continue;
       }
+      if (crossed.refused !== undefined) {
+        held &&= crossed.reserved > LIMITS.indexRanges;
+        process.stdout.write(
+          `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): refused limitExceeded before it ran, reserved ${crossed.reserved} ranges past Convex's ${LIMITS.indexRanges} (${(crossed.reserved / rows).toFixed(2)} a row): ${crossed.refused}; plain Convex's run of it reads ${rows} row(s), ${rows < LIMITS.indexRanges ? "within its limit (reported, not gated)" : "past its limit"}\n`,
+        );
+        continue;
+      }
       const {
         check,
         view,
@@ -400,14 +407,39 @@ const carry = async (): Promise<boolean> => {
         `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): check ${each(check, rows)}, of it view ${each(view, rows)}; admit ${each(admit, rows)}; log ${each(log, rows)}; hold ${each(hold, rows)}; ${ranges} ranges ${gets} gets (${(ranges / rows).toFixed(2)} / ${(gets / rows).toFixed(2)} a row), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated)${born(stand) ? "" : `, ${reserving.text}`}; wrote ${documents(written, rows)}, ${rewritten} chunk document(s) written again${born(stand) ? "" : `, predicted ${predicted} (${all === 0 ? "-" : (predicted / all).toFixed(2)}x)`}, ${scheduled} job(s) scheduled${stand === "kept" ? `, ${moved} field(s) started re-minting an _id` : stand === "replaced" ? `, ${moved} field(s) answered otherwise than the row's digest` : stand === "member" ? `, ${moved} field(s) started not Raw, ${admit.ranges + log.ranges + hold.ranges === 0 ? "its record refused" : "its record admitted"}` : ""}${receipt === undefined ? "" : `; receipt ${receipt.documents} document(s), ${receipt.bytes} B (${(receipt.bytes / rows).toFixed(1)} a row; ${receipt.before} B spelled as before), most ${receipt.most} items an array, ${receipt.verdicts} verdict(s) kept, ${receipt.bare} bare field(s) kept ${receipt.repeated ? "as the push answered them" : "NOT as the push answered them"}`}; ${past.size === 0 ? `every array within Convex's ${LIMITS.arrayItems} items and document within its ${LIMITS.documentBytes} B` : `PAST Convex's ${LIMITS.arrayItems} items an array or ${LIMITS.documentBytes} B a document (fails untyped): ${[...past].map(([what, most]) => `${what} ${most}`).join(", ")}`}\n`,
       );
     }
+  for (const rows of [100, 1000, 10_000]) {
+    const viewed = await new Carry(1, 1, rows + 1).viewed().catch((error: unknown) => {
+      const text = errorMessage(error);
+      if (text !== Limit.text("databaseQueries")) throw error;
+      return text;
+    });
+    if (typeof viewed === "string") {
+      held = false;
+      process.stdout.write(
+        `carry: viewed, 1 record naming 1 held field of 1 row before 1 naming 1 of each of ${rows} unstarted row(s): CROSSED in its call: ${viewed}\n`,
+      );
+      continue;
+    }
+    held &&= viewed.spent <= LIMITS.indexRanges && viewed.cut === viewed.viewed < viewed.rows;
+    process.stdout.write(
+      `carry: viewed, 1 record naming 1 held field of 1 row before 1 naming 1 of each of ${rows} unstarted row(s): the check viewed ${viewed.viewed} of the second's ${viewed.rows} field(s) in its transaction, ${viewed.checked} ranges through the check (${(viewed.checked / (viewed.viewed + 1)).toFixed(2)} a field viewed), ${viewed.spent} through the first record's log and hold, ${viewed.spent <= LIMITS.indexRanges ? "within" : "PAST"} Convex's ${LIMITS.indexRanges}, ${viewed.reserved} held back for the first record and the line; ${viewed.cut ? "the second record ends the call at its boundary" : "the second record runs in the call"}${viewed.cut === viewed.viewed < viewed.rows ? "" : " (NOT as the check viewed it)"}\n`,
+    );
+  }
   for (const [name, shape, counts, most = 1.6] of [
     ...SHAPES.map(([name, shape]) => [name, shape, [1, 1000]] as const),
     ...CHUNKED,
   ])
     for (const stand of ["unstarted", "started"] as const)
       for (const rows of counts) {
-        const { check, admit, log, hold, reserved, written, rewritten, predicted, past } =
+        const { check, admit, log, hold, reserved, written, rewritten, predicted, past, refused } =
           await new Carry(1, 1, rows, shape).wide(stand);
+        if (refused !== undefined) {
+          held &&= reserved > LIMITS.indexRanges;
+          process.stdout.write(
+            `carry: shapes, 1 record naming 1 ${stand} held field, ${name}, of each of ${rows} row(s): refused limitExceeded before it ran, reserved ${reserved} ranges past Convex's ${LIMITS.indexRanges} (${(reserved / rows).toFixed(2)} a row): ${refused}; plain Convex's run of it reads ${rows} row(s), ${rows < LIMITS.indexRanges ? "within its limit (reported, not gated)" : "past its limit"}\n`,
+          );
+          continue;
+        }
         const all = Object.values(written).reduce((sum, n) => sum + n, 0);
         const spent = [check, admit, log, hold].reduce(
           (sum, phase) => sum + phase.ranges + phase.gets,

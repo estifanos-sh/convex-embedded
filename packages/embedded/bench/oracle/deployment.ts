@@ -3,7 +3,8 @@
  * check and further read, and the component's `chunks` view, bodies, log, hosted write and its
  * stale state, each run by its registered handler over a {@link Versions} transaction, as Convex
  * runs them. A call's `ctx` answers `runQuery` with the handler its reference names, on the stale
- * snapshot the step chose under `useStaleSnapshot` and in the caller's transaction otherwise;
+ * snapshot the step chose under `useStaleSnapshot` and in the caller's transaction otherwise,
+ * capped where its `transactionLimits` hand it fewer index ranges than the transaction has left;
  * `runMutation` in the caller's transaction behind a savepoint its throw drops; and a scheduled settle as a job id, which the
  * history's settle step stands for.
  */
@@ -160,14 +161,21 @@ export class Deployment {
       runQuery: async (
         reference: unknown,
         args: unknown,
-        options?: { useStaleSnapshot?: boolean },
+        options?: {
+          useStaleSnapshot?: boolean;
+          transactionLimits?: { databaseQueries?: number };
+        },
       ) => {
         const run = this.#handler(reference);
         this.calls += 1;
         if (named(reference) === named(Folds.FURTHER)) this.store.meter("further", 1);
         if (named(reference) === named(Folds.CHECK))
           this.stale = options?.useStaleSnapshot === true;
-        if (options?.useStaleSnapshot !== true) return await run(this.ctx(ctx, stale), args);
+        const ranges = options?.transactionLimits?.databaseQueries;
+        if (options?.useStaleSnapshot !== true)
+          return ranges === undefined
+            ? await run(this.ctx(ctx, stale), args)
+            : await ctx.bound(ranges, async () => await run(this.ctx(ctx, stale), args));
         const answer = await this.store.read(
           stale,
           async (read) => await run(this.ctx(read, stale), args),

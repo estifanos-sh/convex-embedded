@@ -38,6 +38,8 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { errorMessage, hostedError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
+import type { Usage } from "../lib/limit";
+import { Meter } from "../component/meter";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import type { Landed } from "./batch";
@@ -55,7 +57,7 @@ import type {
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
-import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Replay, Room, Viewed } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
@@ -438,17 +440,51 @@ export class Folds {
     });
   }
 
+  /** {@link Viewed}: the most a field's check reads in the transaction with the load of the call
+   * that reads it: the read terms of a started field's share of the call's reserve
+   * ({@link Meter.chunks}). */
+  static readonly #FIELD: Partial<Usage> = {
+    databaseQueries:
+      LIMITS.callIndexRanges +
+      LIMITS.heldRowIndexRanges +
+      Meter.RESUMED.rows +
+      Meter.RESUMED.fields +
+      Meter.RESUMED.keyed,
+    documentsRead: LIMITS.heldFieldDocumentsRead,
+    bytesRead: LIMITS.heldFieldBytesRead,
+  };
+
   /** {@link Snapshot}: the push's check of `asking`, on its stale snapshot where `stale`; of the
    * `S` alone where `rows` hands each field's row as the stale snapshot read it, the
    * transaction's own, so the check reads no row in the transaction ({@link Replay}). Each read
-   * answers the fields its meter held, the next reading on from there ({@link Uncharged}). */
+   * answers the fields its meter held, the next reading on from there ({@link Uncharged}). Under
+   * `reserve`, a check in the transaction holds it back ({@link Viewed}): each read runs under the
+   * limits the transaction has left past it, and starts only while they hold one more field's
+   * check, so the check answers the fields before the first it could not read and none past it. */
+  static check(
+    this: void,
+    ctx: Pick<Mutation, "runQuery" | "meta">,
+    asking: Asking,
+    stale?: boolean,
+    rows?: readonly (Stored | undefined)[],
+  ): Promise<Checked>;
+  static check(
+    this: void,
+    ctx: Pick<Mutation, "runQuery" | "meta">,
+    asking: Asking,
+    stale: boolean,
+    rows: readonly (Stored | undefined)[] | undefined,
+    reserve: Partial<Usage>,
+  ): Promise<Checked | undefined>;
   static async check(
     this: void,
-    ctx: Pick<Mutation, "runQuery">,
+    ctx: Pick<Mutation, "runQuery" | "meta">,
     asking: Asking,
     stale = false,
-    rows?: readonly Stored[],
-  ): Promise<Checked> {
+    rows?: readonly (Stored | undefined)[],
+    reserve?: Partial<Usage>,
+  ): Promise<Checked | undefined> {
+    const meter = new Meter(ctx);
     const page = async (from: number) => {
       const args = {
         ...asking,
@@ -461,16 +497,28 @@ export class Folds {
       };
       const { fields, ...checked } = await (stale
         ? ctx.runQuery(Folds.CHECK, args, { useStaleSnapshot: true })
-        : ctx.runQuery(Folds.CHECK, args));
+        : reserve === undefined
+          ? ctx.runQuery(Folds.CHECK, args)
+          : ctx.runQuery(Folds.CHECK, args, {
+              transactionLimits: await meter.residual(reserve),
+            }));
       return { ...checked, fields: Paged.decode(fields) };
     };
+    const room = async (): Promise<boolean> =>
+      reserve === undefined ||
+      Meter.short(await meter.metrics(), Meter.plus(reserve, Folds.#FIELD)) === undefined;
+    if (!(await room())) return undefined;
     let checked = await page(0);
     const fields = [...checked.fields];
-    while (fields.length < asking.fields.length) {
-      const next = await page(fields.length);
-      if (next.fields.length === 0)
+    let whole = fields.length === Math.min(asking.fields.length, LIMITS.indexRanges);
+    while (fields.length < asking.fields.length && (reserve === undefined || whole)) {
+      if (!(await room())) break;
+      const from = fields.length;
+      const next = await page(from);
+      if (next.fields.length === 0 && reserve === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a call's check answered no field");
       fields.push(...next.fields);
+      whole = next.fields.length === Math.min(asking.fields.length - from, LIMITS.indexRanges);
       if (next.at < checked.at) checked = next;
     }
     return {

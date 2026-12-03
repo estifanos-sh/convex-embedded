@@ -280,6 +280,19 @@ Line:
   from: [Replay, principles.Convex, principles.OnePath]
   checked: [kinds, drain-kinds, blocks, resumed]
 
+Viewed:
+  rule: >-
+    A push's check, at its first record's turn, reads in its transaction the held fields of the
+    call's records that its stale snapshot leaves behind or that it cannot trust (Replay): those of
+    the reading record's fields and rows whole, under the reserve its turn already held back; those
+    of the records after it only while the transaction holds back that record's reserve and the
+    line (Line), each read under the limits that leaves (`transactionLimits`) and starting only
+    while they hold one more field's check, so the check never crosses a limit for a record it may
+    not run. A field it left unread is read in no later step of the call: a later record naming it,
+    or a held field of a row it names, ends the call at its boundary and runs first in the next,
+    whose check reads it whole, so the bound splits a call and never refuses a record.
+  from: [Replay, Line, principles.Convex, principles.OnePath]
+
 Execution:
   rule: >-
     A replicated run is held to the 1 s execution limit, counted in QuickJS interrupt polls matched

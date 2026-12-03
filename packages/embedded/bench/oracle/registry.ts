@@ -4,7 +4,9 @@
  * application registers beside them (its push endpoint, its replicated functions, their
  * transports, its run and settle modules). A function's `ctx` answers `runQuery` and
  * `runMutation` in the caller's transaction, a nested mutation behind a savepoint its throw drops
- * (Convex's subtransaction), and a query asked `useStaleSnapshot` on the newest committed version;
+ * (Convex's subtransaction), a query capped where its `transactionLimits` hand it fewer index
+ * ranges than the transaction has left, and one asked `useStaleSnapshot` on the newest committed
+ * version;
  * values cross every call as Convex's JSON carries them. `scheduler.runAfter` and `runAt` insert a
  * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
  * in a mutation of its own, as Convex's scheduler does once the caller commits.
@@ -160,17 +162,25 @@ export class Registry {
       runQuery: async (
         reference: unknown,
         args?: unknown,
-        options?: { useStaleSnapshot?: boolean },
+        options?: {
+          useStaleSnapshot?: boolean;
+          transactionLimits?: { databaseQueries?: number };
+        },
       ) => {
         const { name: called, run } = this.#handler(reference);
         const given = crossed(args ?? {});
         this.#start(ctx, called);
+        const ranges = options?.transactionLimits?.databaseQueries;
+        const nested = async (): Promise<unknown> =>
+          crossed(await run(this.ctx(ctx, called, false, job), given));
         const answered =
           options?.useStaleSnapshot === true
             ? await this.store.read(this.store.now, async (read) =>
                 crossed(await run(this.ctx(read, called, false, job), given)),
               )
-            : crossed(await run(this.ctx(ctx, called, false, job), given));
+            : ranges === undefined
+              ? await nested()
+              : await ctx.bound(ranges, nested);
         this.#cross(
           options?.useStaleSnapshot === true ? `${called} (stale)` : called,
           given,

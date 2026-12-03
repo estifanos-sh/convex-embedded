@@ -226,12 +226,34 @@ class Txn {
     private readonly version: number,
   ) {}
 
-  /** One index range or point read, as Convex records an interval: past `indexRanges` the read
-   * fails with Convex's text, and so does every later one, since the count never falls. */
+  /** The index ranges each nested call running under `transactionLimits` may spend through: the
+   * transaction's spend as it started and the ranges handed it, innermost last. */
+  readonly #caps: number[] = [];
+
+  /** The most index ranges the transaction may have spent where it reads now: Convex's limit, or
+   * less where a nested call running under `transactionLimits` caps it. */
+  get room(): number {
+    return Math.min(LIMITS.indexRanges, ...this.#caps);
+  }
+
+  /** `body` as a nested call Convex runs under `transactionLimits` of `ranges` index ranges: capped
+   * at the transaction's spend as it starts plus the ranges handed it
+   * (convex-backend `Transaction::set_transaction_limits`). */
+  async bound<T>(ranges: number, body: () => Promise<T>): Promise<T> {
+    this.#caps.push(this.used.databaseQueries + ranges);
+    try {
+      return await body();
+    } finally {
+      this.#caps.pop();
+    }
+  }
+
+  /** One index range or point read, as Convex records an interval: past `indexRanges`, or the cap
+   * of a nested call it runs in, the read fails with Convex's text, and so does every later one,
+   * since the count never falls. */
   interval(): void {
     this.used.databaseQueries += 1;
-    if (this.versions.limited && this.used.databaseQueries > LIMITS.indexRanges)
-      throw new Error(Limit.text("databaseQueries"));
+    if (this.used.databaseQueries > this.room) throw new Error(Limit.text("databaseQueries"));
   }
 
   /**
@@ -242,10 +264,10 @@ class Txn {
    * so the whole mutation fails and its socket closes ({@link Versions.lost}).
    */
   load(module: string): void {
-    if (!this.versions.limited || this.#loaded.has(module)) return;
+    if (this.#loaded.has(module)) return;
     this.#loaded.add(module);
     this.used.databaseQueries += LIMITS.callIndexRanges;
-    if (this.used.databaseQueries <= LIMITS.indexRanges) return;
+    if (this.used.databaseQueries <= this.room) return;
     this.versions.lost = Versions.LOST;
     throw new Error(Limit.text("databaseQueries"));
   }
@@ -414,6 +436,8 @@ export interface Ctx {
   readonly mark: () => () => void;
   /** {@link Txn.load} */
   readonly load: (module: string) => void;
+  /** {@link Txn.bound} */
+  readonly bound: <T>(ranges: number, body: () => Promise<T>) => Promise<T>;
   /** What the transaction spent so far. */
   readonly used: Used;
 }
@@ -427,9 +451,6 @@ export class Versions {
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads. */
   readonly counted = { ranges: 0, gets: 0 };
-  /** Whether Convex's limit on index ranges binds ({@link Txn.interval}, {@link Txn.load}): the
-   * deployment behind the in-process sync socket alone holds it. */
-  limited = false;
   /** The short code of the error that lost the running or last mutation's transaction, as
    * Convex's close frame names it; none while no nested call lost it ({@link Txn.load}). */
   lost: string | undefined;
@@ -565,9 +586,7 @@ export class Versions {
               {
                 used,
                 remaining:
-                  (this.limited && metric === "databaseQueries"
-                    ? LIMITS.indexRanges
-                    : Number.MAX_SAFE_INTEGER) - used,
+                  (metric === "databaseQueries" ? txn.room : Number.MAX_SAFE_INTEGER) - used,
               },
             ]),
           ),
@@ -576,6 +595,7 @@ export class Versions {
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
       mark: () => txn.mark(),
       load: (module) => txn.load(module),
+      bound: async (ranges, body) => await txn.bound(ranges, body),
       used: txn.used,
     };
   }

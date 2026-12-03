@@ -36,6 +36,7 @@ import { Values } from "../sequence/values";
 import type { Kind } from "../sequence/schema";
 import { hostedError, inadmissible } from "../lib/error";
 import { LIMITS } from "../lib/limits";
+import type { Usage } from "../lib/limit";
 import type { Bare, HeldVerdicts, Refused } from "../component/sequenced/answers";
 import { compare } from "../lib/compare";
 import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "./batch";
@@ -66,7 +67,10 @@ import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Replay,
+  Viewed as ViewedLaw,
+} from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -218,6 +222,9 @@ export class Heads {
   /** Every held field the call's records name is open, so a record that does not name it reads
    * its `S`. */
   #opened = false;
+  /** {@link ViewedLaw}: the held fields the call's check left unread in its transaction, and their
+   * rows, which a record naming ends the call at its boundary. */
+  readonly #unviewed = { fields: new Set<string>(), rows: new Set<string>() };
   /** Each chunk's parts a further read answered, by field, control version and chunk. */
   readonly #furthered = new Map<string, readonly Doc<"chunkBodies">[]>();
 
@@ -343,8 +350,12 @@ export class Heads {
    * ({@link Replay}). A field of a row a record of the call
    * inserts is read nowhere: it holds no document and its row no value before the call
    * ({@link Born}), so the check reads only the writer's documents for it, in the transaction where
-   * no other field's read is trusted. */
-  async #view(): Promise<Map<string, Viewed>> {
+   * no other field's read is trusted. `first`, the reading record's fields and rows: a check in the
+   * transaction of any other field holds `reserve` back ({@link ViewedLaw}). */
+  async #view(
+    first?: { readonly named: ReadonlySet<string>; readonly rows: ReadonlySet<string> },
+    reserve: Partial<Usage> = {},
+  ): Promise<Map<string, Viewed>> {
     if (this.#viewed !== undefined) return this.#viewed;
     const asking = (places: readonly Place[], unstarted: ReadonlySet<string> = new Set()) => ({
       writer: this.call.writer,
@@ -372,6 +383,51 @@ export class Heads {
     };
     const read = this.places.filter((place) => !this.#born(place));
     const index = new Map(read.map((place, at) => [place, at] as const));
+    const opened = (place: Place): boolean =>
+      first === undefined ||
+      first.named.has(place.field) ||
+      first.rows.has(`${place.table}\u0000${place.rowId}`);
+    /** {@link ViewedLaw}: `places` checked in the transaction, `rows` each one's row where the stale
+     * snapshot read it: those of the reading record's fields and rows whole, the rest only while
+     * the transaction holds `reserve` back, each past the first it could not read left unviewed. */
+    const transacted = async (
+      places: readonly Place[],
+      unstarted?: ReadonlySet<string>,
+      rows?: readonly (Stored | undefined)[],
+    ): Promise<{ readonly place: Place; readonly at: number; readonly checked: Checked }[]> => {
+      const split = places.map((place, at) => ({ place, row: rows?.[at] }));
+      const own = split.filter(({ place }) => opened(place));
+      const rest = split.filter(({ place }) => !opened(place));
+      const rowsOf = (part: typeof split) =>
+        rows === undefined ? undefined : part.map(({ row }) => row);
+      const out: { place: Place; at: number; checked: Checked }[] = [];
+      if (own.length > 0 || writer === undefined) {
+        const mine = own.map(({ place }) => place);
+        const checked = await Folds.check(this.ctx, asking(mine, unstarted), false, rowsOf(own));
+        take(mine, checked);
+        out.push(...mine.map((place, at) => ({ place, at, checked })));
+      }
+      if (rest.length === 0) return out;
+      const theirs = rest.map(({ place }) => place);
+      const checked = await Folds.check(
+        this.ctx,
+        asking(theirs, unstarted),
+        false,
+        rowsOf(rest),
+        reserve,
+      );
+      const answered = checked?.fields.length ?? 0;
+      if (checked !== undefined) {
+        take(theirs.slice(0, answered), checked);
+        out.push(...theirs.slice(0, answered).map((place, at) => ({ place, at, checked })));
+      }
+      for (const place of theirs.slice(answered)) {
+        viewed.delete(place.field);
+        this.#unviewed.fields.add(place.field);
+        this.#unviewed.rows.add(`${place.table}\u0000${place.rowId}`);
+      }
+      return out;
+    };
     const stored = (checked: Checked, places: readonly Place[]): Stored[] | undefined =>
       checked.at !== now
         ? undefined
@@ -383,14 +439,10 @@ export class Heads {
             return { value, digest: hashed, ...(entry === undefined ? {} : { entry }), bytes };
           });
     if (this.call.whole || read.length === 0)
-      take(
+      await transacted(
         read,
-        await Folds.check(
-          this.ctx,
-          asking(read),
-          false,
-          read.length === 0 ? undefined : await Folds.stored(this.ctx, this.installation, read),
-        ),
+        undefined,
+        read.length === 0 ? undefined : await Folds.stored(this.ctx, this.installation, read),
       );
     else {
       const stale = await Folds.check(this.ctx, asking(read), true);
@@ -409,15 +461,13 @@ export class Heads {
           stamp: stale.stamp,
         };
         take(read, stale);
-        if (behind.length > 0) {
-          const again = await Folds.check(
-            this.ctx,
-            asking(behind, unstarted),
-            false,
+        if (behind.length > 0)
+          for (const { place, at, checked: again } of await transacted(
+            behind,
+            unstarted,
             stored(stale, behind),
-          );
-          take(behind, again);
-          for (const [at, { field }] of behind.entries()) {
+          )) {
+            const { field } = place;
             const stood = before.get(field)?.snap;
             const read = again.fields[at];
             const each = viewed.get(field);
@@ -428,8 +478,7 @@ export class Heads {
                 snap: Snapshot.join(Snapshot.again(stood, read.snap), again.writer),
               });
           }
-        }
-      } else take(read, await Folds.check(this.ctx, asking(read), false, stored(stale, read)));
+      } else await transacted(read, undefined, stored(stale, read));
     }
     for (const place of this.places) {
       const kind = this.installation.kinds.get(place.table)?.get(place.name);
@@ -623,7 +672,9 @@ export class Heads {
    * the rows its device's run read: each field of them the call holds that the run's table took or
    * `unfolded` names, the fields holding the device's records no fold folded, reads as `S`, the
    * writer's rows an earlier call logged and no fold folded included, for this record and every
-   * later one of its run, as Convex's queued mutations each read what the ones before wrote. */
+   * later one of its run, as Convex's queued mutations each read what the ones before wrote.
+   * `reserve`, what the reading record holds back past its handler, which the call's check of the
+   * fields of the records after it leaves the transaction ({@link ViewedLaw}). */
   async reads(
     counter: number,
     named: ReadonlySet<string>,
@@ -633,10 +684,14 @@ export class Heads {
     need?: ReadonlySet<string>,
     read: ReadonlySet<string> = new Set(),
     unfolded: ReadonlySet<string> = new Set(),
+    reserve: Partial<Usage> = {},
   ): Promise<Stood[]> {
     if (!this.#opened && this.places.length > 0) {
       this.#opened = true;
-      const viewed = await this.#view();
+      const viewed = await this.#view(
+        { named, rows: new Set([...rows, ...read, ...(need ?? [])]) },
+        reserve,
+      );
       for (const place of this.places) {
         const kind = HeldKind.decode(this.installation.kinds.get(place.table)?.get(place.name));
         if (kind === undefined || !viewed.has(place.field) || this.#fields.has(place.field))
@@ -706,6 +761,14 @@ export class Heads {
     for (const holding of whole ? [...this.#named] : [...this.#dirty])
       if (before(holding)) await hand(holding);
     return out;
+  }
+
+  /** {@link ViewedLaw}: whether a record naming `named` and the rows `rows` names a held field the
+   * call's check left unread, so it ends the call at its boundary. */
+  unviewed(named: ReadonlySet<string>, rows: ReadonlySet<string>): boolean {
+    for (const field of named) if (this.#unviewed.fields.has(field)) return true;
+    for (const row of rows) if (this.#unviewed.rows.has(row)) return true;
+    return false;
   }
 
   /** A held field as the call holds it, which the push's meter predicts its hold by: its value, `S`
