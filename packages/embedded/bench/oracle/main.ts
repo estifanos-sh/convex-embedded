@@ -447,19 +447,17 @@ const carry = async (): Promise<boolean> => {
   ])
     for (const stand of ["unstarted", "started"] as const)
       for (const rows of counts) {
-        const { reserved, written, rewritten, predicted, past, refused, charged } = await new Carry(
-          1,
-          1,
-          rows,
-          shape,
-        ).wide(stand);
+        const { reserved, written, rewritten, predicted, past, refused, measured, bytes, charged } =
+          await new Carry(1, 1, rows, shape).wide(stand);
         if (refused !== undefined) {
           const ranged = refused === Limit.text("databaseQueries");
           held &&= ranged
             ? reserved > LIMITS.indexRanges
-            : refused !== Limit.text("documentsWritten") || predicted > LIMITS.documentsWritten;
+            : refused === Limit.text("bytesWritten")
+              ? measured
+              : refused !== Limit.text("documentsWritten") || predicted > LIMITS.documentsWritten;
           process.stdout.write(
-            `carry: shapes, 1 record naming 1 ${stand} held field, ${name}, of each of ${rows} row(s): refused limitExceeded before it ran, ${ranged ? `reserved ${reserved} ranges past Convex's ${LIMITS.indexRanges} (${(reserved / rows).toFixed(2)} a row)` : `predicted ${predicted} documents written (${(predicted / rows).toFixed(2)} a row), its writes past Convex's`}: ${refused}; plain Convex's run of it reads ${rows} row(s), ${rows < LIMITS.indexRanges ? "within its limit (reported, not gated)" : "past its limit"}\n`,
+            `carry: shapes, 1 record naming 1 ${stand} held field, ${name}, of each of ${rows} row(s): refused limitExceeded ${measured ? "by its hold's measure of the bytes it writes, writing nothing" : `before it ran${refused === Limit.text("bytesWritten") ? " on a prediction, NOT the hold's measure" : ""}`}, ${ranged ? `reserved ${reserved} ranges past Convex's ${LIMITS.indexRanges} (${(reserved / rows).toFixed(2)} a row)` : `predicted ${predicted} documents written (${(predicted / rows).toFixed(2)} a row), its writes past Convex's`}: ${refused}; plain Convex's run of it reads ${rows} row(s), ${rows < LIMITS.indexRanges ? "within its limit (reported, not gated)" : "past its limit"}\n`,
           );
           continue;
         }
@@ -468,11 +466,12 @@ const carry = async (): Promise<boolean> => {
         held &&=
           rewritten === 0 &&
           past.size === 0 &&
+          bytes <= LIMITS.bytesWritten &&
           reserving.held &&
           all <= predicted &&
           (stand === "started" || predicted <= most * all);
         process.stdout.write(
-          `carry: shapes, 1 record naming 1 ${stand} held field, ${name}, of each of ${rows} row(s): ${reserving.text}; wrote ${documents(written, rows)}, ${rewritten} chunk document(s) written again, predicted ${predicted} (${(predicted / all).toFixed(2)}x${stand === "started" ? "" : `, at most ${most.toFixed(2)}x`})\n`,
+          `carry: shapes, 1 record naming 1 ${stand} held field, ${name}, of each of ${rows} row(s): ${reserving.text}; wrote ${documents(written, rows)}, ${bytes} B (${(bytes / rows).toFixed(0)} a row, ${bytes <= LIMITS.bytesWritten ? "within" : "PAST"} Convex's ${LIMITS.bytesWritten}), ${rewritten} chunk document(s) written again, predicted ${predicted} (${(predicted / all).toFixed(2)}x${stand === "started" ? "" : `, at most ${most.toFixed(2)}x`})\n`,
         );
       }
   const crossing = await new Carry(1, 1, CROSSING, { kind: TEXT, items: TWELVE }).crossing();

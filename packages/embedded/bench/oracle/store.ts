@@ -484,8 +484,9 @@ export class Versions {
   /** The short code of the error that lost the running or last mutation's transaction, as
    * Convex's close frame names it; none while no nested call lost it ({@link Txn.load}). */
   lost: string | undefined;
-  /** Where set, a write past Convex's documents or bytes written stands: a bench's preparation,
-   * which a device would make over several pushes, never what it measures. */
+  /** Where set, a write past Convex's documents or bytes written stands, and the metrics leave
+   * their room unbounded: a bench's preparation, which a device would make over several pushes,
+   * never what it measures. */
   unlimited = false;
   static readonly LOST = "TooManyReads";
   /** Where set, the application's schema as a patch meets it: Convex's words refusing `doc`, which
@@ -630,7 +631,10 @@ export class Versions {
               metric,
               {
                 used,
-                remaining: Versions.#limit(metric, txn.room) - used,
+                remaining:
+                  (this.unlimited && metric !== "databaseQueries"
+                    ? Number.MAX_SAFE_INTEGER
+                    : Versions.#limit(metric, txn.room)) - used,
               },
             ]),
           ),

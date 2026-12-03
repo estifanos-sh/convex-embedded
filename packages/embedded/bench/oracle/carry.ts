@@ -221,8 +221,15 @@ export interface Wide {
   /** Convex's text for the limit the push's meter found its call short of, holding back the
    * record's settle and its fields' log and hold before it ran (`server/call.ts`, `#record`): the
    * record's call, or the one before it that started or bore its rows, refused it
-   * `EMBEDDED_INADMISSIBLE` `limitExceeded` and ran nothing of it; none where every call ran. */
+   * `EMBEDDED_INADMISSIBLE` `limitExceeded` and ran nothing of it; or the hold, measuring the
+   * bytes its fold and its rows' patches write in its transaction, refused the call so, writing
+   * nothing ({@link measured}); none where every call ran. */
   readonly refused?: string;
+  /** Whether {@link refused} is the hold's measure of what it writes, not the meters' prediction
+   * before the record ran. */
+  readonly measured: boolean;
+  /** The bytes the call wrote, as Convex counts its 16 MiB, where it ran. */
+  readonly bytes: number;
   /** The documents the meters predict the call writes for the record's held fields
    * (`Meter.chunks`): the once term and each field's, a started one's writing no start, and its
    * containers' as the value its row holds takes them (`Meter.bodies`); none of rows the record
@@ -570,14 +577,12 @@ export class Carry {
     const fields = this.fields * this.rows;
     const reserved = Meter.chunks(
       born
-        ? { ...NONE, bodies: 0, content: 0, bytes: 0, written: 0, started: { ...NONE, keyed: 0 } }
+        ? { ...NONE, bodies: 0, bytes: 0, started: { ...NONE, keyed: 0 } }
         : {
             fields,
             rows: this.rows,
             bodies: fields * Meter.bodies(this.shape.kind, plain ?? this.shape.items),
-            content: fields * Meter.content(this.shape.kind, plain ?? this.shape.items),
             bytes: 0,
-            written: 0,
             started:
               stand === "started"
                 ? {
@@ -614,6 +619,8 @@ export class Carry {
         | "past"
         | "receipt"
         | "charged"
+        | "measured"
+        | "bytes"
       >
     > =>
       await store.write(async (ctx) => {
@@ -665,27 +672,6 @@ export class Carry {
           };
         }
         read = prepared.held.filter((field) => field.read !== undefined).length;
-        const patched = new Map(
-          entries.map(({ table, rowId, field }) => [
-            `${table}\u0000${rowId}`,
-            heads.held(field)?.bytes ?? 0,
-          ]),
-        );
-        let writing = 0;
-        for (const size of patched.values()) writing += size;
-        if (
-          !born &&
-          ctx.used.bytesWritten + (holding.bytesWritten ?? 0) + writing > LIMITS.bytesWritten
-        ) {
-          short = Limit.text("bytesWritten");
-          return {
-            check: less(checked, began),
-            view: deployment.spent.get("chunks:view") ?? none,
-            admit: none,
-            log: none,
-            hold: none,
-          };
-        }
         if (handler) {
           const cap =
             ctx.used.databaseQueries +
@@ -806,7 +792,17 @@ export class Carry {
       });
     if (born) for (const rowId of rowIds) this.#unborn.add(rowId);
     const jobs = deployment.jobs;
-    const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1);
+    let measured = false;
+    const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1).catch(
+      (error: unknown) => {
+        const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+        if (data?.refusal !== "limitExceeded" || typeof data.message !== "string") throw error;
+        short = data.message;
+        measured = true;
+        const none = { ranges: 0, gets: 0 };
+        return { check: none, view: none, admit: none, log: none, hold: none };
+      },
+    );
     if (short !== undefined)
       return {
         fields: this.fields,
@@ -823,6 +819,8 @@ export class Carry {
         moved: 0,
         past: new Map(),
         refused: short,
+        measured,
+        bytes: 0,
       };
     const written: Record<string, number> = {};
     const chunks = new Set<string>();
@@ -860,6 +858,8 @@ export class Carry {
             ? this.fields * this.rows - raw
             : 0,
       past: store.past,
+      measured,
+      bytes: store.spent?.bytesWritten ?? 0,
     };
   }
 
@@ -900,9 +900,7 @@ export class Carry {
           fields: 1,
           rows: 1,
           bodies: Meter.bodies(this.shape.kind, this.shape.items),
-          content: Meter.content(this.shape.kind, this.shape.items),
           bytes: 0,
-          written: 0,
           started: { ...NONE, keyed: 0 },
         },
         NONE,
@@ -992,7 +990,6 @@ export class Carry {
           async () => undefined,
         );
         let bodies = 0;
-        let content = 0;
         let started = 0;
         for (const { field, name } of entries) {
           const held = heads.held(field);
@@ -1000,7 +997,6 @@ export class Carry {
           if (kind === undefined)
             throw new EmbeddedInvariantError("carry: a held field undeclared");
           bodies += Meter.bodies(kind, held?.value ?? null);
-          content += Meter.content(kind, held?.value ?? null);
           if (held?.started === true) started += 1;
         }
         const reserve = Meter.chunks(
@@ -1008,9 +1004,7 @@ export class Carry {
             fields: entries.length,
             rows: this.rows,
             bodies,
-            content,
             bytes: 0,
-            written: 0,
             started: { fields: started, rows: started, keyed: 0 },
           },
           NONE,

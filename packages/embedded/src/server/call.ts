@@ -155,9 +155,6 @@ export class Call {
   /** {@link Replay}: of each held field the call's records wrote, the documents past its control
    * its hold was predicted to write ({@link Meter.bodies}), the most any record left it holding. */
   readonly #bodied = new Map<string, number>();
-  /** {@link Replay}: of each held field the call's records wrote, the bytes its hold was predicted
-   * to write into those documents ({@link Meter.content}), the most any record left it holding. */
-  readonly #contented = new Map<string, number>();
   /** {@link Resent}: each field a resent record's call held bare, as its receipt answers it. */
   readonly #bare = new Map<string, Landed>();
   #identity: string | undefined;
@@ -1121,10 +1118,6 @@ export class Call {
         field,
         Math.max(this.#bodied.get(field) ?? 0, this.#bodies(field, table, name)),
       );
-      this.#contented.set(
-        field,
-        Math.max(this.#contented.get(field) ?? 0, this.#content(field, table, name)),
-      );
     }
     if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
       this.#folds = Meter.plus(this.#folds, Meter.plus(this.#folding(pushed), holds));
@@ -1257,13 +1250,9 @@ export class Call {
   }
 
   /** {@link Replay}: what the call holds back for its log and hold of the held fields its records
-   * ran so far, their rows' bytes as {@link Heads.hold} holds them and {@link Heads.patched}
-   * writes them. */
+   * ran so far, their rows' bytes as {@link Heads.hold} holds them. */
   get #reserve(): Partial<Usage> {
-    return Meter.plus(this.#folds, {
-      bytesRead: this.#heads?.hold ?? 0,
-      bytesWritten: this.#heads?.patched ?? 0,
-    });
+    return Meter.plus(this.#folds, { bytesRead: this.#heads?.hold ?? 0 });
   }
 
   static #stands(this: void, pushed: Entry): Partial<Usage> {
@@ -1298,9 +1287,7 @@ export class Call {
       fields: 0,
       rows: 0,
       bodies: 0,
-      content: 0,
       bytes: 0,
-      written: 0,
       started: { fields: 0, keyed: 0, rows: 0 },
     },
     born: { fields: 0, rows: 0 },
@@ -1319,9 +1306,7 @@ export class Call {
     const started = { fields: 0, keyed: 0, rows: new Set<string>() };
     const once = this.#logged.fields.size === 0;
     let bodies = 0;
-    let content = 0;
     let bytes = 0;
-    let written = 0;
     const steps: Terms[] = [];
     for (const { field, table, rowId, name } of pushed.held ?? []) {
       const row = `${table}\u0000${rowId}`;
@@ -1333,12 +1318,7 @@ export class Call {
       if (counted === read) {
         const size = ran ? 0 : (this.#heads?.held(field)?.bytes ?? 0);
         bytes += (woke ? size : 0) + (fresh ? size : 0);
-        written += woke ? size : 0;
         bodies += Math.max(0, this.#bodies(field, table, name) - (this.#bodied.get(field) ?? 0));
-        content += Math.max(
-          0,
-          this.#content(field, table, name) - (this.#contented.get(field) ?? 0),
-        );
         if (fresh && this.#heads?.held(field)?.started === true) {
           started.fields += 1;
           const kind = this.installation.kinds.get(table)?.get(name);
@@ -1351,9 +1331,7 @@ export class Call {
           fields: read.fields.size,
           rows: read.rows.size,
           bodies,
-          content,
           bytes,
-          written,
           started: { fields: started.fields, keyed: started.keyed, rows: started.rows.size },
         },
         born: { fields: born.fields.size, rows: born.rows.size },
@@ -1387,12 +1365,6 @@ export class Call {
   #bodies(field: string, table: string, name: string): number {
     const kind = this.installation.kinds.get(table)?.get(name);
     return kind === undefined ? 0 : Meter.bodies(kind, this.#heads?.held(field)?.value ?? null);
-  }
-
-  /** {@link Meter.content} of a held field as the call holds it ({@link Heads.held}). */
-  #content(field: string, table: string, name: string): number {
-    const kind = this.installation.kinds.get(table)?.get(name);
-    return kind === undefined ? 0 : Meter.content(kind, this.#heads?.held(field)?.value ?? null);
   }
 
   /** {@link Snapshot}: of the rows the call wrote, those `rows` names, the only ones a replay

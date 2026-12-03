@@ -821,22 +821,41 @@ export class Folds {
           ),
         ),
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         if (Folds.unread(error)) throw error;
+        const refused = await new Meter(ctx).refuse(error);
+        if (refused !== undefined) throw refused;
         Transport.why("hold", "rolled");
         return [];
       });
     const decoded = Paged.decode(answers);
-    const patches = new Map<GenericId<string>, { table: string; patch: Record<string, Value> }>();
-    const patchOf = (table: string, id: GenericId<string>): Record<string, Value> => {
-      const held = patches.get(id)?.patch;
-      if (held !== undefined) return held;
-      const patch: Record<string, Value> = {};
-      patches.set(id, { table, patch });
-      return patch;
+    const patches = new Map<
+      GenericId<string>,
+      {
+        table: string;
+        patch: Record<string, Value>;
+        row: GenericDocument | undefined;
+        seated: { rest: number; name: string; value: Value }[];
+      }
+    >();
+    const patchOf = (
+      { table, rowId, name }: Place,
+      id: GenericId<string>,
+      seated: { rest: number; value: Value } | undefined,
+    ): Record<string, Value> => {
+      const held = patches.get(id) ?? {
+        table,
+        patch: {},
+        row: read.get(`${table}\u0000${rowId}`) ?? undefined,
+        seated: [],
+      };
+      patches.set(id, held);
+      if (seated !== undefined) held.seated.push({ ...seated, name });
+      return held.patch;
     };
     for (const [at, each] of holding.entries()) {
       const { place, id, present, kind, restore } = each;
+      const seated = restore === undefined ? undefined : { rest: each.rest, value: each.value };
       const answered = decoded[at];
       const folded = answered?.folded;
       if (answered !== undefined)
@@ -848,12 +867,34 @@ export class Folds {
         );
       if (answered?.held === true) out.held.add(place.field);
       if (folded?.kind === "folded" && folded.shown)
-        Folds.#shown(patchOf(place.table, id), place, { present, kind }, each.entries, folded);
-      else if (restore !== undefined) patchOf(place.table, id)[place.name] = restore;
+        Folds.#shown(patchOf(place, id, seated), place, { present, kind }, each.entries, folded);
+      else if (restore !== undefined) patchOf(place, id, seated)[place.name] = restore;
       if (answered?.chunks !== undefined)
         out.landed.push({ field: place.field, chunks: answered.chunks });
     }
+    let bytes = 0;
+    for (const { patch, row, seated } of patches.values())
+      bytes += Folds.#patched(patch, row, seated);
+    Meter.held(await ctx.meta.getTransactionMetrics(), { bytesWritten: bytes });
     for (const [id, { table, patch }] of patches) await ctx.db.patch(table, id, patch);
     return out;
+  }
+
+  /** {@link Replay}: the bytes Convex counts `patch`'s write of its row at, the row's new size: of
+   * a row the hold read, the row as `patch` leaves it; of one a seat stands over, which the hold
+   * does not read, each field's `rest` ({@link Folds.rest}, its version entry the size of any
+   * other) and the value it then holds, a row seated in more than one field counted as though
+   * each held the rest of it alone, at most what it writes. */
+  static #patched(
+    this: void,
+    patch: Readonly<Record<string, Value>>,
+    row: GenericDocument | undefined,
+    seated: readonly { rest: number; name: string; value: Value }[],
+  ): number {
+    if (row !== undefined) return DocumentSize.value({ ...row, ...patch });
+    let bytes = 0;
+    for (const { rest, name, value } of seated)
+      bytes += rest - DocumentSize.value("") + DocumentSize.value(patch[name] ?? value);
+    return bytes;
   }
 }

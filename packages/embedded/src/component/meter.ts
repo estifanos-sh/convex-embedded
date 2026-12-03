@@ -64,15 +64,9 @@ export interface Counted {
  * holds write no start ({@link Meter.START}) and read what a start writes ({@link Meter.RESUMED}). */
 export interface Bodied extends Counted {
   readonly bodies: number;
-  /** {@link Replay}: the bytes the holds write into those documents past their framing
-   * ({@link Meter.content}), each document's framing counted as a component row. */
-  readonly content: number;
   /** {@link Replay}: the bytes of the rows a hold reads again, each once, and patches, once a
    * field it shows: Convex measures a patch's read of its row whole. */
   readonly bytes: number;
-  /** {@link Replay}: the bytes of the rows a hold patches, each once, for it patches a row once
-   * whatever fields of it it shows, Convex counting the write at the row's whole size. */
-  readonly written: number;
   readonly started: Resumed;
 }
 
@@ -287,13 +281,6 @@ export class Meter {
     return Fold.documents(kind, value, BOUND);
   }
 
-  /** {@link Replay}: the bytes a hold of a field of `kind` holding `value` writes into the
-   * documents {@link bodies} counts, past their framing ({@link Fold.bytes}). The device's meter
-   * counts the same from the value its record wrote (`crates/storage/src/store/run.rs`, `placed`). */
-  static content(this: void, kind: Kind, value: Value): number {
-    return Fold.bytes(kind, value);
-  }
-
   /** {@link Replay}: of `heldFieldDocumentsWritten`, what only a hold's start writes: the
    * dictionary entry of the row value's adoption and the patch of the value into its row
    * ({@link Begun}); a started field's hold writes its control and its writer's entry. The
@@ -393,12 +380,7 @@ export class Meter {
         read.fields * LIMITS.heldFieldDocumentsWritten -
         read.started.fields * Meter.START +
         read.bodies,
-      bytesWritten:
-        first * LIMITS.heldBytesWritten +
-        read.fields * LIMITS.heldFieldBytesWritten +
-        read.content +
-        read.bodies * LIMITS.componentRowBytes +
-        read.written,
+      bytesWritten: first * LIMITS.heldBytesWritten + read.fields * LIMITS.heldFieldBytesWritten,
       functionsScheduled: first,
       scheduledFunctionArgsBytes: read.fields * LIMITS.stepArgumentBytes,
     };

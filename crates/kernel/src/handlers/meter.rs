@@ -337,15 +337,17 @@ struct Hold {
     born: bool,
     keyed: usize,
     bodies: usize,
-    /// The bytes its hold writes into its documents past their framing (`RunMerged`), each
-    /// document's framing counted as a component row.
+    /// The most bytes its hold writes into its documents past their framing (`RunMerged`), each
+    /// document's framing counted as a component row: the value written whole, for the device
+    /// cannot see what of a started field's documents the deployment's hold rewrites, which the
+    /// deployment's hold measures as it writes.
     content: usize,
     /// The bytes of its row's document, which the hold reads again on the row's first field and
     /// patches once a field, Convex measuring a patch's read of its row whole (`Bodied.bytes`): the
     /// read again always, for the device cannot know whether the deployment's run leaves a seat
     /// over the row, which the hold reads only by its patches (`Folds.reads`); and which the hold
-    /// writes once, on the row's first field, patching a row once whatever fields of it it shows
-    /// (`Bodied.written`).
+    /// writes at most once, on the row's first field, whether or not it shows a field of it, which
+    /// the device cannot see and the deployment's hold measures before it patches.
     row: usize,
 }
 

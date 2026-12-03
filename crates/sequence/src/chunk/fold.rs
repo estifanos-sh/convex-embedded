@@ -1402,8 +1402,8 @@ pub fn documents(kind: &Kind, value: &Value, bound: &Bound) -> usize {
 /// holding `value` whole writes into the documents [`documents`] counts, past each one's framing:
 /// a container's content at its Convex size and a chunk's spelling, a list's or tree's items each
 /// spelled with its id and key and its index entry, and a keyed container's own content past the
-/// containers nested in it. `packages/embedded/src/sequence/chunk/fold.ts` (`Fold.bytes`) is the
-/// same.
+/// containers nested in it: the most a hold of it writes, which the device holds back, the
+/// deployment measuring what its hold writes instead (`packages/embedded/src/server/folds.ts`).
 #[must_use]
 pub fn bytes(kind: &Kind, value: &Value) -> usize {
     let mut bytes = 0;
