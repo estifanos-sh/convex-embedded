@@ -22,7 +22,10 @@
  * mutation, which never runs, with 1011 and a limit's code (`{"close": reason}`), as Convex closes it
  * when another call on it (an action whose nested mutation crossed a limit) lost its transaction
  * while that mutation waited, or a new connection
- * (`{"connect": true}`, which clears the query set as a new session's); one JSON line
+ * (`{"connect": true}`, which clears the query set as a new session's), or several frames the core
+ * sent at once (`{"batch": [text]}`), answered as Convex's sync worker takes up every waiting
+ * message before its next transition: each mutation's response, then one transition from the
+ * first's start to the last's end holding each query's last modification; one JSON line
  * out the frames it answers (`{"frames": [text]}`), and the close a lost transaction ends its
  * session's socket with, the core's or another client's (`"closed": {code, reason}`, Convex's 1011
  * and the error's short code, its frames none); to another client's mutation its response
@@ -427,6 +430,38 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "written") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], written: socket.written })}\n`);
+    continue;
+  }
+  const batch: unknown = Reflect.get(Object(asked), "batch");
+  if (Array.isArray(batch)) {
+    const kept: string[] = [];
+    const merged = new Map<unknown, unknown>();
+    let first: unknown;
+    let last: unknown;
+    for (const text of batch) {
+      for (const answered of await socket.frame(String(text))) {
+        const parsed: unknown = JSON.parse(answered);
+        if (Reflect.get(Object(parsed), "type") !== "Transition") {
+          kept.push(answered);
+          continue;
+        }
+        first ??= Reflect.get(Object(parsed), "startVersion");
+        last = Reflect.get(Object(parsed), "endVersion");
+        const changes: unknown = Reflect.get(Object(parsed), "modifications");
+        for (const change of Array.isArray(changes) ? changes : [])
+          merged.set(Reflect.get(Object(change), "queryId"), change);
+      }
+    }
+    if (last !== undefined)
+      kept.push(
+        JSON.stringify({
+          type: "Transition",
+          startVersion: first,
+          endVersion: last,
+          modifications: [...merged.values()],
+        }),
+      );
+    process.stdout.write(`${JSON.stringify({ frames: kept })}\n`);
     continue;
   }
   const frames =

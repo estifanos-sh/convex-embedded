@@ -39,6 +39,10 @@ pub(super) struct Socket {
     closed: Option<(u32, String)>,
     /// The sockets the deployment closed, each with the reason its close named.
     pub(super) closes: Vec<String>,
+    /// Whether the transition to a mutation's commit is handed before the mutation's response, as
+    /// Convex's sync worker sends one when a query the commit invalidated reran before the
+    /// mutation's own answer reached it.
+    pub(super) early: bool,
 }
 
 impl Socket {
@@ -61,6 +65,7 @@ impl Socket {
             spent: None,
             closed: None,
             closes: Vec::new(),
+            early: false,
         })
     }
 
@@ -195,6 +200,26 @@ impl Socket {
         self.answer(driven).map(drop)
     }
 
+    /// Runs every job the held scheduler kept, the core's session handed a transition after each,
+    /// nothing else answered: whether a job ran.
+    pub(super) fn freed(&mut self, driven: &mut Driven) -> Result<bool, String> {
+        let socket = self.current;
+        let frames = self.exchange(r#"{"release":true}"#)?;
+        if frames.is_empty() {
+            return Ok(false);
+        }
+        driven.drive(
+            frames
+                .into_iter()
+                .map(|text| CoreInput::Frame {
+                    socket,
+                    text: text.into(),
+                })
+                .collect(),
+        )?;
+        Ok(true)
+    }
+
     /// Runs every job the held scheduler kept, answering the frames the core's session would be
     /// handed, none of them handed yet.
     pub(super) fn released(&mut self) -> Result<Vec<String>, String> {
@@ -244,61 +269,7 @@ impl Socket {
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
-                match effect {
-                    CoreEffect::Connect { socket, .. } => {
-                        self.current = socket;
-                        self.exchange(r#"{"connect":true}"#)?;
-                        replies.push(CoreInput::Connected {
-                            socket,
-                            failure: None,
-                        });
-                    }
-                    CoreEffect::Send { socket, message } if socket == self.current => {
-                        let frame: serde_json::Value =
-                            serde_json::from_str(&message).map_err(|error| error.to_string())?;
-                        let kind = frame["type"].as_str().unwrap_or("").to_owned();
-                        if withheld(&kind) {
-                            continue;
-                        }
-                        let kinds = frame["modifications"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|add| {
-                                add["args"][0]["request"]["kind"]
-                                    .as_str()
-                                    .map_or_else(|| kind.clone(), |asked| format!("pull {asked}"))
-                            })
-                            .collect::<Vec<_>>();
-                        for asked in kinds {
-                            *self.sent.entry(asked).or_default() += 1;
-                        }
-                        *self.sent.entry(kind).or_default() += 1;
-                        let line = serde_json::json!({ "frame": message }).to_string();
-                        if let Some(heard) = self.heard.as_mut() {
-                            heard.push(message);
-                        }
-                        for text in self.exchange(&line)? {
-                            if let Some(heard) = self.heard.as_mut() {
-                                heard.push(text.clone());
-                            }
-                            replies.push(CoreInput::Frame {
-                                socket,
-                                text: text.into(),
-                            });
-                        }
-                        if let Some((code, reason)) = self.closed.take() {
-                            self.current = u32::MAX;
-                            self.closes.push(reason.clone());
-                            replies.push(CoreInput::Closed {
-                                socket,
-                                reason,
-                                code: Some(code),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
+                self.reply(effect, withheld, &mut replies)?;
             }
             if replies.is_empty() {
                 return Ok(round);
@@ -309,6 +280,130 @@ impl Socket {
             "the core and the deployment never quieted in {ROUNDS} rounds ({:?})",
             self.sent
         ))
+    }
+
+    /// Answers the first socket or frame the core asked for, and hands the core what the
+    /// deployment answered it with, as a device whose next call runs before its other frames are
+    /// answered: whether the core had asked for anything.
+    pub(super) fn step(&mut self, driven: &mut Driven) -> Result<bool, String> {
+        if driven.wire.is_empty() {
+            return Ok(false);
+        }
+        let effect = driven.wire.remove(0);
+        let mut replies = Vec::new();
+        self.reply(effect, &|_| false, &mut replies)?;
+        if !replies.is_empty() {
+            driven.drive(replies)?;
+        }
+        Ok(true)
+    }
+
+    /// Answers every frame the core sent at once, as Convex's sync worker takes up every message
+    /// waiting before it computes its next transition: each mutation's response, then one
+    /// transition to the newest commit holding every query any of them moved. Whether the core
+    /// had asked for anything.
+    pub(super) fn batched(&mut self, driven: &mut Driven) -> Result<bool, String> {
+        let effects = std::mem::take(&mut driven.wire);
+        if effects.is_empty() {
+            return Ok(false);
+        }
+        let mut replies = Vec::new();
+        let mut messages = Vec::new();
+        for effect in effects {
+            match effect {
+                CoreEffect::Send { socket, message } if socket == self.current => {
+                    messages.push(message);
+                }
+                effect => self.reply(effect, &|_| false, &mut replies)?,
+            }
+        }
+        if !messages.is_empty() {
+            let socket = self.current;
+            let line = serde_json::json!({ "batch": messages }).to_string();
+            for text in self.exchange(&line)? {
+                replies.push(CoreInput::Frame {
+                    socket,
+                    text: text.into(),
+                });
+            }
+        }
+        if !replies.is_empty() {
+            driven.drive(replies)?;
+        }
+        Ok(true)
+    }
+
+    /// The inputs the deployment answers `effect` with, a socket the core asked for or a frame it
+    /// sent, added to `replies`; none for a frame whose type `withheld` names.
+    fn reply(
+        &mut self,
+        effect: CoreEffect,
+        withheld: &dyn Fn(&str) -> bool,
+        replies: &mut Vec<CoreInput<'static>>,
+    ) -> Result<(), String> {
+        match effect {
+            CoreEffect::Connect { socket, .. } => {
+                self.current = socket;
+                self.exchange(r#"{"connect":true}"#)?;
+                replies.push(CoreInput::Connected {
+                    socket,
+                    failure: None,
+                });
+            }
+            CoreEffect::Send { socket, message } if socket == self.current => {
+                let frame: serde_json::Value =
+                    serde_json::from_str(&message).map_err(|error| error.to_string())?;
+                let kind = frame["type"].as_str().unwrap_or("").to_owned();
+                if withheld(&kind) {
+                    return Ok(());
+                }
+                let kinds = frame["modifications"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|add| {
+                        add["args"][0]["request"]["kind"]
+                            .as_str()
+                            .map_or_else(|| kind.clone(), |asked| format!("pull {asked}"))
+                    })
+                    .collect::<Vec<_>>();
+                for asked in kinds {
+                    *self.sent.entry(asked).or_default() += 1;
+                }
+                *self.sent.entry(kind).or_default() += 1;
+                let line = serde_json::json!({ "frame": message }).to_string();
+                if let Some(heard) = self.heard.as_mut() {
+                    heard.push(message);
+                }
+                let mut texts = self.exchange(&line)?;
+                if self.early
+                    && texts.len() > 1
+                    && texts[0].starts_with(r#"{"type":"MutationResponse""#)
+                {
+                    texts.swap(0, 1);
+                }
+                for text in texts {
+                    if let Some(heard) = self.heard.as_mut() {
+                        heard.push(text.clone());
+                    }
+                    replies.push(CoreInput::Frame {
+                        socket,
+                        text: text.into(),
+                    });
+                }
+                if let Some((code, reason)) = self.closed.take() {
+                    self.current = u32::MAX;
+                    self.closes.push(reason.clone());
+                    replies.push(CoreInput::Closed {
+                        socket,
+                        reason,
+                        code: Some(code),
+                    });
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub(super) fn close(mut self) {

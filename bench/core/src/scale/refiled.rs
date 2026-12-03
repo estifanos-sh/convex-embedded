@@ -6,7 +6,11 @@
 //! one's block refiled or left, the deployment's scheduled jobs run inline or after each answer: every block a split created leaves the outline by the id the
 //! device minted once its push is answered, and the outline and the page end holding the
 //! deployment's blocks (docs/spec/fields/lineage.yaml, Respelled; docs/spec/storage/ids.md,
-//! Settled).
+//! Settled). As the check splits again the moment the outline drops the last block, the eager
+//! cases run the next split then, the core's other frames still unanswered, answered one at a
+//! time or together (`Socket::batched`); the early cases hand each mutation's transition before
+//! its response, as Convex's sync worker does when a query its commit invalidated reran first. A
+//! block still named once the core and the deployment quiet waits on an event that never comes.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -138,15 +142,60 @@ fn watched(driven: &mut Driven, paper: &str) -> Result<(), String> {
     ])
 }
 
-fn refiled(pack: &str, program: &str, dir: &Path, scheduled: bool) -> Result<Refiled, String> {
+/// How the gate answers the core after each split.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answered {
+    /// Every frame until the core and the deployment quiet, before the gate looks.
+    Quiet,
+    /// One socket or frame at a time, only until the outline drops the split's block.
+    Stepped,
+    /// Every frame the core sent at once (`Socket::batched`), only until the outline drops it.
+    Batched,
+}
+
+/// A run of the stage: the deployment's scheduler held until a release or not, each mutation's
+/// transition handed before its response or after, and how the core is answered.
+struct Case {
+    name: &'static str,
+    scheduled: bool,
+    early: bool,
+    answered: Answered,
+}
+
+/// Answers the core as `case` does until its outline names `created` no more, as the check's next
+/// split runs once it does, a held scheduler's jobs run only once nothing else is asked: whether it
+/// named `created` still once the core and the deployment quieted.
+fn eager(
+    socket: &mut Socket,
+    driven: &mut Driven,
+    created: &str,
+    case: &Case,
+) -> Result<bool, String> {
+    loop {
+        let outline = shown(driven, 1).map_or_default(|value| ids(&value));
+        if !outline.iter().any(|id| id == created) {
+            return Ok(false);
+        }
+        let answered = match case.answered {
+            Answered::Batched => socket.batched(driven)?,
+            Answered::Quiet | Answered::Stepped => socket.step(driven)?,
+        };
+        if answered {
+            continue;
+        }
+        if !case.scheduled || !socket.freed(driven)? {
+            return Ok(true);
+        }
+    }
+}
+
+fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled, String> {
+    let scheduled = case.scheduled;
+    let eagerly = case.answered != Answered::Quiet;
     let mut socket = Socket::open(program)?;
+    socket.early = case.early;
     let (paper, first) = papered(&mut socket)?;
-    let mut driven = Driven::opened(
-        pack,
-        &dir.join(if scheduled { "scheduled" } else { "inline" }),
-        true,
-        &|_| Ok(()),
-    )?;
+    let mut driven = Driven::opened(pack, &dir.join(case.name), true, &|_| Ok(()))?;
     driven.heard = Some(Vec::new());
     let ran = (|| -> Result<Refiled, String> {
         socket.answer(&mut driven)?;
@@ -171,9 +220,11 @@ fn refiled(pack: &str, program: &str, dir: &Path, scheduled: bool) -> Result<Ref
                     ("gate", Value::Float64(f64::from(gate))),
                 ]),
             );
-            socket.answer(&mut driven)?;
-            if scheduled {
-                socket.release(&mut driven)?;
+            if !eagerly {
+                socket.answer(&mut driven)?;
+                if scheduled {
+                    socket.release(&mut driven)?;
+                }
             }
             let created = match created {
                 Ok(Some(Value::String(created))) => created,
@@ -183,12 +234,23 @@ fn refiled(pack: &str, program: &str, dir: &Path, scheduled: bool) -> Result<Ref
                     continue;
                 }
             };
-            let outline = shown(&driven, 1).map_or_default(|value| ids(&value));
-            if outline.contains(&created) {
+            let named = if eagerly {
+                eager(&mut socket, &mut driven, &created, case)?
+            } else {
+                shown(&driven, 1).is_some_and(|value| ids(&value).contains(&created))
+            };
+            if named {
+                let outline = shown(&driven, 1).map_or_default(|value| ids(&value));
                 out.unrefiled.push((write.to_owned(), outline));
             }
             if gate == 2 {
                 last = created;
+            }
+        }
+        if eagerly {
+            socket.answer(&mut driven)?;
+            if scheduled {
+                socket.release(&mut driven)?;
             }
         }
         out.outline = shown(&driven, 1).map_or_default(|value| ids(&value).len());
@@ -245,13 +307,29 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let mut red = Vec::new();
-    for (case, scheduled) in [("inline", false), ("scheduled", true)] {
-        let pass = match refiled(pack, program, &dir, scheduled) {
+    let cases = [
+        ("inline", false, false, Answered::Quiet),
+        ("scheduled", true, false, Answered::Quiet),
+        ("eager", false, false, Answered::Stepped),
+        ("eager scheduled", true, false, Answered::Stepped),
+        ("early", false, true, Answered::Quiet),
+        ("eager early", false, true, Answered::Stepped),
+        ("eager coalesced", false, false, Answered::Batched),
+        ("eager coalesced scheduled", true, false, Answered::Batched),
+    ];
+    for (name, scheduled, early, answered) in cases {
+        let case = Case {
+            name,
+            scheduled,
+            early,
+            answered,
+        };
+        let pass = match refiled(pack, program, &dir, &case) {
             Ok(refiled) => {
                 println!(
                     "refiled {}",
                     serde_json::json!({
-                        "case": case,
+                        "case": case.name,
                         "unrefiled": refiled.unrefiled,
                         "thrown": refiled.thrown,
                         "outline": refiled.outline,
@@ -263,12 +341,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 refiled.pass()
             }
             Err(error) => {
-                eprintln!("refiled {case}: {error}");
+                eprintln!("refiled {}: {error}", case.name);
                 false
             }
         };
         if !pass {
-            red.push(case);
+            red.push(case.name);
         }
     }
     let pass = red.is_empty();
