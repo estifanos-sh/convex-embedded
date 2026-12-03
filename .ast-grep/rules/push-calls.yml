@@ -8,7 +8,9 @@ note: |
   are `fields.*`, `receipts.refuse`, `receipts.asked` (a batch's one call for the counters it
   asks, docs/spec/mutations/admission.yaml, Asked), `rev.*`, `contracts.reset`, `protocol`'s `carried`,
   `forget`, `reserve` and `bind`, and for a field held as chunks `chunks`'s `log`
-  (the call's one write of its rows) and `hosted`, and for the `directory` request, no record's
+  (the call's one write of its rows), `hosted`, and `unfolded` (one read of the held fields a
+  replay leaves as found, in place of a `hosted` call each, docs/spec/fields/hosted.yaml,
+  Unnamed), and for the `directory` request, no record's
   run, `directory`'s `write`, its one call (docs/spec/sync/peers.yaml, Members); any other is a
   call the one-call rule has to account for.
 files:
@@ -48,3 +50,4 @@ rule:
           - pattern: component.protocol.bind
           - pattern: $A.component.chunks.log
           - pattern: component.chunks.hosted
+          - pattern: component.chunks.unfolded

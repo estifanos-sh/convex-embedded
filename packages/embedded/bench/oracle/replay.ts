@@ -347,6 +347,16 @@ export interface Skipped {
   readonly wrote: readonly string[];
 }
 
+/** What the `lagged` shape found ({@link Replay.lagged}): the hosted rows of `props` logged and not
+ * folded when the push ran, its record's answer, and the tables the push read that a logged-only
+ * hosted write past its snapshot wrote. */
+export interface Lagged {
+  readonly failure?: Failure;
+  readonly answer: string;
+  readonly logged: number;
+  readonly met: readonly string[];
+}
+
 /** What the `holds` shape spent ({@link Replay.holds}): each push's answers (or the error that
  * failed it whole), and over its pushes the calls by function and what their transactions wrote. */
 export interface Holds {
@@ -1438,6 +1448,135 @@ export class Replay {
         return { answer, met, wrote };
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, answer, met, wrote };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * {@link skipped} where the row's value lags the field's log (docs/spec/fields/hosted.yaml,
+   * Unnamed): another device's write of `props` is logged and unfolded, so a hosted write of `props`
+   * to `y` is refused its fold and only logged, the row still holding `x`; then a record naming its
+   * row through its text patches, blind, `props` to the `x` the row holds. Plain Convex's patch
+   * writes `x` last, so `props` settles to `x`. A second row takes the hosted write past the push's
+   * snapshot instead: the push's transaction reads what that logged-only write wrote.
+   */
+  async lagged(): Promise<Lagged> {
+    return await this.#quiet(async () => {
+      let answer = "none";
+      let logged = 0;
+      let met: string[] = [];
+      let others = -1;
+      const hosted = (ref: string): number =>
+        this.#store.docs("chunkRows").filter((row) => row.field === ref && row.hosted !== undefined)
+          .length;
+      const stage = async (
+        key: string,
+      ): Promise<{ id: string; ref: string; held: HeldSent[]; body: string }> => {
+        const local = this.#local();
+        this.#counter += 1;
+        await this.#push([
+          this.#sent("insert", { key }, this.#counter, key, false, [], local, (model) => {
+            model.set(key, { ...EMPTY, key });
+          }),
+        ]);
+        await this.#settle();
+        await this.#registry.mutation("notes:edit", { key, field: "props", value: { a: "x" } });
+        const row = this.#model.get(key);
+        if (row !== undefined) this.#model.set(key, { ...row, props: { a: "x" } });
+        this.#settled = false;
+        await this.#settle();
+        const id = this.#ids.get(key);
+        if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+        const viewed = await this.#view(key, "body", new Map(), new Map());
+        const body = `${Values.text(await viewed.field.render())}!`;
+        this.#counter += 1;
+        const held = [await this.#held(viewed, "body", body, this.#counter)];
+        const other = await this.#view(key, "props", new Map(), new Map(), OTHER);
+        // The state between a settle's narrow after a failed fold and its next fold
+        // (docs/spec/fields/log.yaml, Slice): no fold holds a push's or hosted run's own row.
+        const head = this.#store.docs("chunkHeads").find((each) => each.field === other.ref);
+        if (head === undefined) this.#fail("threw", `no control holds ${key}'s props`);
+        await this.#store.write(async (ctx) => {
+          await ctx.db.patch("chunkHeads", head._id, { narrowed: 1 });
+        });
+        const written = { a: "z" };
+        others += 1;
+        const props = [await this.#held(other, "props", written, others)];
+        await this.#push(
+          [
+            this.#sent(
+              "edit",
+              { key, field: "props", value: written },
+              others,
+              key,
+              false,
+              props,
+              undefined,
+              (model) => {
+                const was = model.get(key);
+                if (was !== undefined) model.set(key, { ...was, props: written });
+              },
+            ),
+          ],
+          OTHER,
+        );
+        this.#settled = false;
+        this.#unfolded.get(key)?.delete("props");
+        return { id, ref: other.ref, held, body };
+      };
+      const blind = (key: string, id: string, held: HeldSent[], body: string): Sent =>
+        this.#sent(
+          "blind",
+          { id, value: body, props: { a: "x" } },
+          held[0]?.counter ?? this.#counter,
+          key,
+          false,
+          held,
+          undefined,
+          (model) => {
+            const row = model.get(key);
+            if (row !== undefined) model.set(key, { ...row, body, props: { a: "x" } });
+          },
+        );
+      try {
+        await this.#guard(async () => {
+          const key = this.#key();
+          const { id, ref, held, body } = await stage(key);
+          await this.#registry.mutation("notes:edit", { key, field: "props", value: { a: "y" } });
+          const row = this.#model.get(key);
+          if (row !== undefined) this.#model.set(key, { ...row, props: { a: "y" } });
+          logged = hosted(ref);
+          this.#say(`hosted write of ${key}'s props to y: ${logged} hosted row(s) logged unfolded`);
+          if (logged === 0)
+            this.#fail("threw", "the hosted write of props was folded: no row lags its log");
+          const record = blind(key, id, held, body);
+          await this.#push([record]);
+          answer = this.#answers.get(record.counter) ?? "none";
+          await this.#settle();
+        });
+        await this.#guard(async () => {
+          const key = this.#key();
+          const { id, ref, held, body } = await stage(key);
+          const record = blind(key, id, held, body);
+          const at = this.#store.now;
+          await this.#push([record]);
+          const { reads } = this.#store.footprint;
+          this.#store.drop(at);
+          await this.#registry.mutation("notes:edit", { key, field: "props", value: { a: "y" } });
+          const { writes } = this.#store.footprint;
+          if (hosted(ref) === 0)
+            this.#fail("threw", "the hosted write of props past the push was folded");
+          met = [...new Set(this.#store.overlap(reads, writes).map(({ table }) => table))];
+          if (met.length === 0)
+            this.#fail(
+              "lost",
+              `the push of a record leaving props as the row holds it read nothing a logged-only hosted write of props past its snapshot wrote (${[...new Set(writes.map(({ table }) => table))].join(", ")}), so it commits over that write where plain Convex's patch conflicts`,
+            );
+        });
+        return { answer, logged, met };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, answer, logged, met };
         throw error;
       }
     });

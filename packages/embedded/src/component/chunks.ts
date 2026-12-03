@@ -44,6 +44,7 @@ import type {
   Isolated,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
+import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
@@ -790,6 +791,20 @@ export const hostedView = query({
     for (const { field, kind, value } of args.fields)
       out.push(await Hosting.view(reads, field, ensureKind(kind), value));
     return out;
+  },
+});
+
+/** {@link Hosting.unfolded} of each field, read in the caller's transaction ({@link Unnamed}). */
+export const unfolded = query({
+  get args() {
+    return { fields: v.array(v.string()) };
+  },
+  get returns() {
+    return v.array(v.boolean());
+  },
+  handler: async (ctx, { fields }): Promise<boolean[]> => {
+    const reads = new ConvexReads(ctx);
+    return await Promise.all(fields.map(async (field) => await Hosting.unfolded(reads, field)));
   },
 });
 

@@ -423,14 +423,23 @@ export class Replays {
     );
     const entries = await author.entries();
     const unheld: typeof entries = [];
+    const kept: typeof entries = [];
     for (const entry of entries) {
       const { table, rowId, field, ref, kind, value, inserted } = entry;
       if (HeldKind.decode(kind) === undefined || holding.has(ref)) continue;
       const stood = capture.stood(table, rowId)?.get(field);
-      if (stood !== undefined && Values.equal(value, stood)) continue;
+      if (stood !== undefined && Values.equal(value, stood)) {
+        kept.push(entry);
+        continue;
+      }
       const found = inserted ? null : await capture.base(table, rowId);
-      if (found !== null && Values.equal(value, fieldValue(found, field))) continue;
-      unheld.push(entry);
+      (found !== null && Values.equal(value, fieldValue(found, field)) ? kept : unheld).push(entry);
+    }
+    if (kept.length > 0) {
+      const lagging = await ctx.runQuery(component.chunks.unfolded, {
+        fields: kept.map(({ ref }) => ref),
+      });
+      unheld.push(...kept.filter((_, at) => lagging[at] === true));
     }
     const starts = entries.filter(
       ({ inserted, kind, value }) =>

@@ -769,6 +769,18 @@ const asFound = async (): Promise<boolean> => {
   return ran.failure === undefined;
 };
 
+/** `lagged`: a record leaving a held field it does not name as its row holds it, while a hosted
+ * write of that field is logged and not folded, and past its snapshot ({@link Replay.lagged}). */
+const lagged = async (): Promise<boolean> => {
+  const replay = new Replay(1);
+  const ran = await replay.lagged();
+  process.stdout.write(
+    `lagged: ${ran.logged} hosted row(s) unfolded, answered ${ran.answer}, the push read ${ran.met.length === 0 ? "none of a logged-only write" : ran.met.join(", ")}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+  );
+  if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  return ran.failure === undefined;
+};
+
 /** `planted [device] [blocks]`: a tree a hosted run inserts, its parents named by index, read
  * back by `_id` and written under by a device ({@link Replay.planted}); `device`, the device
  * inserting it; `blocks`, a list the field log holds, read back by `_id`. */
@@ -851,6 +863,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "wedge") return (await wedge()) ? 0 : 1;
   if (args[0] === "unwritten") return (await unwritten()) ? 0 : 1;
   if (args[0] === "found") return (await asFound()) ? 0 : 1;
+  if (args[0] === "lagged") return (await lagged()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
       args.includes("device") ? "device" : "hosted",
@@ -997,6 +1010,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const wedged = await wedge();
   const unwrote = await unwritten();
   const skip = await asFound();
+  const lags = await lagged();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
@@ -1012,6 +1026,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     wedged &&
     unwrote &&
     skip &&
+    lags &&
     grown
     ? 0
     : 1;

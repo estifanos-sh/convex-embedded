@@ -84,6 +84,13 @@ export class Hosting {
     return recorded.snap;
   }
 
+  /** Whether the hosted writer holds a row of `field` no fold folded: the row's value then lags
+   * the hosted runs' writes, and the one range read fences a row logged past it
+   * (docs/spec/fields/hosted.yaml, Unnamed). */
+  static async unfolded(this: void, reads: Reads, field: string): Promise<boolean> {
+    return (await reads.status(field, new Authors(field).hosted.hex)) !== null;
+  }
+
   /** {@link Viewed}, read on a stale snapshot: the hosted run's reads of the field answer its own
    * earlier runs' unfolded rows, as a device's view answers its own records; a field not started
    * that holds items answers its first state, so the run's write names each item's `_id` as a
