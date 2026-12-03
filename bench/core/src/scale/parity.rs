@@ -24,8 +24,8 @@
 //! 3,000 rows, which plain Convex patches in one mutation, both meters hold its fences back and the
 //! record applies.
 //!
-//! Then the `kept` stage: one row of `borns` patched plainly by 10 and by 100 records in turn, each
-//! applied and every job it scheduled run, keeps one fence (docs/spec/fields/log.yaml, Fence).
+//! Then the `kept` stage: one row of `borns` patched plainly by 10, 100 and 1,000 records in turn,
+//! each applied and every job it scheduled run, keeps one fence (docs/spec/fields/log.yaml, Fence).
 //!
 //! Then the `hot` stage: the same with the deployment's scheduler held until the last record
 //! applied, so the jobs the records scheduled are due at once, as Convex runs them concurrently:
@@ -53,7 +53,7 @@ const PATCHES: (u32, u32) = (4_000, 4_000 - 32);
 /// The `fences` stage: the rows of a table with collaborative fields one record patches plainly.
 const FENCES: [u32; 2] = [1_000, 3_000];
 /// The `kept` stage: how many records in turn patch one row of `borns` plainly.
-const KEPT: [u32; 2] = [10, 100];
+const KEPT: [u32; 3] = [10, 100, 1_000];
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -319,8 +319,10 @@ struct Kept {
     passes: u64,
     conflicted: u64,
     others: BTreeMap<String, u64>,
-    /// The retire steps run and the receipt documents the writer's records left.
+    /// The retire steps run, the documents they read and wrote, and the receipt documents the
+    /// writer's records left.
     retires: u64,
+    retired: (u64, u64),
     receipts: u64,
     /// The documents every job the records scheduled read and wrote, all told.
     jobs: (u64, u64),
@@ -365,6 +367,7 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32, held: bool) -> Resu
         let retires = before_ran.get("steps:retire").copied().unwrap_or(0);
         let before = socket.conflicted()?;
         let (_, read, written) = socket.jobs()?;
+        let (retire_read, retire_written) = socket.spent("steps:retire")?;
         if held {
             socket.hold()?;
         }
@@ -389,6 +392,7 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32, held: bool) -> Resu
         }
         others.retain(|_, runs| *runs > 0);
         let (_, reads, writes) = socket.jobs()?;
+        let (retire_reads, retire_writes) = socket.spent("steps:retire")?;
         let ran = socket.ran()?;
         Ok(Kept {
             applied,
@@ -403,6 +407,10 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32, held: bool) -> Resu
                 .copied()
                 .unwrap_or(0)
                 .saturating_sub(retires),
+            retired: (
+                retire_reads.saturating_sub(retire_read),
+                retire_writes.saturating_sub(retire_written),
+            ),
             receipts: socket.documents("receipts")?,
             conflicted: others.remove("steps:pass").unwrap_or(0),
             others,
@@ -571,6 +579,7 @@ fn keeps(pack: &str, program: &str, dir: &Path, held: bool) -> bool {
                         "conflicted": kept.conflicted,
                         "others": kept.others,
                         "retires": kept.retires,
+                        "retired": { "read": kept.retired.0, "written": kept.retired.1 },
                         "receipts": kept.receipts,
                         "jobs": { "read": kept.jobs.0, "written": kept.jobs.1 },
                         "pass": whole,

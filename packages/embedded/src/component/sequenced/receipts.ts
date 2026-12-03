@@ -2,15 +2,13 @@ import { ConvexError } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
+import { Meter } from "../meter";
 import type { Doc, MutationCtx } from "../server";
 import type { Bare, Committed, HeldVerdicts, Receipt, ReceiptField } from "./answers";
 import { Paged } from "../../server/paged";
 import type { Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
-
-/** {@link Retired} */
-const RETIRED = 2;
 
 /** What a receipt's `fields` adds before its first entry: its key and its array. */
 const FIELDS_BYTES = "fields".length + 1 + 2;
@@ -395,22 +393,29 @@ export class Receipts {
     await this.#insert(entries.slice(low, high));
   }
 
-  /** {@link Retired}: at most two of the writer's receipt documents `acked` passed whole and
-   * `after` had not; the `through` of the last where it took that many, so more may be left. */
+  /**
+   * {@link Retired}: the writer's receipt documents `acked` passed whole and `after` had not, as
+   * many as the transaction holds short of the line at which Convex warns of it; where it stopped
+   * short, the counter the next step retires past, which repeats the last `through` it deleted, so
+   * the rest of a receipt in parts is not skipped.
+   */
   static async retire(
     this: void,
-    db: MutationCtx["db"],
+    ctx: MutationCtx,
     writer: string,
     after: number,
     acked: number,
   ): Promise<number | undefined> {
-    const done = await db
+    const meter = new Meter(ctx);
+    const line = Meter.plus(Meter.STEP, Meter.LINE);
+    for await (const { _id, through } of ctx.db
       .query("receipts")
       .withIndex("by_writer_and_through", (q) =>
         q.eq("writer", writer).gt("through", after).lte("through", acked),
-      )
-      .take(RETIRED);
-    for (const { _id } of done) await db.delete("receipts", _id);
-    return done.length === RETIRED ? done.at(-1)?.through : undefined;
+      )) {
+      await ctx.db.delete("receipts", _id);
+      if ((await meter.shortfall(line)) !== undefined) return through - 1;
+    }
+    return undefined;
   }
 }

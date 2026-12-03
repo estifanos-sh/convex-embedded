@@ -36,7 +36,7 @@
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
  * the scheduled jobs run so far by name, the documents they read and wrote, and those a release
  * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
- * conflicted: {name: runs}}}`); `{"written": true}` the bytes every
+ * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
@@ -132,16 +132,18 @@ class Socket {
   /** The limit's code the core's socket closes with at its next mutation, which never runs. */
   #closing: string | undefined;
   /**
-   * The scheduled jobs run so far, the documents they read and wrote, and, by name, those a release
-   * ran whose reads an earlier job of that release wrote into: the jobs a held scheduler kept are all
-   * due at its release, so Convex would run them at once and its OCC check retry each such one.
+   * The scheduled jobs run so far, the documents they read and wrote, all told and by name, and, by
+   * name, those a release ran whose reads an earlier job of that release wrote into: the jobs a held
+   * scheduler kept are all due at its release, so Convex would run them at once and its OCC check
+   * retry each such one.
    */
   readonly #ran: {
     runs: number;
     read: number;
     written: number;
     conflicted: Record<string, number>;
-  } = { runs: 0, read: 0, written: 0, conflicted: {} };
+    spent: Record<string, { read: number; written: number }>;
+  } = { runs: 0, read: 0, written: 0, conflicted: {}, spent: {} };
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<string, { runs: number; ranges: number; gets: number }>();
 
@@ -352,9 +354,14 @@ class Socket {
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
       const failed = await this.#registry.step();
       if (failed !== undefined) process.stderr.write(`socket: a job failed: ${failed}\n`);
+      const read = this.#store.spent?.documentsRead ?? 0;
+      const written = this.#store.spent?.documentsWritten ?? 0;
+      const named = this.#registry.last ?? "";
+      const spent = this.#ran.spent[named] ?? { read: 0, written: 0 };
+      this.#ran.spent[named] = { read: spent.read + read, written: spent.written + written };
       this.#ran.runs += 1;
-      this.#ran.read += this.#store.spent?.documentsRead ?? 0;
-      this.#ran.written += this.#store.spent?.documentsWritten ?? 0;
+      this.#ran.read += read;
+      this.#ran.written += written;
       if (released) {
         const { footprint } = this.#store;
         const { job } = this.#registry;
@@ -511,15 +518,22 @@ class Socket {
     return Object.fromEntries(this.#registry.ran);
   }
 
-  /** The scheduled jobs run so far, the documents they read and wrote, and those a release ran
-   * that conflicted, by name. */
+  /** The scheduled jobs run so far, the documents they read and wrote, all told and by name, and
+   * those a release ran that conflicted, by name. */
   get jobs(): {
     runs: number;
     read: number;
     written: number;
     conflicted: Record<string, number>;
+    spent: Record<string, { read: number; written: number }>;
   } {
-    return { ...this.#ran, conflicted: { ...this.#ran.conflicted } };
+    return {
+      ...this.#ran,
+      conflicted: { ...this.#ran.conflicted },
+      spent: Object.fromEntries(
+        Object.entries(this.#ran.spent).map(([name, spent]) => [name, { ...spent }]),
+      ),
+    };
   }
 
   /** The bytes every committed mutation wrote so far, by table. */

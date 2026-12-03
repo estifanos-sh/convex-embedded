@@ -58,7 +58,8 @@ export const reset = internalMutation({
 
 /**
  * {@link Retired}: the receipts of `writer` an acknowledgement through `acked` passed and the one
- * through `after` before it had not, two a step, each step past the last its predecessor retired.
+ * through `after` before it had not, as many a step as its transaction holds, each step past the
+ * last its predecessor retired whole.
  */
 export const retire = internalMutation({
   get args() {
@@ -68,8 +69,8 @@ export const retire = internalMutation({
     return v.null();
   },
   handler: async (ctx, { writer, after, acked }) => {
-    const last = await Receipts.retire(ctx.db, writer, after, acked);
-    if (last !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, after: last, acked });
+    const next = await Receipts.retire(ctx, writer, after, acked);
+    if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, after: next, acked });
     return null;
   },
 });

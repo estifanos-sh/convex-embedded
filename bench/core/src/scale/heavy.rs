@@ -109,6 +109,13 @@ impl Socket {
         Ok((count("runs"), count("read"), count("written")))
     }
 
+    /// The documents the deployment's scheduled jobs of function `name` read and wrote so far.
+    pub(super) fn spent(&mut self, name: &str) -> Result<(u64, u64), String> {
+        let answer = self.line(r#"{"ran":true}"#)?;
+        let count = |key: &str| answer["jobs"]["spent"][name][key].as_u64().unwrap_or(0);
+        Ok((count("read"), count("written")))
+    }
+
     /// The jobs the deployment's releases ran whose reads an earlier job of the same release wrote
     /// into, each one Convex, running a release's jobs at once, would retry, by function name.
     pub(super) fn conflicted(&mut self) -> Result<BTreeMap<String, u64>, String> {
