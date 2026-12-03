@@ -148,6 +148,18 @@ export class Rust {
     this.#lent = Rust.lending(binding);
   }
 
+  /** `Codes`, `crates/value/src/codes.rs`: each code's text, declared once for the crates that state a refusal. */
+  static codes(header: string, declared: Record<string, string>): string {
+    const constants = Object.entries(declared)
+      .map(([code, about]) => `    pub const ${code}: &str = ${JSON.stringify(about)};\n`)
+      .join("");
+    return (
+      `${header}/// What each \`EMBEDDED_*\` code means, declared once\n` +
+      "/// (`packages/embedded/src/contract/codes.ts`).\n" +
+      `pub struct Codes;\n\nimpl Codes {\n${constants}}\n`
+    );
+  }
+
   /**
    * The shapes that hold a `text`, which the decoder lends from the input buffer: each carries the
    * lifetime of that buffer, and one that names such a shape carries it too.

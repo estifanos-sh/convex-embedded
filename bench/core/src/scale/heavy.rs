@@ -411,10 +411,8 @@ impl Socket {
             for effect in effects {
                 if let CoreEffect::Send { socket, message } = &effect
                     && *socket == self.current
-                    && serde_json::from_str::<serde_json::Value>(message).is_ok_and(|frame| {
-                        frame["type"] == "Mutation"
-                            && frame["args"][0]["request"]["kind"].is_string()
-                    })
+                    && serde_json::from_str::<serde_json::Value>(message)
+                        .is_ok_and(|frame| pushed_kind(&frame).is_some())
                 {
                     *self.sent.entry("lost push".to_owned()).or_default() += 1;
                     self.exchange(&serde_json::json!({ "frame": message }).to_string())?;
@@ -515,8 +513,9 @@ impl Socket {
                 for asked in kinds {
                     *self.sent.entry(asked).or_default() += 1;
                 }
-                let asked = frame["args"][0]["request"]["kind"].as_str().unwrap_or("");
-                let pushed = kind == "Mutation" && !asked.is_empty();
+                let asked = pushed_kind(&frame);
+                let pushed = asked.is_some();
+                let asked = asked.unwrap_or("");
                 if pushed {
                     *self.sent.entry(format!("push {asked}")).or_default() += 1;
                 }
@@ -691,4 +690,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// The request kind of an `embedded:push` frame, none for any other frame.
+fn pushed_kind(frame: &serde_json::Value) -> Option<&str> {
+    if frame["type"] != "Mutation" {
+        return None;
+    }
+    frame["args"][0]["request"]["kind"]
+        .as_str()
+        .filter(|asked| !asked.is_empty())
 }

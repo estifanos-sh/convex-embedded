@@ -160,7 +160,9 @@ fn shown(driven: &Driven) -> Result<Vec<String>, String> {
 /// until the deployment has answered everything.
 fn raised(driven: &mut Driven, socket: &mut Socket) -> Result<(), String> {
     driven.drive(vec![CoreInput::Network { online: true }])?;
-    socket.lost(driven)?;
+    if !socket.lost(driven)? {
+        return Err("the device sent no push whose answer could be lost".to_owned());
+    }
     for _ in 0..RECONNECTS {
         driven.step += 60_000;
         driven.drive(Vec::new())?;

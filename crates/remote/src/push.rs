@@ -956,9 +956,9 @@ impl RejectionCode {
     #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
-            Self::Rejected => "the application's own handler refused the write on the deployment",
-            Self::Inadmissible(_) => "the write crossed a bound, which its refusal names",
-            Self::Reclaimed => "the deployment already settled and reclaimed the write",
+            Self::Rejected => value::Codes::EMBEDDED_REJECTED,
+            Self::Inadmissible(_) => value::Codes::EMBEDDED_INADMISSIBLE,
+            Self::Reclaimed => value::Codes::EMBEDDED_REPLAY_RECLAIMED,
         }
     }
 

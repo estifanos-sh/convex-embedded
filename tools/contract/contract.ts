@@ -42,6 +42,7 @@ export const FILES = {
   "records.txt": "crates/storage/src/keyspace/records.txt",
   "limits.ts": "packages/embedded/src/lib/limits.ts",
   "limits.rs": "crates/value/src/limits.rs",
+  "codes.rs": "crates/value/src/codes.rs",
   "domain.rs": "crates/value/src/domain.rs",
   "domain.ts": "packages/embedded/src/lib/domain.ts",
   "digests.txt": "crates/value/src/digests.txt",
@@ -104,6 +105,7 @@ const format = (declaration: Declaration): Record<string, string> => {
   const sources: Record<string, string> = {
     [FILES["call.rs"]]: new Rust(declaration.binding, HEADER).source(),
     [FILES["domain.rs"]]: declaration.digests.rust(HEADER),
+    [FILES["codes.rs"]]: Rust.codes(HEADER, declaration.data.codes),
   };
   for (const [name, record] of declaration.records) {
     sources[RECORDS[name]] = new Rust(record, HEADER).record(WRITTEN.has(name));

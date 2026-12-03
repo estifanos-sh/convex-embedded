@@ -103,14 +103,14 @@ impl Settlement<'_> {
                 }
             }
         });
-        if let Some(cause) = &cause {
-            tick.push_error(cause.describe());
-        }
         let cause = cause.or_else(|| {
             self.settled
                 .err()
                 .map(|code| RemoteMutationCause::new(Some(code.as_str()), code.text()))
         });
+        if let Some(cause) = &cause {
+            tick.push_error(cause.describe());
+        }
         let (outcome, mapped) = match self.settled {
             Ok(_) => {
                 tick.push_accepted += 1;
@@ -181,7 +181,7 @@ fn settle(
 fn respelled(tick: &mut RemoteTick, refused: &[storage::Rejection]) {
     for rejection in refused {
         tick.push_failed += 1;
-        tick.push_error(Code::rejecting(*rejection).stated().to_owned());
+        tick.push_error(Code::rejecting(*rejection).stated());
     }
 }
 

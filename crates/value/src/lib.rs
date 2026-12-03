@@ -9,6 +9,7 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod codes;
 mod digest;
 mod domain;
 mod encoded;
@@ -37,6 +38,7 @@ mod writer;
 
 use std::fmt;
 
+pub use codes::Codes;
 pub use digest::{Digest, Domain, Hasher, Hex, Keyed};
 pub use encoded::Encoded;
 pub use entries::Entries;
