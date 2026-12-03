@@ -16,9 +16,10 @@ struct Claimant {
     hidden: Option<u64>,
 }
 
-/// Where a claim stands: a visible claim above every hidden one, a hidden one by when it hid,
-/// then by rank and the latest set.
-type Rank = (bool, u64, u8, u64);
+/// Where a claim stands: one that can answer (set fresh, or its identity served) above every
+/// other, then a visible claim above every hidden one, a hidden one by when it hid, then by rank
+/// and the latest set.
+type Rank = (bool, bool, u64, u8, u64);
 
 #[derive(Clone, Copy)]
 struct Set {
@@ -36,6 +37,7 @@ impl Claimant {
         let set = self.set.filter(|_| self.hosted)?;
         let rank = if set.fresh { 2 } else { u8::from(self.served) };
         Some((
+            rank > 0,
             self.hidden.is_none(),
             self.hidden.unwrap_or(0),
             rank,
@@ -46,9 +48,11 @@ impl Claimant {
 
 /// The providers that can hold the session and how each claims it. A fresh set always takes it;
 /// a source carried to a new leader takes it from no holder, or from a holder of no higher rank:
-/// one whose identity the store holds (`served`) ranks above one whose identity it left. A
-/// visible page's claim ranks above every hidden one, and the hidden one that hid last ranks
-/// highest among them, so with every page hidden the latest holder keeps the session.
+/// one whose identity the store holds (`served`) ranks above one whose identity it left, and
+/// one whose identity it left never outranks a fresh or served claim, visible or not. Among
+/// claims alike in that, a visible page's ranks above every hidden one, and the hidden one that
+/// hid last ranks highest among them, so with every page hidden the latest holder keeps the
+/// session.
 #[derive(Default)]
 pub struct Claims {
     claimants: BTreeMap<u32, Claimant>,
@@ -128,14 +132,13 @@ impl Claims {
         self.rerank(provider, before, after);
     }
 
-    /// The page of `provider` was shown or hidden (docs/spec/sync/auth/claims.yaml, Shown);
-    /// whether a hide was stamped, its claim then standing.
-    pub fn show(&mut self, provider: u32, visible: bool) -> bool {
-        let Some(claimant) = self.claimants.get_mut(&provider) else {
-            return false;
-        };
+    /// The page of `provider` was shown or hidden (docs/spec/sync/auth/claims.yaml, Shown):
+    /// whether a hide was stamped, its claim then standing, or none where nothing moved, a page
+    /// shown or hidden again keeping the stamp it holds.
+    pub fn show(&mut self, provider: u32, visible: bool) -> Option<bool> {
+        let claimant = self.claimants.get_mut(&provider)?;
         if claimant.hidden.is_none() == visible {
-            return false;
+            return None;
         }
         let before = claimant.rank();
         let stamped = !visible && before.is_some();
@@ -149,7 +152,7 @@ impl Claims {
         };
         let after = claimant.rank();
         self.rerank(provider, before, after);
-        stamped
+        Some(stamped)
     }
 
     fn rerank(&mut self, provider: u32, before: Option<Rank>, after: Option<Rank>) {
@@ -203,8 +206,8 @@ impl Claims {
     }
 
     /// The provider the session takes its tokens from: of the replicating clients that set a
-    /// source, the highest ranked (a visible page's first), the latest of a rank; none while no
-    /// such client is left.
+    /// source, the highest ranked (a fresh or served claim first, then a visible page's), the
+    /// latest of a rank; none while no such client is left.
     pub fn holder(&mut self) -> Option<u32> {
         #[cfg(feature = "counters")]
         {

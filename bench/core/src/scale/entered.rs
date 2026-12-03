@@ -161,6 +161,10 @@ struct Deployment {
     frozen: Option<u32>,
     /// The provider of every token read the core asked, in order.
     asks: Vec<u32>,
+    /// The token each provider's reads answer, where it is not the deployment's own.
+    own: BTreeMap<u32, String>,
+    /// The user each `Authenticate` named, in order.
+    named: Vec<User>,
 }
 
 impl Deployment {
@@ -199,6 +203,8 @@ impl Deployment {
             answering: false,
             frozen: None,
             asks: Vec::new(),
+            own: BTreeMap::new(),
+            named: Vec::new(),
         }
     }
 
@@ -359,6 +365,7 @@ impl Deployment {
         match frame["type"].as_str() {
             Some("Authenticate") => {
                 self.user = User::named(&frame["value"]);
+                self.named.push(self.user);
                 self.next.1 = frame["baseVersion"].as_u64().unwrap_or(0) + 1;
                 self.dirty = true;
                 for (query, request) in self.queries.clone() {
@@ -448,6 +455,12 @@ impl Deployment {
                             kind: binding::HostFailureKind::Provider,
                             message: "the provider failed".to_owned(),
                         }),
+                    });
+                } else if let Some(token) = self.own.get(provider) {
+                    replies.push(CoreInput::Token {
+                        op: *op,
+                        token: Some(token.clone()),
+                        failure: None,
                     });
                 } else {
                     let token = if self.tokens.is_empty() {
@@ -619,7 +632,8 @@ enum Turn {
     Frozen,
     /// Its page turns hidden and stays attached (docs/spec/sync/auth/claims.yaml, Shown).
     Hidden,
-    /// The live page turns hidden first, then it: every page hidden, the latest holder keeps it.
+    /// The live page turns hidden first, then it: every page hidden, the latest holder keeps it,
+    /// and, hidden again, keeps it across a reopen of the store instance.
     Every,
 }
 
@@ -633,6 +647,10 @@ struct Handed {
     reasked: u64,
     /// Token reads asked of the hidden page once it is shown again.
     retaken: u64,
+    /// Every page hidden, the latest holder hidden again and the instance reopened under it
+    /// (docs/spec/storage/end.md, Reopen): the sockets the session then connected, which only the
+    /// page hidden first could authenticate, and the token reads asked of the latest holder.
+    reopened: (u64, u64),
     connects: u64,
     /// The deployment was authenticated as the live page's user.
     named: bool,
@@ -698,6 +716,7 @@ fn handed(pack: &str, path: &Path, turn: Turn) -> Result<Handed, String> {
         (Turn::Every, Some(hidden)) => {
             driven.drive(vec![visibility(live, false)])?;
             driven.drive(vec![visibility(hidden, false)])?;
+            driven.drive(vec![visibility(hidden, false)])?;
         }
         _ => {}
     }
@@ -730,15 +749,57 @@ fn handed(pack: &str, path: &Path, turn: Turn) -> Result<Handed, String> {
             )
             .count() as u64;
     }
+    let connects = deployment.connects;
+    let reopened = match (turn, frozen) {
+        (Turn::Every, Some(hidden)) => reopen(&mut driven, &mut deployment, hidden)?,
+        _ => (0, 0),
+    };
     Ok(Handed {
         paused,
         stuck,
+        reopened,
         early: if turn == Turn::Alone { 0 } else { early },
         reasked,
         retaken,
-        connects: deployment.connects,
+        connects,
         named: deployment.user == User::A,
     })
+}
+
+/// The store instance ended under the core and reopened (docs/spec/storage/end.md, Reopen), each
+/// socket it closes answered closed: the sockets connected since, and the token reads asked of
+/// `holder`.
+fn reopen(
+    driven: &mut Driven,
+    deployment: &mut Deployment,
+    holder: u32,
+) -> Result<(u64, u64), String> {
+    let (connects, before) = (deployment.connects, deployment.asks.len());
+    driven.core.crash();
+    driven.drive(Vec::new())?;
+    for _ in 0..16 {
+        deployment.settle(driven)?;
+        let closes = driven
+            .heard
+            .iter_mut()
+            .flat_map(std::mem::take)
+            .filter_map(|effect| match effect {
+                CoreEffect::Close { socket } => Some(CoreInput::Closed {
+                    socket,
+                    reason: "the core closed it".to_owned(),
+                    code: None,
+                }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if closes.is_empty() {
+            break;
+        }
+        driven.drive(closes)?;
+    }
+    let after = deployment.asks.get(before..).unwrap_or_default();
+    let asked = after.iter().filter(|asked| **asked == holder).count() as u64;
+    Ok((deployment.connects - connects, asked))
 }
 
 fn frozen(pack: &str, dir: &Path) -> Result<bool, String> {
@@ -783,7 +844,9 @@ fn frozen(pack: &str, dir: &Path) -> Result<bool, String> {
         && hidden.retaken > 0
         && every.stuck > 0
         && every.reasked == 0
-        && every.connects == 0;
+        && every.connects == 0
+        && every.reopened.0 == 0
+        && every.reopened.1 > 0;
     println!(
         "{}",
         super::gate(
@@ -793,7 +856,7 @@ fn frozen(pack: &str, dir: &Path) -> Result<bool, String> {
             (1, 1),
             (hidden.reasked, hidden.reasked),
             &format!(
-                "> 0, {} reads stuck on the hidden page and {} sockets before it hid (> 0, = 0), {} sockets after (= {}, the live page alone), the deployment named the visible page's user: {}, paused per tick {:?} (token, then none), {} reads asked of the hidden page shown again (> 0); every page hidden: {} reads stuck on the latest holder, {} asked of the page hidden first, {} sockets (> 0, = 0, = 0)",
+                "> 0, {} reads stuck on the hidden page and {} sockets before it hid (> 0, = 0), {} sockets after (= {}, the live page alone), the deployment named the visible page's user: {}, paused per tick {:?} (token, then none), {} reads asked of the hidden page shown again (> 0); every page hidden: {} reads stuck on the latest holder, {} asked of the page hidden first, {} sockets (> 0, = 0, = 0); the latest holder hidden again and the instance reopened: {} sockets (= 0), {} reads asked of the latest holder (> 0)",
                 hidden.stuck,
                 hidden.early,
                 hidden.connects,
@@ -803,12 +866,72 @@ fn frozen(pack: &str, dir: &Path) -> Result<bool, String> {
                 hidden.retaken,
                 every.stuck,
                 every.reasked,
-                every.connects
+                every.connects,
+                every.reopened.0,
+                every.reopened.1
             ),
             shown
         )
     );
-    Ok(held && shown)
+    let outranked = outranked(pack, &dir.join("outranked"))?;
+    let authenticated = outranked.0.iter().filter(|user| **user == User::B).count() as u64;
+    let kept = outranked.1 > 0 && authenticated == 0;
+    println!(
+        "{}",
+        super::gate(
+            "E9",
+            "a hidden served holder and a visible carried source the store has left: the holder keeps the session",
+            "sockets authenticated as the carried source's user",
+            (1, 1),
+            (authenticated, authenticated),
+            &format!(
+                "= 0, the deployment named {:?} in turn, {} token reads asked of the carried page (> 0, its subject read)",
+                outranked.0, outranked.1
+            ),
+            kept
+        )
+    );
+    Ok(held && shown && kept)
+}
+
+/// E9: a page holds the session as `a`, the store serving it, and turns hidden; a second page then
+/// carries a source naming `b`, whom the store has left, and stays visible
+/// (docs/spec/sync/auth/claims.yaml, Fresh, Shown). Answers the users each `Authenticate` named,
+/// and the token reads asked of the carried page.
+fn outranked(pack: &str, path: &Path) -> Result<(Vec<User>, u64), String> {
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
+    if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    driven.heard = Some(Vec::new());
+    let holder = attached(&mut driven, "holder")?;
+    let mut deployment = Deployment::new(User::A);
+    let mut inputs = vec![source(&mut driven, holder)];
+    inputs.extend(start(&mut driven, &root)?);
+    inputs.push(window(1, holder));
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    driven.drive(vec![visibility(holder, false)])?;
+    deployment.settle(&mut driven)?;
+    let carrier = attached(&mut driven, "carrier")?;
+    deployment.own.insert(carrier, User::B.token(1));
+    let before = deployment.asks.len();
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Auth {
+        call,
+        provider: carrier,
+        source: true,
+        fresh: false,
+    }])?;
+    deployment.settle(&mut driven)?;
+    let asked = deployment
+        .asks
+        .get(before..)
+        .unwrap_or_default()
+        .iter()
+        .filter(|asked| **asked == carrier)
+        .count() as u64;
+    Ok((deployment.named, asked))
 }
 
 /// `holder <pack> [dir]`: E9 alone.

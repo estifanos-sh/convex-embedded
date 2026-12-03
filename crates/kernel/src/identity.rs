@@ -184,8 +184,9 @@ impl Identity {
 
     /// The page of `provider` was shown or hidden: only where its claim ranks moves, so a token
     /// the session asked of it is asked of the new holder once the turn judges it
-    /// (docs/spec/sync/auth/claims.yaml, Shown). Whether a hide was stamped, which a reopen keeps.
-    pub(crate) fn show(&mut self, provider: u32, visible: bool) -> bool {
+    /// (docs/spec/sync/auth/claims.yaml, Shown). Whether a hide was stamped, which a reopen keeps,
+    /// or none where nothing moved.
+    pub(crate) fn show(&mut self, provider: u32, visible: bool) -> Option<bool> {
         self.claims.show(provider, visible)
     }
 

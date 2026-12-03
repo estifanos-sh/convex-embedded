@@ -13,7 +13,10 @@ Fresh:
   rule: >-
     A `set`, a `clear`, or the source a page carries to a new leader after holding the session takes
     the session; another carried source ranks higher where the store holds its identity, takes the
-    session only from a claim of no higher rank, and never lowers one it holds.
+    session only from a claim of no higher rank, and never lowers one it holds. A claim that cannot
+    answer, a carried source whose identity the store has left, never outranks a fresh or served
+    one, visible or not, so the session never authenticates an identity the store has left over a
+    claim the store serves.
   from: [Holder]
 
 Latest:
@@ -42,10 +45,13 @@ Frozen:
 Shown:
   rule: >-
     A page's claim carries whether its document is visible, as its attach and each
-    `visibilitychange` tell the core; a client no host tells of is visible. Every visible claim
-    ranks above every hidden one, so a visible page holds the session whenever one claims it.
-    Among hidden claims the one that hid last while it claimed ranks highest, then Fresh and
-    Latest rank them, so with every page hidden the latest holder keeps the session. Hiding moves
+    `visibilitychange` tell the core; a client no host tells of is visible. Below Fresh's line
+    between claims that can answer and claims that cannot, every visible claim ranks above every
+    hidden one, so a visible page holds the session whenever one claims it that can answer, or
+    none can. Among hidden claims the one that hid last while it claimed ranks highest, then Fresh
+    and Latest rank them, so with every page hidden the latest holder keeps the session. A page
+    shown or hidden again moves nothing, and keeps the stamp its hide took across a reopen
+    (storage/end.md, Reopen). Hiding moves
     only the rank: the page stays attached to its leader and its queries run, and a token the
     session asked of a hidden holder is let go and asked of the new holder in the turn the change
     is taken, never waited for, since a hidden page may be suspended without a `freeze` (Safari,

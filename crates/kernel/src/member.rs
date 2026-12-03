@@ -166,8 +166,9 @@ impl Core {
 
     /// The page of `provider` was shown or hidden (docs/spec/sync/auth/claims.yaml, Shown).
     pub(super) fn show(&mut self, provider: u32, visible: bool) {
-        let stamped = self.identity.show(provider, visible);
-        self.journal.shown(provider, visible, stamped);
+        if let Some(stamped) = self.identity.show(provider, visible) {
+            self.journal.shown(provider, visible, stamped);
+        }
     }
 
     /// The application set the token source of `provider`, the `generation`th when a reopen sets

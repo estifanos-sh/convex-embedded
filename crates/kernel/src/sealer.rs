@@ -337,7 +337,12 @@ impl Sealer {
     fn load(&mut self, store: &Arc<EmbeddedStore>, partition: String, seed: &seal::Seed) -> bool {
         let user = match principal(store) {
             Ok(Some(user)) => user,
-            Ok(None) => return false,
+            Ok(None) => {
+                if self.failed.take().is_some() {
+                    self.restated = true;
+                }
+                return false;
+            }
             Err(error) => return self.fail(error.code(), error.into()),
         };
         let mut held = match store.keyrings().held(&partition) {
