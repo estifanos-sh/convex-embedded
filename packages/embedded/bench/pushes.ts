@@ -69,7 +69,7 @@ export class PushesCheck {
     const sessions: Record<string, Session> = {};
     for (const [index, name] of (["rest", "backlog"] as const).entries()) {
       const device = new Replica(join(stores, `pushes-${run}`, `${name}.db`), url);
-      const since = Date.now() / 1000;
+      const since = await marks.fence(hosted);
       await device.open(true);
       const bounded = async <T>(what: string, wait: Promise<T>): Promise<void> => {
         stage = `${name}: ${what}`;
@@ -103,7 +103,7 @@ export class PushesCheck {
       }
       if (name === "rest") await bounded("idle", device.idle());
       const settledFrom = device.settled.length;
-      const asked = Date.now() / 1000;
+      const asked = await marks.fence(hosted);
       const editStarted = performance.now();
       await bounded(
         "keystroke",
@@ -111,9 +111,9 @@ export class PushesCheck {
       );
       await bounded("settled", device.holding(device.settled, settledFrom + 1));
       const settledMs = performance.now() - editStarted;
-      const settled = Date.now() / 1000;
+      const settled = await marks.fence(hosted);
       await bounded("idle after", device.idle());
-      const idled = Date.now() / 1000;
+      const idled = await marks.fence(hosted);
       for (const stop of stops) stop();
       await device.destroy();
       const pushes = await PushesCheck.pushes(marks, since, hosted);

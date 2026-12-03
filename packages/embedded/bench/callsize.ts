@@ -283,7 +283,7 @@ export class CallSizeCheck {
       await device.mutation(type, { id: block, text, base });
     }
     stage = "drain";
-    const since = Date.now() / 1000;
+    const since = await marks.fence(hosted);
     const begun = performance.now();
     wire.calls.length = 0;
     await device.online(true);

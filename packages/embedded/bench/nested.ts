@@ -392,7 +392,7 @@ export class NestedCheck {
           device.idle(),
           new Promise((resolve) => setTimeout(resolve, settleMs)),
         ]);
-        const since = Date.now() / 1000;
+        const since = await marks.fence(hosted);
         try {
           await device.mutation(reference, { run });
         } catch (error) {
@@ -618,7 +618,7 @@ export class NestedCheck {
     for (let n = 0; n < WIDE; n++) wideStops.push(await held(get, { run: wide, n }));
     await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
     const wideBefore = device.pushes.error;
-    const wideSince = Date.now() / 1000;
+    const wideSince = await marks.fence(hosted);
     let wideThrew: string | undefined;
     try {
       await device.mutation(large, { run: wide, writes: WIDE });
@@ -664,7 +664,7 @@ export class NestedCheck {
       await counted(`large ${text}`, run);
       stage = `large ${text}`;
       const before = device.pushes.error;
-      const since = Date.now() / 1000;
+      const since = await marks.fence(hosted);
       let threw: string | undefined;
       try {
         await device.mutation(large, { run, writes: WRITTEN });

@@ -175,7 +175,7 @@ export class InsertsCheck {
             at.until(get, { paper }, () => true),
           ]),
         );
-        const since = Date.now() / 1000;
+        const since = await marks.fence(hosted);
         const split = new Map(at.split);
         const settledFrom = at.settled.length;
         const started = performance.now();
@@ -194,7 +194,7 @@ export class InsertsCheck {
         const blocks: string[] = await hosted.query(outline, { paper });
         if (blocks.length !== inserts)
           failures.push(`${stage}: the deployment holds ${blocks.length} of ${inserts} blocks`);
-        const ended = Date.now() / 1000;
+        const ended = await marks.fence(hosted);
         stage = `online ${inserts}: head`;
         await at.online(false);
         await at.mutation(trim, { paper });
@@ -221,10 +221,10 @@ export class InsertsCheck {
         for (const [outcome, count] of Object.entries(outcomes))
           if (!outcome.startsWith("applied"))
             failures.push(`${stage}: ${count} inserts settled ${outcome}`);
-        const probed = Date.now() / 1000;
+        const probed = await marks.fence(hosted);
         await hosted.mutation(insert, { paper, after: blocks.at(-1) ?? null, text: "hosted" });
         await hosted.query(outline, { paper });
-        const controlled = Date.now() / 1000;
+        const controlled = await marks.fence(hosted);
         const control = String(await hosted.mutation(plainCreate, { run: `${run}:${inserts}` }));
         const plainStarted = performance.now();
         let last: string | null = null;

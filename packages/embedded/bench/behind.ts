@@ -222,7 +222,7 @@ export class BehindCheck {
         stage = `${tag}: the seed, the deployment renders ${rows} items`;
         await BehindCheck.#shows(client, tag, rows);
         stage = `${tag}: return`;
-        const since = Date.now() / 1000;
+        const since = await marks.fence(hosted);
         const settledFrom = behind.settled.length;
         const started = performance.now();
         await behind.online(true);
@@ -262,7 +262,7 @@ export class BehindCheck {
         await writer.destroy();
       }
     stage = "the plain control";
-    const since = Date.now() / 1000;
+    const since = await marks.fence(hosted);
     const paper = String(await hosted.mutation(plainCreate, { run }));
     const plainFrom = performance.now();
     for (let at = 0; at < 10 * RECORDS; at += 1)

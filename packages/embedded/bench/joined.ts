@@ -111,7 +111,7 @@ export class JoinedCheck {
       reference: FunctionReference<"mutation">,
       args: Record<string, Value>,
     ) => {
-      const since = Date.now() / 1000;
+      const since = await marks.fence(hosted);
       await device.mutation(reference, args);
       await bounded(device.idle());
       return await read(since, fixture);

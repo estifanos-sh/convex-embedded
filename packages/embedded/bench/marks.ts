@@ -19,7 +19,7 @@ export class Marks {
   readonly #waiting = new Set<{ check: () => void; fail: (error: Error) => void }>();
   #ended = false;
   readonly #events: Record<string, unknown>[] = [];
-  #marked = 0;
+  readonly #marked: number[] = [];
   #read = 0;
   #partial = "";
 
@@ -54,7 +54,7 @@ export class Marks {
 
   count(): number {
     this.#take();
-    return this.#marked;
+    return this.#marked.length;
   }
 
   #take(): void {
@@ -73,7 +73,7 @@ export class Marks {
           const event = record(JSON.parse(line));
           if (event?.kind !== "Completion") continue;
           this.#events.push(event);
-          if (event.identifier === "sequencer:mark") this.#marked += 1;
+          if (event.identifier === "sequencer:mark") this.#marked.push(Number(event.timestamp));
         } catch {
           continue;
         }
@@ -105,13 +105,13 @@ export class Marks {
     });
   }
 
-  /** A mark written now, once the log holds it: the time from which later completions count. A
-   * mark right after a check's seeds waits out the deployment's write limit as they do. */
+  /** A mark written now, once the log holds it: the deployment's own timestamp of its completion,
+   * from which later completions count. A mark right after a check's seeds waits out the
+   * deployment's write limit as they do. */
   async fence(hosted: ConvexHttpClient): Promise<number> {
-    const since = Date.now() / 1000;
     const before = this.count();
     await new Paced(hosted).mutation(mark, {});
-    await this.until(since, () => this.count() > before);
-    return since;
+    await this.until(0, () => this.count() > before);
+    return this.#marked[before] ?? 0;
   }
 }

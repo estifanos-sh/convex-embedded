@@ -234,7 +234,7 @@ export class EpochsCheck {
       failures.push(`${stage}: ${landed.length} of ${written} writes landed`);
 
     stage = "pushed";
-    const pushedSince = Date.now() / 1000;
+    const pushedSince = (await marks?.fence(hosted)) ?? 0;
     const c = device("c");
     await c.open(true);
     await c.idle();
