@@ -286,8 +286,11 @@ Viewed:
   rule: >-
     A push's check, at its first record's turn, reads in its transaction the held fields of the
     call's records that its stale snapshot leaves behind or that it cannot trust (Replay): those of
-    the reading record's fields and rows whole, under the reserve its turn already held back; those
-    of the records after it only while the transaction holds back that record's reserve and the
+    the reading record's fields and rows whole, under the limits its turn's reserve leaves past what
+    that reserve held back for this check (an unstarted row's control and row), so a check that
+    reads more than that, a started field its stale snapshot left behind, spends from the
+    transaction as Convex counts it and, past what the record holds back for its log and hold,
+    refuses the record `limitExceeded` before it runs, writing nothing; those of the records after it only while the transaction holds back that record's reserve and the
     line (Line), each read under the limits that leaves (`transactionLimits`) and starting only
     while they hold one more field's check, so the check never crosses a limit for a record it may
     not run. A field it left unread is read in no later step of the call: a later record naming it,

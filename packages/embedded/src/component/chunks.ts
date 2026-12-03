@@ -440,6 +440,9 @@ export const hold = mutation({
           level: v.optional(v.number()),
           adoption: v.optional(adoptionValidator()),
           unstarted: v.optional(v.literal(true)),
+          named: v.optional(
+            v.object({ writer: v.string(), index: v.number(), version: versionValidator() }),
+          ),
           read: v.optional(v.any()),
           left: v.optional(v.string()),
           answer: v.optional(

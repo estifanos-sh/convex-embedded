@@ -305,22 +305,22 @@ const carry = async (): Promise<boolean> => {
   }
   const each = (spent: { ranges: number; gets: number }, by: number): string =>
     `${spent.ranges} ranges ${spent.gets} gets (${(spent.ranges / by).toFixed(2)} / ${(spent.gets / by).toFixed(2)} each)`;
-  /** The ranges the meter held back against those the call spent, a point read counted as Convex
-   * counts it, a range: never fewer, and within 1.6x past 1,000 fields or rows, where the once
-   * term, which holds the cloud's module loads and admit this store does not count, is spread. */
-  const reserve = (spent: number, reserved: number, by: number) => ({
-    held: spent <= reserved && (by < 1000 || reserved <= 1.6 * spent),
-    text: `spent ${spent} ranges and gets, reserved ${(reserved / spent).toFixed(2)}x${by < 1000 ? "" : " (at most 1.60x)"}`,
+  /** The ranges the meter held back against those the call's transaction spent, a point read
+   * counted as Convex counts it, a range, and the check's reads on its stale snapshot none: never
+   * fewer, and, where the hold runs, within 1.6x past 1,000 fields or rows, where the once term,
+   * which holds the cloud's module loads and admit this store does not count, is spread. */
+  const reserve = (spent: number, reserved: number, by: number, holds = true) => ({
+    held: spent <= reserved && (by < 1000 || !holds || reserved <= 1.6 * spent),
+    text: `the transaction spent ${spent} ranges and gets, reserved ${(reserved / spent).toFixed(2)}x${by < 1000 || !holds ? "" : " (at most 1.60x)"}`,
   });
   for (const stand of ["unstarted", "started"] as const)
     for (const fields of [1, 10, 100, 1000]) {
-      const { check, view, admit, log, hold, reserved, unfolded, past } = await new Carry(
+      const { check, view, admit, log, hold, reserved, unfolded, past, charged } = await new Carry(
         1,
         fields,
       ).wide(stand);
       const ranges = check.ranges + admit.ranges + log.ranges + hold.ranges;
-      const gets = check.gets + admit.gets + log.gets + hold.gets;
-      const reserving = reserve(ranges + gets, reserved, fields);
+      const reserving = reserve(charged, reserved, fields);
       held &&= unfolded === 0 && past.size === 0 && reserving.held;
       process.stdout.write(
         `carry: wide, 1 record naming ${fields} ${stand} held field(s) of one row: check ${each(check, fields)}, of it view ${each(view, fields)}; admit ${each(admit, fields)}; log ${each(log, fields)}; hold ${each(hold, fields)}; ${ranges} ranges (${(ranges / fields).toFixed(2)} a field), ${unfolded} field(s) left unfolded; reserved ${reserved} ranges, ${reserved > LIMITS.indexRanges ? "past" : "within"} Convex's ${LIMITS.indexRanges} (reported, not gated); ${reserving.text}\n`,
@@ -383,6 +383,7 @@ const carry = async (): Promise<boolean> => {
         moved,
         past,
         receipt,
+        charged,
       } = crossed;
       const all = Object.values(written).reduce((sum, n) => sum + n, 0);
       held &&=
@@ -395,7 +396,7 @@ const carry = async (): Promise<boolean> => {
         (receipt === undefined || receipt.repeated);
       const ranges = check.ranges + admit.ranges + log.ranges + hold.ranges;
       const gets = check.gets + admit.gets + log.gets + hold.gets;
-      const reserving = reserve(ranges + gets, reserved, rows);
+      const reserving = reserve(charged, reserved, rows, stand !== "deferred");
       if (
         stand === "deferred" ||
         stand === "unstarted" ||
@@ -431,8 +432,12 @@ const carry = async (): Promise<boolean> => {
   ])
     for (const stand of ["unstarted", "started"] as const)
       for (const rows of counts) {
-        const { check, admit, log, hold, reserved, written, rewritten, predicted, past, refused } =
-          await new Carry(1, 1, rows, shape).wide(stand);
+        const { reserved, written, rewritten, predicted, past, refused, charged } = await new Carry(
+          1,
+          1,
+          rows,
+          shape,
+        ).wide(stand);
         if (refused !== undefined) {
           held &&= reserved > LIMITS.indexRanges;
           process.stdout.write(
@@ -441,11 +446,7 @@ const carry = async (): Promise<boolean> => {
           continue;
         }
         const all = Object.values(written).reduce((sum, n) => sum + n, 0);
-        const spent = [check, admit, log, hold].reduce(
-          (sum, phase) => sum + phase.ranges + phase.gets,
-          0,
-        );
-        const reserving = reserve(spent, reserved, rows);
+        const reserving = reserve(charged, reserved, rows);
         held &&=
           rewritten === 0 &&
           past.size === 0 &&

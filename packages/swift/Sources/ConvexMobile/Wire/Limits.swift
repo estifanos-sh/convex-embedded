@@ -65,7 +65,7 @@ extension Wire {
     static let heldBytesRead: Int = 1280
     static let heldDocumentsWritten: Int = 2
     static let heldBytesWritten: Int = 512
-    static let heldRowIndexRanges: Int = 5
+    static let heldRowIndexRanges: Int = 2
     static let heldFieldDocumentsRead: Int = 13
     static let heldFieldBytesRead: Int = 4096
     static let heldFieldDocumentsWritten: Int = 4

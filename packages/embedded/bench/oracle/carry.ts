@@ -205,6 +205,9 @@ export interface Wide {
   readonly log: Spent;
   /** The fold of every field in the call's write: its rows' reads and `chunks/hold`. */
   readonly hold: Spent;
+  /** The index ranges and point reads the call's transaction spent, as Convex charges them: the
+   * check's reads on its stale snapshot charge none (docs/spec/runtime/meta.yaml, Stale). */
+  readonly charged: number;
   /** The documents the call wrote, by table, each write counted once as Convex counts them. */
   readonly written: Readonly<Record<string, number>>;
   /** The writes of a chunk document the call had written already, each of which Convex counts
@@ -585,6 +588,7 @@ export class Carry {
     let short: string | undefined;
     let read = 0;
     let refused = false;
+    let charged = 0;
     let answered: Bare[] = [];
     const call = async (
       counter: number,
@@ -603,6 +607,7 @@ export class Carry {
         | "moved"
         | "past"
         | "receipt"
+        | "charged"
       >
     > =>
       await store.write(async (ctx) => {
@@ -622,6 +627,7 @@ export class Carry {
           return { check: none, view: none, admit: none, log: none, hold: none };
         }
         const began = spent();
+        const charging = ctx.used.databaseQueries;
         await heads.reads(
           counter,
           new Set(entries.map(({ field }) => field)),
@@ -706,6 +712,7 @@ export class Carry {
           ).length;
         const logged = less(spent(), admitted);
         const log = deployment.spent.get("chunks:log") ?? none;
+        charged = ctx.used.databaseQueries - charging;
         return {
           check: less(checked, began),
           view: deployment.spent.get("chunks:view") ?? none,
@@ -746,6 +753,7 @@ export class Carry {
         stand,
         ...phases,
         written: {},
+        charged,
         rewritten: 0,
         scheduled: 0,
         reserved: reserved.databaseQueries ?? 0,
@@ -773,6 +781,7 @@ export class Carry {
       stand,
       ...phases,
       written,
+      charged,
       rewritten,
       scheduled: deployment.jobs - jobs,
       reserved: reserved.databaseQueries ?? 0,

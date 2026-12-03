@@ -348,14 +348,15 @@ struct Hold {
 /// its log past its control's cursor. `Meter.LOGGED` (`component/meter.ts`) is the same.
 const LOGGED: usize = 1;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay: what a started field's check and hold read
-/// past an unstarted one's (docs/spec/fields/log.yaml, Started), of its row, of the field (its
-/// control and the chunk its ops reach), and of a map's entries (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a
-/// start since any answer the device holds (docs/spec/fields/log.yaml, Collected), so the device
-/// holds back both stands' most: these ranges, and the start's documents.
-const RESUMED_ROW: usize = 2;
-const RESUMED_FIELD: usize = 2;
-const RESUMED_KEYED: usize = 2;
+/// docs/spec/runtime/limits/transactions.yaml, Replay: what a started field's hold reads past an
+/// unstarted one's (docs/spec/fields/log.yaml, Started): its control, and a map's entries once more
+/// (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a start since any
+/// answer the device holds (docs/spec/fields/log.yaml, Collected), so the device holds back both
+/// stands' most: these ranges, and the start's documents. An unstarted row's check reads its row
+/// in the transaction besides (`Meter.UNSTARTED`), which a started field of the row, holding
+/// `RESUMED_FIELD` as large, already holds back.
+const RESUMED_FIELD: usize = 1;
+const RESUMED_KEYED: usize = 1;
 
 impl Hold {
     /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's check, log and hold of
@@ -380,7 +381,7 @@ impl Hold {
                 Metric::DatabaseQueries,
                 once * Limits::HELD_INDEX_RANGES
                     + read
-                        * (woke * (Limits::HELD_ROW_INDEX_RANGES + RESUMED_ROW)
+                        * (woke * Limits::HELD_ROW_INDEX_RANGES
                             + LOGGED
                             + RESUMED_FIELD
                             + self.keyed * RESUMED_KEYED),

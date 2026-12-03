@@ -2,7 +2,7 @@ import { ConvexError, type Value } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { ReplicaId } from "../component/replicaid";
-import { Meter, type Opened } from "../component/meter";
+import { type Bodied, type Counted, Meter, type Opened } from "../component/meter";
 import { Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
 import { Lineage } from "../component/sequenced/lineage";
@@ -414,7 +414,14 @@ export class Call {
         record: holdingRecord,
         preparing,
         stood,
-      } = await this.#holding(pushed, true, fields, reserve, new Set(need.keys()));
+      } = await this.#holding(
+        pushed,
+        true,
+        fields,
+        reserve,
+        new Set(need.keys()),
+        Meter.plus(reserve, Meter.times(this.#checks(pushed), -1)),
+      );
       const withheld = this.#heads?.withheld(pushed.counter) ?? [];
       const refs = new Set([
         ...Call.#refs(fields),
@@ -994,13 +1001,15 @@ export class Call {
   /** The record prepared, and what it reads of each held field it does not name of the rows it
    * names, `fields` its fields bound: every one where its replay begins a run (`whole`), past that
    * what moved ({@link Heads.reads}); `reserve`, what the record holds back past its handler, which
-   * the call's check of the fields of the records after it leaves with the line ({@link Viewed}). */
+   * the call's check of the fields of the records after it leaves with the line ({@link Viewed});
+   * `checked`, what it holds back past its own fields' check, which that check runs under. */
   async #holding(
     pushed: Entry,
     whole: boolean,
     fields: readonly { table: string; rowId: string }[],
     reserve: Partial<Usage>,
     need?: ReadonlySet<string>,
+    checked?: Partial<Usage>,
   ): Promise<{ record: Entry; preparing?: Preparing; stood?: Stood[] }> {
     const heads = this.#heads;
     if (heads === undefined) return { record: pushed };
@@ -1018,6 +1027,7 @@ export class Call {
       new Set(this.#lineages.found([...(pushed.reads ?? []), ...(pushed.unfolded ?? [])]).map(at)),
       new Set((pushed.unfolded ?? []).map(({ field }) => field)),
       Meter.plus(reserve, Call.#LATER),
+      checked,
     );
     if (pushed.held === undefined) return { record: pushed, stood };
     const record = { ...pushed, held };
@@ -1251,6 +1261,17 @@ export class Call {
    * predicted to leave them holding. Those of a row it inserts read nothing ({@link Born}). Its
    * rows' bytes read are the most before it `ran`, and after, those {@link Heads.hold} holds. */
   #holds(pushed: Entry, ran = false): Partial<Usage> {
+    const { read, born, once } = this.#terms(pushed, ran);
+    return Meter.chunks(read, born, once);
+  }
+
+  /** {@link Viewed}: of {@link #holds}, what the call's check of `pushed`'s held fields reads in
+   * its transaction ({@link Meter.checks}). */
+  #checks(pushed: Entry): Partial<Usage> {
+    return Meter.checks(this.#terms(pushed).read);
+  }
+
+  #terms(pushed: Entry, ran = false): { read: Bodied; born: Counted; once: boolean } {
     const inserted = new Set(
       pushed.held === undefined || pushed.held.length === 0
         ? []
@@ -1278,17 +1299,17 @@ export class Call {
       if (kind !== undefined && Fold.content(kind) === "keyed") started.keyed += 1;
       if (read.rows.has(row)) started.rows.add(row);
     }
-    return Meter.chunks(
-      {
+    return {
+      read: {
         fields: read.fields.size,
         rows: read.rows.size,
         bodies,
         bytes,
         started: { fields: started.fields, keyed: started.keyed, rows: started.rows.size },
       },
-      { fields: born.fields.size, rows: born.rows.size },
-      this.#logged.fields.size === 0,
-    );
+      born: { fields: born.fields.size, rows: born.rows.size },
+      once: this.#logged.fields.size === 0,
+    };
   }
 
   /** {@link Meter.bodies} of a held field as the call holds it ({@link Heads.held}); of no value,

@@ -36,7 +36,7 @@ import { Values } from "../sequence/values";
 import type { Kind } from "../sequence/schema";
 import { hostedError, inadmissible } from "../lib/error";
 import { LIMITS } from "../lib/limits";
-import type { Usage } from "../lib/limit";
+import { Limit, type Usage } from "../lib/limit";
 import type { Bare, HeldVerdicts, Refused } from "../component/sequenced/answers";
 import { compare } from "../lib/compare";
 import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "./batch";
@@ -353,7 +353,11 @@ export class Heads {
    * no other field's read is trusted. `first`, the reading record's fields and rows: a check in the
    * transaction of any other field holds `reserve` back ({@link ViewedLaw}). */
   async #view(
-    first?: { readonly named: ReadonlySet<string>; readonly rows: ReadonlySet<string> },
+    first?: {
+      readonly named: ReadonlySet<string>;
+      readonly rows: ReadonlySet<string>;
+      readonly reserve?: Partial<Usage>;
+    },
     reserve: Partial<Usage> = {},
   ): Promise<Map<string, Viewed>> {
     if (this.#viewed !== undefined) return this.#viewed;
@@ -403,7 +407,18 @@ export class Heads {
       const out: { place: Place; at: number; checked: Checked }[] = [];
       if (own.length > 0 || writer === undefined) {
         const mine = own.map(({ place }) => place);
-        const checked = await Folds.check(this.ctx, asking(mine, unstarted), false, rowsOf(own));
+        const checked =
+          first?.reserve === undefined
+            ? await Folds.check(this.ctx, asking(mine, unstarted), false, rowsOf(own))
+            : await Folds.check(
+                this.ctx,
+                asking(mine, unstarted),
+                false,
+                rowsOf(own),
+                first.reserve,
+              );
+        if (checked === undefined || checked.fields.length < mine.length)
+          throw inadmissible("limitExceeded", Limit.text("databaseQueries"));
         take(mine, checked);
         out.push(...mine.map((place, at) => ({ place, at, checked })));
       }
@@ -674,7 +689,8 @@ export class Heads {
    * writer's rows an earlier call logged and no fold folded included, for this record and every
    * later one of its run, as Convex's queued mutations each read what the ones before wrote.
    * `reserve`, what the reading record holds back past its handler, which the call's check of the
-   * fields of the records after it leaves the transaction ({@link ViewedLaw}). */
+   * fields of the records after it leaves the transaction, and `checked`, what it holds back past
+   * the check of its own, which that check leaves ({@link ViewedLaw}). */
   async reads(
     counter: number,
     named: ReadonlySet<string>,
@@ -685,11 +701,16 @@ export class Heads {
     read: ReadonlySet<string> = new Set(),
     unfolded: ReadonlySet<string> = new Set(),
     reserve: Partial<Usage> = {},
+    checked?: Partial<Usage>,
   ): Promise<Stood[]> {
     if (!this.#opened && this.places.length > 0) {
       this.#opened = true;
       const viewed = await this.#view(
-        { named, rows: new Set([...rows, ...read, ...(need ?? [])]) },
+        {
+          named,
+          rows: new Set([...rows, ...read, ...(need ?? [])]),
+          ...(checked === undefined ? {} : { reserve: checked }),
+        },
         reserve,
       );
       for (const place of this.places) {
@@ -1296,6 +1317,9 @@ export class Heads {
             ...(level === undefined ? {} : { level }),
             ...(adoption === undefined ? {} : { adoption }),
             ...(holding.started ? {} : { unstarted: true as const }),
+            ...(holding.started && holding.head.indexed !== undefined
+              ? { named: { writer: this.call.writer, ...holding.head.indexed } }
+              : {}),
             read: holding.checked.value,
             answer,
           },

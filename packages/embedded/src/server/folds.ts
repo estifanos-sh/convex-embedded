@@ -441,15 +441,11 @@ export class Folds {
   }
 
   /** {@link Viewed}: the most a field's check reads in the transaction with the load of the call
-   * that reads it: the read terms of a started field's share of the call's reserve
-   * ({@link Meter.chunks}). */
+   * that reads it: of a started field its stale snapshot left behind, its row, control, adoptions,
+   * the writer's dictionary entry and unfolded rows, and a map's entries
+   * (`component/chunked/check.ts`). */
   static readonly #FIELD: Partial<Usage> = {
-    databaseQueries:
-      LIMITS.callIndexRanges +
-      LIMITS.heldRowIndexRanges +
-      Meter.RESUMED.rows +
-      Meter.RESUMED.fields +
-      Meter.RESUMED.keyed,
+    databaseQueries: LIMITS.callIndexRanges + 6,
     documentsRead: LIMITS.heldFieldDocumentsRead,
     bytesRead: LIMITS.heldFieldBytesRead,
   };
@@ -668,6 +664,7 @@ export class Folds {
       level?: number;
       adoption?: Adoption;
       unstarted?: true;
+      named?: { writer: string; index: number; version: Version };
       read: Value;
       answer?: Asked;
       seat?: Seated;
@@ -724,6 +721,7 @@ export class Folds {
               level,
               adoption,
               unstarted,
+              named,
               read: judged,
               answer,
               value,
@@ -747,6 +745,7 @@ export class Folds {
                 ...(level === undefined ? {} : { level }),
                 ...(adoption === undefined ? {} : { adoption }),
                 ...(unstarted === undefined ? {} : { unstarted }),
+                ...(named === undefined ? {} : { named }),
                 ...(answer === undefined ? {} : { answer }),
                 ...(left === undefined ? {} : { left }),
               };

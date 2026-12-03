@@ -54,6 +54,9 @@ export class Head {
     private readonly snap: Snapshot,
     /** The row's value, which the chunks render as the control stands once adopted. */
     private readonly value: Value,
+    /** The writer's dictionary index and the version of the control it was read beside, where
+     * the dictionary indexes the writer, which a hold takes unread at that version. */
+    readonly indexed?: { readonly index: number; readonly version: Version },
   ) {
     this.#counter = counter;
     this.tie = writerTie(writer);
@@ -92,6 +95,7 @@ export class Head {
     const admission = await reads.admission(asked.writer);
     const counter = admission?.deployed ?? 0;
     const stored = await Field.open(reads, asked.field, kind);
+    const version = stored?.control.version;
     const place = { field: asked.field, table: "", rowId: "", name: "" };
     const field =
       stored ?? Field.seeded(reads, Field.first(place, kind, value, asked.digest), kind, value);
@@ -110,7 +114,16 @@ export class Head {
         throw new EmbeddedInvariantError("chunked: a kept state its check read unheld");
       await new Own(reads).apply(field, asked.writer, own, held);
     }
-    return new Head(field, stored !== undefined, own, asked.writer, counter, reads, adopted);
+    return new Head(
+      field,
+      stored !== undefined,
+      own,
+      asked.writer,
+      counter,
+      reads,
+      adopted,
+      version === undefined || named === null ? undefined : { index: named.index, version },
+    );
   }
 
   /** The restored pair (build5.md §2.5): a call keyed against a row version other than the one

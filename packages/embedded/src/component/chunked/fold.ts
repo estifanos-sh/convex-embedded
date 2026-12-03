@@ -100,6 +100,11 @@ export interface Asked {
    * it, the seed its rows digest, and nothing those runs wrote is adopted as an outside write
    * ({@link Holding}). */
   readonly read?: Value;
+  /** {@link Holding}: the pushing writer's dictionary index as the push's check read it on a
+   * control at `version`, which the fold takes unread while the control stands there: only a fold
+   * that moves the version writes an entry, and only a collection, which deletes the control,
+   * removes one. */
+  readonly named?: { readonly writer: string; readonly index: number; readonly version: Version };
 }
 
 /** A row of the push a fold runs in, as its log would write it ({@link Holding}). */
@@ -265,6 +270,12 @@ export class Folding {
   async run(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
     const stored = read === undefined ? await this.store.head(asked.field) : read;
     const born = stored === null;
+    if (
+      stored !== null &&
+      asked.named !== undefined &&
+      sameVersion(stored.version, asked.named.version)
+    )
+      this.#named.set(asked.named.writer, asked.named.index);
     const bodies = new Bodies(this.store, asked.field, born);
     const own = asked.own ?? [];
     let opened: { control: Fields<"chunkHeads">; field: Field | undefined };

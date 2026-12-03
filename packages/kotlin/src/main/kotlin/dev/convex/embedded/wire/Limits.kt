@@ -68,7 +68,7 @@ internal object Limits {
   const val heldBytesRead: Long = 1280L
   const val heldDocumentsWritten: Long = 2L
   const val heldBytesWritten: Long = 512L
-  const val heldRowIndexRanges: Long = 5L
+  const val heldRowIndexRanges: Long = 2L
   const val heldFieldDocumentsRead: Long = 13L
   const val heldFieldBytesRead: Long = 4096L
   const val heldFieldDocumentsWritten: Long = 4L
