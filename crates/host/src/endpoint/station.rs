@@ -77,16 +77,19 @@ impl Station {
         })
     }
 
+    #[must_use]
     pub const fn key(&self) -> Key {
         self.key
     }
 
+    #[must_use]
     pub const fn port(&self) -> u16 {
         self.net.bound().port()
     }
 
     /// Whether the station runs the local network's DNS-SD itself; where it does not (Android),
     /// the platform does (docs/spec/sync/peers.yaml, Advertised).
+    #[must_use]
     pub const fn discovers(&self) -> bool {
         #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         {
@@ -115,6 +118,7 @@ impl Station {
         self.net.endpoint().undriven()
     }
 
+    #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
         self.net.deadline()
     }
