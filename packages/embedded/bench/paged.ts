@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { Paged } from "../src/server/paged";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
@@ -1049,7 +1050,7 @@ class Wire {
       const value = record(change.value) ? change.value : {};
       for (const page of Array.isArray(value.pages) ? value.pages : [value])
         if (record(page) && Array.isArray(page.changes))
-          this.note("row bodies", page.changes.length);
+          this.note("row bodies", Paged.decode(page.changes).length);
       const read = this.reads.get(change.queryId);
       if (read === undefined || change.type !== "QueryUpdated") continue;
       const held = this.pages.get(read);

@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { Paged } from "../src/server/paged";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
@@ -113,7 +114,7 @@ export class WatchCheck {
                 ? [value]
                 : [];
             for (const page of pages)
-              for (const row of (page.changes as Json[] | undefined) ?? []) {
+              for (const row of Paged.decode((page.changes as Json[][] | undefined) ?? [])) {
                 bodies += 1;
                 bytes += JSON.stringify(row.fields ?? null).length;
               }

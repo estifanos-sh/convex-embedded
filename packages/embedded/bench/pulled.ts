@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { Paged } from "../src/server/paged";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
@@ -245,7 +246,7 @@ export class PulledCheck {
       const opened = record(open.answer);
       const [first] = items(opened?.pages);
       const [input] = items(opened?.spans);
-      const changes = items(first?.changes);
+      const changes = Array.isArray(first?.changes) ? items(Paged.decode(first.changes)) : [];
       if (input === undefined || first === undefined)
         return { asked, error: `the open answered ${JSON.stringify(first).slice(0, 200)}` };
       const known = new ArrayBuffer(changes.length * 8);

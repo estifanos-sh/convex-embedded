@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { Paged } from "../src/server/paged";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
@@ -69,7 +70,7 @@ class Tally {
       const part = length(page.result) + length(page.resultKeys) + length(page.resultRows);
       this.parts.part += part;
       counted += part;
-      for (const change of Array.isArray(page.changes) ? page.changes : []) {
+      for (const change of Array.isArray(page.changes) ? Paged.decode(page.changes) : []) {
         if (!Tally.record(change)) continue;
         const { caps, fields, ...named } = change;
         const [capped, carried, naming] = [length(caps), length(fields), length(named)];
