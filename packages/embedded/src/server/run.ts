@@ -274,6 +274,20 @@ export class Run {
     });
   }
 
+  /** {@link Replay}: past what the record still spends ({@link #owing}), what its handler's
+   * metrics show spent of its held fields' starts, each once its run wrote the field, as the
+   * device's meter charges it. Its metrics alone; what the record may spend is {@link #owing}. */
+  #shown(): Partial<Usage> {
+    const replay = this.replayed?.replay;
+    const shown = replay?.shown;
+    if (replay === undefined || shown === undefined) return {};
+    let spent: Partial<Usage> = {};
+    (replay.pushed.held ?? []).forEach(({ table, rowId, name }, at) => {
+      if (this.capture.ledger.has(table, rowId, name)) spent = Meter.plus(spent, shown[at] ?? {});
+    });
+    return spent;
+  }
+
   /** {@link Replay}: refuses the record `limitExceeded`, writing nothing, unless its transaction
    * holds back what it still spends ({@link #owing}), so its log never crosses a limit as its
    * module loads, which fails the transaction uncatchably. */
@@ -353,7 +367,7 @@ export class Run {
           turn.after(async () =>
             Meter.less(
               Meter.spent(await ctx.meta.getTransactionMetrics(), this.#standing),
-              this.#owing(),
+              Meter.plus(this.#owing(), this.#shown()),
             ),
           ),
       },

@@ -592,6 +592,9 @@ export const replayValidator = () =>
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
     admission: v.optional(heldValidator()),
+    /** `Meter.STARTS` (`component/meter.ts`): what each of `pushed.held` adds to its hold as it
+     * starts it, which its handler's metrics show spent once its run writes it. */
+    shown: v.optional(v.array(usageValidator())),
   });
 export type Replay = Infer<ReturnType<typeof replayValidator>>;
 
@@ -625,7 +628,7 @@ const usageValidator = () =>
 /** {@link Runs}; `first`, a run that begins its call, runs its first record past the room ({@link Room}). */
 export const runValidator = () =>
   v.object({
-    ...replayValidator().omit("seq", "pushed", "run", "heads", "stood", "need").fields,
+    ...replayValidator().omit("seq", "pushed", "run", "heads", "stood", "need", "shown").fields,
     first: v.optional(v.literal(true)),
     bytes: v.number(),
     rows: preparedValidator().fields.rows,
@@ -641,6 +644,7 @@ export const runValidator = () =>
         seen: preparedValidator().fields.seen,
         heads: v.optional(v.array(headValidator())),
         stood: v.optional(v.array(stoodValidator())),
+        shown: v.optional(v.array(usageValidator())),
       }),
     ),
   });

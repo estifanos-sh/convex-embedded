@@ -268,13 +268,14 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
 import { Settle } from "@estifanos-sh/convex-embedded/internal/settle";
 
 import { components } from "${mount.specifier(settle)}";
-import { analysis } from "${Generated.#specifier(settle, analysis)}";
+import { analysis, contexts } from "${Generated.#specifier(settle, analysis)}";
 
 ${REUSE}
 
 const settled = new Settle({
   component: ${mount.reference},
   analysis,
+  contexts,
 });
 
 export const { run, fold, rows, driving } = settled;

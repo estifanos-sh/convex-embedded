@@ -17,7 +17,11 @@
 //! (docs/spec/runtime/limits/transactions.yaml, Replay), must apply it, never refusing a record the
 //! device's own meter let run, and, for the plain write, the device's metrics must never show its
 //! handler more room than the deployment's do; where it is rejected, the most a push the
-//! deployment applies holds is searched below it and reported.
+//! deployment applies holds is searched below it and reported. Then `ceilings:saves`, a record
+//! that calls `nests:save` `calls` times over the `ROWS` held text rows of `CALLED`: each `CALLS`
+//! count, then the most its dry runs fit, run offline and pushed; judged, each applies, and the
+//! growth per call of each port's handler metrics (the spend before its last call) is reported
+//! side by side, so a per-call term one port holds and the other does not shows as their gap.
 
 use std::process::ExitCode;
 
@@ -323,6 +327,133 @@ impl Pushed {
     }
 }
 
+/// The run whose rows `ceilings:saves` writes, one nested call each.
+const CALLED: &str = "r:called";
+/// The calls `ceilings:saves` makes: what each port's spend grows by per call is the difference.
+const CALLS: [u32; 2] = [1, 16];
+/// The rows `ceilings:saves` may write: more than a transaction's index ranges let one record's
+/// nested calls reach.
+const ROWS: u32 = 160;
+
+/// One `ceilings:saves` record of `calls` calls, each writing a held text, run offline and pushed:
+/// what the device's run and the deployment's replay each had spent once its calls returned,
+/// `queries` and `predicted` added, as each wrote it to the run's first row, and the deployment's
+/// answer (docs/spec/runtime/limits/transactions.yaml, Replay).
+struct Saved {
+    calls: u32,
+    own: Option<f64>,
+    hosted: Option<f64>,
+    answered: Answered,
+}
+
+impl Saved {
+    fn args(calls: u32, dry: bool) -> Value {
+        object(&[
+            ("run", Value::String(CALLED.to_owned())),
+            ("calls", Value::Float64(f64::from(calls))),
+            ("checkpoints", Value::Boolean(false)),
+            ("dry", Value::Boolean(dry)),
+        ])
+    }
+
+    fn spent(value: Option<&Value>) -> Option<f64> {
+        let value = value?;
+        Some(number(value.get("queries")?)? + number(value.get("predicted")?)?)
+    }
+
+    fn run(driven: &mut Driven, socket: &mut Socket, calls: u32) -> Result<Self, String> {
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        let returned = driven.call(
+            CallKind::Mutation,
+            "ceilings:saves",
+            &Self::args(calls, false),
+        )?;
+        socket.heard = Some(Vec::new());
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(driven)?;
+        let heard = socket.heard.take().unwrap_or_default();
+        let answered = match heard.iter().find_map(|frame| {
+            let at = frame.find(r#""outcome":"rejected""#)?;
+            Some(frame[at..].chars().take(240).collect::<String>())
+        }) {
+            Some(said) => Answered::Rejected(said),
+            None if heard
+                .iter()
+                .any(|frame| frame.contains(r#""answers":[{"outcome":"#)) =>
+            {
+                Answered::Applied
+            }
+            None => Answered::Unanswered(
+                heard
+                    .iter()
+                    .find(|frame| frame.contains("MutationResponse"))
+                    .map_or_else(String::new, |frame| frame.chars().take(240).collect()),
+            ),
+        };
+        let hosted = driven
+            .shown(2)
+            .and_then(|bytes| Value::decode(bytes).ok())
+            .and_then(|rows| {
+                Self::spent(
+                    rows.as_array()?
+                        .iter()
+                        .find(|row| row.get("n").and_then(number) == Some(0.0))?
+                        .get("spent"),
+                )
+            });
+        Ok(Self {
+            calls,
+            own: Self::spent(returned.as_ref()),
+            hosted,
+            answered,
+        })
+    }
+
+    /// The most calls the device's own dry runs fit, then its run at that count pushed.
+    fn edge(driven: &mut Driven, socket: &mut Socket) -> Result<Self, String> {
+        let [mut fits, mut past] = [1, ROWS + 1];
+        while past - fits > 1 {
+            let middle = u32::midpoint(fits, past);
+            if matches!(
+                device(driven, socket, "ceilings:saves", &Self::args(middle, true))?,
+                Ended::Fits
+            ) {
+                fits = middle;
+            } else {
+                past = middle;
+            }
+        }
+        if fits == ROWS {
+            return Err(format!("the device fit all {ROWS} calls"));
+        }
+        Self::run(driven, socket, fits)
+    }
+
+    /// What each port's spend grew by from `first`'s calls to these, per call.
+    fn grown(&self, first: &Self) -> (Option<f64>, Option<f64>) {
+        let calls = f64::from(self.calls - first.calls);
+        let per = |a: Option<f64>, b: Option<f64>| Some((a? - b?) / calls);
+        (per(self.own, first.own), per(self.hosted, first.hosted))
+    }
+
+    fn applied(&self) -> bool {
+        matches!(self.answered, Answered::Applied)
+    }
+
+    fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "calls": self.calls,
+            "device": self.own,
+            "deployment": self.hosted,
+            "pushed": match &self.answered {
+                Answered::Applied => "applied".to_owned(),
+                Answered::Rejected(said) => format!("rejected {said}"),
+                Answered::Unanswered(said) => format!("unanswered {said}"),
+            },
+        })
+    }
+}
+
 /// One port's most `reads` that fit, then each count of its window past it.
 struct Searched {
     fits: u32,
@@ -385,11 +516,12 @@ impl Searched {
     }
 }
 
-/// Each tail's deployment and device searches, each write's push at the device's most, and the
-/// closes the socket answered.
+/// Each tail's deployment and device searches, each write's push at the device's most, each
+/// `ceilings:saves` record's spends, and the closes the socket answered.
 type Searches = (
     Vec<(Option<&'static str>, Searched, Searched)>,
     Vec<Pushed>,
+    Vec<Saved>,
     usize,
 );
 
@@ -439,8 +571,35 @@ fn roomless(pack: &str, program: &str, dir: &std::path::Path) -> Result<Searches
         for text in [false, true] {
             pushed.push(Pushed::run(&mut driven, &mut socket, text)?);
         }
+        driven.call(
+            CallKind::Mutation,
+            "nests:seed",
+            &object(&[
+                ("run", Value::String(CALLED.to_owned())),
+                ("from", Value::Float64(0.0)),
+                ("count", Value::Float64(f64::from(ROWS))),
+                ("body", Value::String("a".to_owned())),
+            ]),
+        )?;
         socket.answer(&mut driven)?;
-        Ok((searched, pushed, socket.closes.len()))
+        driven.drive(vec![CoreInput::Watch {
+            watch: 2,
+            provider: 0,
+            request: request(
+                CallKind::Query,
+                "nests:list",
+                &object(&[("run", Value::String(CALLED.to_owned()))]),
+            ),
+            hosted: true,
+        }])?;
+        socket.answer(&mut driven)?;
+        let mut saved = Vec::new();
+        for calls in CALLS {
+            saved.push(Saved::run(&mut driven, &mut socket, calls)?);
+        }
+        saved.push(Saved::edge(&mut driven, &mut socket)?);
+        socket.answer(&mut driven)?;
+        Ok((searched, pushed, saved, socket.closes.len()))
     })();
     socket.close();
     ran
@@ -457,21 +616,30 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     );
     let searched = roomless(pack, program, &dir);
     std::fs::remove_dir_all(&dir).ok();
-    let pass = searched.as_ref().is_ok_and(|(tails, pushed, closes)| {
-        *closes == 0
-            && tails
-                .iter()
-                .all(|(_, deployment, own)| deployment.pass() && own.pass())
-            && pushed.iter().all(Pushed::pass)
-    });
+    let pass = searched
+        .as_ref()
+        .is_ok_and(|(tails, pushed, saved, closes)| {
+            *closes == 0
+                && tails
+                    .iter()
+                    .all(|(_, deployment, own)| deployment.pass() && own.pass())
+                && pushed.iter().all(Pushed::pass)
+                && saved.iter().all(Saved::applied)
+        });
     println!(
         "gate {}",
         serde_json::json!({
             "gate": "a later nested call starting with no room for its module's context is refused typed on both ports, never closing the socket; the device's most that fit, pushed, applies",
-            "deployment": searched.as_ref().ok().map(|(tails, _, _)| tails.iter().map(|(tail, deployment, _)| deployment.report(*tail)).collect::<Vec<_>>()),
-            "device": searched.as_ref().ok().map(|(tails, _, _)| tails.iter().map(|(tail, _, own)| own.report(*tail)).collect::<Vec<_>>()),
-            "pushed": searched.as_ref().ok().map(|(_, pushed, _)| pushed.iter().map(Pushed::report).collect::<Vec<_>>()),
-            "closes": searched.as_ref().ok().map(|(_, _, closes)| closes),
+            "deployment": searched.as_ref().ok().map(|(tails, _, _, _)| tails.iter().map(|(tail, deployment, _)| deployment.report(*tail)).collect::<Vec<_>>()),
+            "device": searched.as_ref().ok().map(|(tails, _, _, _)| tails.iter().map(|(tail, _, own)| own.report(*tail)).collect::<Vec<_>>()),
+            "pushed": searched.as_ref().ok().map(|(_, pushed, _, _)| pushed.iter().map(Pushed::report).collect::<Vec<_>>()),
+            "saved": searched.as_ref().ok().map(|(_, _, saved, _)| saved.iter().map(Saved::report).collect::<Vec<_>>()),
+            "per call": searched.as_ref().ok().and_then(|(_, _, saved, _)| {
+                let (first, last) = (saved.first()?, saved.get(1)?);
+                let (device, deployment) = last.grown(first);
+                Some(serde_json::json!({ "device": device, "deployment": deployment }))
+            }),
+            "closes": searched.as_ref().ok().map(|(_, _, _, closes)| closes),
             "error": searched.as_ref().err(),
             "pass": pass,
         })

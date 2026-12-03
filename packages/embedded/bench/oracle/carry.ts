@@ -692,7 +692,11 @@ export class Carry {
             LIMITS.indexRanges -
             charging -
             (holding.databaseQueries ?? 0) +
-            (Meter.written({ fields, rows: this.rows }).databaseQueries ?? 0);
+            (Meter.written({
+              fields,
+              rows: this.rows,
+              started: stand === "started" ? { fields, rows: this.rows } : NONE,
+            }).databaseQueries ?? 0);
           for (const rowId of rowIds) {
             await ctx.db.get(TABLE, rowId);
             await ctx.db.patch(TABLE, rowId, { touched: counter });

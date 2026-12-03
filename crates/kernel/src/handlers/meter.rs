@@ -365,6 +365,12 @@ const LOGGED: usize = 1;
 const RESUMED_FIELD: usize = 1;
 const RESUMED_KEYED: usize = 1;
 
+/// docs/spec/runtime/limits/transactions.yaml, Replay: what an unstarted field's hold reads past its
+/// log as it starts the field (docs/spec/fields/log.yaml, Started): its maps, the writer's
+/// dictionary entry and the writer's own rows, a range each (`Meter.STARTS`,
+/// `component/meter.ts`), held for every field, for the device cannot see it started.
+const STARTS: usize = 3;
+
 impl Hold {
     /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's check, log and hold of
     /// the field spend (`Meter.chunks`).
@@ -387,7 +393,7 @@ impl Hold {
             (
                 Metric::DatabaseQueries,
                 once * Limits::HELD_INDEX_RANGES
-                    + read * (LOGGED + RESUMED_FIELD + self.keyed * RESUMED_KEYED),
+                    + read * (LOGGED + RESUMED_FIELD + STARTS + self.keyed * RESUMED_KEYED),
             ),
             (
                 Metric::DocumentsWritten,

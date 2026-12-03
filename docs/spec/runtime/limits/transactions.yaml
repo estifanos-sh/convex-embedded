@@ -213,7 +213,17 @@ Replay:
     where the control counts one (fields/log.yaml, Adopted), and the writer's dictionary entry not
     at all where the control stands at the version the check read it beside, never the first
     version; the device, which cannot know a start it holds was not collected since (fields/log.yaml,
-    Collected), holds back both stands' most. The push holds that back before the record runs,
+    Collected), holds back both stands' most. An unstarted text field's hold reads, as it starts
+    the field, its maps, the writer's dictionary entry and the writer's own rows past its log, a
+    range each, which the device holds for every field it writes; the call holds back what its
+    kind's start was measured to read. A handler's metrics show an unstarted field's start spent
+    once its run writes the field, never before, on both ports alike; a held field's log and hold
+    the device's meter charges as its record writes the field, and the deployment's call holds
+    back before the record runs, for it logs and holds what the record named whether or not its
+    replay writes it, and a replay that diverges from the device's run still applies: a replayed
+    handler's metrics may show less room than the device's run of it did, by at most the named
+    fields' log and hold not yet written, and the same once its run has written them, for refusing
+    a write plain Convex would apply is worse than a metric only a handler at the cap can see. The push holds that back before the record runs,
     through the call's end, so a record the call cannot log and hold ends the call at its boundary,
     or, as its first, settles refused, never failing the call untyped; and once a record ran, the
     hold its run grew is held back again, the call refusing typed (`EMBEDDED_INADMISSIBLE`
@@ -233,6 +243,9 @@ Guarded:
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a
     limit as its context's reads apply fails the transaction uncatchably; only the push's settles
     and births (Replay; fields/log.yaml, Born) start on what the push holds back for them instead,
+    less what their start spends, as every call a run hands limits does (a fold's settle and check,
+    a page's query), so a call loading its context never eats what the transaction holds back past
+    it,
     and a query on a stale snapshot, whose context's reads its own transaction spends
     (runtime/meta.yaml, Uncharged), starts free. Each call is checked once, as it starts, never held to
     the end. Every
@@ -268,6 +281,9 @@ Guarded:
     - name: convex-backend PreloadedEnvVars::load
       what: a context's initialization reads besides its modules, its environment and canonical URLs
       url: https://github.com/get-convex/convex-backend/blob/3d1e62a/crates/udf/src/environment.rs
+    - name: convex-backend run_udf
+      what: a nested call's path and arguments validated, then its limits set, then its context run inside them
+      url: https://github.com/get-convex/convex-backend/blob/3d1e62a/crates/isolate/src/environment/udf/async_syscall.rs
     - name: convex CLI innerEsbuild
       what: the bundle Convex deploys, whose chunks a module's imports reach
       url: https://github.com/get-convex/convex-js/blob/main/src/bundler/debugBundle.ts

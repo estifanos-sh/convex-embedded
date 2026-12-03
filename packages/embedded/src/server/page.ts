@@ -796,7 +796,7 @@ export class Page {
         span.query,
         args,
         ask,
-        await new Meter(ctx).residual(Meter.CALL),
+        await new Meter(ctx).handed(span.query, this.installation.loads, Meter.CALL),
         span.boundary,
         measure,
         await bounds.ring(),

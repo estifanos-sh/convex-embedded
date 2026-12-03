@@ -325,6 +325,16 @@ export class Meter {
    * a row (`crates/kernel/src/handlers/meter.rs`). */
   static readonly UNSTARTED = 1;
 
+  /** {@link Replay}: what an unstarted text field's hold read past its log as it started the field
+   * ({@link Begun}) in process, its maps (`by_inc`), the writer's dictionary entry (`by_writer`)
+   * and the writer's own rows (`by_own`, `component/chunked/reads.ts`), a range each
+   * (`bench-core scale roomless`, `saves`, 2026-12-03), and a list's without ids none (the oracle's
+   * `carry wide`). The device's meter holds it for every field it writes
+   * (`crates/kernel/src/handlers/meter.rs`, `STARTS`), and a handler's metrics show it spent as its
+   * run writes an unstarted field (`server/call.ts`, `#shown`); the call holds back what the
+   * oracle measured of a field's kind, none. */
+  static readonly STARTS = 3;
+
   /** {@link Replay}: of {@link chunks}, what the call's check of `read`'s fields reads in its
    * transaction: each unstarted row and {@link UNSTARTED}. */
   static checks(this: void, read: Counted & { readonly started: Counted }): Partial<Usage> {
@@ -334,13 +344,23 @@ export class Meter {
       : { databaseQueries: unstarted * (LIMITS.heldRowIndexRanges + Meter.UNSTARTED) };
   }
 
-  /** {@link Replay}: of {@link chunks}, the hold's read of each of `read`'s rows, which a record
-   * whose handler writes the row reads first, Convex counting a document once a transaction: the
-   * handler runs under limits that leave it these, its metrics leaving that read of each held row
-   * neither it nor a record of its call before it wrote, and its replay refuses the record where
-   * its handler read past it (`server/run.ts`, `owe`). */
-  static written(this: void, read: Counted): Partial<Usage> {
-    return read.rows === 0 ? {} : { databaseQueries: read.rows * LIMITS.heldRowIndexRanges };
+  /** {@link Replay}: of {@link chunks}, what a record's handler leaves unheld, for its call counts
+   * it spent before the handler's limits cap it: the hold's read of each of `read`'s rows, which a
+   * record whose handler writes the row reads first, Convex counting a document once a
+   * transaction, and each unstarted row's {@link UNSTARTED}, which the call's check reads in its
+   * transaction after the limits are taken and before the call starts, Convex capping a call at
+   * what its transaction spent as it starts plus its limits (convex-backend
+   * `Transaction::set_transaction_limits`). The handler runs under limits that leave it these, its
+   * metrics leaving that read of each held row neither it nor a record of its call before it wrote,
+   * and its replay refuses the record where its handler read past it (`server/run.ts`, `owe`). */
+  static written(this: void, read: Counted & { readonly started: Counted }): Partial<Usage> {
+    const unstarted = read.rows - read.started.rows;
+    return read.rows === 0
+      ? {}
+      : {
+          databaseQueries:
+            read.rows * LIMITS.heldRowIndexRanges + Math.max(0, unstarted) * Meter.UNSTARTED,
+        };
   }
 
   /**
@@ -402,6 +422,15 @@ export class Meter {
     const left = Meter.#left(metrics, reserve);
     for (const metric of Limit.METRICS) left[metric] = Math.max(0, left[metric]);
     return left;
+  }
+
+  /**
+   * {@link Guarded}: the limits a call of `called` runs under, which hold `reserve` back past it:
+   * what the transaction has left past `reserve`, less what the call spends as it starts, its
+   * module's context as `loads` counts it ({@link started}).
+   */
+  async handed(called: unknown, loads: Loads, reserve: Partial<Usage> = {}): Promise<Usage> {
+    return Meter.started(await this.residual(reserve), loads.of(called));
   }
 
   /**

@@ -96,6 +96,13 @@ interface Held {
   bytes: number;
 }
 
+/** What a record's held fields add to its log and hold ({@link Meter.chunks}). */
+interface Terms {
+  read: Bodied;
+  born: Counted;
+  once: boolean;
+}
+
 /** What a record's run reads once its admission and lookups are paid. */
 interface Bound {
   fields: Entry["fields"];
@@ -489,6 +496,7 @@ export class Call {
                   ? {}
                   : { need: { tables: withheld, rows: Packed.encode(need.values()) } }),
                 ...(this.#admission === undefined ? {} : { admission: this.#admission }),
+                ...this.#shown(pushed),
               },
             }),
           },
@@ -547,6 +555,7 @@ export class Call {
         ),
         rows,
         seen: [...seen],
+        ...this.#shown(record),
         ...(heads === undefined ? {} : { heads: heads.map((head) => Call.#left(head, counters)) }),
         ...(stood === undefined || stood.length === 0 ? {} : { stood }),
       };
@@ -1188,7 +1197,13 @@ export class Call {
         await this.#guarded.runMutation(
           fields.born,
           { fields: all.slice(at, at + LIMITS.arrayItems) },
-          { transactionLimits: await this.#meter.residual(Meter.SETTLE) },
+          {
+            transactionLimits: await this.#meter.handed(
+              fields.born,
+              this.installation.loads,
+              Meter.SETTLE,
+            ),
+          },
         );
     } catch (error) {
       throw (await this.#meter.refuse(error)) ?? error;
@@ -1272,7 +1287,28 @@ export class Call {
     return Meter.checks(this.#terms(pushed).read);
   }
 
-  #terms(pushed: Entry, ran = false): { read: Bodied; born: Counted; once: boolean } {
+  #terms(pushed: Entry, ran = false): Terms {
+    return (
+      this.#steps(pushed, ran).at(-1) ?? { ...Call.#NONE, once: this.#logged.fields.size === 0 }
+    );
+  }
+
+  static readonly #NONE: Terms = {
+    read: {
+      fields: 0,
+      rows: 0,
+      bodies: 0,
+      content: 0,
+      bytes: 0,
+      written: 0,
+      started: { fields: 0, keyed: 0, rows: 0 },
+    },
+    born: { fields: 0, rows: 0 },
+    once: true,
+  };
+
+  /** {@link #terms} of `pushed`'s held fields up to and including each of them, in its order. */
+  #steps(pushed: Entry, ran: boolean): Terms[] {
     const inserted = new Set(
       pushed.held === undefined || pushed.held.length === 0
         ? []
@@ -1281,10 +1317,12 @@ export class Call {
     const read = { fields: new Set<string>(), rows: new Set<string>() };
     const born = { fields: new Set<string>(), rows: new Set<string>() };
     const started = { fields: 0, keyed: 0, rows: new Set<string>() };
+    const once = this.#logged.fields.size === 0;
     let bodies = 0;
     let content = 0;
     let bytes = 0;
     let written = 0;
+    const steps: Terms[] = [];
     for (const { field, table, rowId, name } of pushed.held ?? []) {
       const row = `${table}\u0000${rowId}`;
       const counted = inserted.has(row) ? born : read;
@@ -1292,30 +1330,55 @@ export class Call {
       if (fresh) counted.fields.add(field);
       const woke = !this.#logged.rows.has(row) && !counted.rows.has(row);
       if (!this.#logged.rows.has(row)) counted.rows.add(row);
-      if (counted !== read) continue;
-      const size = ran ? 0 : (this.#heads?.held(field)?.bytes ?? 0);
-      bytes += (woke ? size : 0) + (fresh ? size : 0);
-      written += woke ? size : 0;
-      bodies += Math.max(0, this.#bodies(field, table, name) - (this.#bodied.get(field) ?? 0));
-      content += Math.max(0, this.#content(field, table, name) - (this.#contented.get(field) ?? 0));
-      if (!fresh || this.#heads?.held(field)?.started !== true) continue;
-      started.fields += 1;
-      const kind = this.installation.kinds.get(table)?.get(name);
-      if (kind !== undefined && Fold.content(kind) === "keyed") started.keyed += 1;
-      if (read.rows.has(row)) started.rows.add(row);
+      if (counted === read) {
+        const size = ran ? 0 : (this.#heads?.held(field)?.bytes ?? 0);
+        bytes += (woke ? size : 0) + (fresh ? size : 0);
+        written += woke ? size : 0;
+        bodies += Math.max(0, this.#bodies(field, table, name) - (this.#bodied.get(field) ?? 0));
+        content += Math.max(
+          0,
+          this.#content(field, table, name) - (this.#contented.get(field) ?? 0),
+        );
+        if (fresh && this.#heads?.held(field)?.started === true) {
+          started.fields += 1;
+          const kind = this.installation.kinds.get(table)?.get(name);
+          if (kind !== undefined && Fold.content(kind) === "keyed") started.keyed += 1;
+          if (read.rows.has(row)) started.rows.add(row);
+        }
+      }
+      steps.push({
+        read: {
+          fields: read.fields.size,
+          rows: read.rows.size,
+          bodies,
+          content,
+          bytes,
+          written,
+          started: { fields: started.fields, keyed: started.keyed, rows: started.rows.size },
+        },
+        born: { fields: born.fields.size, rows: born.rows.size },
+        once,
+      });
     }
+    return steps;
+  }
+
+  /**
+   * {@link Replay}: what each of `pushed`'s held fields adds to its hold as it starts the field
+   * where the call's check read it unstarted ({@link Meter.STARTS}), which the device's meter
+   * charges as its record writes the field and its handler's metrics show spent as its run writes
+   * it, never before, for neither port knows which fields a run will write.
+   */
+  #shown(pushed: Entry): { shown?: Partial<Usage>[] } {
+    if (pushed.held === undefined || pushed.held.length === 0) return {};
+    let before = 0;
     return {
-      read: {
-        fields: read.fields.size,
-        rows: read.rows.size,
-        bodies,
-        content,
-        bytes,
-        written,
-        started: { fields: started.fields, keyed: started.keyed, rows: started.rows.size },
-      },
-      born: { fields: born.fields.size, rows: born.rows.size },
-      once: this.#logged.fields.size === 0,
+      shown: this.#steps(pushed, false).map(({ read }) => {
+        const after = read.fields - read.started.fields;
+        const part = { databaseQueries: (after - before) * Meter.STARTS };
+        before = after;
+        return part;
+      }),
     };
   }
 

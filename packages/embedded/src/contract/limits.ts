@@ -185,7 +185,9 @@ export const LIMITS_DECLARATION = {
    * reads its log past its control's cursor (`Meter.LOGGED`), and a started field's hold its control
    * alone and a map's entries, the writer's dictionary entry taken unread from the check at the
    * control's version and its row's adoption log read only where the control counts one
-   * (`Meter.RESUMED`); `heldField*`, each held field the record
+   * (`Meter.RESUMED`), and an unstarted text field's hold, as it starts the field, its maps,
+   * the writer's dictionary entry and the writer's own rows, a range each, which the device alone
+   * holds (`Meter.STARTS`); `heldField*`, each held field the record
    * writes: its containers' documents the fold reads, its logged rows, its fold's
    * documents, the patch of its value into its row, and the wake that settles it
    * (`stepArgumentBytes`); the call's one wake of every row it logs is the once term's. A held

@@ -145,8 +145,12 @@ export class Settle {
   /** The settle of the fields held as chunks. */
   readonly folds: Folds;
 
-  constructor({ component, analysis }: Omit<ModuleOptions, "manifest">) {
-    const installation = new Installation({ component, schema: new Serialized(analysis) });
+  constructor({ component, analysis, contexts }: Omit<ModuleOptions, "manifest">) {
+    const installation = new Installation({
+      component,
+      schema: new Serialized(analysis),
+      contexts,
+    });
     this.folds = new Folds(installation);
     this.rows = this.folds.rows;
     this.driving = internalQueryGeneric({
@@ -312,17 +316,18 @@ export class Settle {
         };
         let folded: Folded;
         try {
+          const fold = makeFunctionReference<"mutation", Asked, Folded>(`${MODULE}:fold`);
           const limits = await new Meter(ctx).within(HELD, HELD);
           if (typeof limits === "string") throw hostedError("EMBEDDED_INVARIANT", limits);
           folded = await ctx.runMutation(
-            makeFunctionReference<"mutation", Asked, Folded>(`${MODULE}:fold`),
+            fold,
             {
               ref,
               ...(term === undefined ? {} : { term }),
               ...(limit === undefined ? {} : { limit }),
               ...(entered === undefined ? {} : { entered }),
             },
-            { transactionLimits: limits },
+            { transactionLimits: Meter.started(limits, installation.loads.of(fold)) },
           );
           if (folded.kind === "flipped" && !folded.flipped)
             throw hostedError("EMBEDDED_INVARIANT", failure ?? "a row no fold passes");

@@ -249,6 +249,7 @@ export class Runs {
             seq: record.seq,
             pushed: record.pushed,
             ...(record.heads === undefined ? {} : { heads: record.heads }),
+            ...(record.shown === undefined ? {} : { shown: record.shown }),
             stood,
             tails: refs.flatMap((field) => {
               const tail = handed.get(field);
