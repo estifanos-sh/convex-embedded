@@ -3,7 +3,7 @@
 
 import { stampManifest } from "@estifanos-sh/convex-embedded/internal/local";
 
-import { analysis } from "./schema.js";
+import { analysis, contexts } from "./schema.js";
 import schema from "../schema.js";
 
 export { schema };
@@ -542,9 +542,9 @@ const entries = {
   },
 } as const;
 
-export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
+export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "ef5c0c4558127960b39560bb8c3acaf061ed796dd8ea9151f0ff1c8ce5aa792a";
+export const moduleGraphHash = "01aa8add509be761367ec21c49beed19bc6c114546ff59d5efdee381788d0c7f";
 
 export const schemaHash = "898e59d6955f3eb37b94688c09aa1d85017d4b32f47e2a256dbdbd3440e6c555";
 

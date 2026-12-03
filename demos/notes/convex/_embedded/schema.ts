@@ -27,3 +27,26 @@ export const analysis = {
       '{"name":"recent","columns":[{"name":"idx_page","field":"page"},{"name":"idx_at","field":"at"}],"document":{"type":"object","value":{"page":{"fieldType":{"type":"id","tableName":"pages"},"optional":false},"at":{"fieldType":{"type":"number"},"optional":false}}},"indexes":[{"name":"by_page","fields":["page","_creationTime"],"columns":["idx_page","creation_time_ms"]},{"name":"by_at","fields":["at","_creationTime"],"columns":["idx_at","creation_time_ms"]},{"name":"by_id","fields":["_id"],"columns":["id"]},{"name":"by_creation_time","fields":["_creationTime"],"columns":["creation_time_ms"]}],"placement":"device"}',
   },
 };
+
+export const contexts: Readonly<Record<string, number>> = {
+  "_embedded/transport/_settle": 16,
+  "_embedded/transport/blocks": 29,
+  "_embedded/transport/comments": 26,
+  "_embedded/transport/files": 27,
+  "_embedded/transport/members": 26,
+  "_embedded/transport/pages": 28,
+  "_embedded/transport/rev": 24,
+  "_embedded/transport/samples": 26,
+  "_embedded/transport/spaces": 27,
+  "_reference/childComponent/embedded/chunks": 15,
+  "_reference/childComponent/embedded/contracts": 6,
+  "_reference/childComponent/embedded/directory": 13,
+  "_reference/childComponent/embedded/fields": 18,
+  "_reference/childComponent/embedded/keyrings": 7,
+  "_reference/childComponent/embedded/protocol": 8,
+  "_reference/childComponent/embedded/receipts": 13,
+  "_reference/childComponent/embedded/replicas": 7,
+  "_reference/childComponent/embedded/rev": 6,
+  "_reference/childComponent/embedded/rows": 6,
+  "_reference/childComponent/embedded/steps": 13,
+};
