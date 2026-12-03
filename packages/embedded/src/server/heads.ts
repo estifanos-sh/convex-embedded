@@ -599,6 +599,13 @@ export class Heads {
     this.#move(holding);
   }
 
+  /** {@link Respelled}: the records after a respelled one that ran in its run, a prefix of
+   * `pending`, which stand past its correction as they ran past it ({@link RunsLaw}). */
+  static #ran(this: void, pending: Held["pending"], ran: ReadonlySet<number>): Held["pending"] {
+    const end = pending.findIndex(({ counter }) => !ran.has(counter));
+    return end === -1 ? [...pending] : pending.slice(0, end);
+  }
+
   /** `S` without the records prepared ahead that did not run. */
   async #behind(holding: Held): Promise<void> {
     if (holding.ahead > 0)
@@ -1092,6 +1099,7 @@ export class Heads {
     record: Pushed,
     written: (place: Place) => Wrote | undefined,
     hosted: (id: string) => string | undefined,
+    ran: ReadonlySet<number> = new Set(),
   ): Promise<HeldAnswer[]> {
     const spelling = new Spelling(hosted);
     if (this.#step(record, { kind: "ran" }).state.kind !== "judging")
@@ -1147,6 +1155,7 @@ export class Heads {
       const wrote = prepared.unkeyed ? Admit.unkeyed(each) : each;
       const effects = [...this.#step(record, { kind: "wrote", wrote }).effects];
       let minted: Edited[] | undefined;
+      let kept: Held["pending"] = [];
       while (effects.length > 0) {
         const effect = effects.shift();
         switch (effect?.kind) {
@@ -1181,6 +1190,7 @@ export class Heads {
             break;
           case "correct": {
             if (holding.pending.length > 0) {
+              kept = respelled ? Heads.#ran(holding.pending, ran) : [];
               await this.#rebuild(holding);
               if ((await holding.head.admit(ops)).kind !== "taken")
                 throw hostedError(
@@ -1193,7 +1203,7 @@ export class Heads {
             if (next === undefined)
               throw hostedError("EMBEDDED_INVARIANT", "a held record corrected unwritten");
             minted = respelled
-              ? await holding.head.respell(spelling.beside(prepared.expected), next)
+              ? await holding.head.respell(spelling.beside(await holding.head.render()), next)
               : await holding.head.correct(next);
             this.#move(holding);
             effects.push(...this.#step(record, { kind: "corrected" }).effects);
@@ -1203,6 +1213,7 @@ export class Heads {
             throw hostedError("EMBEDDED_INVARIANT", `a held record judged to ${effect?.kind}`);
         }
       }
+      if (kept.length > 0) await this.#rebuild(holding, kept);
     }
     let verdicts: HeldAnswer[] = [];
     for (const effect of this.#step(record, { kind: "answer" }).effects)

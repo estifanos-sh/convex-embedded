@@ -563,6 +563,7 @@ export class Call {
     const records: RunRequest["records"] = [];
     const held: Held[] = [];
     const counters = new Set<number>();
+    const behind = new Set<string>();
     let unheld: Entry | undefined;
     for (let next = at; next < this.#bound; next += 1) {
       const record = request.records[next];
@@ -585,7 +586,7 @@ export class Call {
       const heads = preparing?.held;
       const entry: RunRequest["records"][number] = {
         functionName: record.functionName,
-        args: next === at ? first.authored : await lineages.bind(recordOf(given) ?? {}),
+        args: next === at ? first.authored : await lineages.bind(recordOf(given) ?? {}, behind),
         seq: next + 1,
         pushed: { ...other, fields },
         need: Meter.plus(
@@ -603,6 +604,7 @@ export class Call {
       };
       records.push(entry);
       counters.add(record.counter);
+      for (const id of Inserts.minted(record.inserts)) behind.add(id);
       const refs = Call.#refs(fields);
       held.push({
         pushed: record,
@@ -744,11 +746,17 @@ export class Call {
       done.contexts,
       done.ended?.why ?? (done.refused === undefined ? "end" : "refused"),
     );
+    const ran = new Set(held.slice(0, done.answers.length).map(({ pushed }) => pushed.counter));
     for (const [k, replayed] of done.answers.entries()) {
       const record = held[k];
       if (record === undefined) break;
+      ran.delete(record.pushed.counter);
       this.#learned(replayed, record.pushed);
-      await this.#settled(record.pushed, replayed, await this.#judged(record.record, replayed));
+      await this.#settled(
+        record.pushed,
+        replayed,
+        await this.#judged(record.record, replayed, ran),
+      );
     }
     this.#heads?.unrun();
     const chain = new Chain(run.chain);
@@ -1100,7 +1108,11 @@ export class Call {
     };
   }
 
-  async #judged(record: Entry, replayed: Replayed): Promise<HeldAnswer[] | undefined> {
+  async #judged(
+    record: Entry,
+    replayed: Replayed,
+    ran: ReadonlySet<number> = new Set(),
+  ): Promise<HeldAnswer[] | undefined> {
     this.#heads?.written(
       replayed.written,
       new Set(
@@ -1122,6 +1134,7 @@ export class Call {
         return heads.get(`${table}\u0000${rowId}\u0000${place.name}`);
       },
       (id) => this.#lineages.spelled(id),
+      ran,
     );
   }
 

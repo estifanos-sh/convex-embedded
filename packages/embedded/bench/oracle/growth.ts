@@ -20,6 +20,7 @@ import type { Value } from "convex/values";
 import { DocumentSize } from "../../src/lib/size";
 import { Carry, type Stand } from "./carry";
 import { Replay } from "./replay";
+import { Transport } from "../../src/server/transport";
 import { FIELDED } from "./fielded";
 import reds from "./reds.json";
 import { type History, Random, type Step } from "./history";
@@ -28,6 +29,7 @@ import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metering, System } from "./system";
 import type { Versions } from "./store";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
 
 export type Axis = "items" | "history" | "records" | "pending" | "writers";
 
@@ -46,8 +48,9 @@ export const AXES: readonly (readonly [Axis, number])[] = [
  * ids at `s`. */
 const ANSWERED = 8;
 const ORDER = 200;
-/** The transport the records of {@link Growth.answered} run alone through. */
-const ANSWER = "_embedded/transport/notes:split";
+/** The transports the records of {@link Growth.answered} run through: each alone, or the module's
+ * run of several. */
+const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
 /** A text's `s` on the items axis, in characters. */
 const CHARACTERS = 2000;
 /** A map's `s` on the items axis, in keys: its `10s` stays under Convex's 1,024 fields an
@@ -392,41 +395,66 @@ export class Growth {
     return { pairs, worst };
   }
 
-  /** {@link Respelled}: a call of {@link ANSWERED} alone records, each inserting a block and
-   * placing it in a held order after the block the record before it inserted, by that block's id
-   * (the live `inserts` check's `papers:insert`), over an order of `s` and `10s` blocks: the bytes
-   * each record's run answers, per record. A run that answers what it wrote whole answers the order
-   * whole each record. */
+  /** {@link Respelled}, {@link Runs}: a call of {@link ANSWERED} records, each inserting a block
+   * and placing it in a held order after the block the record before it inserted, by that block's
+   * id (the live `inserts` check's `papers:insert`), over an order of `s` and `10s` blocks, whether
+   * each ran alone or several shared a run. `answered`: the bytes their runs answer, per record. A
+   * run that answers what it wrote whole answers the order whole each record. `args`: the bytes
+   * the call hands their runs per record past the first {@link ANSWERED}, from a call of twice as
+   * many: what each record adds, the order its handler reads crossing once a run, as plain
+   * Convex's mutation reads its row once. A record handed the order as the record before it left
+   * it is handed it whole. */
   static async answered(
     this: void,
     found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const counted = async (filled: number) => {
-      const left = await new Replay(SEED).split(ANSWERED, filled, true);
-      const run = left.crossed.get(ANSWER);
-      return { failure: left.failure, result: run?.result ?? 0, calls: run?.calls ?? 0 };
+    const counted = async (records: number, filled: number) => {
+      const left = await new Replay(SEED).split(records, filled, true);
+      const runs = ANSWER.flatMap((name) => {
+        const run = left.crossed.get(name);
+        return run === undefined ? [] : [run];
+      });
+      const sum = (key: "args" | "result" | "calls"): number =>
+        runs.reduce((total, run) => total + run[key], 0);
+      return {
+        failure: left.failure,
+        args: sum("args"),
+        result: sum("result"),
+        calls: sum("calls"),
+      };
     };
-    const [small, big] = [await counted(ORDER), await counted(10 * ORDER)];
-    for (const [n, ran] of [
-      [ORDER, small],
-      [10 * ORDER, big],
-    ] as const)
-      if (ran.failure !== undefined || ran.calls !== ANSWERED) {
-        print(
-          `growth: RED deployment list answered: at ${n} blocks ${ran.failure === undefined ? `${ran.calls} of ${ANSWERED} records ran alone` : `${ran.failure.check}: ${ran.failure.message}`}; replay: oracle growth answered`,
-        );
-        return { pairs: 0, failed: 1 };
-      }
-    const judged = new Judged([[small.result, small.calls]], [[big.result, big.calls]]);
-    print(
-      `growth: deployment list answered ${ORDER} -> ${10 * ORDER} blocks: ${ANSWERED} alone records' runs answer ${(small.result / small.calls).toFixed(0)} -> ${(big.result / big.calls).toFixed(0)} B a record (${judged.growth.toFixed(2)}x)`,
-    );
-    if (judged.red)
+    const sizes = [ORDER, 10 * ORDER] as const;
+    const once = [await counted(ANSWERED, ORDER), await counted(ANSWERED, 10 * ORDER)] as const;
+    const twice = [
+      await counted(2 * ANSWERED, ORDER),
+      await counted(2 * ANSWERED, 10 * ORDER),
+    ] as const;
+    for (const [at, n] of sizes.entries())
+      for (const ran of [once[at], twice[at]])
+        if (ran === undefined || ran.failure !== undefined || ran.calls === 0) {
+          print(
+            `growth: RED deployment list answered: at ${n} blocks ${ran?.failure === undefined ? "no record ran" : `${ran.failure.check}: ${ran.failure.message}`}; replay: oracle growth answered`,
+          );
+          return { pairs: 0, failed: 1 };
+        }
+    const [small, big] = once;
+    const [smaller, bigger] = twice;
+    let failed = 0;
+    for (const [axis, what, a, b] of [
+      ["answered", "their runs answer", small.result, big.result],
+      ["args", "the call hands their runs", smaller.args - small.args, bigger.args - big.args],
+    ] as const) {
+      const judged = new Judged([[a, ANSWERED]], [[b, ANSWERED]]);
+      print(
+        `growth: deployment list ${axis} ${ORDER} -> ${10 * ORDER} blocks: ${ANSWERED} records in ${small.calls} -> ${big.calls} run(s), ${2 * ANSWERED} in ${smaller.calls} -> ${bigger.calls}; ${what} ${(a / ANSWERED).toFixed(0)} -> ${(b / ANSWERED).toFixed(0)} B a record (${judged.growth.toFixed(2)}x); a call of ${ANSWERED} hands ${small.args} -> ${big.args} B`,
+      );
+      if (!judged.red) continue;
+      failed += 1;
       found({
         side: "deployment",
         kind: "list",
-        axis: "answered",
+        axis,
         op: "run",
         counter: "wire",
         small: judged.small,
@@ -435,7 +463,8 @@ export class Growth {
         units: judged.units,
         seed: SEED,
       });
-    return { pairs: 1, failed: 0 };
+    }
+    return { pairs: 2, failed };
   }
 
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative

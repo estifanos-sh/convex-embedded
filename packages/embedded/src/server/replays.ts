@@ -299,6 +299,7 @@ export class Replays {
     log?: (record?: Logging) => Promise<Logs>,
     marks?: Marks,
     lefts?: Map<string, Value>,
+    taken: ReadonlyMap<string, string> = new Map(),
   ): Promise<Replayed | Pending> {
     const { component } = this.mutation.installation;
     const { pushed } = replay;
@@ -541,7 +542,10 @@ export class Replays {
     const heads: Wrote[] = [];
     let unspelled: Unspelled | undefined;
     const unspelling = (): Unspelled =>
-      (unspelled ??= Replays.#unspelled(minted, capture.lineages.learned(replay.named, took)));
+      (unspelled ??= Replays.#unspelled(
+        new Map([...taken, ...minted]),
+        capture.lineages.learned(replay.named, took),
+      ));
     for (const head of replay.heads ?? []) {
       const { table, rowId, name, digest: expected, unminted, spelled, moved, emptied } = head;
       const place = { table, rowId, name };
@@ -570,7 +574,10 @@ export class Replays {
       heads.push(wrote);
       const ref = Lineage.ref(table, rowId, name);
       const exact = left !== undefined && left !== null && Replays.#exact(wrote);
-      const value = head.expected ?? (exact ? left : undefined);
+      const value =
+        wrote.respelled !== undefined && left !== undefined && left !== null
+          ? left
+          : (head.expected ?? (exact ? left : undefined));
       if (value === undefined) lefts?.delete(ref);
       else lefts?.set(ref, value);
     }

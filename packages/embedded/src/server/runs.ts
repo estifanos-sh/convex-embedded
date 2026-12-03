@@ -41,6 +41,7 @@ import type {
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
+import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Deferred, Walk } from "../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -132,6 +133,7 @@ export class Runs {
     const handed = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     const read = new Map(rows.map((held) => [Runs.#key(held), held]));
     const lefts = new Map<string, Value>();
+    const taken = new Map<string, string>();
     const hand = (logged: readonly { field: string; tail: Tailed }[]): void => {
       for (const { field, tail } of logged) {
         handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
@@ -272,6 +274,7 @@ export class Runs {
           log,
           marks,
           lefts,
+          taken,
         );
         marks.add("replay", replaying);
         costliest = Math.max(costliest, opened.count - opening);
@@ -292,6 +295,7 @@ export class Runs {
           ...replayed.named,
           ...took.map(({ table, id, localId }) => ({ table, id, lineage: localId })),
         ];
+        for (const { id, localId } of took) taken.set(id, localId);
         numbers = replayed.numbers;
         unmetered = Meter.more(unmetered, replayed.unmetered);
         if ("deferred" in replayed) {
@@ -370,14 +374,11 @@ export class Runs {
   /** Whether a record left a field other than as its ops would, a held field its handler left
    * otherwise or a field whose head its push compiled: the run ends after it, for the records
    * after it were prepared on the field as its ops left it; the call prepares them again
-   * ({@link Turn}). */
+   * ({@link Turn}). A respelled write left it as its ops would ({@link Respelled}). */
   static #replaced(this: void, replayed: Replayed | Pending): boolean {
     return (
       ("outcome" in replayed && replayed.outcome === "head") ||
-      (replayed.heads ?? []).some(
-        ({ written, respelled, kept }) =>
-          written !== undefined || respelled !== undefined || kept === true,
-      )
+      (replayed.heads ?? []).some(({ written, kept }) => written !== undefined || kept === true)
     );
   }
 

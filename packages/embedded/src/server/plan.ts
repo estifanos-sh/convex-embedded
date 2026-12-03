@@ -87,11 +87,11 @@ export class Plan {
         const unrun =
           Transport.module(pushed.functionName) !== module
             ? "module"
-            : Plan.#unrun(pushed, through, lineages, this.installation.manifest);
+            : Plan.#unrun(pushed, through, lineages, this.installation.manifest, inserted);
         if (unrun !== undefined) return { stop: unrun };
         if (pushed.fields.some(({ seed }) => seed !== undefined)) return { stop: "seeded" };
         const rows = [...pushed.fields, ...(pushed.held ?? [])].map(({ rowId }) => rowId);
-        if (lineages.names([pushed.args, rows], inserted)) return { stop: "inserted" };
+        if (lineages.names(rows, inserted)) return { stop: "inserted" };
         const bindings = await lineages.bindFields(pushed.fields);
         let fields: RecordField[];
         try {
@@ -269,6 +269,7 @@ export class Plan {
     through: number,
     lineages: Lineages,
     manifest: Placements | undefined,
+    inserted: ReadonlySet<string>,
   ): string | undefined {
     if (pushed.counter <= through) return "answered";
     if (unplaced(manifest, pushed.functionName, "mutation") !== undefined) return "unplaced";
@@ -277,7 +278,7 @@ export class Plan {
     if (pushed.failed !== undefined) return "failed";
     if (pushed.files.length > 0) return "files";
     if (lineages.stray(pushed.fields) !== undefined) return "stray";
-    if (lineages.asked([pushed.args, pushed.fields.map(({ rowId }) => rowId)], "") !== 0)
+    if (lineages.asked([pushed.args, pushed.fields.map(({ rowId }) => rowId)], "", inserted) !== 0)
       return "asked";
     return undefined;
   }

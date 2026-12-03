@@ -22,7 +22,7 @@ import type {
   Unhosted,
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
-import type { Addressed, Calls } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Addressed, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Reads as Needed } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx =
@@ -78,11 +78,15 @@ export class Lineages {
    * `args` with each id a replica minted for a replicated table's row, at any position, as the
    * hosted id of the row a replay inserted for it, all looked up at once ({@link Behind}): a
    * handler is handed ids this deployment names. An id no replay has inserted goes as an id of
-   * its table naming no row, as Convex answers an id of a row it does not hold.
+   * its table naming no row, as Convex answers an id of a row it does not hold. An id of `behind`,
+   * which an earlier record of the run inserts, goes as minted: the run binds it ({@link Runs}).
    */
-  async bind(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async bind(
+    args: Record<string, unknown>,
+    behind: ReadonlySet<string> = new Set(),
+  ): Promise<Record<string, unknown>> {
     const pending = this.#mints(args);
-    for (const id of pending.keys()) if (this.#minted.has(id)) pending.delete(id);
+    for (const id of pending.keys()) if (this.#minted.has(id) || behind.has(id)) pending.delete(id);
     const found = await this.#look([...pending.values()]);
     const looked = new Map<string, string>();
     for (const [id, { table }] of pending) {
@@ -307,10 +311,11 @@ export class Lineages {
     return false;
   }
 
-  /** How many minted ids {@link find} of `values` would look up. */
-  asked(values: unknown, inserting: string): number {
+  /** How many minted ids {@link find} of `values` would look up, but those of `behind`, which an
+   * earlier record of the run inserts ({@link Runs}). */
+  asked(values: unknown, inserting: string, behind: ReadonlySet<string> = new Set()): number {
     const unfound = [...this.#mints(values).values()].filter(
-      ({ table, lineage }) => !this.#found.has(`${table}\u0000${lineage}`),
+      ({ table, lineage }) => !this.#found.has(`${table}\u0000${lineage}`) && !behind.has(lineage),
     );
     if (unfound.length === 0) return 0;
     const own = new Set(Inserts.minted(inserting));
