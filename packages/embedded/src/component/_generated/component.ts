@@ -494,6 +494,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<string>,
         Name
       >;
+      unfolded: FunctionReference<
+        "query",
+        "internal",
+        { fields: Array<string> },
+        Array<boolean>,
+        Name
+      >;
       view: FunctionReference<
         "query",
         "internal",
