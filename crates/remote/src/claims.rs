@@ -1,7 +1,7 @@
 //! Which token provider the replication session takes its tokens from
 //! (docs/spec/sync/auth/claims.yaml). A store's clients each hold one provider; the session
 //! authenticates as one of them, decided here from what the core is told: a client arrived, set its
-//! source, was admitted or withdrawn, or left.
+//! source, was admitted or withdrawn, was shown or hidden, or left.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +11,14 @@ struct Claimant {
     /// The store holds the identity its source names.
     served: bool,
     set: Option<Set>,
+    /// Its page is hidden: since the stamp at which it hid while it claimed, or 0 when it hid
+    /// before it claimed (docs/spec/sync/auth/claims.yaml, Shown).
+    hidden: Option<u64>,
 }
+
+/// Where a claim stands: a visible claim above every hidden one, a hidden one by when it hid,
+/// then by rank and the latest set.
+type Rank = (bool, u64, u8, u64);
 
 #[derive(Clone, Copy)]
 struct Set {
@@ -25,23 +32,30 @@ struct Set {
 
 impl Claimant {
     /// Where the claimant stands among the claims, while it can hold the session.
-    fn rank(&self) -> Option<(u8, u64)> {
+    fn rank(&self) -> Option<Rank> {
         let set = self.set.filter(|_| self.hosted)?;
         let rank = if set.fresh { 2 } else { u8::from(self.served) };
-        Some((rank, set.stamp))
+        Some((
+            self.hidden.is_none(),
+            self.hidden.unwrap_or(0),
+            rank,
+            set.stamp,
+        ))
     }
 }
 
 /// The providers that can hold the session and how each claims it. A fresh set always takes it;
 /// a source carried to a new leader takes it from no holder, or from a holder of no higher rank:
-/// one whose identity the store holds (`served`) ranks above one whose identity it left.
+/// one whose identity the store holds (`served`) ranks above one whose identity it left. A
+/// visible page's claim ranks above every hidden one, and the hidden one that hid last ranks
+/// highest among them, so with every page hidden the latest holder keeps the session.
 #[derive(Default)]
 pub struct Claims {
     claimants: BTreeMap<u32, Claimant>,
     /// The claimants that can hold the session, by rank and then stamp; the last holds it. A
     /// provider that replicates no session or set no source is never in it, so judging the
     /// holder or moving one claim costs a logarithm of the claims, never a walk of them.
-    ranked: BTreeMap<(u8, u64), u32>,
+    ranked: BTreeMap<Rank, u32>,
     stamps: u64,
     hosted: usize,
     /// Something the holder is judged from moved since `moved` was last asked.
@@ -61,6 +75,7 @@ impl Claims {
                 hosted,
                 served: true,
                 set: None,
+                hidden: None,
             },
         );
         if let Some(gone) = gone {
@@ -110,6 +125,34 @@ impl Claims {
         let before = claimant.rank();
         claimant.served = served;
         let after = claimant.rank();
+        self.rerank(provider, before, after);
+    }
+
+    /// The page of `provider` was shown or hidden (docs/spec/sync/auth/claims.yaml, Shown);
+    /// whether a hide was stamped, its claim then standing.
+    pub fn show(&mut self, provider: u32, visible: bool) -> bool {
+        let Some(claimant) = self.claimants.get_mut(&provider) else {
+            return false;
+        };
+        if claimant.hidden.is_none() == visible {
+            return false;
+        }
+        let before = claimant.rank();
+        let stamped = !visible && before.is_some();
+        claimant.hidden = if visible {
+            None
+        } else if stamped {
+            self.stamps += 1;
+            Some(self.stamps)
+        } else {
+            Some(0)
+        };
+        let after = claimant.rank();
+        self.rerank(provider, before, after);
+        stamped
+    }
+
+    fn rerank(&mut self, provider: u32, before: Option<Rank>, after: Option<Rank>) {
         if before == after {
             return;
         }
@@ -153,14 +196,15 @@ impl Claims {
         }
     }
 
-    /// Whether a client arrived, set its source, was admitted or withdrawn, or left since the
-    /// last time this was asked.
+    /// Whether a client arrived, set its source, was admitted or withdrawn, was shown or hidden,
+    /// or left since the last time this was asked.
     pub fn moved(&mut self) -> bool {
         std::mem::take(&mut self.moved)
     }
 
     /// The provider the session takes its tokens from: of the replicating clients that set a
-    /// source, the highest ranked, the latest of a rank; none while no such client is left.
+    /// source, the highest ranked (a visible page's first), the latest of a rank; none while no
+    /// such client is left.
     pub fn holder(&mut self) -> Option<u32> {
         #[cfg(feature = "counters")]
         {

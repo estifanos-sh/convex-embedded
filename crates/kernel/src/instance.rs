@@ -190,7 +190,8 @@ impl Core {
         let read = fresh
             .store
             .job(&mut |store| active = store.migration().active());
-        let (providers, sets, inputs) = journal.replay(owed, emptied, read.and(active));
+        let (providers, unclaimed, sets, hidden, inputs) =
+            journal.replay(owed, emptied, read.and(active));
         fresh.journal = journal;
         *self = fresh;
         for (provider, hosted) in providers {
@@ -205,8 +206,14 @@ impl Core {
             self.identity.enter(provider, hosted, &mut stage);
             self.journal.arrived(provider, hosted);
         }
+        for provider in unclaimed {
+            self.show(provider, false);
+        }
         for (provider, source, fresh, generation) in sets {
             self.set_source(provider, source, fresh, Some(generation));
+        }
+        for provider in hidden {
+            self.show(provider, false);
         }
         for input in inputs {
             self.take(now, input);

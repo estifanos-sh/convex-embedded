@@ -1,6 +1,6 @@
 //! What the host told the core that outlives a store instance: the pack it installed, whether
-//! the store runs its jobs, the providers of the clients that arrived and the sources set on them,
-//! and the replication it started; the
+//! the store runs its jobs, the providers of the clients that arrived, the sources set on them and
+//! which pages are hidden, and the replication it started; the
 //! watches its subscribers share are the fan's (`fan.rs`), which the core opens again after these.
 //! A failed durable sync, or a panic in a store job, ends the instance, and its
 //! owner reopens the same path (docs/spec/storage/end.md, Reopen): the core is that owner, on every
@@ -57,15 +57,20 @@ pub(crate) struct Journal {
     sets: BTreeMap<u64, (u32, bool, bool, u32)>,
     /// Where each provider's set stands in `sets`.
     placed: BTreeMap<u32, u64>,
+    /// The providers whose pages are hidden: since their place among the sets where the hide was
+    /// stamped, 0 where it was not, as `remote::Claims` stamps it.
+    hidden: BTreeMap<u32, u64>,
     order: u64,
     start: Option<RemoteOptions>,
 }
 
-/// What a reopened instance is asked again: the providers to enter, the sources to set on them,
-/// then the inputs.
+/// What a reopened instance is asked again: the providers to enter, the pages hidden before any
+/// claim, the sources to set on them, the pages hidden since, in order, then the inputs.
 pub(crate) type Replay = (
     Vec<(u32, bool)>,
+    Vec<u32>,
     Vec<(u32, bool, bool, u32)>,
+    Vec<u32>,
     Vec<CoreInput<'static>>,
 );
 
@@ -177,8 +182,27 @@ impl Journal {
         self.placed.insert(provider, self.order);
     }
 
+    /// The page of `provider` was shown or hidden, the hide `stamped` as its claim stood.
+    pub(crate) fn shown(&mut self, provider: u32, visible: bool, stamped: bool) {
+        if !self.providers.contains_key(&provider) {
+            return;
+        }
+        if visible {
+            self.hidden.remove(&provider);
+            return;
+        }
+        let at = if stamped {
+            self.order += 1;
+            self.order
+        } else {
+            0
+        };
+        self.hidden.insert(provider, at);
+    }
+
     pub(crate) fn retired(&mut self, provider: u32) {
         self.providers.remove(&provider);
+        self.hidden.remove(&provider);
         if let Some(order) = self.placed.remove(&provider) {
             self.sets.remove(&order);
         }
@@ -209,6 +233,7 @@ impl Journal {
             jobs,
             providers,
             sets,
+            hidden,
             start,
             ..
         } = std::mem::take(self);
@@ -236,9 +261,21 @@ impl Journal {
                 options,
             });
         }
+        let mut stamped = hidden
+            .iter()
+            .filter(|(_, at)| **at > 0)
+            .map(|(provider, at)| (*at, *provider))
+            .collect::<Vec<_>>();
+        stamped.sort_unstable();
         (
             providers.into_iter().collect(),
+            hidden
+                .into_iter()
+                .filter(|(_, at)| *at == 0)
+                .map(|(provider, _)| provider)
+                .collect(),
             sets.into_values().collect(),
+            stamped.into_iter().map(|(_, provider)| provider).collect(),
             inputs,
         )
     }

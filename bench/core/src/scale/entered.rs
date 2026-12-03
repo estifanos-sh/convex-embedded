@@ -609,15 +609,30 @@ fn start(driven: &mut Driven, root: &str) -> Result<Vec<CoreInput<'static>>, Str
     ])
 }
 
-/// A page that holds the session and never answers a token read, and what follows its leave, as
-/// a frozen page's suspend tells its leader (docs/spec/sync/auth/claims.yaml, Frozen).
+/// What the page holding the session, which never answers a token read, does in E9.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// None: the live page alone, the control.
+    Alone,
+    /// It leaves, as a frozen page's suspend tells its leader (docs/spec/sync/auth/claims.yaml,
+    /// Frozen).
+    Frozen,
+    /// Its page turns hidden and stays attached (docs/spec/sync/auth/claims.yaml, Shown).
+    Hidden,
+    /// The live page turns hidden first, then it: every page hidden, the latest holder keeps it.
+    Every,
+}
+
+/// A page that holds the session and never answers a token read, and what follows its turn.
 struct Handed {
-    /// Token reads asked of the frozen page before it left.
+    /// Token reads asked of the stuck page before its turn.
     stuck: u64,
-    /// Sockets connected before it left.
+    /// Sockets connected before its turn.
     early: u64,
-    /// Token reads asked of the live page in the turns its leave ran.
+    /// Token reads asked of the live page in the turns its turn ran.
     reasked: u64,
+    /// Token reads asked of the hidden page once it is shown again.
+    retaken: u64,
     connects: u64,
     /// The deployment was authenticated as the live page's user.
     named: bool,
@@ -643,9 +658,13 @@ fn attached(driven: &mut Driven, worker: &str) -> Result<u32, String> {
     }
 }
 
-/// E9: two pages replicate, the latest to set its source holding the session; it froze before
-/// answering any token read. Then it leaves. Without `freeze`, the live page alone: the control.
-fn handed(pack: &str, path: &Path, freeze: bool) -> Result<Handed, String> {
+fn visibility(provider: u32, visible: bool) -> CoreInput<'static> {
+    CoreInput::Visibility { provider, visible }
+}
+
+/// E9: two pages replicate, the latest to set its source holding the session; it stops answering
+/// token reads before the first. Then it leaves, or turns hidden (`turn`).
+fn handed(pack: &str, path: &Path, turn: Turn) -> Result<Handed, String> {
     let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
     if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
         return Err(format!("install: {}", failure.message));
@@ -654,10 +673,12 @@ fn handed(pack: &str, path: &Path, freeze: bool) -> Result<Handed, String> {
     let live = attached(&mut driven, "live")?;
     let mut deployment = Deployment::new(User::A);
     let mut inputs = vec![source(&mut driven, live)];
-    if freeze {
-        let frozen = attached(&mut driven, "frozen")?;
-        deployment.frozen = Some(frozen);
-        inputs.push(source(&mut driven, frozen));
+    let mut frozen = None;
+    if turn != Turn::Alone {
+        let stuck = attached(&mut driven, "frozen")?;
+        frozen = Some(stuck);
+        deployment.frozen = frozen;
+        inputs.push(source(&mut driven, stuck));
     }
     inputs.extend(start(&mut driven, &root)?);
     inputs.push(window(1, live));
@@ -669,10 +690,16 @@ fn handed(pack: &str, path: &Path, freeze: bool) -> Result<Handed, String> {
         .filter(|asked| Some(**asked) == deployment.frozen)
         .count() as u64;
     let early = deployment.connects;
-    if freeze {
-        driven.drive(vec![CoreInput::Gone {
+    match (turn, frozen) {
+        (Turn::Frozen, _) => driven.drive(vec![CoreInput::Gone {
             worker: "frozen".to_owned(),
-        }])?;
+        }])?,
+        (Turn::Hidden, Some(hidden)) => driven.drive(vec![visibility(hidden, false)])?,
+        (Turn::Every, Some(hidden)) => {
+            driven.drive(vec![visibility(live, false)])?;
+            driven.drive(vec![visibility(hidden, false)])?;
+        }
+        _ => {}
     }
     let reasked = driven
         .heard
@@ -690,19 +717,33 @@ fn handed(pack: &str, path: &Path, freeze: bool) -> Result<Handed, String> {
             paused.push(pending.paused);
         }
     }
+    let mut retaken = 0;
+    if let (Turn::Hidden, Some(hidden)) = (turn, frozen) {
+        driven.heard = Some(Vec::new());
+        driven.drive(vec![visibility(hidden, true)])?;
+        retaken = driven
+            .heard
+            .iter()
+            .flatten()
+            .filter(
+                |effect| matches!(effect, CoreEffect::Auth { provider, .. } if *provider == hidden),
+            )
+            .count() as u64;
+    }
     Ok(Handed {
         paused,
         stuck,
-        early: if freeze { early } else { 0 },
+        early: if turn == Turn::Alone { 0 } else { early },
         reasked,
+        retaken,
         connects: deployment.connects,
         named: deployment.user == User::A,
     })
 }
 
 fn frozen(pack: &str, dir: &Path) -> Result<bool, String> {
-    let frozen = handed(pack, &dir.join("frozen"), true)?;
-    let control = handed(pack, &dir.join("control"), false)?;
+    let frozen = handed(pack, &dir.join("frozen"), Turn::Frozen)?;
+    let control = handed(pack, &dir.join("control"), Turn::Alone)?;
     let held = frozen.stuck > 0
         && frozen.early == 0
         && frozen.reasked > 0
@@ -730,7 +771,44 @@ fn frozen(pack: &str, dir: &Path) -> Result<bool, String> {
             held
         )
     );
-    Ok(held)
+    let hidden = handed(pack, &dir.join("hidden"), Turn::Hidden)?;
+    let every = handed(pack, &dir.join("every"), Turn::Every)?;
+    let shown = hidden.stuck > 0
+        && hidden.early == 0
+        && hidden.reasked > 0
+        && hidden.connects == control.connects
+        && hidden.named
+        && hidden.paused.contains(&Some(Paused::Token))
+        && hidden.paused.last() == Some(&None)
+        && hidden.retaken > 0
+        && every.stuck > 0
+        && every.reasked == 0
+        && every.connects == 0;
+    println!(
+        "{}",
+        super::gate(
+            "E9",
+            "a hidden holder's token read, its page attached: asked of the visible page",
+            "token reads asked of the visible page in the turn the hide ran",
+            (1, 1),
+            (hidden.reasked, hidden.reasked),
+            &format!(
+                "> 0, {} reads stuck on the hidden page and {} sockets before it hid (> 0, = 0), {} sockets after (= {}, the live page alone), the deployment named the visible page's user: {}, paused per tick {:?} (token, then none), {} reads asked of the hidden page shown again (> 0); every page hidden: {} reads stuck on the latest holder, {} asked of the page hidden first, {} sockets (> 0, = 0, = 0)",
+                hidden.stuck,
+                hidden.early,
+                hidden.connects,
+                control.connects,
+                hidden.named,
+                hidden.paused,
+                hidden.retaken,
+                every.stuck,
+                every.reasked,
+                every.connects
+            ),
+            shown
+        )
+    );
+    Ok(held && shown)
 }
 
 /// `holder <pack> [dir]`: E9 alone.

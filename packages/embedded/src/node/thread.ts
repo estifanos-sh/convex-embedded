@@ -174,6 +174,7 @@ export class Thread {
       client: init.client,
       generation: init.generation,
       gone: new AbortController(),
+      hidden: false,
       id: init.runnerId,
       observed: false,
       post,

@@ -210,6 +210,7 @@ export class Coordinator {
       client: init.client,
       generation: init.generation,
       gone: new AbortController(),
+      hidden: init.hidden === true,
       id: this.workerId,
       observed: false,
       post: (response) => this.answer(response),
@@ -273,6 +274,7 @@ export class Coordinator {
     // A follower's page asks the leader it follows; the runner this worker leads with must
     // remember the answer, since a promotion attaches it to a leader that never heard it.
     if (request.op === "observe") this.runner.observed = request.spans;
+    if (request.op === "visibility") this.runner.hidden = !request.visible;
     if (request.op === "watch.open") this.watches.set(request.watchId, request);
     if (request.op === "watch.close") {
       this.watches.delete(request.watchId);
@@ -582,6 +584,7 @@ export class Coordinator {
       client: this.init.client,
       generation: this.init.generation,
       held: this.held,
+      hidden: this.runner.hidden,
       identity: this.identity,
       op: "attach",
       remote: this.init.remote,

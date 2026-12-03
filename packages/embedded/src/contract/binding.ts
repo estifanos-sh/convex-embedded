@@ -715,6 +715,10 @@ export const BINDING_DECLARATION = {
         // The endpoint's relay: its handshake completed, or, with \`down\`, the link to it went
         // down for that reason (\`endpoint::Down\`).
         relay: { down: "str?" },
+        // The page of \`provider\` was shown or hidden (\`visibilitychange\`): a visible page's
+        // provider holds the replication session before any hidden one's
+        // (docs/spec/sync/auth/claims.yaml, Shown). A client no host tells of is visible.
+        visibility: { provider: "u32", visible: "bool" },
       },
     },
     CoreAnswer: {

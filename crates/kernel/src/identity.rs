@@ -182,6 +182,13 @@ impl Identity {
         Some(generation)
     }
 
+    /// The page of `provider` was shown or hidden: only where its claim ranks moves, so a token
+    /// the session asked of it is asked of the new holder once the turn judges it
+    /// (docs/spec/sync/auth/claims.yaml, Shown). Whether a hide was stamped, which a reopen keeps.
+    pub(crate) fn show(&mut self, provider: u32, visible: bool) -> bool {
+        self.claims.show(provider, visible)
+    }
+
     /// The client of `provider` left: what waited on it is left, and nothing of it is kept.
     /// Answers whether it was the last client that replicates.
     pub(crate) fn retire(&mut self, provider: u32, calls: &mut Calls, outbox: &mut Outbox) -> bool {
@@ -211,7 +218,8 @@ impl Identity {
         self.visits += count;
     }
 
-    /// Whether a client arrived, set its source or left since the holder was last judged.
+    /// Whether a client arrived, set its source, was shown or hidden, or left since the holder
+    /// was last judged.
     pub(crate) fn moved(&mut self) -> bool {
         self.claims.moved()
     }

@@ -164,6 +164,12 @@ impl Core {
         self.outbox.depart(provider);
     }
 
+    /// The page of `provider` was shown or hidden (docs/spec/sync/auth/claims.yaml, Shown).
+    pub(super) fn show(&mut self, provider: u32, visible: bool) {
+        let stamped = self.identity.show(provider, visible);
+        self.journal.shown(provider, visible, stamped);
+    }
+
     /// The application set the token source of `provider`, the `generation`th when a reopen sets
     /// it again.
     pub(super) fn set_source(
@@ -257,6 +263,7 @@ impl Core {
                 self.outbox.settle(call, CoreAnswer::Done);
             }
             CoreInput::Retire { provider } => self.leave(provider),
+            CoreInput::Visibility { provider, visible } => self.show(provider, visible),
             input @ CoreInput::Token { .. } => self.token(input),
             CoreInput::Call { call, request } => self.called(call, request),
             input @ CoreInput::Abandon { .. } => self.order(input),

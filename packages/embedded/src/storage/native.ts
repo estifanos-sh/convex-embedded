@@ -120,6 +120,7 @@ export class NativeStore implements StoreBinding {
       arrive: (hosted) => installs.arrive(hosted),
       set: (provider, source, fresh) => installs.set(provider, source, fresh),
       retire: (provider) => installs.retire(provider),
+      show: (provider, visible) => installs.show(provider, visible),
       held: (listener) => host.held(listener),
     };
     this.doc = {

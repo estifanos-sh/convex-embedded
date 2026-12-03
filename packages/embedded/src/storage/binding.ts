@@ -16,6 +16,7 @@ import type {
   WatchSurface,
 } from "./types";
 import type { Judge } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 import type { Signal } from "../lib/signal";
 import type { Peers, Shared } from "./peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
@@ -79,6 +80,8 @@ export interface IdentitySurface {
   set(provider: number, source: AuthSource | undefined, fresh: boolean): Promise<void>;
   /** Drops the provider of a client that left. */
   retire(provider: number): void;
+  /** The page of `provider` was shown or hidden ({@link Shown}). */
+  show(provider: number, visible: boolean): void;
   /** Calls `listener` with the provider the replication session takes its tokens from. */
   held(listener: (provider: number | undefined) => void): () => void;
 }

@@ -21,7 +21,8 @@
 //!   deployment's own mutations it sends under a mismatch and after a failed token fetch, in call order
 //!   (`entered.rs`, the `device` feature).
 //! - `holder <pack> [dir]`: `entered`'s E9 alone: a page holding the session that never answers a
-//!   token read, then leaves as a frozen page's suspend tells its leader.
+//!   token read, then leaves as a frozen page's suspend tells its leader, or turns hidden while
+//!   another page is visible, or while every page is.
 //! - `cleared [dir]`: a clear of a partition whose push is on the wire, its answer lost, then
 //!   another identity's session or a reopen: the replicas the push goes under and the rotation
 //!   once it is answered (`cleared.rs`, the `device` feature).

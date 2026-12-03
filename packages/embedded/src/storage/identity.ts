@@ -26,4 +26,8 @@ export class CoreIdentity {
     this.host.retire(provider);
     this.loop.give({ kind: "retire", provider });
   }
+
+  show(provider: number, visible: boolean): void {
+    this.loop.give({ kind: "visibility", provider, visible });
+  }
 }

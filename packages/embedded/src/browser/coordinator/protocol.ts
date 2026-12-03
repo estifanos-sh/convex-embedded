@@ -34,14 +34,15 @@ export type Message =
   | { op: "resetting"; term: Term }
   /**
    * A worker of `client` attaches to the term, carrying every request its page has not settled:
-   * `held` when its page's provider held the replication session, `reset` when its last term ended
-   * by a reset.
+   * `held` when its page's provider held the replication session, `hidden` when its page is
+   * hidden, `reset` when its last term ended by a reset.
    */
   | {
       carried: Held[];
       client: string;
       generation: number;
       held: boolean;
+      hidden: boolean;
       identity: RuntimeIdentity;
       op: "attach";
       remote?: RemoteInit;

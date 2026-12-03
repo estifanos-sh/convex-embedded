@@ -452,7 +452,8 @@ impl Client {
             | CoreInput::Write { .. }
             | CoreInput::Open { .. }
             | CoreInput::Release { .. }
-            | CoreInput::Retire { .. } => return,
+            | CoreInput::Retire { .. }
+            | CoreInput::Visibility { .. } => return,
         };
         self.wait(input);
     }

@@ -49,6 +49,7 @@ import type {
 } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Stamped } from "../../../../docs/spec/storage/stage.yaml";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
+import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
@@ -126,7 +127,9 @@ declare const Worker:
  * remote: the state, not the event's name, since Chromium fires `online` at a document it is
  * navigating away from while its emulated network stays down, which the worker would dial on. A
  * generation whose store files an ended worker still held wakes its client as {@link Again} says.
- * A page that turns hidden fences the store ({@link Edges}).
+ * A page that turns hidden fences the store ({@link Edges}) and tells its worker, so a visible
+ * page's provider holds the replication session; it stays attached and its queries run
+ * ({@link Shown}).
  */
 export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<void>(undefined);
@@ -190,9 +193,10 @@ export class WorkerRunner extends PortRunner<Link> {
     this.listeners.set("keydown", wake);
     this.listeners.set("pointerdown", wake);
     this.listeners.set("visibilitychange", () => {
-      if (this.global.document?.visibilityState !== "hidden") this.wake();
+      if (!this.hidden) this.wake();
       else if (this.state === "active" && this.link !== undefined)
         this.flush().catch(() => undefined);
+      this.show().catch(() => undefined);
     });
     const network = () => this.hint(this.global.navigator?.onLine !== false);
     this.listeners.set("online", () => {
@@ -557,6 +561,18 @@ export class WorkerRunner extends PortRunner<Link> {
     await this.send(link, { online, op: "network" });
   }
 
+  private get hidden(): boolean {
+    return this.global.document?.visibilityState === "hidden";
+  }
+
+  /** {@link Shown}: each worker's init says whether the page is hidden, and this every change. */
+  private async show(): Promise<void> {
+    const link = this.link;
+    if (!link || this.state !== "active") return;
+    await link.ready;
+    await this.send(link, { op: "visibility", visible: !this.hidden });
+  }
+
   suspend(): void {
     if (this.state !== "active") return;
     this.state = "suspended";
@@ -677,6 +693,7 @@ export class WorkerRunner extends PortRunner<Link> {
           storageOwner,
           ...(compiling === undefined ? {} : { compiling: true }),
           ...(this.floor === undefined ? {} : { floor: this.floor }),
+          ...(this.hidden ? { hidden: true as const } : {}),
         });
         this.sent(link);
         link.posted.resolve();

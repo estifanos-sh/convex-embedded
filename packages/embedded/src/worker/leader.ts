@@ -25,6 +25,7 @@ import { Once } from "../lib/once";
 import type { Transition } from "../lib/transition";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type { Receipt, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
@@ -42,6 +43,8 @@ export interface RunnerState {
   gone: AbortController;
   /** Whether the page behind this runner asked for spans. */
   observed: boolean;
+  /** The page is hidden, which the core is told once the runner attached ({@link Shown}). */
+  hidden: boolean;
   peer?: Peer;
   post: (response: WorkerResponse) => void;
   remoteConfigured: boolean;
@@ -139,7 +142,9 @@ export class Leader {
    * `runner` attaches to this term carrying `held`, every request it has not settled: the core
    * numbers its page's provider and judges each one, `attached` is told once it has, and each is
    * then run, answered or settled as its fate says, before anything that reached the leader since.
-   * An older worker of its client hands the core nothing more ({@link Superseded}).
+   * An older worker of its client hands the core nothing more ({@link Superseded}). A hidden
+   * page's provider is told hidden before any request it carried runs, so its carried source
+   * never ranks as a visible page's ({@link Shown}).
    */
   async attach(
     runner: RunnerState,
@@ -169,6 +174,7 @@ export class Leader {
     }
     runner.provider = provider;
     this.providers.set(provider, runner);
+    if (runner.hidden) this.runtime.store.identity.show(provider, false);
     attached();
     this.snapshot(runner);
     held.forEach(({ request }, at) => {
@@ -213,6 +219,7 @@ export class Leader {
       client: message.client,
       generation: message.generation,
       gone: new AbortController(),
+      hidden: message.hidden,
       id: message.workerId,
       observed: false,
       peer,
@@ -305,6 +312,10 @@ export class Leader {
           return Promise.resolve(undefined);
         case "network":
           this.runtime.remote.network.write(request.online);
+          return Promise.resolve(undefined);
+        case "visibility":
+          runner.hidden = !request.visible;
+          this.runtime.store.identity.show(this.provider(runner), request.visible);
           return Promise.resolve(undefined);
         case "auth":
           this.relayed(request);

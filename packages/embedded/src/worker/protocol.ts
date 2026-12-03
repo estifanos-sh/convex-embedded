@@ -19,6 +19,7 @@ import type { WatchPatch } from "../client/patch";
 import type { Span } from "../client/trace";
 import type { Transition } from "../../../../docs/spec/queries/watches.yaml";
 import type { Receipt } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 
 /** One leader's term: its fence and the worker that holds it, which leads at most once. */
 export interface Term {
@@ -78,6 +79,8 @@ export interface InitRequest {
   compiling?: boolean;
   /** The newest fence the page's coordinators heard, which a promotion's fence rises above. */
   floor?: string;
+  /** The page was hidden as it started its worker ({@link Shown}). */
+  hidden?: true;
 }
 
 /** The artifact's module an owner page compiled, handed over once it is ready. */
@@ -107,6 +110,8 @@ type Asked =
   /** `client` names an ended client whose lock the page holds, none of its frames left. */
   | { client?: string; id: number; mutationIds: string[]; op: "keep" }
   | { id: number; online: boolean; op: "network" }
+  /** The page was shown or hidden ({@link Shown}). */
+  | { id: number; op: "visibility"; visible: boolean }
   | {
       authRequestId: number;
       error?: SerializedError;
