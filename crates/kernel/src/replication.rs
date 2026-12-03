@@ -649,7 +649,10 @@ impl Core {
         let attached = replication.attach == Attach::Attached;
         let closed = replication.options.is_none() || !self.is_open();
         let unreached = self.unreached(attached);
-        let (phase, failure) = if closed {
+        // docs/spec/sync/status.yaml, States
+        let (phase, failure) = if closed && self.reopening && !self.closed {
+            (ReplicationPhase::Offline, None)
+        } else if closed {
             (ReplicationPhase::Closed, None)
         } else if let Some(ended) = replication.ended() {
             (ReplicationPhase::Error, Some(ended))

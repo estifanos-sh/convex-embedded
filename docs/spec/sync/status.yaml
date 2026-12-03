@@ -19,9 +19,11 @@ States:
     identity accepted; `offline` while the network is down or its socket lost; `error` after a
     terminal failure, while a pull diagnostic holds it, or from the second failed attempt in a row
     (a client that could not start, or its socket; a transfer waiting on the reconnect clock is
-    none); `closed` once stopped.
+    none); `closed` once stopped. A store the core ends and reopens under its host (storage/end.md,
+    Reopen; sync/reset.md, Epoch) is not stopped: replication reads `offline` until the reopened
+    instance's session starts, its socket lost with the instance.
   from: [Derived]
-  checked: [refused]
+  checked: [refused, foreign, epochs]
 
 Facts:
   rule: >-
