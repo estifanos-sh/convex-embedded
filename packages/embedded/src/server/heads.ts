@@ -1366,6 +1366,7 @@ export class Heads {
   /** {@link Carried}: what the handler left of a field, as its judge takes it. */
   static #left(this: void, left: Wrote | undefined, respelled: boolean): Left {
     if (left?.kept === true) return "kept";
+    if (left?.restored === true) return "none";
     if (left?.written === undefined && left?.respelled === undefined) return "none";
     return respelled ? "respelled" : "other";
   }

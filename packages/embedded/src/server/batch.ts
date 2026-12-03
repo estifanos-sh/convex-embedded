@@ -168,6 +168,9 @@ export const wroteValidator = () =>
     written: v.optional(v.any()),
     /** The handler wrote the items its record added new, `expected`'s unminted form. */
     unminted: v.optional(v.literal(true)),
+    /** `written` is what a restore wrote back, which stands for the record's ops: they apply as
+     * authored, merging with what landed since (docs/spec/mutations/revisions.yaml, Patch). */
+    restored: v.optional(v.literal(true)),
     kept: v.optional(v.literal(true)),
     /** The handler wrote nothing of the field, so its row holds what it held before, or where
      * `seated`, what the record read of it ({@link SeatedLaw}). */

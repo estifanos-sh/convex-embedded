@@ -76,6 +76,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
@@ -581,6 +582,7 @@ export class Replays {
                 capture.digest(table, rowId, name, left),
                 { expected, unminted, spelled },
                 unspelling,
+                () => capture.restored(table, rowId, name, left),
               );
       heads.push(wrote);
       const ref = Lineage.ref(table, rowId, name);
@@ -814,7 +816,8 @@ export class Replays {
   /** {@link Carried}: what the handler left of a held field it wrote, judged by `render(S + ops)`'s
    * digest and by its unminted form's, the items the record added written new; and
    * ({@link Respelled}) by its spelled form's, the ids the run took or found spelled as their
-   * devices minted them, where the run left none of those minted spellings. */
+   * devices minted them, where the run left none of those minted spellings. A value a restore
+   * wrote back stands for the record's ops ({@link Patch}). */
   static #wrote(
     this: void,
     place: { table: string; rowId: string; name: string },
@@ -822,6 +825,7 @@ export class Replays {
     at: string,
     { expected, unminted, spelled }: { expected: string; unminted?: string; spelled?: string },
     unspelling: () => Unspelled,
+    restored: () => boolean,
   ): Wrote {
     if (at === expected) return place;
     if (at === unminted) return { ...place, unminted: true };
@@ -830,7 +834,7 @@ export class Replays {
     const found = minting === left ? at : digest(minting);
     if (found === (spelled ?? expected) && !Replays.#names(left, minted))
       return { ...place, respelled: at };
-    return { ...place, written: left };
+    return restored() ? { ...place, written: left, restored: true } : { ...place, written: left };
   }
 
   /** {@link Respelled}: the run's pairs, each hosted id spelled as its device minted it. */

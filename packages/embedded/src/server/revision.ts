@@ -115,7 +115,10 @@ export class RevisionCapture {
       });
     }
     // The device restored a refused write, which the deployment never holds.
-    return this.project(carried ?? (await this.invoked(ref, args)));
+    const restored = this.project(carried ?? (await this.invoked(ref, args)));
+    const value = record(record(restored)?.value);
+    if (value !== undefined) this.capture.restore(String(args.table), String(args.rowId), value);
+    return restored;
   }
 
   /** The revision a replay carried for this restore: its pending restore of this row's revision. */

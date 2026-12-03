@@ -59,6 +59,7 @@ import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Stands } from "./stands";
 import type { Miss } from "./missed";
 
@@ -128,6 +129,8 @@ export class Capture implements HostedWriter {
   readonly #read = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
   readonly #replaced = new Set<string>();
+  /** The value each row's last restore wrote back, by row ({@link Patch}). */
+  readonly #restores = new Map<string, Readonly<Record<string, unknown>>>();
   /** Whether the run wrote a membership row to name another user or audience ({@link Added}). */
   #moved = false;
   /** The top fields of each row, by id, the handler or its result read ({@link Accessors}). */
@@ -741,6 +744,33 @@ export class Capture implements HostedWriter {
     )
       return;
     this.#missed.set(key, { table, rowId });
+  }
+
+  /** {@link Patch}: a restore wrote `value` back over the row. */
+  restore(table: string, rowId: string, value: Readonly<Record<string, unknown>>): void {
+    this.#restores.set(memberKey(table, rowId), value);
+  }
+
+  /** {@link Patch}: whether `left`, what the handler left of a field, is the value the row's last
+   * restore wrote back to it, item ids aside, which a restore writes new for the items the field
+   * dropped since. */
+  restored(table: string, rowId: string, name: string, left: unknown): boolean {
+    const value = this.#restores.get(memberKey(table, rowId));
+    return (
+      value !== undefined &&
+      Object.hasOwn(value, name) &&
+      Value.equal(Capture.#unnamed(value[name]), Capture.#unnamed(left))
+    );
+  }
+
+  static #unnamed(this: void, value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(Capture.#unnamed);
+    if (typeof value !== "object" || value === null || value instanceof ArrayBuffer) return value;
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key !== "_id")
+        .map(([key, entry]) => [key, Capture.#unnamed(entry)]),
+    );
   }
 
   /** What `stand` holds of a row's fields for this record. */
