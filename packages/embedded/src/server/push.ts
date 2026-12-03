@@ -28,6 +28,7 @@ import {
 import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Principal } from "./principal";
+import { Remint } from "./remint";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import { Call } from "./call";
@@ -147,7 +148,9 @@ export class Push {
             return await this.list(ctx, request);
           case "reset":
             wireContractId(request.contract);
-            await ctx.runMutation(this.installation.component.contracts.reset, {});
+            await ctx.runMutation(this.installation.component.contracts.reset, {
+              remint: await Remint.handle(),
+            });
             return null;
         }
       },

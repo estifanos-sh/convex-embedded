@@ -239,12 +239,21 @@ export class Field {
       .unique();
     if (control !== null) return false;
     const empty = new View().bytes;
+    const kept = await db
+      .query("fieldClocks")
+      .withIndex("by_field", (q) => q.eq("field", ref))
+      .unique();
+    const clocks = new View();
+    if (kept !== null) {
+      clocks.raise(Writer.deployment().hex, kept.clock);
+      await db.delete(kept._id);
+    }
     await db.insert("fieldControl", { field: ref, table, rowId, name, term: 0 });
     await db.insert("fieldRoots", {
       field: ref,
       upTo: ORIGIN,
       state: empty,
-      clocks: empty,
+      clocks: clocks.bytes,
       counts: [],
       containers: [],
     });

@@ -48,7 +48,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
-import { EmbeddedInvariantError } from "../../src/lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
 import { Writer } from "../../src/sequence/id";
 import { Author } from "../../src/sequence/chunk/key";
@@ -60,6 +60,7 @@ import { Values } from "../../src/sequence/values";
 import { HeldKind } from "../../src/server/held";
 import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
+import { Transport } from "../../src/server/transport";
 import { Nested } from "../walker/nested";
 import {
   App,
@@ -73,6 +74,7 @@ import {
   more,
   stamped,
   typed,
+  BLOCKS,
 } from "./app";
 import { Random } from "./history";
 import { Registry } from "./registry";
@@ -82,6 +84,8 @@ import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
 const REPLICA = "d1".repeat(16);
+/** The settle transport's step minting the rows again once a reset cleared the state. */
+const REMINT = `${Transport.MODULE}/_settle:remint`;
 /** The writer the replica's held rows go under. */
 const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
 /** The other replica of the `behind` shape, whose appends land under the device's records. */
@@ -290,6 +294,15 @@ export interface Reset {
   readonly body: string;
   /** The row's rich text, which the sequenced log holds (docs/spec/sync/reset.md, Folded). */
   readonly rich: string;
+}
+
+/** What the `reminted` shape left ({@link Replay.reminted}): every item `_id` read before the
+ * reset, those the row holds after it, and what the device's write naming a pre-reset item met. */
+export interface Reminted {
+  readonly failure?: Failure;
+  readonly before: readonly string[];
+  readonly after: readonly string[];
+  readonly stale: string;
 }
 
 /** What the `wedge` shape left ({@link Replay.wedge}): each write the identity answer denied, its
@@ -1343,6 +1356,7 @@ export class Replay {
           this.#say(
             `the settles ran ${ran("steps:reset") - slices} more slice(s) and ${ran("steps:pass") - passes} pass step(s)`,
           );
+          await this.#restored();
           const stamp = this.#store.docs("contracts")[0];
           if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
           this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
@@ -1397,6 +1411,273 @@ export class Replay {
         throw error;
       }
     });
+  }
+
+  /**
+   * A reset over a list whose items devices of two writers placed and one retracted
+   * (docs/spec/sync/reset.md, Ids): after it the row holds its items in order under `_id`s none
+   * read before it, a device's write naming an item by an `_id` read before it, offline across it,
+   * is refused `EMBEDDED_INVALID_ARGUMENT` on the device (docs/spec/fields/kinds.yaml, Opaque),
+   * which keeps it a rejected revision, and an item a device appends after it takes an `_id` no
+   * read before it gave (`lean/Embedded/ResetIds.lean`, `remint_fresh`, `after_fresh`,
+   * `stale_refused`).
+   */
+  async reminted(): Promise<Reminted> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const before = new Set<string>();
+      let stale = "none";
+      let rotated = false;
+      const items = (): Value =>
+        Registry.value(this.#store.docs(App.TABLE).find((each) => each.key === key)?.items ?? null);
+      const named = (value: Value): string[] =>
+        Values.items(value).flatMap((item) => {
+          const id = Values.get(item, "_id");
+          return typeof id === "string" ? [id] : [];
+        });
+      const plain = (value: Value): Value[] =>
+        Values.items(value).map((item) => ({ k: Values.text(Values.get(item, "k")) }));
+      const counters = new Map<string, number>();
+      const edit = async (written: (row: Value) => Value, replica = REPLICA): Promise<void> => {
+        const counter = (counters.get(replica) ?? -1) + 1;
+        counters.set(replica, counter);
+        const viewed = await this.#view(key, "items", new Map(), new Map(), replica);
+        const value = written(await viewed.field.render());
+        const held = [await this.#held(viewed, "items", value, counter)];
+        let sent = [
+          this.#sent(
+            "edit",
+            { key, field: "items", value },
+            counter,
+            key,
+            false,
+            held,
+            undefined,
+            () => undefined,
+          ),
+        ];
+        for (let pushes = 0; sent.length > 0; pushes += 1) {
+          if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+          const { answered, unstarted } = await this.#push(sent, replica);
+          sent = await this.#rekey(sent.slice(answered), unstarted);
+        }
+        this.#model.set(key, { ...EMPTY, ...this.#model.get(key), key, items: plain(value) });
+        await this.#settle();
+        if (!rotated) for (const id of named(items())) before.add(id);
+        this.#say(`device ${replica.slice(0, 2)} wrote ${key}'s list: ${JSON.stringify(items())}`);
+      };
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:note", { key, insert: true });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          this.#model.set(key, { ...EMPTY, key });
+          await edit(() => [{ k: "a" }, { k: "b" }, { k: "c" }]);
+          await edit((row) => [...Values.items(row), { k: "d" }], OTHER);
+          await edit((row) => Values.items(row).filter((item) => Values.get(item, "k") !== "b"));
+          const old = named(items());
+          for (const id of old) before.add(id);
+          await this.#store.write(async (ctx) => {
+            const row = await ctx.db.query("contracts").first();
+            if (row === null) this.#fail("threw", "no call stamped the state");
+            await ctx.db.patch("contracts", row._id, { wire: "rotated" });
+          });
+          rotated = true;
+          // No device is connected: a hosted write begins the reset (docs/spec/sync/reset.md,
+          // Unreached), and nothing but its own jobs ends it (Minted).
+          await this.#registry.mutation("notes:type", { key, pos: 0, text: "x" });
+          this.#model.set(key, { ...EMPTY, ...this.#model.get(key), key, body: "x" });
+          for (
+            let jobs = 0;
+            Values.get(Registry.value(this.#store.docs("slices")[0]?.resume ?? null), "remint") !==
+            true;
+            jobs += 1
+          ) {
+            if (jobs >= JOBS || !this.#registry.pending)
+              this.#fail("lost", "the reset never reached minting the rows again");
+            const failed = await this.#registry.step();
+            if (failed !== undefined) this.#fail("lost", `a scheduled job failed: ${failed}`);
+          }
+          const hosted = [
+            ...Values.items(items()).filter((item) => Values.get(item, "k") !== "d"),
+            { _id: old[2] ?? "", k: "d" },
+            { k: "h" },
+          ];
+          await this.#registry.mutation("notes:edit", { key, field: "items", value: hosted });
+          this.#model.set(key, { ...EMPTY, ...this.#model.get(key), key, items: plain(hosted) });
+          const written = named(items()).filter((id) => before.has(id));
+          this.#say(
+            `a hosted write naming the row's _ids while they are minted again: ${JSON.stringify(items())}`,
+          );
+          if (written.length > 0)
+            this.#fail(
+              "read",
+              `a hosted write while the rows are minted again kept ${written.join(", ")}`,
+            );
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const steps = (): number => this.#registry.ran.get(REMINT) ?? 0;
+          await this.#settle();
+          this.#say(`the rows minted again in ${steps()} step(s)`);
+          if (steps() !== 1)
+            this.#fail("lost", `the rows were minted again in ${steps()} steps, not 1`);
+          const stamp = this.#store.docs("contracts")[0];
+          if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
+          this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
+          counters.clear();
+          const restored = items();
+          this.#say(`after the reset the row holds ${JSON.stringify(restored)}`);
+          if (JSON.stringify(plain(restored)) !== JSON.stringify(plain(hosted)))
+            this.#fail("lost", `the reset left the list ${JSON.stringify(restored)}`);
+          const stood = old[0];
+          if (stood === undefined) this.#fail("threw", "the list held no item before the reset");
+          const viewed = await this.#view(key, "items", new Map(), new Map());
+          const offline = [{ _id: stood, k: "z" }, ...Values.items(restored).slice(1)];
+          try {
+            await this.#held(viewed, "items", offline, 0);
+            stale = "applied";
+          } catch (error) {
+            stale = error instanceof EmbeddedInvalidArgumentError ? error.code : message(error);
+          }
+          this.#say(`the device's offline write naming ${stood}: ${stale}`);
+          const kept = named(restored).filter((id) => before.has(id));
+          if (kept.length > 0)
+            this.#fail(
+              "read",
+              `the reset kept _ids read before it: ${kept.join(", ")}; the offline write naming ${stood}: ${stale}`,
+            );
+          if (stale !== "EMBEDDED_INVALID_ARGUMENT")
+            this.#fail(
+              "refused",
+              `the device's write naming ${stood}, read before the reset, ${stale === "applied" ? "applied" : `met ${stale}`}`,
+            );
+          await edit((row) => [...Values.items(row), { k: "e" }]);
+          const reused = named(items()).filter((id) => before.has(id));
+          if (reused.length > 0)
+            this.#fail(
+              "read",
+              `an item after the reset took an _id read before it: ${reused.join(", ")}`,
+            );
+        });
+        return { before: [...before], after: named(items()), stale };
+      } catch (error) {
+        if (error instanceof Stop)
+          return { failure: error.failure, before: [...before], after: named(items()), stale };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * {@link reminted} over a list the sequenced log holds, of objects nesting a text, written by
+   * hosted runs alone (docs/spec/sync/reset.md, Ids): the `_id`s the row holds after the reset, a
+   * hosted write naming an item by an `_id` read before it, and an item appended after it.
+   */
+  async blocked(): Promise<Reminted> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const before = new Set<string>();
+      let stale = "none";
+      const blocks = (): Value =>
+        Registry.value(
+          this.#store.docs(App.TABLE).find((each) => each.key === key)?.blocks ?? null,
+        );
+      const named = (value: Value): string[] =>
+        Values.items(value).flatMap((item) => {
+          const id = Values.get(item, "_id");
+          return typeof id === "string" ? [id] : [];
+        });
+      const write = async (value: Value): Promise<void> => {
+        await this.#registry.mutation("notes:edit", { key, field: BLOCKS, value });
+        await this.#settle();
+        this.#say(`hosted write of ${key}'s blocks: ${JSON.stringify(blocks())}`);
+      };
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:born", {
+            key,
+            field: BLOCKS,
+            value: [{ t: "a" }, { t: "b" }, { t: "c" }],
+          });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          this.#model.set(key, { ...EMPTY, key });
+          await this.#settle();
+          for (const id of named(blocks())) before.add(id);
+          await write([
+            ...Values.items(blocks()).filter((item) => Values.get(item, "t") !== "b"),
+            { t: "d" },
+          ]);
+          const old = named(blocks());
+          for (const id of old) before.add(id);
+          await this.#store.write(async (ctx) => {
+            const row = await ctx.db.query("contracts").first();
+            if (row === null) this.#fail("threw", "no call stamped the state");
+            await ctx.db.patch("contracts", row._id, { wire: "rotated" });
+          });
+          await this.#registry.mutation("notes:type", { key, pos: 0, text: "x" });
+          this.#model.set(key, { ...EMPTY, ...this.#model.get(key), key, body: "x" });
+          await this.#settle();
+          const stamp = this.#store.docs("contracts")[0];
+          if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
+          const restored = blocks();
+          this.#say(`after the reset the row holds ${JSON.stringify(restored)}`);
+          const stood = old[0];
+          if (stood === undefined) this.#fail("threw", "the list held no block before the reset");
+          try {
+            await this.#registry.mutation("notes:edit", {
+              key,
+              field: BLOCKS,
+              value: [{ _id: stood, t: "z" }, ...Values.items(restored).slice(1)],
+            });
+            stale = "applied";
+          } catch (error) {
+            const text = message(error);
+            stale = text.includes("EMBEDDED_INVALID_ARGUMENT")
+              ? "EMBEDDED_INVALID_ARGUMENT"
+              : `threw ${text}`;
+          }
+          await this.#settle();
+          this.#say(`a write naming ${stood}, read before the reset: ${stale}`);
+          const kept = named(restored).filter((id) => before.has(id));
+          if (kept.length > 0)
+            this.#fail(
+              "read",
+              `the reset kept _ids read before it: ${kept.join(", ")}; the write naming ${stood}: ${stale}`,
+            );
+          if (stale !== "EMBEDDED_INVALID_ARGUMENT")
+            this.#fail("refused", `the write naming ${stood}, read before the reset: ${stale}`);
+          await write([...Values.items(blocks()), { t: "e" }]);
+          const reused = named(blocks()).filter((id) => before.has(id));
+          if (reused.length > 0)
+            this.#fail(
+              "read",
+              `a block after the reset took an _id read before it: ${reused.join(", ")}`,
+            );
+        });
+        return { before: [...before], after: named(blocks()), stale };
+      } catch (error) {
+        if (error instanceof Stop)
+          return { failure: error.failure, before: [...before], after: named(blocks()), stale };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/sync/reset.md, Begin: the reset's end, as a device's `reset` sends it on each
+   * `stalled` answer, every job it schedules run. */
+  async #restored(): Promise<void> {
+    for (let calls = 0; this.#store.docs("contracts")[0]?.resetting === true; calls += 1) {
+      if (calls >= 8) this.#fail("lost", "the device's resets never ended the reset");
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const { failed } = await this.#registry.drain(JOBS);
+      if (failed.length > 0) this.#fail("lost", `a scheduled job failed: ${failed.join("; ")}`);
+    }
   }
 
   /**
@@ -1486,6 +1767,7 @@ export class Replay {
           this.#store.validator = undefined;
           this.#say(`the reset and the settles ran ${runs} job(s)`);
           if (failed.length > 0) this.#fail("lost", `a scheduled job failed: ${failed.join("; ")}`);
+          await this.#restored();
           const stamp = this.#store.docs("contracts")[0];
           if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
           this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;

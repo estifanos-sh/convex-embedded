@@ -472,8 +472,11 @@ Born:
     dictionary entry or document holds one, and the field's writers are indexed past them, so no id
     the adoption or a later writer mints meets a kept one (`lean/Embedded/Bare.lean`, `start_ids`,
     `minted_fresh`; unreserved, an adoption at the first index meets the row's item of that index,
-    `unreserved_meets`). Both ports keep them alike (`crates/sequence`, `fold::reserve` and the
-    diff's `born`; `packages/embedded/src/sequence`, `Fold.reserve`), so a list or tree a plain
+    `unreserved_meets`). It keeps only the `_id`s the row names: a reset, which clears the
+    dictionary, mints every one again past every index the field held before the first state after
+    it reads the row (sync/reset.md, Ids), so no `_id` a start keeps was read before a reset, and no
+    writer indexed after one meets an item retracted before. Both ports keep them alike
+    (`crates/sequence`, `fold::reserve` and the diff's `born`; `packages/embedded/src/sequence`, `Fold.reserve`), so a list or tree a plain
     write filled with the `_id`s a read gave starts with those ids on the deployment as on a device
     that seeded it. The dictionary gives no index at or past 2^31, where a device holds its
     session's members (`crates/storage/src/held/session.rs`), so an `_id` naming one, or 2^31 - 1,

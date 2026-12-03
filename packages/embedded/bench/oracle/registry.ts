@@ -40,7 +40,12 @@ const COUNTED = "_component/embedded/";
 
 /** A function reference's name: `module:export` as Convex's `getFunctionName` spells it, and a
  * component reference (`components.embedded.fields.push`) by its module and export too. */
+/** A function handle as the oracle's `createFunctionHandle` gives it: the function's name. */
+const HANDLE = "function://";
+
 const named = (reference: unknown): string => {
+  if (typeof reference === "string" && reference.startsWith(HANDLE))
+    return reference.slice(HANDLE.length);
   const name: unknown = Reflect.get(Object(reference), Symbol.for("functionName"));
   if (typeof name === "string") return name;
   const path: unknown = Reflect.get(Object(reference), Symbol.for("toReferencePath"));
@@ -78,6 +83,16 @@ export class Registry {
     private readonly store: Versions,
     private readonly contexts: Readonly<Record<string, number>> = {},
   ) {
+    // convex-js's `createFunctionHandle` is the one syscall the deployment's code makes outside
+    // `ctx` (`performAsyncSyscall`); the oracle answers it with the function's name.
+    Reflect.set(globalThis, "Convex", {
+      asyncSyscall: async (op: string, args: string): Promise<string> => {
+        const name: unknown = Reflect.get(Object(JSON.parse(args)), "name");
+        if (op !== "1.0/createFunctionHandle" || typeof name !== "string")
+          throw new EmbeddedInvariantError(`oracle: no syscall ${op}`);
+        return JSON.stringify(`${HANDLE}${name}`);
+      },
+    });
     for (const [module, exports] of Object.entries({
       chunks,
       contracts,

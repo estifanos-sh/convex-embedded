@@ -994,6 +994,7 @@ export const compile = internalQuery({
 const hostedValidator = () =>
   v.union(
     v.null(),
+    v.literal("reminting"),
     v.object({
       logged: v.array(
         v.object({
@@ -1011,13 +1012,21 @@ const hostedValidator = () =>
 /** {@link Hosted}, {@link Calls}, {@link Snapshot}, {@link Woken} */
 export const hosted = mutation({
   get args() {
-    return { writes: v.array(hostingValidator()), bump: v.array(rowValidator()) };
+    return {
+      writes: v.array(hostingValidator()),
+      bump: v.array(rowValidator()),
+      remint: v.optional(v.string()),
+    };
   },
   get returns() {
     return hostedValidator();
   },
-  handler: async (ctx, { writes, bump }): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
-    if (!(await Stamp.stands(ctx))) return null;
+  handler: async (
+    ctx,
+    { writes, bump, remint },
+  ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
+    if (!(await Stamp.stands(ctx, remint)))
+      return (await Stamp.reminting(ctx.db)) === undefined ? null : "reminting";
     await Secret.open(ctx.db);
     const snapshot = ctx.meta.getSnapshotTs();
     const stale: Infer<ReturnType<typeof compiledValidator>> =

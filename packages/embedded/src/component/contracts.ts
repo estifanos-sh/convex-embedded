@@ -6,7 +6,7 @@ import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 import type { Rotated } from "../../../../docs/spec/sync/drift.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
-import type { Denied } from "../../../../docs/spec/sync/reset.md";
+import type { Denied, Epoch, Ids, Minted } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
@@ -69,18 +69,63 @@ export const denied = query({
 /**
  * Begins the reset of state another wire contract wrote, or schedules its slice again when the one
  * scheduled ended without scheduling the next; nothing once the state is current. A device whose
- * identity read answers `resetting` calls it, and waits for that read to answer again.
+ * identity read answers `resetting` calls it, and waits for that read to answer again. `remint`, the
+ * application's mutation minting its rows again once the state is cleared ({@link Minted}).
  */
 export const reset = mutation({
   get args() {
-    return {};
+    return { remint: v.optional(v.string()) };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx) => {
-    await Stamp.begin(ctx);
+  handler: async (ctx, { remint }) => {
+    await Stamp.begin(ctx, remint);
     await Stamp.revive(ctx);
+    return null;
+  },
+});
+
+/** {@link Ids}: where the application's step `slice` mints its rows again from, the index it
+ * mints under; `null` for a step no longer named, or no reset waiting on one. */
+export const reminting = query({
+  get args() {
+    return { slice: v.number() };
+  },
+  get returns() {
+    return v.union(v.null(), v.object({ index: v.number(), table: v.string(), after: v.number() }));
+  },
+  handler: async (ctx, { slice }) => {
+    const resume = await Stamp.reminting(ctx.db, slice);
+    if (resume === undefined) return null;
+    return { index: resume.index ?? 0, table: resume.table, after: resume.after };
+  },
+});
+
+/**
+ * {@link Minted}: the application's step `slice` minted its rows again up to `after` of `table`,
+ * and the next step goes on from there; with no `table`, every row, which ends the reset
+ * ({@link Epoch}). Nothing for a step no longer named.
+ */
+export const reminted = mutation({
+  get args() {
+    return { slice: v.number(), table: v.optional(v.string()), after: v.number() };
+  },
+  get returns() {
+    return v.null();
+  },
+  handler: async (ctx, { slice, table, after }) => {
+    const row = await Stamp.row(ctx.db);
+    const resume = await Stamp.reminting(ctx.db, slice);
+    if (row === null || resume === undefined) return null;
+    if (table === undefined) await Stamp.ended(ctx, row._id);
+    else
+      await Stamp.start(ctx, {
+        table,
+        after,
+        remint: true,
+        ...(resume.index === undefined ? {} : { index: resume.index }),
+      });
     return null;
   },
 });

@@ -35,6 +35,7 @@ import { Serialized } from "./serialized";
 import { Settles } from "./settles";
 import { Lineages } from "./lineage";
 import { Principal } from "./principal";
+import { Remint } from "./remint";
 import type { ModuleOptions } from "./module";
 import { Transport } from "./transport";
 import type {
@@ -52,6 +53,7 @@ import type {
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Unlogged } from "../../../../docs/spec/fields/merge.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Minted } from "../../../../docs/spec/sync/reset.md";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -145,6 +147,9 @@ export class Settle {
   /** The settle of the fields held as chunks. */
   readonly folds: Folds;
 
+  /** {@link Minted}: one step of a reset's minting of the rows again. */
+  readonly remint: RegisteredMutation<"internal", { slice: number }, Promise<null>>;
+
   constructor({ component, analysis, contexts }: Omit<ModuleOptions, "manifest">) {
     const installation = new Installation({
       component,
@@ -153,6 +158,18 @@ export class Settle {
     });
     this.folds = new Folds(installation);
     this.rows = this.folds.rows;
+    this.remint = internalMutationGeneric({
+      get args() {
+        return { slice: v.number() };
+      },
+      get returns() {
+        return v.null();
+      },
+      handler: async (ctx: Ctx, { slice }) => {
+        await new Remint(ctx, installation).run(slice);
+        return null;
+      },
+    });
     this.driving = internalQueryGeneric({
       get args() {
         return drivingArgs();

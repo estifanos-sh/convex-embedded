@@ -64,6 +64,12 @@ export default defineSchema({
     .index("by_dot", ["field", "writer", "counter"])
     .index("by_rendered", ["field", "rendered", "ts", "seq"])
     .index("by_flagged", ["field", "rendered", "writer", "counter"]),
+  /**
+   * The greatest clock the deployment's writer minted in a field a reset cleared, kept past it so
+   * the field's next start mints past every `_id` read before (docs/spec/sync/reset.md, Ids); the
+   * start takes it.
+   */
+  fieldClocks: defineTable({ field: v.string(), clock: v.number() }).index("by_field", ["field"]),
   fieldRoots: defineTable({
     field: v.string(),
     upTo: v.object({ ts: v.commitTs(), seq: v.number() }),
@@ -248,6 +254,9 @@ export default defineSchema({
     resetting: v.boolean(),
     epoch: v.optional(v.string()),
     first: v.optional(v.boolean()),
+    /** The application's mutation minting its rows again once a reset cleared the state, as a
+     * function handle (docs/spec/sync/reset.md, Minted). */
+    remint: v.optional(v.string()),
   }),
 
   /**
@@ -280,7 +289,13 @@ export default defineSchema({
     job: v.id("_scheduled_functions"),
     slice: v.number(),
     resume: v.optional(
-      v.object({ table: v.string(), after: v.number(), read: v.optional(v.literal(true)) }),
+      v.object({
+        table: v.string(),
+        after: v.number(),
+        read: v.optional(v.literal(true)),
+        index: v.optional(v.number()),
+        remint: v.optional(v.literal(true)),
+      }),
     ),
     waits: v.optional(v.string()),
   }),

@@ -26,12 +26,13 @@ import { Folds, type Wake } from "./folds";
 import { EMBEDDED } from "../schema/table";
 import { entryOf, Settles, shows, valueOf } from "./settles";
 import { HeldKind } from "./held";
+import { Remint } from "./remint";
 import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Hosted, Removed, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
-import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
+import type { Hosted as HostedReset, Minted } from "../../../../docs/spec/sync/reset.md";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -137,25 +138,30 @@ export class Mutation {
           HeldKind.decode(kind) === undefined &&
           (!inserted || (kind !== undefined && Schema.unnamed(kind, value))),
       );
-      const renders = await this.hold(ctx, run.capture, writes);
+      const remint = writes.length === 0 && bump.length === 0 ? undefined : await Remint.handle();
+      const renders = await this.hold(ctx, run.capture, writes, remint);
       const appended =
         logged.length === 0 && bump.length === 0
           ? { logged: [], named: [], woken: [] }
           : await ctx.runMutation(component.fields.hosted, {
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               bump,
+              ...(remint === undefined ? {} : { remint }),
             });
-      if (appended !== null) run.capture.lineages.hand(appended.named, []);
-      const logs = new Map((appended?.logged ?? []).map((entry) => [entry.field, entry]));
-      const woken = new Set(appended?.woken);
+      const held = appended === "reminting" ? null : appended;
+      if (held !== null) run.capture.lineages.hand(held.named, []);
+      const logs = new Map((held?.logged ?? []).map((entry) => [entry.field, entry]));
+      const woken = new Set(held?.woken);
       const stamped: { log: string; digest: string; raises: boolean }[] = [];
-      for (const { table, rowId, field, ref, value, inserted } of logged) {
+      for (const { table, rowId, field, ref, value, inserted, kind } of logged) {
         const log = logs.get(ref);
         const row = inserted ? {} : await run.capture.base(table, rowId);
         const stored =
-          log === undefined || row === null
-            ? value
-            : await this.rendered(run.capture, row, table, field, log.cuts);
+          appended === "reminting" && value !== undefined && kind !== undefined
+            ? Remint.bare(kind, value)
+            : log === undefined || row === null
+              ? value
+              : await this.rendered(run.capture, row, table, field, log.cuts);
         renders.push({ table, rowId, field, value: stored });
         const digest = hashValue(Domain.PLAIN, stored ?? null);
         if (log !== undefined && digest !== log.digest)
@@ -179,9 +185,15 @@ export class Mutation {
    * row's settle woken where that fold does not take it and the log does. A removal's write is
    * diffed from what the row held before the run took its key, and its fold renders only where a
    * row beside it left a value ({@link Removed}). While a reset runs the row takes what the run
-   * wrote, and the field reads it once the reset ends ({@link HostedReset}).
+   * wrote, and the field reads it once the reset ends ({@link HostedReset}), its items minted as the
+   * reset mints the rows once the state is cleared ({@link Minted}).
    */
-  async hold(ctx: Ctx, capture: Capture, writes: readonly Entry[]): Promise<Render[]> {
+  async hold(
+    ctx: Ctx,
+    capture: Capture,
+    writes: readonly Entry[],
+    remint?: string,
+  ): Promise<Render[]> {
     const { component } = this.installation;
     const renders: Render[] = [];
     const entries = new Map<string, { table: string; rowId: string; value: object }>();
@@ -204,9 +216,17 @@ export class Mutation {
         ...(entry === undefined ? {} : { entry }),
         written,
         ...(seen === undefined ? {} : { seen }),
+        ...(remint === undefined ? {} : { remint }),
       });
       const key = `${table}\u0000${rowId}`;
       if (hosted === "resetting") renders.push({ table, rowId, field, value });
+      else if (typeof hosted === "object" && "reminting" in hosted)
+        renders.push({
+          table,
+          rowId,
+          field,
+          value: value === undefined ? value : Remint.value(kind, value, hosted.reminting),
+        });
       else if (typeof hosted === "object") {
         const { folded } = hosted;
         if (folded.kind !== "folded" || !folded.shown) continue;

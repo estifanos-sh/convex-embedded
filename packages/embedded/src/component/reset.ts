@@ -2,9 +2,11 @@ import type { EmbeddedErrorCode } from "../lib/error";
 import { Records } from "./chunked/records";
 import { Meter } from "./meter";
 import { Log, ORIGIN, type Past } from "./sequenced/log";
+import { View } from "./sequenced/view";
+import { Writer } from "../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Stamp } from "./stamp";
-import type { Cost, Denied, Folded, Slices } from "../../../../docs/spec/sync/reset.md";
+import type { Cost, Denied, Folded, Ids, Slices } from "../../../../docs/spec/sync/reset.md";
 
 /** The logs a reset reads before it clears, in order ({@link Folded}): the markers last, once
  * every fold that could flip a record ran. */
@@ -45,15 +47,17 @@ type Cursor = Past & { readonly wedged?: string };
 export class Reset {
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** {@link Cost}, {@link Folded} */
+  /** {@link Cost}, {@link Folded}, {@link Ids} */
   async step(stamp: Id<"contracts">, slice: number): Promise<void> {
     const { ctx } = this;
     const row = await ctx.db.query("contracts").first();
     if (row?._id !== stamp || !row.resetting) return;
     const progress = await Stamp.progress(ctx.db, stamp);
-    if (progress?.slice !== slice) return;
+    if (progress?.slice !== slice || progress.resume?.remint === true) return;
     const meter = new Meter(ctx);
     const { resume } = progress;
+    let index = resume?.index ?? 0;
+    const kept = (): { index?: number } => (index === 0 ? {} : { index });
     const line = Meter.plus(Meter.STEP, Meter.LINE);
     if (resume === undefined || resume.read === true) {
       const from = Math.max(
@@ -69,7 +73,7 @@ export class Reset {
               ? this.#logged(after)
               : this.#marked(after);
         for await (const { field, created, unfolded } of rows) {
-          const at = { table: log, after: created, read: true } as const;
+          const at = { table: log, after: created, read: true, ...kept() } as const;
           if (unfolded === "waits") {
             await ctx.db.patch("slices", progress._id, { resume: at, waits: field });
             return;
@@ -93,14 +97,33 @@ export class Reset {
       for await (const doc of ctx.db
         .query(table)
         .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
+        if ("writers" in doc) index = Math.max(index, doc.writers);
+        if ("clocks" in doc) await Reset.#clock(ctx, doc.field, doc.clocks);
         await ctx.db.delete(doc._id);
         if ((await meter.shortfall(line)) !== undefined) {
-          await Stamp.start(ctx, { table, after: doc._creationTime });
+          await Stamp.start(ctx, { table, after: doc._creationTime, ...kept() });
           return;
         }
       }
     }
-    await Stamp.ended(ctx, row._id);
+    await Stamp.start(ctx, { table: "", after: 0, remint: true, ...kept() });
+  }
+
+  /** {@link Ids}: the deployment's greatest clock in the field `ref` clears, kept past it. */
+  static async #clock(
+    this: void,
+    ctx: MutationCtx,
+    field: string,
+    clocks: ArrayBuffer,
+  ): Promise<void> {
+    const clock = View.decode(clocks).get(Writer.deployment().hex);
+    if (clock === 0) return;
+    const kept = await ctx.db
+      .query("fieldClocks")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .unique();
+    if (kept === null) await ctx.db.insert("fieldClocks", { field, clock });
+    else if (kept.clock < clock) await ctx.db.patch("fieldClocks", kept._id, { clock });
   }
 
   /** {@link Folded}, {@link Denied}: each chunk row from `after`, and where it lies past its

@@ -1,4 +1,5 @@
 import { ConvexError } from "convex/values";
+import type { FunctionHandle } from "convex/server";
 
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -14,7 +15,9 @@ import type {
   Epoch,
   Folded,
   Hosted,
+  Ids,
   Job,
+  Minted,
   Pushed,
   Slices,
   Stamp as StampLaw,
@@ -27,6 +30,12 @@ export interface Resume {
   readonly after: number;
   /** The slice reads `table`, a log, for a row no settle folded yet, deleting nothing. */
   readonly read?: true;
+  /** {@link Ids}: one past every dictionary index a cleared field's control gave, the index the
+   * application's rows' list items are minted again under. */
+  readonly index?: number;
+  /** {@link Ids}: the component's state is cleared, and the application's rows from `table` and
+   * `after` are minted again ({@link Minted}). */
+  readonly remint?: true;
 }
 
 export const CLEARED = [
@@ -129,12 +138,16 @@ export class Stamp {
     await Stamp.#stamp(ctx, false);
   }
 
-  /** {@link Hosted}: whether the state stands to write, a reset begun or a stamp made first. */
-  static async stands(this: void, ctx: MutationCtx): Promise<boolean> {
+  /** {@link Hosted}: whether the state stands to write, a reset begun or a stamp made first;
+   * `remint` the application's mutation minting its rows again ({@link Minted}). */
+  static async stands(this: void, ctx: MutationCtx, remint?: string): Promise<boolean> {
     const row = await Stamp.row(ctx.db);
-    if (row?.resetting === true) return false;
+    if (row?.resetting === true) {
+      await Stamp.#hand(ctx, remint);
+      return false;
+    }
     if (row?.wire === CURRENT_WIRE_CONTRACT_ID) return true;
-    await Stamp.begin(ctx);
+    await Stamp.begin(ctx, remint);
     return (await new Stamp(ctx.db).read()) === "current";
   }
 
@@ -171,11 +184,19 @@ export class Stamp {
    * component holding no such state is stamped at once, with nothing to clear. The reset's end
    * begins the state's next epoch ({@link ended}).
    */
-  static async begin(this: void, ctx: MutationCtx): Promise<void> {
+  static async begin(this: void, ctx: MutationCtx, remint?: string): Promise<void> {
     const standing = await new Stamp(ctx.db).read();
+    if (standing !== "current") await Stamp.#hand(ctx, remint);
     if (standing === "resetting") return;
     await Stamp.#stamp(ctx, standing === "stale");
     if (standing === "stale") await Stamp.start(ctx);
+  }
+
+  /** {@link Minted}: `remint` kept on the `contracts` row, where it names another or none. */
+  static async #hand(this: void, ctx: MutationCtx, remint: string | undefined): Promise<void> {
+    const row = await Stamp.row(ctx.db);
+    if (remint !== undefined && row !== null && row.remint !== remint)
+      await ctx.db.patch("contracts", row._id, { remint });
   }
 
   /**
@@ -191,13 +212,24 @@ export class Stamp {
     return true;
   }
 
-  /** {@link Job}: the next slice, which resumes at `resume`, or where a reset begins. */
+  /** {@link Job}: the next slice, which resumes at `resume`, or where a reset begins; once the
+   * state is cleared, the application's step minting its rows again, none while no mutation of the
+   * application's is handed for it ({@link Minted}). */
   static async start(this: void, ctx: MutationCtx, resume?: Resume): Promise<void> {
     const row = await Stamp.row(ctx.db);
     if (row === null) return;
     const held = await ctx.db.query("slices").first();
     const slice = (held?.stamp === row._id ? held.slice : 0) + 1;
-    const job = await ctx.scheduler.runAfter(0, internal.steps.reset, { stamp: row._id, slice });
+    const remint: FunctionHandle<"mutation", { slice: number }> | undefined =
+      resume?.remint === true ? Stamp.#handle(row.remint) : undefined;
+    if (resume?.remint === true && remint === undefined) {
+      if (held !== null) await ctx.db.patch("slices", held._id, { resume });
+      return;
+    }
+    const job =
+      remint === undefined
+        ? await ctx.scheduler.runAfter(0, internal.steps.reset, { stamp: row._id, slice })
+        : await ctx.scheduler.runAfter(0, remint, { slice });
     const named = { stamp: row._id, job, slice, ...(resume === undefined ? {} : { resume }) };
     if (held === null) await ctx.db.insert("slices", named);
     else await ctx.db.replace("slices", held._id, named);
@@ -230,6 +262,36 @@ export class Stamp {
   static async revive(this: void, ctx: MutationCtx): Promise<void> {
     if (await Stamp.stalled(ctx.db))
       await Stamp.start(ctx, (await ctx.db.query("slices").first())?.resume);
+  }
+
+  /** {@link Ids}: where the application's rows are minted again from by its step `slice`, once
+   * the state is cleared; none before, with no reset running, or for a step no longer named. */
+  static async reminting(
+    this: void,
+    db: QueryCtx["db"],
+    slice?: number,
+  ): Promise<Resume | undefined> {
+    const row = await Stamp.row(db);
+    if (row?.resetting !== true) return undefined;
+    const progress = await Stamp.progress(db, row._id);
+    if (progress?.resume?.remint !== true) return undefined;
+    return slice === undefined || progress.slice === slice ? progress.resume : undefined;
+  }
+
+  /** {@link Minted}: the application's handle as the scheduler takes it. */
+  static #handle(
+    this: void,
+    remint: string | undefined,
+  ): FunctionHandle<"mutation", { slice: number }> | undefined {
+    return remint !== undefined && Stamp.#handed(remint) ? remint : undefined;
+  }
+
+  /** The handle `createFunctionHandle` gave the application, which `contracts` keeps as text. */
+  static #handed(
+    this: void,
+    remint: string,
+  ): remint is FunctionHandle<"mutation", { slice: number }> {
+    return remint.length > 0;
   }
 
   /**

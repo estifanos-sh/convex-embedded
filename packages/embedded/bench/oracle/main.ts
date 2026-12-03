@@ -657,7 +657,27 @@ const reset = async (): Promise<boolean> => {
     `reset: the reset left ${ran.left.size === 0 ? "no document a field keys" : [...ran.left].map(([table, docs]) => `${docs} ${table}`).join(", ")}, the text ${JSON.stringify(ran.body)}, the rich text ${JSON.stringify(ran.rich)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
   );
   if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
-  return ran.failure === undefined;
+  return ran.failure === undefined && (await reminted());
+};
+
+/** `reset`'s list case: items two writers placed and one retracted, minted again by the reset,
+ * and a device's write naming one by an `_id` read before it ({@link Replay.reminted}). */
+const reminted = async (): Promise<boolean> => {
+  const replay = new Replay(1);
+  const ran = await replay.reminted();
+  process.stdout.write(
+    `reset list: _ids before ${JSON.stringify(ran.before)}, after ${JSON.stringify(ran.after)}, the offline write naming a pre-reset item: ${ran.stale}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+  );
+  if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  if (ran.failure !== undefined) return false;
+  const blocked = new Replay(1);
+  const blocks = await blocked.blocked();
+  process.stdout.write(
+    `reset blocks: _ids before ${JSON.stringify(blocks.before)}, after ${JSON.stringify(blocks.after)}, the write naming a pre-reset block: ${blocks.stale}: ${blocks.failure === undefined ? "held" : `${blocks.failure.check}: ${blocks.failure.message}`}\n`,
+  );
+  if (blocks.failure !== undefined)
+    for (const line of blocked.lines) process.stdout.write(`${line}\n`);
+  return blocks.failure === undefined;
 };
 
 /** `wedge`: a reset waiting on a settle whose write of the row the schema refuses, on a wedged

@@ -149,18 +149,53 @@ rendered in them (fields/log.yaml, Rendered).
 ## Kept
 
 It keeps each row's lineage, the revisions, the deployment's secret, the `contracts` row, whose epoch
-its end moves (Epoch), the writes it denied (Denied) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
+its end moves (Epoch) and which keeps the application's step (Minted), each field's kept clock (Ids), the writes it denied (Denied) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
 it reads, and the field's next read at a push or a settle compiles a row from the empty value to it
 (fields/log.yaml, Adopted).
 
 ## Ids
 
-Each row's `_id` stands, but a list item's or tree node's `_id` is minted again: the row that adopts
-the rendered value mints under the deployment's writer, past every clock it reached before the reset
-(fields/log.yaml, Adopted), so no item takes an `_id` read before it. A device's write naming an item
+Each row's `_id` stands, but a list item's or tree node's `_id` is minted again before the reset
+ends (owner, 2026-10-28). The last slice leaves the state cleared, having read, of each field's
+control it deleted, the size of its dictionary, past every index an `_id` the field ever held
+names; the reset keeps the greatest, and the application's rows are then minted again (Minted):
+each item of a row's list or tree held as chunks that names an `_id` takes the deployment's writer
+at one index past that greatest, its counter the next of the field's from 0 in the row's order,
+and each tree node naming its parent by `_id` names the parent's new one. So no item takes an `_id`
+read before the reset, and the field's first start after it, keeping each `_id` the row names and
+indexing its writers past them (fields/merge.yaml, Born), mints none read before it either
+(`lean/Embedded/ResetIds.lean`, `remint_fresh`, `after_fresh`; kept, an `_id` read before stood
+and a writer the restarted dictionary indexed met a retracted item's, `kept_applies`,
+`kept_reused`). A field the sequenced log holds names its items by writer and clock, and its first
+start compiles the empty value to its row's (fields/log.yaml, Adopted), which holds no `_id` that
+start does not mint: so its row's items are left naming none, a tree node naming its parent by its
+index among the nodes, as an insert's write names them (fields/merge.yaml, Assigned), and the
+deployment's greatest clock in the field, read off its root as the slice deletes it, is kept beside
+the field's reference (`fieldClocks`), which its next start takes and mints past, so no item takes
+an `_id` read before the reset (`unnamed_fresh`, `unnamed_refused`). A field of a row inserted after the reset keeps none, and its
+first state stays the pure function of the value Assigned names. A device's write naming an item
 by an `_id` read before the reset, offline across it and replayed from its outbox, finds no item in
-the value (fields/kinds.yaml, Opaque), is refused, and ends a rejected revision with its code kept on
-its device (mutations/revisions.yaml, Archive, Origin): never lost, and never placed on another item.
+the value (fields/kinds.yaml, Opaque), is refused `EMBEDDED_INVALID_ARGUMENT`, and ends a rejected
+revision with its code kept on its device (mutations/revisions.yaml, Archive, Origin): never lost,
+and never placed on another item (`stale_refused`).
+
+## Minted
+
+The component holds no row of the application and calls none of its functions, so it is handed one:
+each call that may begin a reset, a device's `reset` (Begin) and a hosted write (Hosted), hands the
+application's step that mints its rows as a function handle (`createFunctionHandle`), kept on the
+`contracts` row. The slice that leaves the state cleared schedules that step itself, as it schedules
+its next slice (Job), so a reset ends with no device connected. A step mints a meter's worth of
+rows, by table and creation time, the line Cost holds, and where the meter runs short tells the
+component the table and the creation time it reached, which schedules the next step from there, the
+row it stopped at minted again to the same `_id`s (a row's `_id`s are a function of its order and
+the index, and a row already minted is unchanged). The last step ends the reset (Ended). Each step
+is named by its slice, so a step no longer named mints nothing, and a device's `reset` while one is
+scheduled only revives a stalled one (Begin): the rows are minted once. A hosted write while the
+rows are minted writes its row as Hosted says, its items minted as the walk mints them: held as
+chunks, an item naming an `_id` not of the index past the greatest, minted under it past the
+greatest counter of the value, an item of it kept; held by the sequenced log, naming none. So a
+row the walk passed holds no `_id` read before the reset either.
 
 ## Cost
 
@@ -169,13 +204,16 @@ reset's row and the slice's (Job) it reads to end the slice, under the line at w
 transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), each row a delete
 takes read again as Convex reads it (convex-backend `Transaction::delete_inner` reads the document
 whole). So a slice's cost is what it reads and deletes, and a reset's is the state it clears, its
-log read once more beside each field's control (Folded).
+log read once more beside each field's control (Folded), and the rows of each table holding a list
+or tree whose items name `_id`s, each read once and written where it names one (Minted), and
+one write of a field's kept clock (Ids) beside the root it deletes.
 
 ## Job
 
-A row beside the stamp names the scheduled slice (`job`) and its count, and the field whose settle
-the last slice waits on (Folded), telling a stalled reset apart, so the stamp changes only as the
-reset begins, starts restoring and ends: a call reading only the stamp (Refused, Hosted) runs again
+A row beside the stamp names the scheduled slice (`job`) and its count, the field whose settle
+the last slice waits on (Folded), and once the state is cleared where the rows are minted from, the
+job then the application's step it scheduled (Minted), telling a stalled reset apart, so the stamp changes
+only as the reset begins, starts restoring and ends: a call reading only the stamp (Refused, Hosted) runs again
 at those, never once a slice; an identity read, which reads the job, reruns as that job's state
 moves (Identity).
 

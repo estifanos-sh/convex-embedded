@@ -214,10 +214,13 @@ const notes = {
         .withIndex("by_key", (q) => q.eq("key", args.key))
         .unique();
       if (row === null) throw new ConvexError("oracle: no note");
-      const field = column(args.field);
-      await ctx.db.patch("notes", row._id, {
-        [field]: args.more === true ? more(field, args.value) : args.value,
-      });
+      if (args.field === BLOCKS) await ctx.db.patch("notes", row._id, { [BLOCKS]: args.value });
+      else {
+        const field = column(args.field);
+        await ctx.db.patch("notes", row._id, {
+          [field]: args.more === true ? more(field, args.value) : args.value,
+        });
+      }
       if (args.query === "after") await ctx.runQuery(count, {});
       return null;
     },
@@ -483,6 +486,7 @@ export class App {
       fold: settle.fold,
       rows: settle.rows,
       driving: settle.driving,
+      remint: settle.remint,
       settle: settle.folds.settle,
       deciding: settle.folds.deciding,
       checking: settle.folds.checking,
