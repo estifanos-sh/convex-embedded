@@ -208,6 +208,14 @@ const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 /** A row of the call's log. */
 type Line = Logging["rows"][number];
 
+/** What a field's judge takes its run to have left: what it wrote, the value a correction takes it
+ * to, and whether that value names the rows the call found by their hosted ids ({@link Respelled}). */
+interface Taken {
+  readonly wrote: Left;
+  readonly next: Value | undefined;
+  readonly respelled: boolean;
+}
+
 export class Heads {
   readonly #fields = new Map<string, Held>();
   /** Each record's rows of a field, decoded once, by field and record counter. */
@@ -619,28 +627,38 @@ export class Heads {
   }
 
   /** {@link Respelled}: a record of the run past an earlier record's correction, its ops admitted
-   * again on `S` as that correction left it. Refused there, its ops are dropped and its write
-   * judged as of one whose ops were ({@link Unlanded}); where `S + ops` renders, its ids spelled
-   * hosted, other than it was prepared, a write that left it as prepared is corrected to that. */
+   * again on `S` as that correction left it. Refused there, `S` stands without them and the field
+   * is refused with that check's code, as preparing refuses it; where `S + ops` renders, its ids
+   * spelled hosted, other than it was prepared, a write that left it as prepared is corrected to
+   * that as the run handed it, its ids spelled hosted, and the records after it in its run stand
+   * past that correction as they ran past its write. */
   async #again(
     holding: Held,
     prepared: Held["pending"][number],
-    wrote: Left,
-    next: Value | undefined,
+    judged: Taken,
     spelling: Spelling,
-  ): Promise<{ wrote: Left; ops: readonly Edited[]; next: Value | undefined }> {
+  ): Promise<Taken | { readonly refused: string }> {
     const { ops, expected } = prepared;
-    if (wrote === "kept") return { wrote, ops, next };
-    if ((await holding.head.admit(ops)).kind !== "taken")
-      return { wrote: Admit.unkeyed(wrote), ops: [], next: next ?? expected };
+    if (judged.wrote === "kept") return judged;
+    const refused = Admit.refusal(await holding.head.admit(ops));
+    if (refused !== undefined) {
+      const later = [...holding.pending];
+      await this.#rebuild(holding);
+      holding.pending.push(...later);
+      holding.unapplied = true;
+      return { refused };
+    }
     holding.shown = undefined;
-    if (wrote === "other") return { wrote, ops, next };
+    if (judged.wrote === "other") return judged;
     const rendered = await holding.head.render();
-    if (Values.equal(spelling.written(rendered), spelling.written(expected)))
-      return { wrote, ops, next };
-    if (wrote === "none" && prepared.prepared.unminted !== undefined)
+    if (Values.equal(spelling.written(rendered), spelling.written(expected))) return judged;
+    if (judged.wrote === "none" && prepared.prepared.unminted !== undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a record written new moved past its correction");
-    return { wrote: "other", ops, next: next ?? expected };
+    return {
+      wrote: "other",
+      next: judged.next ?? spelling.written(expected),
+      respelled: true,
+    };
   }
 
   /** {@link Respelled}: the records after a respelled one that ran in its run, a prefix of
@@ -1135,9 +1153,12 @@ export class Heads {
    * and its answer `replaced` with no correction ({@link Carried}); or replaced and the call goes on
    * ({@link Turn}). A handler that wrote `render(S + ops)` as it was handed hosted ids, `hosted`
    * naming the rows the call found by them, applies, its correction naming them so
-   * ({@link Respelled}). A field whose ops were dropped is never applied: a handler that left it kept
-   * what it read ({@link Unlanded}). A correction whose chunks no snapshot at `S`'s control version answered
-   * rolls the call back whole, for the device to send it again reading every chunk. Answers the
+   * ({@link Respelled}). A field whose ops were dropped is never applied: a handler that left it
+   * kept what it read ({@link Unlanded}). A record past an earlier record's correction in its run
+   * whose ops `S` refuses again is refused with that check's code, as preparing refuses it, and the
+   * records after it in its run stand past it as they ran past it ({@link Respelled}). A
+   * correction whose chunks no snapshot at `S`'s control version answered rolls the call back
+   * whole, for the device to send it again reading every chunk. Answers the
    * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
    * record's receipt. */
   async judge(
@@ -1191,23 +1212,45 @@ export class Heads {
               stamp: held.stamp,
               ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
             };
-      const respelled =
+      const spelled =
         rewritten !== undefined ||
         (left?.written !== undefined &&
           Values.equal(spelling.written(prepared.expected), left.written));
-      const each = Heads.#left(left, respelled);
-      let wrote = prepared.unkeyed ? Admit.unkeyed(each) : each;
-      let next = left?.written ?? rewritten;
-      let { ops } = prepared;
-      if (holding.unapplied !== undefined)
-        ({ wrote, ops, next } = await this.#again(holding, prepared, wrote, next, spelling));
-      const effects = [...this.#step(record, { kind: "wrote", wrote }).effects];
+      const each = Heads.#left(left, spelled);
+      const found: Taken = {
+        wrote: prepared.unkeyed ? Admit.unkeyed(each) : each,
+        next: left?.written ?? rewritten,
+        respelled: spelled,
+      };
+      const judged =
+        holding.unapplied === undefined
+          ? found
+          : await this.#again(holding, prepared, found, spelling);
+      const { ops } = prepared;
+      const { next, respelled } =
+        "refused" in judged ? { next: undefined, respelled: false } : judged;
+      const effects = [
+        ...this.#step(
+          record,
+          "refused" in judged
+            ? { kind: "again", code: judged.refused }
+            : { kind: "wrote", wrote: judged.wrote },
+        ).effects,
+      ];
       let minted: Edited[] | undefined;
       let kept: Held["pending"] = [];
       while (effects.length > 0) {
         const effect = effects.shift();
         switch (effect?.kind) {
           case "log":
+            if (typeof effect.verdict === "object") {
+              holding.logged.push({ counter: held.counter, ops: [], retracted: true, ...stamped });
+              kept = Heads.#ran(holding.pending, ran);
+              holding.pending.splice(0);
+              delete holding.unapplied;
+              answers.push({ verdict: "refused", code: effect.verdict.refused });
+              break;
+            }
             switch (effect.verdict) {
               case "applied":
                 holding.logged.push({
@@ -1222,6 +1265,7 @@ export class Heads {
                 holding.logged.push({ counter: held.counter, ops, retracted: true, ...stamped });
                 if (holding.unapplied === undefined) await this.#rebuild(holding);
                 else {
+                  kept = Heads.#ran(holding.pending, ran);
                   delete holding.unapplied;
                   holding.pending.splice(0);
                   holding.shown = undefined;
@@ -1244,7 +1288,7 @@ export class Heads {
             break;
           case "correct": {
             if (holding.unapplied !== undefined) {
-              kept = respelled ? Heads.#ran(holding.pending, ran) : [];
+              kept = Heads.#ran(holding.pending, ran);
               delete holding.unapplied;
               holding.pending.splice(0);
             } else if (holding.pending.length > 0) {

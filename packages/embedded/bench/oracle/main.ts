@@ -636,7 +636,9 @@ const removed = async (): Promise<boolean> => {
 };
 
 /** `split`: an editor's Enter, a block inserted and appended to another's held order by the id its
- * device minted, one record a call and two ({@link Replay.split}). */
+ * device minted, one record a call and two ({@link Replay.split}); then Enter, Backspace and Enter
+ * in one run ({@link Replay.joined}), and a list of objects naming blocks by id relinked past a
+ * respelled record in one run ({@link Replay.relinked}). */
 const split = async (): Promise<boolean> => {
   let held = true;
   for (const splits of [1, 2]) {
@@ -650,6 +652,24 @@ const split = async (): Promise<boolean> => {
     );
     if (left.failure !== undefined)
       for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  }
+  const replay = new Replay(1);
+  const joined = await replay.joined();
+  held &&= joined.failure === undefined;
+  process.stdout.write(
+    `split joined: enter, backspace, enter: calls ${[...joined.crossed].map(([name, { calls }]) => `${name.split("/").pop() ?? name} ${calls}`).join(", ")}; verdicts ${joined.verdicts.join(" ")}, the block's order ${JSON.stringify(joined.order)}: ${joined.failure === undefined ? "held" : `${joined.failure.check}: ${joined.failure.message}`}\n`,
+  );
+  if (joined.failure !== undefined)
+    for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  for (const anew of [false, true]) {
+    const cells = new Replay(1);
+    const relinked = await cells.relinked(anew);
+    held &&= relinked.failure === undefined;
+    process.stdout.write(
+      `split relinked${anew ? " anew" : ""}: a cell pointed at a block its record inserts${anew ? ", written anew" : ""}, then at another with a cell appended: calls ${[...relinked.crossed].map(([name, { calls }]) => `${name.split("/").pop() ?? name} ${calls}`).join(", ")}; verdicts ${relinked.verdicts.join(" ")}, the cells ${JSON.stringify(relinked.order)}: ${relinked.failure === undefined ? "held" : `${relinked.failure.check}: ${relinked.failure.message}`}\n`,
+    );
+    if (relinked.failure !== undefined)
+      for (const line of cells.lines) process.stdout.write(`${line}\n`);
   }
   return held;
 };

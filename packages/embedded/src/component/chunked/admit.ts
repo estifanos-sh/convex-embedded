@@ -43,13 +43,15 @@ export type Cause =
   | { readonly kind: "admit"; readonly check: Check; readonly view: View };
 
 /** A held field judged: applied as authored, its ops retracted where its handler kept what it read
- * ({@link Prepared}), or replaced by a correction. */
-export type Verdict = "applied" | "retracted" | "replaced";
+ * ({@link Prepared}), replaced by a correction, or refused with a code where its ops admitted again
+ * at its judge are refused ({@link Respelled}). */
+export type Verdict = "applied" | "retracted" | "replaced" | { readonly refused: string };
 
 export type Event =
   | { readonly kind: "prepare"; readonly prep: Prep }
   | { readonly kind: "field"; readonly fielded: Fielded }
   | { readonly kind: "wrote"; readonly wrote: Wrote }
+  | { readonly kind: "again"; readonly code: string }
   | { readonly kind: "ready" | "ran" | "corrected" | "unrun" | "answer" | "reject" | "drop" };
 
 export type State =
@@ -168,6 +170,11 @@ export class Admit {
         switch (event.kind) {
           case "wrote":
             return Admit.#wrote(state.verdicts, event.wrote);
+          case "again":
+            return Admit.#to(
+              { kind: "judging", verdicts: [...state.verdicts, { refused: event.code }] },
+              { kind: "log", verdict: { refused: event.code } },
+            );
           case "answer":
             return Admit.#to(
               { kind: "judged", verdicts: state.verdicts },

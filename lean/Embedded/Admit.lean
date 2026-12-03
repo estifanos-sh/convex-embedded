@@ -22,7 +22,10 @@ retracted when it kept what it read (`docs/spec/fields/log.yaml, Prepared`; `Emb
 applied with a correction logged after it when it wrote `render(S + ops)` naming by their hosted ids
 the rows its ops name by the ids their device minted (`docs/spec/fields/lineage.yaml, Respelled`),
 replaced by a correction otherwise (`docs/spec/fields/merge.yaml, Turn`), and a field whose ops
-were dropped is never applied: a handler that left it is retracted; its answer names its
+were dropped is never applied: a handler that left it is retracted; a field of a record past an
+earlier record's correction in its run whose ops `S` refuses when they are admitted again at its
+judge is refused with the code that check refuses with, as preparing refuses it
+(`docs/spec/fields/lineage.yaml, Respelled`); its answer names its
 verdicts up to the last that is not applied (`docs/spec/fields/merge.yaml, Verdicts`). A record prepared ahead in a shared
 run that did not run is prepared again from what it was prepared, and a refusal of a record
 prepared ahead of its run is dropped: it is prepared again in its turn, on `S` as the records
@@ -39,7 +42,8 @@ answered or dropped, never left (`refused_resolves`); an answer omits only trail
 verdicts and ends at one that is not (`trim_applied`, `trim_last`); every field of a judged
 record is logged (`judged_logged`), and one its handler kept is logged retracted, with no
 correction (`kept_retracted`); one its handler respelled is corrected and logged applied
-(`respelled_applied`). `step` is a function, so the outcome is deterministic.
+(`respelled_applied`); one whose ops `S` refuses again at its judge is answered refused, never
+applied or retracted (`again_refused`). `step` is a function, so the outcome is deterministic.
 -/
 
 namespace Embedded.Admit
@@ -126,12 +130,13 @@ inductive Cause where
   | admit (c : Check) (v : View)
 deriving DecidableEq, Repr
 
-/-- A held field's verdict once judged: applied as authored, its ops retracted, or replaced by a
-correction. -/
+/-- A held field's verdict once judged: applied as authored, its ops retracted, replaced by a
+correction, or refused `c` where its ops admitted again at its judge are refused. -/
 inductive Verdict where
   | applied
   | retracted
   | replaced
+  | refused (c : Code)
 deriving DecidableEq, Repr
 
 inductive Event where
@@ -147,6 +152,9 @@ inductive Event where
   | unrun
   /-- Judging reaches one of its held fields. -/
   | wrote (w : Wrote)
+  /-- Judging finds that field's ops, admitted again on `S` as an earlier record's correction
+  left it, refused `c`. -/
+  | again (c : Code)
   /-- That field's correction is minted. -/
   | corrected
   /-- Every held field of it is judged. -/
@@ -231,6 +239,7 @@ def step : State → Event → State × List Effect
   | .judging vs, .wrote .kept => (.judging (vs ++ [.retracted]), [.log .retracted])
   | .judging vs, .wrote .respelled => (.judging (vs ++ [.applied]), [.correct, .log .applied])
   | .judging vs, .wrote .other => (.correcting vs, [.correct])
+  | .judging vs, .again c => (.judging (vs ++ [.refused c]), [.log (.refused c)])
   | .correcting vs, .corrected => (.judging (vs ++ [.replaced]), [.log .replaced])
   | .judging vs, .answer => (.judged vs, [.answer (trim vs)])
   | .refused c k, .reject => (.rejected c k, [.reject c k])
@@ -292,7 +301,7 @@ theorem dropped (ws : List Verdict) :
     | applied =>
       obtain ⟨n, hn⟩ := ih
       exact ⟨n + 1, by simp [List.replicate_succ]; exact hn⟩
-    | retracted | replaced => exact ⟨0, by simp⟩
+    | retracted | replaced | refused _ => exact ⟨0, by simp⟩
 
 theorem dropped_head (ws : List Verdict) (v : Verdict)
     (h : (ws.dropWhile (· == .applied)).head? = some v) : v ≠ .applied := by
@@ -301,7 +310,7 @@ theorem dropped_head (ws : List Verdict) (v : Verdict)
   | cons x xs ih =>
     cases x with
     | applied => exact ih (by simpa [List.dropWhile_cons] using h)
-    | retracted | replaced => simp at h; subst h; simp
+    | retracted | replaced | refused _ => simp at h; subst h; simp
 
 /-- An answer omits only trailing applied verdicts. -/
 theorem trim_applied (vs : List Verdict) :
@@ -334,6 +343,13 @@ the call found by their hosted ids, is corrected and logged applied. -/
 theorem respelled_applied (vs : List Verdict) :
     step (.judging vs) (.wrote .respelled) =
       (.judging (vs ++ [.applied]), [.correct, .log .applied]) :=
+  rfl
+
+/-- docs/spec/fields/lineage.yaml, Respelled: a field whose ops `S` refuses when they are admitted
+again at its judge is logged and answered refused with that code, as preparing refuses it: never
+applied, and never retracted as if its handler kept what it read. -/
+theorem again_refused (vs : List Verdict) (c : Code) :
+    step (.judging vs) (.again c) = (.judging (vs ++ [.refused c]), [.log (.refused c)]) :=
   rfl
 
 /-- A final record takes no event. -/

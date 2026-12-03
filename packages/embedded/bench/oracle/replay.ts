@@ -124,6 +124,9 @@ interface Sent {
     | "type"
     | "note"
     | "split"
+    | "join"
+    | "link"
+    | "relink"
     | "skim"
     | "put";
   readonly args: Record<string, Value>;
@@ -1014,6 +1017,257 @@ export class Replay {
   }
 
   /**
+   * An editor's Enter, Backspace and Enter again over the whole push path, one call of three
+   * records in one run: the first inserts a block after the order's first, which its handler
+   * places by its hosted id (docs/spec/fields/lineage.yaml, Respelled); the second takes that
+   * block out of the order, its ops deleting the item the device minted, which the first's
+   * correction already replaced, so its `S + ops` renders other than it was prepared and it is
+   * corrected to what its handler wrote; the third inserts another block after the first, past
+   * that correction. Plain Convex's order holds the third block alone between the first and last.
+   */
+  async joined(): Promise<Split> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const order = (): Value =>
+        Registry.value(
+          this.#store.docs(App.BLOCKS).find((each) => each.key === key)?.order ?? null,
+        );
+      const hosted = (named: string): string => {
+        const doc = this.#store.docs(App.BLOCKS).find((each) => each.key === named);
+        if (doc === undefined) this.#fail("threw", `no block ${named}`);
+        return String(doc._id);
+      };
+      const verdicts: string[] = [];
+      const crossed = new Map<string, { calls: number; args: number; result: number }>();
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:block", { key });
+          const rowId = hosted(key);
+          this.#ids.set(key, rowId);
+          const first = this.#key();
+          const last = this.#key();
+          for (const each of [first, last])
+            await this.#registry.mutation("notes:split", { key: each, into: key });
+          for (const each of [first, last]) this.#ids.set(each, hosted(each));
+          await this.#settle();
+          const viewed = await this.#block(rowId);
+          const anchor = hosted(first);
+          const sent: Sent[] = [];
+          const enter = async (): Promise<{ next: string; local: string }> => {
+            this.#counter += 1;
+            const local = this.#local(App.BLOCKS);
+            const next = this.#key();
+            const value = [...Values.items(await viewed.field.render())];
+            value.splice(value.indexOf(anchor) + 1, 0, local);
+            const held = [await this.#held(viewed, "order", value, this.#counter, true)];
+            sent.push(
+              this.#sent(
+                "split",
+                { key: next, into: key, after: first },
+                this.#counter,
+                next,
+                false,
+                held,
+                local,
+                () => {},
+              ),
+            );
+            return { next, local };
+          };
+          const entered = await enter();
+          this.#counter += 1;
+          const value = Values.items(await viewed.field.render()).filter(
+            (each) => each !== entered.local,
+          );
+          const held = [await this.#held(viewed, "order", value, this.#counter, true)];
+          sent.push(
+            this.#sent(
+              "join",
+              { key: entered.next, into: key },
+              this.#counter,
+              entered.next,
+              false,
+              held,
+              undefined,
+              () => {},
+            ),
+          );
+          const placed = (await enter()).next;
+          let left = sent;
+          this.#registry.crossings = crossed;
+          try {
+            for (let pushes = 0; left.length > 0; pushes += 1) {
+              if (pushes >= 8) this.#fail("threw", "the device's blocks never answered");
+              const { answered, unstarted } = await this.#push(left);
+              left = await this.#rekey(left.slice(answered), unstarted);
+            }
+          } finally {
+            this.#registry.crossings = undefined;
+          }
+          await this.#settle();
+          for (const record of sent) {
+            const each = this.#verdicts.get(record.counter) ?? [];
+            verdicts.push(...record.held.map((_, at) => each[at] ?? "applied"));
+          }
+          this.#say(
+            `enter, backspace, enter in ${key}: ${verdicts.join(" ")}; order ${JSON.stringify(order())}`,
+          );
+          const want = [first, placed, last].map((each) => this.#ids.get(each) ?? each);
+          const render = await this.#store.read(this.#store.now, async (ctx) => {
+            const field = await Field.open(
+              queried(ctx),
+              Lineage.ref(App.BLOCKS, rowId, "order"),
+              this.#app.order,
+            );
+            return field === undefined ? undefined : await field.render();
+          });
+          for (const [what, held] of [
+            ["row", order()],
+            ["field", render ?? order()],
+          ] as const)
+            if (!Values.equal(held, want))
+              this.#fail(
+                "lost",
+                `the block's order ${what} holds ${JSON.stringify(held)}, plain Convex ${JSON.stringify(want)}`,
+              );
+        });
+        return { verdicts, order: order(), written: new Map(), crossed };
+      } catch (error) {
+        if (error instanceof Stop)
+          return { failure: error.failure, verdicts, order: order(), written: new Map(), crossed };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A block's held `cells`, a list of objects each naming a block by id, in one call of two records
+   * in one run: the first inserts a block and points the first cell at it, which its handler
+   * writes by its hosted id, the cell's `_id` kept, so its correction assigns that cell's `ref`
+   * again (docs/spec/fields/lineage.yaml, Respelled; docs/spec/fields/kinds.yaml, Diff); the
+   * second points that cell at the order's first block and appends a cell naming its last, its
+   * handler writing the new cell without an `_id` (docs/spec/fields/log.yaml, Prepared), past that
+   * correction. Plain Convex's cells name the first block, then the last. Where `anew`, the first
+   * record's handler writes the cell anew, without its `_id`, so its correction replaces the item
+   * and the run ends past it ({@link Runs}): the second is prepared on `S` as that left it.
+   */
+  async relinked(anew = false): Promise<Split> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const refs = (): Value =>
+        Values.items(
+          Registry.value(
+            this.#store.docs(App.BLOCKS).find((each) => each.key === key)?.cells ?? null,
+          ) ?? [],
+        ).map((cell) => Values.get(cell, "ref") ?? null);
+      const hosted = (named: string): string => {
+        const doc = this.#store.docs(App.BLOCKS).find((each) => each.key === named);
+        if (doc === undefined) this.#fail("threw", `no block ${named}`);
+        return String(doc._id);
+      };
+      const verdicts: string[] = [];
+      const crossed = new Map<string, { calls: number; args: number; result: number }>();
+      try {
+        await this.#guard(async () => {
+          const first = this.#key();
+          const last = this.#key();
+          for (const each of [key, first, last])
+            await this.#registry.mutation("notes:block", { key: each });
+          for (const each of [key, first, last]) this.#ids.set(each, hosted(each));
+          await this.#registry.mutation("notes:relink", { into: key, to: last });
+          await this.#settle();
+          const rowId = hosted(key);
+          const viewed = await this.#block(rowId, "cells");
+          const sent: Sent[] = [];
+          this.#counter += 1;
+          const local = this.#local(App.BLOCKS);
+          const linked = this.#key();
+          const cell =
+            (ref: string) =>
+            (item: Value, at: number): Value => {
+              const fields = Values.object(item) ?? {};
+              return at === 0 ? { ...fields, ref } : item;
+            };
+          const pointed = Values.items(await viewed.field.render()).map(cell(local));
+          sent.push(
+            this.#sent(
+              "link",
+              anew ? { key: linked, into: key, anew } : { key: linked, into: key },
+              this.#counter,
+              linked,
+              false,
+              [await this.#held(viewed, "cells", pointed, this.#counter, true)],
+              local,
+              () => {},
+            ),
+          );
+          this.#counter += 1;
+          const relinked = [
+            ...Values.items(await viewed.field.render()).map(cell(hosted(first))),
+            { ref: hosted(last) },
+          ];
+          sent.push(
+            this.#sent(
+              "relink",
+              { into: key, to: first, add: last },
+              this.#counter,
+              key,
+              false,
+              [await this.#held(viewed, "cells", relinked, this.#counter, true)],
+              undefined,
+              () => {},
+            ),
+          );
+          let left = sent;
+          this.#registry.crossings = crossed;
+          try {
+            for (let pushes = 0; left.length > 0; pushes += 1) {
+              if (pushes >= 8) this.#fail("threw", "the device's cells never answered");
+              const { answered, unstarted } = await this.#push(left);
+              left = await this.#rekey(left.slice(answered), unstarted);
+            }
+          } finally {
+            this.#registry.crossings = undefined;
+          }
+          await this.#settle();
+          for (const record of sent) {
+            const each = this.#verdicts.get(record.counter) ?? [];
+            verdicts.push(...record.held.map((_, at) => each[at] ?? "applied"));
+          }
+          this.#say(
+            `link, relink in ${key}: ${verdicts.join(" ")}; cells ${JSON.stringify(refs())}`,
+          );
+          const want = [hosted(first), hosted(last)];
+          const render = await this.#store.read(this.#store.now, async (ctx) => {
+            const field = await Field.open(
+              queried(ctx),
+              Lineage.ref(App.BLOCKS, rowId, "cells"),
+              this.#app.cells,
+            );
+            return field === undefined
+              ? undefined
+              : Values.items(await field.render()).map((each) => Values.get(each, "ref") ?? null);
+          });
+          for (const [what, held] of [
+            ["row", refs()],
+            ["field", render ?? refs()],
+          ] as const)
+            if (!Values.equal(held, want))
+              this.#fail(
+                "lost",
+                `the block's cells ${what} name ${JSON.stringify(held)}, plain Convex ${JSON.stringify(want)}`,
+              );
+        });
+        return { verdicts, order: refs(), written: new Map(), crossed };
+      } catch (error) {
+        if (error instanceof Stop)
+          return { failure: error.failure, verdicts, order: refs(), written: new Map(), crossed };
+        throw error;
+      }
+    });
+  }
+
+  /**
    * A shared run whose first record holds its row's text and reads until its transaction has no
    * index range left, a plain edit of another row after it where `shared`, else the record alone
    * (docs/spec/runtime/limits/transactions.yaml, Replay). Its handler's metrics leave what the
@@ -1107,13 +1361,13 @@ export class Replay {
     });
   }
 
-  /** The device's view of the block `rowId`'s `order`: settled, the field as the deployment holds
+  /** The device's view of the block `rowId`'s `name`: settled, the field as the deployment holds
    * it, else seeded from its row. */
-  async #block(rowId: string): Promise<Viewed> {
-    const kind = this.#app.order;
-    const ref = Lineage.ref(App.BLOCKS, rowId, "order");
+  async #block(rowId: string, name: "order" | "cells" = "order"): Promise<Viewed> {
+    const kind = name === "order" ? this.#app.order : this.#app.cells;
+    const ref = Lineage.ref(App.BLOCKS, rowId, name);
     const doc = this.#store.docs(App.BLOCKS).find((each) => String(each._id) === rowId);
-    const seed = Registry.value(doc?.order ?? []);
+    const seed = Registry.value(doc?.[name] ?? []);
     return await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);
       const stored = await Field.open(reads, ref, kind);
@@ -1121,7 +1375,7 @@ export class Replay {
         stored ??
         Field.seeded(
           reads,
-          Field.first({ field: ref, table: App.BLOCKS, rowId, name: "order" }, kind, seed),
+          Field.first({ field: ref, table: App.BLOCKS, rowId, name }, kind, seed),
           kind,
           seed,
         );
@@ -2641,7 +2895,11 @@ export class Replay {
     b?: { table: string; rowId: string; name: string; field: string }[][];
   } {
     if (record.name === "insert" || record.name === "born" || record.name === "put") return {};
-    const split = record.name === "split";
+    const split =
+      record.name === "split" ||
+      record.name === "join" ||
+      record.name === "link" ||
+      record.name === "relink";
     const table = split ? App.BLOCKS : App.TABLE;
     const keys = split
       ? [record.args.into, record.args.after].flatMap((each) =>

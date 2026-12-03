@@ -14,7 +14,11 @@
  * `unread` check's `notes:edit`), and `note`: an optional held text inserted with the row or set
  * and removed by a patch (the `removed` shape), and `block` and `split`: a `blocks` row inserted, by
  * `split` with its id placed after a block's in another block's held `order`, or at its end, as an
- * editor's Enter does (the `split` shape), and `skim`: the row's text written or not, then reads
+ * editor's Enter does (the `split` shape), and `join`: a block's id taken out of another block's
+ * held `order`, as an editor's Backspace does (the `joined` shape), and `link` and `relink`: a
+ * block's held `cells`, a list of objects each naming a block by id, its first cell pointed at a
+ * block `link` inserts, the cell kept or written anew, or at one `relink` names, `relink`
+ * appending a cell (the `relinked` shape), and `skim`: the row's text written or not, then reads
  * until its transaction has no index range left (the `unwritten` shape), and `put`: one field of a
  * row patched by its id unread, a write that defers its fold (the `wedge` shape). Each
  * is registered in a
@@ -75,6 +79,7 @@ const schema = defineEmbeddedSchema({
   blocks: replicatedTable({
     key: v.string(),
     order: e.list(v.id("blocks")),
+    cells: v.optional(e.list(v.object({ ref: v.id("blocks") }))),
   }).index("by_key", ["key"]),
 });
 
@@ -96,6 +101,9 @@ const NAMES = [
   "note",
   "block",
   "split",
+  "join",
+  "link",
+  "relink",
   "skim",
   "put",
 ] as const;
@@ -415,6 +423,59 @@ const notes = {
       return null;
     },
   }),
+  join: replicated.mutation({
+    args: { key: v.string(), into: v.string() },
+    handler: async (ctx, { key, into }) => {
+      const block = async (named: string) => {
+        const row = await ctx.db
+          .query("blocks")
+          .withIndex("by_key", (q) => q.eq("key", named))
+          .unique();
+        if (row === null) throw new ConvexError("oracle: no block");
+        return row;
+      };
+      const row = await block(into);
+      const joined = (await block(key))._id;
+      await ctx.db.patch("blocks", row._id, { order: row.order.filter((id) => id !== joined) });
+      return null;
+    },
+  }),
+  link: replicated.mutation({
+    args: { key: v.string(), into: v.string(), anew: v.optional(v.boolean()) },
+    handler: async (ctx, { key, into, anew }) => {
+      const row = await ctx.db
+        .query("blocks")
+        .withIndex("by_key", (q) => q.eq("key", into))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no block");
+      const created = await ctx.db.insert("blocks", { key, order: [] });
+      const cells = (row.cells ?? []).map((cell, at) =>
+        at !== 0 ? cell : anew === true ? { ref: created } : { ...cell, ref: created },
+      );
+      await ctx.db.patch("blocks", row._id, { cells });
+      return null;
+    },
+  }),
+  relink: replicated.mutation({
+    args: { into: v.string(), to: v.string(), add: v.optional(v.string()) },
+    handler: async (ctx, { into, to, add }) => {
+      const block = async (named: string) => {
+        const row = await ctx.db
+          .query("blocks")
+          .withIndex("by_key", (q) => q.eq("key", named))
+          .unique();
+        if (row === null) throw new ConvexError("oracle: no block");
+        return row;
+      };
+      const row = await block(into);
+      const ref = (await block(to))._id;
+      const cells = (row.cells ?? []).map((cell, at) => (at === 0 ? { ...cell, ref } : cell));
+      if (cells.length === 0) cells.push({ ref });
+      if (add !== undefined) cells.push({ ref: (await block(add))._id });
+      await ctx.db.patch("blocks", row._id, { cells });
+      return null;
+    },
+  }),
   put: replicated.mutation({
     args: { id: v.id("notes"), field: v.string(), value: v.any() },
     handler: async (ctx, { id, field, value }) => {
@@ -450,6 +511,8 @@ export class App {
   readonly kinds: ReadonlyMap<Viewable, Kind>;
   /** The kind of the `blocks` table's held `order`. */
   readonly order: Kind;
+  /** The kind of the `blocks` table's held `cells`. */
+  readonly cells: Kind;
   /** The table's indexes, as the store orders them. */
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly installation = new Installation({
@@ -472,6 +535,9 @@ export class App {
     const order = this.installation.kinds.get(App.BLOCKS)?.get("order");
     if (order === undefined) throw new EmbeddedInvariantError("oracle app: no kind order");
     this.order = order;
+    const cells = this.installation.kinds.get(App.BLOCKS)?.get("cells");
+    if (cells === undefined) throw new EmbeddedInvariantError("oracle app: no kind cells");
+    this.cells = cells;
     this.indexes = new Map(
       [App.TABLE, App.BLOCKS].map((table) => [
         table,
