@@ -419,10 +419,26 @@ impl Watch {
             return Ok((Vec::new(), storage::Written::default()));
         }
         self.transitions += 1;
+        let taken = Self::land(session, held, transition, ahead)?;
+        self.told(session, ts)?;
+        Ok(taken)
+    }
+
+    /// `transition` taken up in one store pass over the held fields it may move, `ahead` the own
+    /// writer's admission where it moved; the held state stands as it was should the pass's
+    /// commit fail (docs/spec/storage/durability.md, Cached).
+    fn land(
+        session: &Session,
+        held: &mut Held,
+        transition: Transition,
+        ahead: Option<Admitted>,
+    ) -> RemoteResult<Taken> {
         let touched = held.moving(&transition);
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         let ahead = Self::ahead(held.heard, &transition, ahead.map(|own| (held.writer, own)));
-        held.begin(&touched);
+        #[cfg(feature = "counters")]
+        Self::refusing(session, held, &touched, &transition);
+        held.begin();
         let taken = session.store.write(|store| {
             if let Some((ready, clock)) = ahead {
                 store.fields().ahead(ready, clock)?;
@@ -436,9 +452,61 @@ impl Watch {
             })?)
         });
         held.end(taken.is_ok());
-        let taken = taken?;
-        self.told(session, ts)?;
-        Ok(taken)
+        taken
+    }
+
+    /// For the bench alone ([`crate::REFUSE`]): `transition`, carrying besides a held field the
+    /// store holds that it names nowhere, that field's chunk read refused and its page answer
+    /// naming another value, fails its commit once it moved the held state; what the rollback
+    /// left moved of that field's holding is counted ([`crate::STUCK`]).
+    #[cfg(feature = "counters")]
+    fn refusing(session: &Session, held: &mut Held, touched: &[String], transition: &Transition) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !crate::REFUSE.load(Relaxed) {
+            return;
+        }
+        let names: Vec<String> = held
+            .names()
+            .into_iter()
+            .filter(|name| !touched.contains(name))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let mut probed = None;
+        held.begin();
+        let failed = session.store.write(|store| {
+            Ok(store.fields().held(touched, |holds| {
+                if let Some(name) = names.iter().find(|name| holds.fields.contains_key(*name)) {
+                    let before = held.refusal(name);
+                    let mut failing = transition.clone();
+                    failing.refused.push(name.clone());
+                    failing
+                        .rows
+                        .push((name.clone(), u128::MAX, ::value::Value::Null));
+                    held.transition(&mut holds.fields, failing)
+                        .map_err(storage::StorageError::from)?;
+                    probed = Some((name.clone(), before));
+                }
+                Err::<(), _>(storage::StorageError::Owner(
+                    std::io::ErrorKind::WouldBlock.into(),
+                ))
+            })?)
+        });
+        held.end(failed.is_ok());
+        let Some((name, before)) = probed else {
+            return;
+        };
+        crate::REFUSE.store(false, Relaxed);
+        let after = held.refusal(&name);
+        let flag = |probe: Option<(bool, Option<u128>)>| probe.map(|(refused, _)| refused);
+        let row = |probe: Option<(bool, Option<u128>)>| probe.map(|(_, row)| row);
+        if flag(after) != flag(before) {
+            crate::STUCK[0].fetch_add(1, Relaxed);
+        }
+        if row(after) != row(before) {
+            crate::STUCK[1].fetch_add(1, Relaxed);
+        }
     }
 
     /// docs/spec/sync/reclaim.yaml, Ahead: the greatest push the store's writer's markers read

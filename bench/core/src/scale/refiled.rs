@@ -30,7 +30,10 @@
 //! again as if it never ran, the refused case failing the refused split's answer's commit once its
 //! refused records' fields flushed and their `rejected` revisions were written (`storage::FAIL`),
 //! which settles it again keeping every revision the case that never fails keeps
-//! (docs/spec/storage/durability.md, Cached), and the relaunched cases
+//! (docs/spec/storage/durability.md, Cached), the failed case also failing the commit of the first
+//! later transition that leaves a held field unnamed, carrying that field besides, its chunk read
+//! refused and its page answer naming another value (`remote::REFUSE`), whose rollback leaves the
+//! field's holding as it stood (`remote::STUCK`), and the relaunched cases
 //! before it is sent, its answer landing before the app subscribes again, then split again before
 //! it does: either way the record leaves its view only with its rows. A block still named, or a
 //! forwarded one never named, once the core and the deployment quiet waits on an event that never
@@ -334,6 +337,7 @@ fn resolved(
 ) -> Result<Option<CoreAnswer>, String> {
     if case.reopen == Reopen::Failed && write == "unwritten" {
         remote::FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
+        remote::REFUSE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if case.reopen == Reopen::Refused && write == "refused" {
         storage::FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -509,6 +513,18 @@ fn ended(
     if storage::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
         out.failures
             .push("no held pass kept a refused record".to_owned());
+    }
+    if remote::REFUSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        out.failures
+            .push("no transition left a held field unnamed".to_owned());
+    }
+    for (stuck, moved) in remote::STUCK.iter().zip(["refusal flag", "page value"]) {
+        let stuck = stuck.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if stuck > 0 {
+            out.failures.push(format!(
+                "{stuck} failed transitions left an unnamed field's {moved} moved"
+            ));
+        }
     }
     out.outline = shown(driven, 1).map_or_default(|value| ids(&value).len());
     out.page = match shown(driven, 2) {

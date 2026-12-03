@@ -56,11 +56,27 @@ pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 #[cfg(feature = "counters")]
 pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The store passes the held state began, and the entries their snapshots copied: each field a
-/// pass names and its pending records, and the call, its parts or the records answered retracted
-/// once a pass takes them up, which the bench reads.
+/// For the bench alone: the next transition that leaves a held field unnamed carries that field
+/// besides, its chunk read refused and its page answer naming another value, and fails its commit
+/// once those moved the held state, rolling it back; the transition then lands as it came.
 #[cfg(feature = "counters")]
-pub static SNAPSHOT: [std::sync::atomic::AtomicU64; 2] = [
+pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What such a failed commit left moved of its unnamed field's holding, which its rollback was to
+/// take back: the refusal flag, and the value its page answer named.
+#[cfg(feature = "counters")]
+pub static STUCK: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// The store passes the held state began, the entries they copied to take themselves back should
+/// their commit fail (each holding a pass first changed and its pending records, and the call, its
+/// parts or the records answered retracted once a pass takes them up), and the bytes of the chunk
+/// answers and row values those holdings held, which the bench reads.
+#[cfg(feature = "counters")]
+pub static SNAPSHOT: [std::sync::atomic::AtomicU64; 3] = [
+    std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];

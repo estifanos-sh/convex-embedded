@@ -7,8 +7,8 @@
 //! a view its verdicts moved, the call's answer each other once, so the bytes the call renders
 //! grow with the text, never with the text times the pushes: linear in `n`, never quadratic. So
 //! do the entries the driver's store passes copy to take themselves back should their commit fail
-//! (`remote::SNAPSHOT`, docs/spec/storage/durability.md, Cached): each pass copies only what it
-//! names and moves.
+//! (`remote::SNAPSHOT`, docs/spec/storage/durability.md, Cached), as entries and as the bytes of
+//! the chunk answers and row values they hold: each pass copies only what it first changes.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -65,6 +65,7 @@ struct Answered {
     bytes: u64,
     passes: u64,
     copied: u64,
+    chunked: u64,
     queued: Option<bool>,
     failures: Vec<String>,
 }
@@ -94,6 +95,7 @@ fn answered(pack: &str, program: &str, dir: &Path, pushes: u64) -> Result<Answer
         let bytes = storage::HELD_SHOWN[1].load(Ordering::Relaxed);
         let passes = remote::SNAPSHOT[0].load(Ordering::Relaxed);
         let copied = remote::SNAPSHOT[1].load(Ordering::Relaxed);
+        let chunked = remote::SNAPSHOT[2].load(Ordering::Relaxed);
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
         let mut queued = None;
@@ -109,6 +111,7 @@ fn answered(pack: &str, program: &str, dir: &Path, pushes: u64) -> Result<Answer
             bytes: storage::HELD_SHOWN[1].load(Ordering::Relaxed) - bytes,
             passes: remote::SNAPSHOT[0].load(Ordering::Relaxed) - passes,
             copied: remote::SNAPSHOT[1].load(Ordering::Relaxed) - copied,
+            chunked: remote::SNAPSHOT[2].load(Ordering::Relaxed) - chunked,
             queued,
             failures,
         })
@@ -144,6 +147,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 "bytes": answered.bytes,
                 "passes": answered.passes,
                 "copied": answered.copied,
+                "chunked": answered.chunked,
                 "queued": answered.queued,
                 "failures": answered.failures,
             })
@@ -166,6 +170,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         N,
         small.copied,
         large.copied,
+    ) & linear(
+        "core answered snapshot bytes",
+        "bytes of the chunk answers and row values the holdings the driver's store passes copied held, for one call of pushes to one field",
+        "bytes",
+        N,
+        small.chunked,
+        large.chunked,
     ) && settled;
     if pass {
         ExitCode::SUCCESS

@@ -850,7 +850,7 @@ impl PushLane {
             Some(held) if held.writer == writer => held,
             Some(mut held) if held.succeeds(writer) => {
                 let names = held.names();
-                held.begin(&names);
+                held.begin();
                 let rotated = session.store.write(|store| {
                     store
                         .fields()
@@ -1036,9 +1036,12 @@ impl PushLane {
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         let mut names = held.flying();
         names.extend(held.deferring());
+        if let Answer::Ran { chunks, .. } = &answer {
+            names.extend(chunks.iter().map(|(name, _)| name.clone()));
+        }
         names.sort_unstable();
         names.dedup();
-        held.begin(&names);
+        held.begin();
         let taken = session.store.write(|store| {
             Ok(store.fields().held(&names, |holds| {
                 let settled = held
@@ -1064,7 +1067,7 @@ impl PushLane {
         }
         Self::refiled(held, &mut self.watch, session)?;
         let names = held.retracted(through);
-        held.begin(&names);
+        held.begin();
         let taken = session.store.write(|store| {
             Ok(store.fields().held(&names, |holds| {
                 held.retract(&mut holds.fields, through)
@@ -1091,7 +1094,7 @@ impl PushLane {
             return Ok(Taken::default());
         }
         let heard = session.store.read(|store| Ok(store.fields().heard()?))?;
-        held.begin(&deferring);
+        held.begin();
         let taken = session.store.write(|store| {
             Ok(store.fields().held(&deferring, |holds| {
                 let settled = held
@@ -1158,7 +1161,7 @@ impl PushLane {
                     records.iter().map(|(name, ..)| name.clone()).collect();
                 fields.sort_unstable();
                 fields.dedup();
-                held.begin(&fields);
+                held.begin();
                 let denied = store.fields().held(&fields, |holds| {
                     let settled = held
                         .denied(&mut holds.fields, &records)

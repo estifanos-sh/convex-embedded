@@ -515,6 +515,24 @@ fn placed_folds(status: Option<&Status>, decided: bool, counter: i64) -> bool {
 }
 
 impl Holding {
+    /// The bytes of the chunk answer it holds back and of the row's value a page answer named,
+    /// which a copy of it copies.
+    #[cfg(feature = "counters")]
+    fn bytes(&self) -> usize {
+        let chunks = match &self.deferred {
+            Some((Chunks::Started { docs, raw, .. }, _)) => {
+                docs.iter().map(|(_, doc)| doc.len()).sum::<usize>()
+                    + raw.as_ref().map_or_default(|raw| raw.size())
+            }
+            Some((Chunks::Unstarted { .. }, _)) | None => 0,
+        };
+        chunks
+            + self
+                .row
+                .as_ref()
+                .map_or_default(|(_, value, _)| value.size())
+    }
+
     /// A status of `writer` answered `admission`: the writer, of each member whose placed records
     /// it pushes as their frames named it, holds its index (docs/spec/sync/peers.yaml, Indexed)
     /// and is decided through its push (docs/spec/sync/peers.yaml, Released), apart from any
@@ -727,6 +745,108 @@ fn filed<'n>(name: &'n String, refiled: &'n [(String, String)]) -> &'n String {
     )
 }
 
+/// docs/spec/storage/durability.md, Cached: each field's holding, and, while a store pass is under
+/// way, every holding it changed as it stood before: a holding is copied where the pass first
+/// changes it, so every change it makes is taken back on its commit's failure, and it copies only
+/// what it changes (principles.Cost).
+#[derive(Default)]
+struct Holdings {
+    held: BTreeMap<String, Holding>,
+    journal: Option<BTreeMap<String, Option<Holding>>>,
+}
+
+impl Holdings {
+    fn get(&self, name: &str) -> Option<&Holding> {
+        self.held.get(name)
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.held.contains_key(name)
+    }
+
+    fn keys(&self) -> std::collections::btree_map::Keys<'_, String, Holding> {
+        self.held.keys()
+    }
+
+    fn values(&self) -> std::collections::btree_map::Values<'_, String, Holding> {
+        self.held.values()
+    }
+
+    fn iter(&self) -> std::collections::btree_map::Iter<'_, String, Holding> {
+        self.held.iter()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// The pass under way first changes `name`, held as `before`: it is kept as it stood.
+    fn journal(
+        journal: &mut Option<BTreeMap<String, Option<Holding>>>,
+        name: &str,
+        before: Option<&Holding>,
+    ) {
+        let Some(journal) = journal else {
+            return;
+        };
+        if journal.contains_key(name) {
+            return;
+        }
+        #[cfg(feature = "counters")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            crate::SNAPSHOT[1].fetch_add(
+                1 + before.map_or_default(|holding| holding.pending.len()) as u64,
+                Relaxed,
+            );
+            crate::SNAPSHOT[2].fetch_add(before.map_or_default(Holding::bytes) as u64, Relaxed);
+        }
+        journal.insert(name.to_owned(), before.cloned());
+    }
+
+    fn get_mut(&mut self, name: &str) -> Option<&mut Holding> {
+        let holding = self.held.get_mut(name)?;
+        Self::journal(&mut self.journal, name, Some(holding));
+        Some(holding)
+    }
+
+    fn insert(&mut self, name: String, holding: Holding) {
+        Self::journal(&mut self.journal, &name, self.held.get(&name));
+        self.held.insert(name, holding);
+    }
+
+    fn remove(&mut self, name: &str) -> Option<Holding> {
+        let holding = self.held.remove(name)?;
+        Self::journal(&mut self.journal, name, Some(&holding));
+        Some(holding)
+    }
+
+    fn begin(&mut self) {
+        self.journal = Some(BTreeMap::new());
+    }
+
+    /// The pass under way ended: each holding it changed stands where its commit `held`, and
+    /// stands as it did before the pass otherwise.
+    fn end(&mut self, held: bool) {
+        let Some(journal) = self.journal.take() else {
+            return;
+        };
+        if held {
+            return;
+        }
+        for (name, before) in journal {
+            match before {
+                Some(before) => {
+                    self.held.insert(name, before);
+                }
+                None => {
+                    self.held.remove(&name);
+                }
+            }
+        }
+    }
+}
+
 pub struct Held {
     pub writer: Writer,
     retired: Vec<Writer>,
@@ -734,7 +854,7 @@ pub struct Held {
     /// (docs/spec/sync/reclaim.yaml, Rotate). Any other writer the store stands on is a clear's,
     /// whose held state is the store's alone (docs/spec/sync/auth/partitions.yaml, Clear).
     successor: Option<Writer>,
-    fields: BTreeMap<String, Holding>,
+    fields: Holdings,
     /// Every record not yet answered, in authoring order.
     order: BTreeMap<u64, (String, i64)>,
     next: u64,
@@ -785,14 +905,13 @@ pub struct Held {
     undo: Option<Box<Undo>>,
 }
 
-/// What a store pass moved of the held state, each part kept as it first moved it, so a pass
-/// copies only what it touches (principles.Cost): each field it names as it held it before, the
-/// order's and the costs' entries it took out, the call on the wire and the closed call's parts
+/// What a store pass moved of the held state beside the holdings ([`Holdings`]), each part kept as
+/// it first moved it, so a pass copies only what it touches (principles.Cost): the order's and the
+/// costs' entries it took out, the call on the wire and the closed call's parts
 /// once it took them up, the records answered retracted once it took them out (else how many it
 /// held, for it only appends), the markers it revised, each admission it raised as it stood, how
 /// many writers were retired, and the scalars as they stood.
 struct Undo {
-    holdings: Vec<(String, Option<Holding>)>,
     order: Vec<(u64, (String, i64))>,
     cost: Vec<((String, i64), u64)>,
     flight: Option<(Option<Flight>, VecDeque<usize>)>,
@@ -825,7 +944,7 @@ impl Held {
             writer,
             retired: Vec::new(),
             successor: None,
-            fields: BTreeMap::new(),
+            fields: Holdings::default(),
             order: BTreeMap::new(),
             next: 0,
             cost: BTreeMap::new(),
@@ -851,31 +970,14 @@ impl Held {
         }
     }
 
-    /// docs/spec/storage/durability.md, Cached: a store pass over the held fields `names` begins,
-    /// which may move them and the rest of the state; its commit's failure takes them back
-    /// ([`Self::end`]). A field it does not name it leaves as it is, so a pass that lands the
-    /// chunk answers held back names them.
-    pub fn begin(&mut self, names: &[String]) {
-        let holdings: Vec<(String, Option<Holding>)> = names
-            .iter()
-            .map(|name| (name.clone(), self.fields.get(name).cloned()))
-            .collect();
+    /// docs/spec/storage/durability.md, Cached: a store pass begins, which may move the held state;
+    /// its commit's failure takes back what it moved ([`Self::end`]), each holding as it stood
+    /// when the pass first changed it ([`Holdings`]).
+    pub fn begin(&mut self) {
         #[cfg(feature = "counters")]
-        {
-            use std::sync::atomic::Ordering::Relaxed;
-            crate::SNAPSHOT[0].fetch_add(1, Relaxed);
-            let copied: usize = holdings
-                .iter()
-                .map(|(_, holding)| {
-                    1 + holding
-                        .as_ref()
-                        .map_or_default(|holding| holding.pending.len())
-                })
-                .sum();
-            crate::SNAPSHOT[1].fetch_add(copied as u64, Relaxed);
-        }
+        crate::SNAPSHOT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.fields.begin();
         self.undo = Some(Box::new(Undo {
-            holdings,
             order: Vec::new(),
             cost: Vec::new(),
             flight: None,
@@ -901,6 +1003,7 @@ impl Held {
     /// The store pass begun last ended: what it moved holds where its commit `held`, and is taken
     /// back otherwise, as the store's rollback takes back its held fields.
     pub fn end(&mut self, held: bool) {
+        self.fields.end(held);
         let Some(undo) = self.undo.take() else {
             return;
         };
@@ -908,7 +1011,6 @@ impl Held {
             return;
         }
         let Undo {
-            holdings,
             order,
             cost,
             flight,
@@ -919,16 +1021,6 @@ impl Held {
             retired,
             scalars,
         } = *undo;
-        for (name, holding) in holdings {
-            match holding {
-                Some(holding) => {
-                    self.fields.insert(name, holding);
-                }
-                None => {
-                    self.fields.remove(&name);
-                }
-            }
-        }
         self.order.extend(order);
         self.cost.extend(cost);
         if let Some((flight, parts)) = flight {
@@ -1107,6 +1199,19 @@ impl Held {
     #[must_use]
     pub fn holds(&self, name: &str) -> bool {
         self.fields.contains_key(name)
+    }
+
+    /// For the bench alone: the field's refusal flag and the digest of the value its page answer
+    /// last named, none where it is not held.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn refusal(&self, name: &str) -> Option<(bool, Option<u128>)> {
+        self.fields.get(name).map(|holding| {
+            (
+                holding.refused,
+                holding.row.as_ref().map(|(digest, ..)| *digest),
+            )
+        })
     }
 
     /// Whether the field's chunks are the page's.
@@ -1315,8 +1420,8 @@ impl Held {
         Ok(settled)
     }
 
-    /// The fields a transition may move here: those it answers, and every field holding a chunk
-    /// answer back, which its release may land.
+    /// The held fields of the store a transition may move here: those it answers, and every field
+    /// holding a chunk answer back, which its release may land.
     #[must_use]
     pub fn moving(&self, transition: &Transition) -> Vec<String> {
         let mut names = Self::touched(transition);
@@ -2537,7 +2642,7 @@ impl Held {
     /// The driver's state as its store holds it, written at a call's fence.
     pub fn save(&self, held: &Fields) -> Out<Durable> {
         let mut fields = BTreeMap::new();
-        for (name, holding) in &self.fields {
+        for (name, holding) in self.fields.iter() {
             let field = held
                 .get(name)
                 .and_then(Field::chars)
@@ -2556,7 +2661,7 @@ impl Held {
             .map(|(seq, (name, counter))| (*seq, name.clone(), *counter))
             .collect();
         let mut seq = self.next;
-        for (name, holding) in &self.fields {
+        for (name, holding) in self.fields.iter() {
             for counter in holding.pending.keys().filter_map(|dot| dot.owned()) {
                 seq += 1;
                 order.push((seq, name.clone(), counter));
