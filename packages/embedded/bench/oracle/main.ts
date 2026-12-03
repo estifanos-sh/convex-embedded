@@ -595,9 +595,9 @@ const reset = async (): Promise<boolean> => {
   return ran.failure === undefined;
 };
 
-/** `wedge`: a reset waiting on a settle whose write of the row the schema refuses, and on a wedged
- * field: the reset ends and the wedged field's write is denied to its device
- * ({@link Replay.wedge}). */
+/** `wedge`: a reset waiting on a settle whose write of the row the schema refuses, on a wedged
+ * field, and on a rich text's settle the schema refuses: the reset ends, and the flipped write, the
+ * wedged field's and the rich text's are each denied to their device ({@link Replay.wedge}). */
 const wedge = async (): Promise<boolean> => {
   const replay = new Replay(1);
   const ran = await replay.wedge();

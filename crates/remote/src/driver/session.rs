@@ -903,9 +903,18 @@ impl Session {
         if let Some(watched) = self.ops.unwatch() {
             self.base.unsubscribe(watched);
         }
+        // docs/spec/sync/reset.md, Denied: the writer is named from the store's first read, for
+        // the deployment answers this subscription again across a reset without its arguments
+        // moving, and a store that authored nothing yet holds the replica's writer all the same.
+        let replica = ReplicaId::decode(self.store.replica()?);
         let answered = self.store.read(|store| {
             let fields = store.fields();
-            Ok(fields.writer()?.zip(fields.acked()?))
+            let writer = match (fields.writer()?, &replica) {
+                (Some(writer), _) => writer,
+                (None, Some(replica)) => sequence::Writer::replica(replica.as_str()),
+                (None, None) => return Ok(None),
+            };
+            Ok(Some((writer, fields.acked()?.unwrap_or_default())))
         })?;
         self.query_args(
             waiter,

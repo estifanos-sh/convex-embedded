@@ -15,7 +15,8 @@
  * and removed by a patch (the `removed` shape), and `block` and `split`: a `blocks` row inserted, by
  * `split` with its id placed after a block's in another block's held `order`, or at its end, as an
  * editor's Enter does (the `split` shape), and `skim`: the row's text written or not, then reads
- * until its transaction has no index range left (the `unwritten` shape). Each
+ * until its transaction has no index range left (the `unwritten` shape), and `put`: one field of a
+ * row patched by its id unread, a write that defers its fold (the `wedge` shape). Each
  * is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
@@ -96,6 +97,7 @@ const NAMES = [
   "block",
   "split",
   "skim",
+  "put",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -397,6 +399,13 @@ const notes = {
       const order = [...row.order];
       order.splice(at === -1 ? order.length : at + 1, 0, created);
       await ctx.db.patch("blocks", row._id, { order });
+      return null;
+    },
+  }),
+  put: replicated.mutation({
+    args: { id: v.id("notes"), field: v.string(), value: v.any() },
+    handler: async (ctx, { id, field, value }) => {
+      await ctx.db.patch("notes", id, { [column(field)]: value });
       return null;
     },
   }),

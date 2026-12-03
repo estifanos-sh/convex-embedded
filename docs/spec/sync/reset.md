@@ -83,8 +83,8 @@ so no two slices run together and none waits on another's conflict.
 A write a push answered applied stands in its field's log until a settle folds it into its row
 (fields/log.yaml, Settled, Deferred), and the log is state the reset clears, so the reset clears
 nothing while a row of a field's log, its chunks' or its sequenced log's, lies past its field's
-cursor: its first slices read the chunk log and then the sequenced log by creation time from where
-the one before stopped (Slices), and a slice meeting such a row ends naming that row and its field
+cursor: its first slices read the chunk log, then the sequenced log, then the markers (Denied) by
+creation time from where the one before stopped (Slices), and a slice meeting such a row ends naming that row and its field
 and schedules none. The settle's fold of that field, its narrowing or its wedge, or a step of the
 pass collecting the field's row, schedules the next slice, which reads that row again, so the wait
 ends on that commit, never on elapsed time, and the reset reads each row once and once more a wake.
@@ -106,13 +106,24 @@ waiting on a settle is not stalled (Identity).
 
 ## Denied
 
-Before it clears a wedged field's log, the reset records each answered record of it past the
-field's cursor, by writer, field and counter, with its code (`EMBEDDED_INVARIANT`, the wedge's), no
-content (mutations/revisions.yaml, Denial), beside the epoch, where no reset clears it, once however
-often a slice reads its row again. An identity read naming the epoch answers the asking writer's
-records (`denied`), and its device, meeting another epoch, refuses each its held state holds with
-that code, kept as a `rejected` revision, before its store empties, so the keep carries it
-(storage/outbox.md, Kept): an answered write the reset cleared unfolded is refused, typed, on its
+Before it clears the logs, the reset records each answered record whose outcome no device was told
+and the clearing would end: one of a wedged field past its cursor, with the wedge's code
+(`EMBEDDED_INVARIANT`); a sequenced log's refused row, which its device reads only from that log,
+with `EMBEDDED_REJECTED`; and each record a marker its device has not read names, a flip of a fold
+that ran before the reset or while it waited, with the flip's own code, read after both logs, once
+every fold that could flip one ran (fields/log.yaml, Flipped). Each is recorded by writer, field and
+counter, with its code, no content (mutations/revisions.yaml, Denial), beside the epoch, where no
+reset clears it, once however often a slice reads its row again. An identity read naming the epoch
+answers the asking writer's records (`denied`). A device names its writer in every identity read,
+its replica's before it authored any, for the deployment answers that subscription again across a
+reset without its arguments moving, beside the newest counter it holds an answer of, `0` for none,
+the counter the deployment reads for a writer it holds no row of, so naming none never reads as
+diverged (sync/drift.yaml, Diverged). Its device, meeting another epoch, refuses each
+it still holds unsettled with that code, a held field's record as its held state holds it and a
+sequenced log's as its deferred row, each found by the field's reference over the rows the store
+holds, never by a read the driver holds open, so a store reopened before the answer refuses them
+alike; each is kept as a `rejected` revision before its store empties, so the keep carries it
+(storage/outbox.md, Kept): an answered write the reset cleared untold is refused, typed, on its
 device, never vanished (principles.NoLoss).
 
 ## Cleared

@@ -236,6 +236,12 @@ impl Socket {
         self.exchange(&serde_json::json!({ "frame": message }).to_string())
     }
 
+    /// Hands the deployment `line`, one of the socket's own commands (`wedge`, `rotate`,
+    /// `refuse`), answered no frames.
+    pub(super) fn tell(&mut self, line: &serde_json::Value) -> Result<(), String> {
+        self.exchange(&line.to_string()).map(drop)
+    }
+
     /// Fails every later mutation of `path` untyped, as Convex answers a mutation whose error is
     /// deterministic (a transaction limit), or none once `path` is `None`.
     pub(super) fn fail(&mut self, path: Option<&str>) -> Result<(), String> {

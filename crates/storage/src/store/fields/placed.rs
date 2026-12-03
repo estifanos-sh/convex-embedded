@@ -478,7 +478,7 @@ impl Txn<'_> {
                 &kind,
                 ordinal,
                 (&mine, after),
-                true,
+                Some(crate::types::Rejection::Rejected),
                 deferred.as_ref(),
             )?;
             self.fields_unstood(at, &mut meta, (&asked.dot, asked.counter))?;

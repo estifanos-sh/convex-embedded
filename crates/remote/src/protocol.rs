@@ -15,7 +15,7 @@ pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PUSH)
 }
 
-/// `answered`, the store's writer and the newest counter whose answer it holds
+/// `answered`, the store's writer and the newest counter whose answer it holds, none `0`
 /// (docs/spec/sync/drift.yaml, Diverged), written straight to its JSON.
 pub(crate) fn identity_args(
     contract_ids: &[&str],

@@ -1370,6 +1370,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core first watch", core, ["scale", "first", pack, socket, join(stores, "first")]],
     ["core foreign epoch", core, ["scale", "foreign", pack, socket, join(stores, "foreign")]],
     ["core standing reset", core, ["scale", "standing", pack, socket, join(stores, "standing")]],
+    ["core denied writes", core, ["scale", "denied", pack, socket, join(stores, "denied")]],
     [
       "core forwarded resolves",
       core,

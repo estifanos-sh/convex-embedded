@@ -6,21 +6,31 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Stamp } from "./stamp";
 import type { Cost, Denied, Folded, Slices } from "../../../../docs/spec/sync/reset.md";
 
-/** The logs a reset reads before it clears, in order ({@link Folded}). */
-const LOGS = ["chunkRows", "fieldLog"] as const;
+/** The logs a reset reads before it clears, in order ({@link Folded}): the markers last, once
+ * every fold that could flip a record ran. */
+const LOGS = ["chunkRows", "fieldLog", "chunkMarkers"] as const;
 
 /** A chunked field's wedge, whose pair names no code of the lexicon ({@link Denied}). */
 const WEDGED: EmbeddedErrorCode = "EMBEDDED_INVARIANT";
+/** A sequenced log's refused row, which its device keeps as `rejected` (fields/log.yaml,
+ * Flipped). */
+const FLIPPED: EmbeddedErrorCode = "EMBEDDED_REJECTED";
 
-/** A log row past its field's cursor: one its settle folds yet, or one of a wedged field, which
- * the reset clears unfolded, its answered records named ({@link Denied}). */
+/** One answered record the reset clears untold, and its code ({@link Denied}). */
+interface Denial {
+  readonly counter: number;
+  readonly code: string;
+}
+
+/** A log row past its field's cursor that a settle folds yet, or one whose answered records the
+ * reset clears with no device told: a wedged field's, or a flip its device has not read
+ * ({@link Denied}). */
 type Unfolded =
   | "waits"
   | {
       readonly row: string;
       readonly writer: string;
-      readonly counters: number[];
-      readonly code: string;
+      readonly records: readonly Denial[];
     };
 
 interface Read {
@@ -52,7 +62,12 @@ export class Reset {
       );
       for (const log of LOGS.slice(from)) {
         const after = log === resume?.table ? resume.after : 0;
-        const rows = log === "chunkRows" ? this.#chunked(after) : this.#logged(after);
+        const rows =
+          log === "chunkRows"
+            ? this.#chunked(after)
+            : log === "fieldLog"
+              ? this.#logged(after)
+              : this.#marked(after);
         for await (const { field, created, unfolded } of rows) {
           const at = { table: log, after: created, read: true } as const;
           if (unfolded === "waits") {
@@ -115,24 +130,22 @@ export class Reset {
       else if (control.wedge === undefined) yield { ...read, unfolded: "waits" };
       else {
         const resumed = at === ts && doc.seq === seq + 1 ? through : undefined;
-        const counters = Records.decode(doc.records, doc.writer)
+        const records = Records.decode(doc.records, doc.writer)
           .records.filter(
             ({ counter, retracted }) =>
               retracted !== true && (resumed === undefined || counter > resumed),
           )
-          .map(({ counter }) => counter);
-        yield {
-          ...read,
-          unfolded: { row: doc._id, writer: doc.writer, counters, code: WEDGED },
-        };
+          .map(({ counter }) => ({ counter, code: WEDGED }));
+        yield { ...read, unfolded: { row: doc._id, writer: doc.writer, records } };
       }
     }
   }
 
   /** {@link Folded}, {@link Denied}: each row of the sequenced log from `after`, and where it
    * lies past its field's cursor, whether a settle folds it yet, of a field a control holds: a
-   * collected field's control goes with its rows (fields/log.yaml, Collected), and a wedged
-   * field's answered record, one no fold refused, is denied. */
+   * collected field's control goes with its rows (fields/log.yaml, Collected), a wedged field's
+   * answered record, one no fold refused, is denied with the wedge's code, and a refused row,
+   * which its device reads only from this log, with `EMBEDDED_REJECTED`. */
   async *#logged(after: number): AsyncGenerator<Read> {
     const cursors = new Map<string, Cursor | null>();
     for await (const doc of this.ctx.db
@@ -143,22 +156,33 @@ export class Reset {
         : await this.#cursor(doc.field);
       cursors.set(doc.field, cursor);
       const read = { field: doc.field, created: doc._creationTime };
+      const denied = (code: string): Read => ({
+        ...read,
+        unfolded: { row: doc._id, writer: doc.writer, records: [{ counter: doc.counter, code }] },
+      });
       const at = Log.past(doc);
-      if (cursor === null || !(at.ts > cursor.ts || (at.ts === cursor.ts && at.seq > cursor.seq)))
+      if (doc.refused === true) yield denied(FLIPPED);
+      else if (
+        cursor === null ||
+        !(at.ts > cursor.ts || (at.ts === cursor.ts && at.seq > cursor.seq))
+      )
         yield read;
       else if (cursor.wedged === undefined) yield { ...read, unfolded: "waits" };
-      else if (doc.refused !== true)
-        yield {
-          ...read,
-          unfolded: {
-            row: doc._id,
-            writer: doc.writer,
-            counters: [doc.counter],
-            code: cursor.wedged,
-          },
-        };
-      else yield read;
+      else yield denied(cursor.wedged);
     }
+  }
+
+  /** {@link Denied}: each marker from `after`, whose flips its device has not read, as it forgets
+   * one only once it read it (fields/log.yaml, Flipped), each record denied with its flip's code. */
+  async *#marked(after: number): AsyncGenerator<Read> {
+    for await (const doc of this.ctx.db
+      .query("chunkMarkers")
+      .withIndex("by_creation_time", (q) => q.gte("_creationTime", after)))
+      yield {
+        field: doc.field,
+        created: doc._creationTime,
+        unfolded: { row: doc._id, writer: doc.writer, records: doc.flipped },
+      };
   }
 
   /** The cursor of `field`'s folds, and the code of a wedge holding it; `null` where no control
@@ -178,13 +202,11 @@ export class Reset {
     return control.failure === undefined ? past : { ...past, wedged: control.failure.code };
   }
 
-  /** {@link Denied}: `unfolded`'s records, once however often a slice reads its row again. */
-  async #deny(
-    field: string,
-    { row, writer, counters, code }: Exclude<Unfolded, "waits">,
-  ): Promise<void> {
+  /** {@link Denied}: `unfolded`'s records, a document a code, once however often a slice reads
+   * its row again. */
+  async #deny(field: string, { row, writer, records }: Exclude<Unfolded, "waits">): Promise<void> {
     const { db } = this.ctx;
-    if (counters.length === 0) return;
+    if (records.length === 0) return;
     if (
       (await db
         .query("denials")
@@ -192,7 +214,14 @@ export class Reset {
         .first()) !== null
     )
       return;
-    await db.insert("denials", { row, writer, field, counters, code });
+    const coded = new Map<string, number[]>();
+    for (const { counter, code } of records) {
+      const counters = coded.get(code);
+      if (counters === undefined) coded.set(code, [counter]);
+      else counters.push(counter);
+    }
+    for (const [code, counters] of coded)
+      await db.insert("denials", { row, writer, field, counters, code });
   }
 
   /** {@link Denied}: the records of `writer` (hex) resets cleared unfolded, by field. */

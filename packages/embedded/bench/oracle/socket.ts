@@ -35,7 +35,11 @@
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
  * the scheduled jobs run so far by name and the documents they read and wrote (`{"frames": [],
  * "ran": {name: runs}, "jobs": {runs, read, written}}`); `{"written": true}` the bytes every
- * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`). As
+ * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`); a held
+ * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
+ * the stamp's contract rotated so a reset begins (`{"rotate": true}`), and every later patch of some
+ * rows refused as the application's validator refuses a value (`{"refuse": {table, ids}}`,
+ * `{"refuse": null}` to stop), each answered no frames. As
  * Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
@@ -48,6 +52,8 @@ import { fileURLToPath } from "node:url";
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
 import { Contexts } from "../../src/bundler/contexts";
+import { Lineage } from "../../src/component/sequenced/lineage";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EmbeddedInvariantError } from "../../src/lib/error";
@@ -404,6 +410,45 @@ class Socket {
     return [await this.#transition()];
   }
 
+  /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its
+   * chunks' control holding this deployment's wedge pair, which no settle folds past. */
+  async wedge(table: string, id: string, name: string): Promise<string[]> {
+    const field = Lineage.ref(table, id, name);
+    const head = this.#store.docs("chunkHeads").find((doc) => doc.field === field);
+    if (head === undefined)
+      throw new EmbeddedInvariantError(`socket: no control holds ${table}.${name} of ${id}`);
+    await this.#store.write(async (ctx) => {
+      await ctx.db.patch("chunkHeads", head._id, {
+        wedge: { code: "fold", digest: CURRENT_WIRE_CONTRACT_ID },
+      });
+    });
+    return [];
+  }
+
+  /** The stamp's contract rotated: the next `contracts:reset` begins a reset of the state. */
+  async rotate(): Promise<string[]> {
+    await this.#store.write(async (ctx) => {
+      const stamp = await ctx.db.query("contracts").first();
+      if (stamp === null) throw new EmbeddedInvariantError("socket: no call stamped the state");
+      await ctx.db.patch("contracts", stamp._id, { wire: "rotated" });
+    });
+    return [];
+  }
+
+  /** Every later patch of `table`'s rows `ids` refused as the application's validator refuses a
+   * value, or none once `rows` is absent: a held text's settle then flips the write it folds, a
+   * rich text's wedges its field (docs/spec/fields/log.yaml, Wedged). */
+  refuse(rows: { table: string; ids: readonly string[] } | undefined): string[] {
+    this.#store.validator =
+      rows === undefined
+        ? undefined
+        : (table, doc) =>
+            table === rows.table && rows.ids.includes(String(doc._id))
+              ? "Value does not match validator."
+              : undefined;
+    return [];
+  }
+
   /** The scheduled jobs run so far, by function name. */
   get ran(): Record<string, number> {
     return Object.fromEntries(this.#registry.ran);
@@ -439,6 +484,32 @@ for await (const line of createInterface({ input: process.stdin })) {
   const losing: unknown = Reflect.get(Object(asked), "lose");
   const closing: unknown = Reflect.get(Object(asked), "close");
   const stamp: unknown = Reflect.get(Object(asked), "stamp");
+  const wedged: unknown = Reflect.get(Object(asked), "wedge");
+  const refused: unknown = Reflect.get(Object(asked), "refuse");
+  const text = (from: unknown, name: string): string => String(Reflect.get(Object(from), name));
+  if (wedged !== undefined) {
+    await socket.wedge(text(wedged, "table"), text(wedged, "id"), text(wedged, "name"));
+    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "rotate") === true) {
+    await socket.rotate();
+    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
+    continue;
+  }
+  if (refused !== undefined) {
+    const ids: unknown = Reflect.get(Object(refused), "ids");
+    socket.refuse(
+      refused === null
+        ? undefined
+        : {
+            table: text(refused, "table"),
+            ids: Array.isArray(ids) ? ids.map(String) : [],
+          },
+    );
+    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
+    continue;
+  }
   if (Reflect.get(Object(asked), "ran") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
     continue;

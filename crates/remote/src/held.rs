@@ -167,6 +167,17 @@ impl Code {
         }
     }
 
+    /// The rejection a record refused with this code is kept as a `rejected` revision under.
+    #[must_use]
+    pub const fn rejection(self) -> storage::Rejection {
+        match self {
+            Self::LimitExceeded => {
+                storage::Rejection::Inadmissible(storage::Refusal::LimitExceeded)
+            }
+            Self::Rejected | Self::Invariant => storage::Rejection::Rejected,
+        }
+    }
+
     /// The code a refusal names on the wire, if it is one a held record is refused with.
     #[must_use]
     pub fn decode(code: &str) -> Option<Self> {

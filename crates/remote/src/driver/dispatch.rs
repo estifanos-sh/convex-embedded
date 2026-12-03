@@ -1065,40 +1065,77 @@ impl PushLane {
         })
     }
 
-    /// docs/spec/sync/reset.md, Denied: the records of this writer a reset cleared unfolded, as
-    /// the identity answer `result` names them, kept as `rejected` revisions in one transaction
-    /// before the store empties for the epoch it named.
+    /// docs/spec/sync/reset.md, Denied: the records of this writer a reset cleared untold, as the
+    /// identity answer `result` names them, kept as `rejected` revisions before the store empties
+    /// for the epoch it named: a held field's as the held state, resumed from the store where the
+    /// driver holds none yet, holds it, by the place the store files it under, and a logged
+    /// field's as the store holds its deferred row, so no read the driver holds open decides
+    /// which.
     pub(crate) fn denied(
         &mut self,
         session: &Session,
         result: Option<&FunctionResult>,
     ) -> RemoteResult<()> {
-        let records: Vec<(String, i64, Code)> = Session::denied(result)?
-            .iter()
-            .filter_map(|(field, counter, code)| Some((self.watch.named(field)?, *counter, *code)))
-            .collect();
-        if records.is_empty() {
+        let denied = Session::denied(result)?;
+        if denied.is_empty() {
             return Ok(());
         }
-        let Some(held) = self.held.as_mut() else {
+        let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
             return Ok(());
         };
-        let fields: Vec<String> = records
-            .iter()
-            .map(|(name, ..)| name.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let (held, _) = Self::held_of(
+            &mut self.held,
+            &mut self.watch,
+            session,
+            Writer::replica(replica.as_str()),
+        )?;
         session.store.write(|store| {
-            Ok(store.fields().held(&fields, |holds| {
-                let settled = held
-                    .denied(&mut holds.fields, &records)
-                    .map_err(storage::StorageError::from)?;
-                super::held::reject(holds, &settled);
-                Ok(settled)
-            })?)
-        })?;
-        Ok(())
+            let (places, _) = store.fields().held(&[], |holds| {
+                Ok(holds
+                    .places
+                    .iter()
+                    .map(|(name, place)| (name.clone(), place.clone()))
+                    .collect::<Vec<_>>())
+            })?;
+            let mut named = HashMap::with_capacity(places.len());
+            for (name, place) in places {
+                let row = hosted_id_of(store, &place.table, &place.row)?
+                    .unwrap_or_else(|| place.row.clone());
+                named.insert(storage::reference(&place.table, &row, &place.name), name);
+            }
+            let (records, logged): (Vec<_>, Vec<_>) = denied
+                .into_iter()
+                .partition(|(field, ..)| named.contains_key(field));
+            let records: Vec<(String, i64, Code)> = records
+                .into_iter()
+                .filter_map(|(field, counter, code)| {
+                    Some((named.get(&field)?.clone(), counter, code))
+                })
+                .collect();
+            if !records.is_empty() {
+                let mut fields: Vec<String> =
+                    records.iter().map(|(name, ..)| name.clone()).collect();
+                fields.sort_unstable();
+                fields.dedup();
+                store.fields().held(&fields, |holds| {
+                    let settled = held
+                        .denied(&mut holds.fields, &records)
+                        .map_err(storage::StorageError::from)?;
+                    super::held::reject(holds, &settled);
+                    Ok(())
+                })?;
+            }
+            let logged: Vec<(String, u64, storage::Rejection)> = logged
+                .into_iter()
+                .filter_map(|(field, counter, code)| {
+                    Some((field, u64::try_from(counter).ok()?, code.rejection()))
+                })
+                .collect();
+            if !logged.is_empty() {
+                store.fields().denied(&logged)?;
+            }
+            Ok(())
+        })
     }
 
     /// docs/spec/sync/reclaim.yaml, Taken: the store rotated, and the held state takes its fresh

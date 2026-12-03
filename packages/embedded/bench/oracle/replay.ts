@@ -54,6 +54,7 @@ import { Writer } from "../../src/sequence/id";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
+import { Frontier, Row as LogRow } from "../../src/sequence/fold/row";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { HeldKind } from "../../src/server/held";
@@ -112,7 +113,8 @@ interface Sent {
     | "type"
     | "note"
     | "split"
-    | "skim";
+    | "skim"
+    | "put";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -120,8 +122,18 @@ interface Sent {
   readonly fails: boolean;
   readonly local?: string;
   readonly held: HeldSent[];
+  /** Its writes of fields the sequenced log holds (`w`, fields/log.yaml, Written). */
+  readonly logged?: readonly LoggedSent[];
   /** What plain Convex's run of it does to the model's rows. */
   readonly apply: (rows: Map<string, Row>) => void;
+}
+
+interface LoggedSent {
+  readonly table: string;
+  readonly rowId: string;
+  readonly field: string;
+  readonly row: ArrayBuffer;
+  readonly argument: string;
 }
 
 interface HeldSent {
@@ -1100,7 +1112,16 @@ export class Replay {
           await this.#settle();
           await plain("b");
           await edit((row) => `c${row}`);
-          await append(key, "x");
+          await append(key, "xy");
+          const counter = (counters.get(REPLICA) ?? -1) + 1;
+          counters.set(REPLICA, counter);
+          const put = await this.#put(key, counter);
+          this.#model.set(key, {
+            ...EMPTY,
+            ...this.#model.get(key),
+            key,
+            rich: { marks: [], text: put },
+          });
           const gone = this.#key();
           await this.#registry.mutation("notes:note", { key: gone, insert: true });
           const inserted = this.#store.docs(App.TABLE).find((each) => each.key === gone);
@@ -1156,6 +1177,13 @@ export class Replay {
               "lost",
               `the reset left ${[...left].map(([table, docs]) => `${docs} ${table}`).join(", ")}`,
             );
+          const held = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          const folded = Values.text(Values.get(Registry.value(held?.rich ?? null), "text"));
+          if (folded !== rich(key))
+            this.#fail(
+              "lost",
+              `the reset left the rich text ${JSON.stringify(folded)}, its writes fold to ${JSON.stringify(rich(key))}`,
+            );
           await typing("d");
           await this.#settle();
           await plain("e");
@@ -1184,12 +1212,15 @@ export class Replay {
   }
 
   /**
-   * A reset over two fields whose settles cannot fold a device's answered write
+   * A reset over three fields whose settles cannot fold a device's answered write
    * (docs/spec/sync/reset.md, Folded, Denied): one row's text whose settle's write of the row the
-   * application's schema refuses (its validator after a deploy), and another row's text whose
-   * field is wedged. The first settle narrows and flips the write rather than failing its job, so
-   * the waiting reset ends; the wedged field's write is denied beside the epoch, and the device's
-   * identity read names it, so its device archives it `rejected` before its store empties.
+   * application's schema refuses (its validator after a deploy), another row's text whose field
+   * is wedged, and a third row's rich text, held by the sequenced log, whose settle's write the
+   * schema refuses too. The first settle narrows and flips the write rather than failing its job,
+   * and the flip's marker, which the device never read, is denied with the flip's code; the rich
+   * text's settle wedges its field, so its write, still past the field's cursor, is denied; the
+   * wedged text's write is denied beside the epoch. The device's identity read names all three,
+   * so its device archives each `rejected` before its store empties.
    */
   async wedge(): Promise<Wedge> {
     return await this.#quiet(async () => {
@@ -1220,7 +1251,17 @@ export class Replay {
       };
       try {
         await this.#guard(async () => {
-          const [refused, wedged] = [this.#key(), this.#key()];
+          const [refused, wedged, logged] = [this.#key(), this.#key(), this.#key()];
+          await this.#registry.mutation("notes:note", { key: logged, insert: true });
+          const row = this.#store.docs(App.TABLE).find((each) => each.key === logged);
+          if (row === undefined) this.#fail("threw", `the hosted insert of ${logged} wrote no row`);
+          this.#ids.set(logged, String(row._id));
+          await this.#registry.mutation("notes:edit", {
+            key: logged,
+            field: "rich",
+            value: { marks: [], text: "ab" },
+          });
+          this.#model.set(logged, { ...EMPTY, key: logged, rich: { marks: [], text: "ab" } });
           for (const key of [refused, wedged]) {
             await this.#registry.mutation("notes:note", { key, insert: true });
             const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
@@ -1232,6 +1273,7 @@ export class Replay {
           await this.#settle();
           await edit(refused, 0);
           await edit(wedged, 1);
+          const put = await this.#put(logged, 2);
           const ref = Lineage.ref(App.TABLE, this.#ids.get(wedged) ?? "", "body");
           const head = this.#store.docs("chunkHeads").find((each) => each.field === ref);
           if (head === undefined) this.#fail("threw", `no control holds ${wedged}'s text`);
@@ -1246,9 +1288,10 @@ export class Replay {
           this.#say(`${wedged}'s text wedged, the stamp rotated`);
           this.#store.validator = (table, doc) =>
             table === App.TABLE &&
-            doc.key === refused &&
-            Values.text(Registry.value(doc.body)).startsWith("c")
-              ? `Value does not match validator. Path: .body`
+            ((doc.key === refused && Values.text(Registry.value(doc.body)).startsWith("c")) ||
+              (doc.key === logged &&
+                Values.text(Values.get(Registry.value(doc.rich), "text")) === put))
+              ? `Value does not match validator.`
               : undefined;
           await this.#registry.mutation("contracts:reset", {});
           const { runs, failed } = await this.#registry.drain(JOBS);
@@ -1272,13 +1315,18 @@ export class Replay {
               `${String(Reflect.get(Object(each), "counter"))} ${String(Reflect.get(Object(each), "code"))}`,
             );
           this.#say(`the identity answer denies ${JSON.stringify(denied)}`);
-          if (!denied.includes("1 EMBEDDED_INVARIANT"))
-            this.#fail(
-              "lost",
-              `the device's write the reset cleared from ${wedged}'s wedged text is denied to it as ${JSON.stringify(denied)}`,
-            );
-          if (denied.some((each) => each.startsWith("0 ")))
-            this.#fail("lost", `the write the refused row's settle flipped is denied too`);
+          // Each log names a record by its own counter: the chunks by the record's, the sequenced
+          // log by its row's dot, one past it.
+          for (const [counter, of] of [
+            [0, `${refused}'s flipped text`],
+            [1, `${wedged}'s wedged text`],
+            [3, `${logged}'s wedged rich text`],
+          ] as const)
+            if (!denied.some((each) => each.startsWith(`${counter} EMBEDDED_`)))
+              this.#fail(
+                "lost",
+                `the device's write the reset cleared from ${of} is not denied to it: ${JSON.stringify(denied)}`,
+              );
         });
         return { denied };
       } catch (error) {
@@ -1607,6 +1655,7 @@ export class Replay {
                 ),
               }
             : {}),
+          ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
           ...this.#read(record),
         };
       }),
@@ -1644,7 +1693,7 @@ export class Replay {
     q?: string;
     b?: { table: string; rowId: string; name: string; field: string }[][];
   } {
-    if (record.name === "insert" || record.name === "born") return {};
+    if (record.name === "insert" || record.name === "born" || record.name === "put") return {};
     const split = record.name === "split";
     const table = split ? App.BLOCKS : App.TABLE;
     const keys = split
@@ -2031,6 +2080,71 @@ export class Replay {
     const kind = this.#app.kinds.get(field);
     if (kind === undefined) throw new EmbeddedInvariantError(`oracle replay: no kind ${field}`);
     return kind;
+  }
+
+  /**
+   * A rich text is held by the sequenced log (fieldLog), apart from the text's chunks: the
+   * device's patch of `key`'s by id, unread, deletes the first character of the first insert its
+   * log holds, a row minting no id over the log's whole frontier, so its fold is deferred to the
+   * settle the push scheduled (docs/spec/fields/log.yaml, Deferred). The text it leaves.
+   */
+  async #put(key: string, counter: number): Promise<string> {
+    const rowId = this.#ids.get(key) ?? "";
+    const field = Lineage.ref(App.TABLE, rowId, "rich");
+    const rows = this.#store.docs("fieldLog").flatMap((each) => {
+      const bytes = Registry.value(each.row);
+      return each.field === field && bytes instanceof ArrayBuffer
+        ? [LogRow.decode(new Uint8Array(bytes))]
+        : [];
+    });
+    const inserted = rows.flatMap((each) => each.ops).find((op) => op.form.kind === "insert");
+    if (inserted?.form.kind !== "insert")
+      this.#fail("threw", `${key}'s rich text logged no insert`);
+    const { first, text } = inserted.form;
+    const value = { marks: [], text: text.slice(1) };
+    const row = new LogRow(
+      Writer.replica(REPLICA),
+      counter + 1,
+      0,
+      new Frontier(rows.map((each) => [each.writer, each.counter] as const)),
+      [{ path: inserted.path, form: { kind: "delete", first, last: first } }],
+    );
+    let sent: Sent[] = [
+      {
+        ...this.#sent(
+          "put",
+          { id: rowId, field: "rich", value },
+          counter,
+          key,
+          false,
+          [],
+          undefined,
+          () => undefined,
+        ),
+        logged: [
+          {
+            table: App.TABLE,
+            rowId,
+            field: "rich",
+            row: buffer(row.encode()),
+            argument: "value",
+          },
+        ],
+      },
+    ];
+    for (let pushes = 0; sent.length > 0; pushes += 1) {
+      if (pushes >= 8) this.#fail("threw", "the device's write never answered");
+      const { answered, unstarted } = await this.#push(sent, REPLICA);
+      sent = await this.#rekey(sent.slice(answered), unstarted);
+    }
+    if (
+      !this.#store
+        .docs("fieldLog")
+        .some((each) => each.writer === WRITER && each.counter === counter + 1)
+    )
+      this.#fail("threw", `the device's write of ${key}'s rich text logged no row`);
+    this.#say(`device put ${key}'s rich text: ${JSON.stringify(value.text)}, its fold deferred`);
+    return value.text;
   }
 
   /** The held field a record writing `value` over `viewed` sends, its ops then applied to the view

@@ -41,17 +41,7 @@ pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
                 shown,
                 mutation,
                 ..
-            } => (
-                field,
-                shown,
-                mutation,
-                Some(match code {
-                    Code::LimitExceeded => {
-                        storage::Rejection::Inadmissible(storage::Refusal::LimitExceeded)
-                    }
-                    Code::Rejected | Code::Invariant => storage::Rejection::Rejected,
-                }),
-            ),
+            } => (field, shown, mutation, Some(code.rejection())),
             Settled::Replaced {
                 field,
                 shown,
@@ -221,14 +211,6 @@ impl Watch {
         ids.iter()
             .filter_map(|id| self.named.get(id).cloned())
             .collect()
-    }
-
-    /// The held name a field's wire reference was asked under; none for a reference no read
-    /// named.
-    pub(crate) fn named(&self, field: &str) -> Option<String> {
-        self.wired
-            .iter()
-            .find_map(|(name, wired)| (wired == field).then(|| name.clone()))
     }
 
     /// docs/spec/storage/ids.md, Settled: each held field the store refiled, `(minted, hosted)`,

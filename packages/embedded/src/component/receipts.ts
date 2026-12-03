@@ -8,7 +8,7 @@ import type { Resend } from "../../../../docs/spec/mutations/admission.yaml";
 
 export const experimental_reuseContext = true;
 
-/** {@link Resend} */
+/** {@link Resend}: `0`, below every counter, for a writer no replica row holds. */
 export const through = query({
   get args() {
     return { writer: v.bytes() };
@@ -17,5 +17,5 @@ export const through = query({
     return v.number();
   },
   handler: async (ctx, { writer }) =>
-    (await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex))?.readyThrough ?? -1,
+    (await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex))?.readyThrough ?? 0,
 });

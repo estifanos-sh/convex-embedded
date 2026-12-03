@@ -2557,7 +2557,7 @@ impl Txn<'_> {
                     &kind,
                     ordinal,
                     (row, after),
-                    held.refused,
+                    held.refused.then_some(crate::types::Rejection::Rejected),
                     deferred.as_ref(),
                 )?;
                 self.fields_unstood(at, &mut meta, (&row.writer, row.counter))?;
@@ -2838,18 +2838,85 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/reset.md, Denied: each of `denied`, a record of this replica's writer by its
+    /// field's reference and counter, which the deployment answered merged and a reset cleared
+    /// untold, refused as its log refusing it would refuse it where the store holds its deferred
+    /// row, its write kept as a `rejected` revision under its rejection. The places are those the
+    /// store holds a deferred row of, so what it reads is what it holds unsettled.
+    pub(crate) fn fields_denied(
+        &self,
+        denied: &[(String, u64, crate::types::Rejection)],
+        flipped: &mut Vec<RetainedRevision>,
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let Some(writer) = self.fields_replica()?.writer else {
+            return Ok(Vec::new());
+        };
+        let identity = self.fields_identity();
+        let places = self
+            .driver
+            .keys(&mut |keys| keys.field_deferred_places(&identity))?;
+        let mut named = FxHashMap::default();
+        for place in places {
+            let hosted = self.fields_hosted(&place.0, &place.1)?;
+            named.insert(super::reference(&place.0, &hosted, &place.2), place);
+        }
+        let mut committed = Vec::new();
+        for (field, counter, rejection) in denied {
+            let Some(place) = named.get(field) else {
+                continue;
+            };
+            let at = at_place(&identity, place);
+            let (ordinal, deferred) = self.driver.keys(&mut |keys| {
+                Ok((
+                    keys.field_own_read(at, &writer, *counter)?,
+                    keys.field_deferred_read(at, &writer, *counter)?,
+                ))
+            })?;
+            let (Some(ordinal), Some(deferred)) = (ordinal, deferred) else {
+                continue;
+            };
+            let Some(Logged::Held(mine)) = self
+                .driver
+                .keys(&mut |keys| keys.field_row_read(at, ordinal))?
+            else {
+                continue;
+            };
+            let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
+                continue;
+            };
+            let kind = self.fields_kind(&place.0, &place.2)?;
+            let (listed, kept) = self.fields_answered(
+                place,
+                &kind,
+                ordinal,
+                (&mine, Frontier::default()),
+                Some(*rejection),
+                Some(&deferred),
+            )?;
+            self.fields_unstood(at, &mut meta, (&writer, *counter))?;
+            self.fields_unretire(at, Some(writer), &mut meta)?;
+            self.driver
+                .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+            committed.extend(listed);
+            flipped.extend(kept);
+        }
+        Ok(committed)
+    }
+
     /// docs/spec/fields/merge.yaml, Pending: the log answers a row the device holds. Settled, it
     /// is the log's row at the log's stamp; refused, it leaves the fold, and a write the device
-    /// was told merged keeps a `rejected` revision (docs/spec/fields/log.yaml, Flipped).
+    /// was told merged keeps a `rejected` revision under the refusal (docs/spec/fields/log.yaml,
+    /// Flipped).
     fn fields_answered(
         &self,
         place: &FieldPlace,
         kind: &Kind,
         ordinal: u64,
         (row, after): (&Row, Frontier),
-        refused: bool,
+        refusal: Option<crate::types::Rejection>,
         deferred: Option<&Deferred>,
     ) -> Result<(Option<CommitResult>, Vec<RetainedRevision>), StorageError> {
+        let refused = refusal.is_some();
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let held = self
@@ -2869,15 +2936,9 @@ impl Txn<'_> {
             )?;
         }
         let (mut listed, mut flipped) = (None, Vec::new());
-        if refused && let Some(deferred) = deferred {
-            listed = self.fields_flip_archive(
-                place,
-                kind,
-                &mine,
-                deferred,
-                crate::types::Rejection::Rejected,
-                &mut flipped,
-            )?;
+        if let (Some(rejection), Some(deferred)) = (refusal, deferred) {
+            listed =
+                self.fields_flip_archive(place, kind, &mine, deferred, rejection, &mut flipped)?;
             self.store()
                 .flipped
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
