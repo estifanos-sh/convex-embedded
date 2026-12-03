@@ -8,6 +8,7 @@ import type { Value } from "convex/values";
 
 import { SignIn } from "../../../demos/notes/lib/signin";
 import { Replica } from "./linear/replica";
+import { Marks } from "./marks";
 import { Paced } from "./paced";
 import { Hop } from "./reload";
 import { type Json, record } from "./runner/json.ts";
@@ -151,6 +152,7 @@ export class PagedCheck {
       guardMs,
     );
     const hosted = new ConvexHttpClient(url);
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
     const bytes = this.workload === "persisted" ? SMALL : BODY;
     /** Seeds `count` rows of `into` from `from`. */
     const seeded = async (into: string, count: number, from = 0, size = bytes) => {
@@ -277,7 +279,7 @@ export class PagedCheck {
         bounded,
       );
       enter("second fielded list");
-      const secondFrom = Date.now() / 1000;
+      const secondFrom = await marks.fence(hosted);
       const second = await PagedCheck.whole(
         device,
         wire,
@@ -285,7 +287,7 @@ export class PagedCheck {
         { run: `${run}:fartitles` },
         bounded,
       );
-      windows["second fielded list"] = [secondFrom, Date.now() / 1000];
+      windows["second fielded list"] = [secondFrom, await marks.fence(hosted)];
       enter("far fielded list");
       const farFielded = await PagedCheck.whole(
         remote,
@@ -358,11 +360,11 @@ export class PagedCheck {
         }
         tap.reset();
         enter(`${phase} reopen`);
-        const first = Date.now() / 1000;
+        const first = await marks.fence(hosted);
         await on.open(true);
         await load(`${phase} `, on, on === noter);
         await bounded(`${phase} settled`, on.idle());
-        windows[phase] = [first, Date.now() / 1000];
+        windows[phase] = [first, await marks.fence(hosted)];
         const report = tap.report();
         const counts = record(report) && record(report.counts) ? report.counts : {};
         const asked = (kind: string) => (typeof counts[kind] === "number" ? counts[kind] : 0);

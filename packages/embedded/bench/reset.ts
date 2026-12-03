@@ -356,7 +356,7 @@ export class ResetCheck {
       );
 
     phase = "detect";
-    const since = Date.now() / 1000;
+    const since = await marks.fence(hosted);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     const standingStale = await hosted.query(standing, {});
     const settled = async (read: Promise<unknown>): Promise<unknown> =>
@@ -385,7 +385,7 @@ export class ResetCheck {
     const stopFirst = reader.watch<Kinds[]>(rows, { run }, (answer) => firsts.push(answer));
     phase = "midway";
     await resetting;
-    const runningSince = Date.now() / 1000;
+    const runningSince = await marks.fence(hosted);
     const runningReads = Promise.all([
       settled(hosted.query(whole, { run })),
       settled(hosted.query(plainRows, { run })),
@@ -544,7 +544,7 @@ export class ResetCheck {
     await reader.destroy();
 
     phase = "rotation";
-    const rotationSince = Date.now() / 1000;
+    const rotationSince = await marks.fence(hosted);
     const rotated = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     const rotator = device("rotator");
@@ -627,7 +627,7 @@ export class ResetCheck {
     await holder.idle();
     diagnose = () => "";
     await holder.destroy();
-    const heldSince = Date.now() / 1000;
+    const heldSince = await marks.fence(hosted);
     const writeRevived = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
     const standingHeld = await hosted.query(standing, {});
@@ -641,7 +641,7 @@ export class ResetCheck {
       standingRevived = true;
     });
     phase = "held stalled again";
-    const revivedSince = Date.now() / 1000;
+    const revivedSince = await marks.fence(hosted);
     await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
     const heldSent = new Sent();
     const reviver = device("reviver", { taps: { sent: heldSent.tap }, late: true });
@@ -716,7 +716,7 @@ export class ResetCheck {
     await seeder.until<Kinds[]>(rows, { run: unreached }, (answer) => answer.length === ROWS);
     await seeder.idle();
     await seeder.destroy();
-    const unreachedSince = Date.now() / 1000;
+    const unreachedSince = await marks.fence(hosted);
     const unreachedEnded = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     const unreachedStale = await hosted.query(standing, {});

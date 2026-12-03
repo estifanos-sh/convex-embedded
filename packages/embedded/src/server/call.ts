@@ -735,7 +735,9 @@ export class Call {
     );
     this.#marks.add("run", running);
     this.#reach =
-      done.answers.length < records.length ? 2 * Math.max(1, done.answers.length) : 2 * this.#reach;
+      done.answers.length < records.length
+        ? 2 * Math.max(1, done.answers.length)
+        : 2 * records.length;
     const after = Meter.usage(await this.#meter.metrics());
     if (this.#ran !== undefined)
       this.#most = Meter.max(

@@ -154,14 +154,14 @@ export class SeedsCheck {
     const device = new Replica(path, this.setting.url);
     await device.open(true);
     await device.hold(get, { run: tag }, Boolean);
-    const since = Date.now() / 1000;
+    const since = await this.#marks.fence(this.#hosted);
     for (let at = 0; at < LAST; at += 1)
       await Promise.all([
         device.mutation(grow, { run: tag, count: 1 }),
         this.#hosted.mutation(grow, { run: tag, count: 1 }),
       ]);
     await device.idle();
-    const until = Date.now() / 1000 + 1;
+    const until = await this.#marks.fence(this.#hosted);
     for (const settled of device.settled)
       if (!String(settled.outcome).startsWith("applied"))
         this.#failures.push(`${tag}: a device's append settled ${String(settled.outcome)}`);
@@ -191,13 +191,13 @@ export class SeedsCheck {
       this.#stage = `${tag}: hosted write ${String(at)} of ${String(writes)}`;
       await this.#hosted.mutation(grow, { run: tag, count: 1 });
     }
-    const since = Date.now() / 1000;
+    const since = await this.#marks.fence(this.#hosted);
     for (let at = writes - LAST; at < writes; at += 1) {
       this.#stage = `${tag}: hosted write ${String(at)} of ${String(writes)}`;
       await this.#hosted.mutation(grow, { run: tag, count: 1 });
     }
     this.#stage = `${tag}: the list shows ${String(1 + writes)} items`;
-    const until = Date.now() / 1000 + 1;
+    const until = await this.#marks.fence(this.#hosted);
     const listed = await this.#listed(tag, 1 + writes);
     const spent = await this.#spent("kinds:grow", since, until);
     const mixed = await this.#mixed(
@@ -230,7 +230,7 @@ export class SeedsCheck {
     await silent.idle();
     await this.#shows(tag, 1);
     await silent.online(false);
-    const since = Date.now() / 1000;
+    const since = await this.#marks.fence(this.#hosted);
     for (let at = 0; at < writes; at += 1) {
       this.#stage = `${tag}: the writer's rewrite ${String(at)} of ${String(writes)} settles`;
       await writer.mutation(rewrite, { run: tag, ...ITEMS, fill: at });
@@ -287,7 +287,7 @@ export class SeedsCheck {
     );
     await writer.open(true);
     await writer.hold(partsGet, { run: tag }, Boolean);
-    const since = Date.now() / 1000;
+    const since = await this.#marks.fence(this.#hosted);
     for (let at = 0; at < writes; at += 1) {
       this.#stage = `${tag}: the writer's rewrite ${String(at)} of ${String(writes)} settles`;
       await writer.mutation(rewrite, { run: tag, ...ITEMS, fill: at });

@@ -116,7 +116,7 @@ export class RestoreCheck {
       fields += 3 * blocks + 1;
 
       phase = `reset ${blocks}`;
-      const since = Date.now() / 1000;
+      const since = await marks.fence(hosted);
       await resetting(`${blocks} blocks`);
       const slices = await ResetCheck.slices(marks, since, hosted);
       const after: string[] = await hosted.query(outline, { paper });
@@ -129,7 +129,7 @@ export class RestoreCheck {
       verdict.fail("the restore check measured no reset");
 
     phase = "gone";
-    const goneSince = Date.now() / 1000;
+    const goneSince = await marks.fence(hosted);
     const deleted = 3 * large.blocks + 1;
     await RestoreCheck.clear(hosted, papers[1] ?? "", `${run}:${large.blocks}`);
     await resetting("deleted blocks");

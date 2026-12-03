@@ -5,6 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
+import { Marks } from "./marks";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
@@ -34,6 +35,7 @@ export class BatchedCheck {
       guardMs,
     );
     const hosted = new ConvexHttpClient(url);
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
     const started = performance.now();
     const run = `b${crypto.randomUUID().slice(0, 8)}`;
     const device = new Replica(join(stores, `batched-${run}.db`), url);
@@ -58,10 +60,10 @@ export class BatchedCheck {
         const params = [drawn * 7919, drawn * 104_729, drawn * 31, drawn * 17];
         await device.mutation(edit, { run, kind, params });
       }
-      const from = Date.now() / 1000;
+      const from = await marks.fence(hosted);
       await device.online(true);
       await device.idle();
-      phases.push({ edits, from, to: Date.now() / 1000 });
+      phases.push({ edits, from, to: await marks.fence(hosted) });
     }
     stop();
     await device.destroy();

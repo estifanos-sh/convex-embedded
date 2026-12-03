@@ -118,13 +118,17 @@ export class BehindCheck {
 
   /** The documents each further record of a committed push reads, and its call's own: the least
    * squares line of each push's documents over its records. */
-  static #line(this: void, pushes: readonly Pushed[]): { each: number; fixed: number } {
+  static #line(
+    this: void,
+    pushes: readonly Pushed[],
+  ): { each: number; fixed: number; fitted: boolean } {
     const mean = (of: (pushed: Pushed) => number): number =>
       pushes.reduce((sum, pushed) => sum + of(pushed), 0) / pushes.length;
     const [records, read] = [mean((pushed) => pushed.records), mean((pushed) => pushed.read)];
     const spread = mean((pushed) => (pushed.records - records) ** 2);
+    if (!(spread > 0)) return { each: records > 0 ? read / records : 0, fixed: 0, fitted: false };
     const each = mean((pushed) => (pushed.records - records) * (pushed.read - read)) / spread;
-    return { each, fixed: read - each * records };
+    return { each, fixed: read - each * records, fitted: true };
   }
 
   static #items(this: void, row: unknown): unknown[] {
@@ -337,7 +341,22 @@ export class BehindCheck {
     const [small, large] = [line(ROWS), line(10 * ROWS)];
     const ratio = large.each / small.each;
     if (!(ratio <= LINEAR))
-      failures.push(`a record reads ${ratio.toFixed(2)}x the documents at 10N rows: not linear`);
+      failures.push(
+        small.fitted && large.fitted
+          ? `a record reads ${ratio.toFixed(2)}x the documents at 10N rows: not linear`
+          : `a record averages ${ratio.toFixed(2)}x the documents at 10N rows: committed pushes held one record count, so no slope is fitted and each is the documents a record averaged`,
+      );
+    const lostAt = (rows: number): number => {
+      const of = measured.filter((held) => held.rows === rows);
+      const total = of.reduce((sum, held) => sum + held.records, 0);
+      return of.reduce((sum, held) => sum + held.lost, 0) / Math.max(1, total);
+    };
+    const [lostSmall, lostLarge] = [lostAt(ROWS), lostAt(10 * ROWS)];
+    const lostRatio = lostLarge / Math.max(lostSmall, 1 / RECORDS);
+    if (!(lostRatio <= LINEAR))
+      failures.push(
+        `lost push attempts a record ${lostSmall.toFixed(3)} at N rows, ${lostLarge.toFixed(3)} at 10N (${lostRatio.toFixed(2)}x, over ${LINEAR}x): optimistic concurrency losses grow with rows`,
+      );
 
     const costs = measured.map((held) => ({
       records: held.records,

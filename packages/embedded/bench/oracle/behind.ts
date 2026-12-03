@@ -15,7 +15,7 @@
 import type { Value } from "convex/values";
 
 import type { Step } from "./history";
-import { Replay } from "./replay";
+import { type Behind as Counted, Replay } from "./replay";
 import { type Metering, System } from "./system";
 import type { Versions } from "./store";
 
@@ -99,13 +99,24 @@ export class Behind implements Metering {
       );
     }
     // Each record's handler reads the list whole, as it would in plain Convex, so the bytes a run is
-    // handed of it grow with the rows: the axis holds the lists' worth a record is handed.
-    const [handed, handedM] = [grown.handed / GROWN, grownM.handed / GROWN];
-    const [lists, listsM] = [handed / grown.listed, handedM / grownM.listed];
-    const pass = listsM <= 2 * lists;
+    // handed of it grow with the rows. A record is handed a fixed part (its own ops, the row) and
+    // some copies of the list: the copies are the slope of its handed bytes over the list's bytes
+    // across rows, taken over `ROWS` to `10 * ROWS` and again over `10 * ROWS` to `100 * ROWS`; one
+    // copy count grows with the rows only where the second slope exceeds twice the first.
+    const grownL = await new Replay(1).behind(GROWN, 100 * ROWS);
+    if (grownL.failure !== undefined) {
+      held = false;
+      lines.push(
+        `behind: grow: ${grownL.failure.check} at ${grownL.failure.step}: ${grownL.failure.message}`,
+      );
+    }
+    const copies = (from: Counted, to: Counted): number =>
+      (to.handed - from.handed) / GROWN / Math.max(1, to.listed - from.listed);
+    const [slope, slopeL] = [copies(grown, grownM), copies(grownM, grownL)];
+    const pass = slopeL <= 2 * slope;
     held &&= pass;
     lines.push(
-      `behind: grow handed a record ${handed.toFixed(0)} B at ${ROWS} rows -> ${handedM.toFixed(0)} B at ${10 * ROWS}, the list ${grown.listed} B -> ${grownM.listed} B: ${lists.toFixed(2)} -> ${listsM.toFixed(2)} lists (${GROWN} records; ${pass ? "held" : "red"})`,
+      `behind: grow handed ${(grown.handed / GROWN).toFixed(0)} B a record at ${ROWS} rows, ${(grownM.handed / GROWN).toFixed(0)} B at ${10 * ROWS}, ${(grownL.handed / GROWN).toFixed(0)} B at ${100 * ROWS}; list ${grown.listed} B, ${grownM.listed} B, ${grownL.listed} B: ${slope.toFixed(2)} copies of the list a record beyond its fixed part, then ${slopeL.toFixed(2)} (${GROWN} records; ${pass ? "held" : "red"})`,
     );
     const [few, many] = [
       await new Replay(1).behind(FEW, ROWS),
