@@ -271,10 +271,13 @@ export class Stamp {
     return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
   }
 
-  /** A stalled reset's next slice, resuming where the stalled one would have. */
+  /** A stalled reset's next slice, resuming where the stalled one would have: a slice of a stamp
+   * since written again names another reset's place, so the revived one begins ({@link Job}). */
   static async revive(this: void, ctx: MutationCtx): Promise<void> {
-    if (await Stamp.stalled(ctx.db))
-      await Stamp.start(ctx, (await ctx.db.query("slices").first())?.resume);
+    if (!(await Stamp.stalled(ctx.db))) return;
+    const row = await Stamp.row(ctx.db);
+    const progress = row === null ? null : await Stamp.progress(ctx.db, row._id);
+    await Stamp.start(ctx, progress?.resume);
   }
 
   /** {@link Ids}: where the application's rows are minted again from by its step `slice`, once

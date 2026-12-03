@@ -308,7 +308,7 @@ export interface Reminted {
 }
 
 /** What one of the shapes of several resets left ({@link Replay.resets}, {@link Replay.revived},
- * {@link Replay.clocked}): what it saw, and the first failure. */
+ * {@link Replay.imported}, {@link Replay.clocked}): what it saw, and the first failure. */
 export interface Resets {
   readonly failure?: Failure;
   readonly said: string;
@@ -1920,6 +1920,62 @@ export class Replay {
           this.#say(`the step ${failed} failed; a hosted write follows, no device`);
           await this.#settle();
           await this.#typed(key, "xxx");
+          await this.#settle();
+          this.#ended();
+        });
+        return { said: said() };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, said: said() };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A reset begun by an operator's import of the stamp after an earlier reset ended, with no
+   * slice of its own (docs/spec/sync/reset.md, Job, Slices): the hosted write reviving it starts
+   * its clearing, never the step minting the rows where the reset before stopped (Minted, Hosted).
+   */
+  async imported(): Promise<Resets> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      let first = "none";
+      const said = (): string => `the revived reset's first job: ${first}`;
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:born", {
+            key,
+            field: "items",
+            value: [{ k: "a" }, { k: "b" }],
+          });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          this.#model.set(key, { ...EMPTY, key, items: [{ k: "a" }, { k: "b" }] });
+          await this.#typed(key, "x");
+          await this.#settle();
+          await this.#rotate();
+          await this.#typed(key, "xx");
+          await this.#settle();
+          this.#ended();
+          await this.#typed(key, "xxx");
+          await this.#settle();
+          await this.#store.write(async (ctx) => {
+            const row = await ctx.db.query("contracts").first();
+            if (row === null) this.#fail("threw", "no call stamped the state");
+            await ctx.db.delete("contracts", row._id);
+            await ctx.db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
+          });
+          await this.#typed(key, "xxxx");
+          const job = this.#store
+            .docs("_scheduled_functions")
+            .find((each) => each._id === this.#store.docs("slices")[0]?.job);
+          first = typeof job?.name === "string" ? job.name : "none";
+          if (first === REMINT)
+            this.#fail(
+              "lost",
+              "the revived reset minted the rows from where the reset before stopped, its state never cleared",
+            );
           await this.#settle();
           this.#ended();
         });

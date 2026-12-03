@@ -686,6 +686,7 @@ const reminted = async (): Promise<boolean> => {
   for (const [name, shape] of [
     ["reset eras", (replay: Replay) => replay.resets()],
     ["reset revived", (replay: Replay) => replay.revived()],
+    ["reset imported", (replay: Replay) => replay.imported()],
     ["reset clocks", (replay: Replay) => replay.clocked()],
   ] as const) {
     const replay = new Replay(1);

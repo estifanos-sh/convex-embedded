@@ -234,7 +234,9 @@ the last slice waits on (Folded), and once the state is cleared where the rows a
 job then the application's step it scheduled (Minted), telling a stalled reset apart, so the stamp changes
 only as the reset begins, starts restoring and ends: a call reading only the stamp (Refused, Hosted) runs again
 at those, never once a slice; an identity read, which reads the job, reruns as that job's state
-moves (Identity).
+moves (Identity). A slice named under a stamp since written again (an operator's import) is no
+slice of the reset that stamp runs: the call reviving it begins it, its state cleared before its
+rows are minted, never resuming where that slice stopped.
 
 ## Refused
 

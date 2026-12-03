@@ -628,15 +628,21 @@ export class ResetCheck {
     diagnose = () => "";
     await holder.destroy();
     const heldSince = Date.now() / 1000;
+    const writeRevived = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
     const standingHeld = await hosted.query(standing, {});
     const heldRead = await settled(hosted.query(rows, { run: held }));
     const heldWrite = await settled(hosted.mutation(edit, { run: held, suffix: "?" }));
     const standingWritten = await hosted.query(standing, {});
+    phase = "held write reset";
+    await writeRevived;
     let standingRevived = false;
     const revived = ResetCheck.current(live).then(() => {
       standingRevived = true;
     });
+    phase = "held stalled again";
+    const revivedSince = Date.now() / 1000;
+    await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
     const heldSent = new Sent();
     const reviver = device("reviver", { taps: { sent: heldSent.tap }, late: true });
     await reviver.open(true);
@@ -661,6 +667,7 @@ export class ResetCheck {
     await reviver.destroy();
     phase = "held slices";
     const heldSlices = await ResetCheck.slices(marks, heldSince, hosted);
+    const revivedSlices = await ResetCheck.slices(marks, revivedSince, hosted);
 
     phase = "standing";
     const standingSent = new Sent();
@@ -820,7 +827,7 @@ export class ResetCheck {
     );
     check(
       mixed.length === 0,
-      `a hosted watch answered ${mixed.length} mixes of old and reset state`,
+      `a hosted watch answered ${mixed.length} mixes of old and reset state, the first ${JSON.stringify(mixed[0])}`,
     );
     check(
       answered.length > 0 && answered.every((answer) => same(answer, before)),
@@ -870,14 +877,17 @@ export class ResetCheck {
       `a hosted query during the reset answered ${JSON.stringify(heldRead)}`,
     );
     check(
-      heldWrite === null && standingWritten === "stalled",
-      `a hosted mutation during the reset answered ${JSON.stringify(heldWrite)} and left the standing ${standingWritten}`,
+      heldWrite === null &&
+        standingWritten !== "stalled" &&
+        heldSlices.length > revivedSlices.length,
+      `a hosted mutation during the stalled reset answered ${JSON.stringify(heldWrite)}, left the standing ${standingWritten} and ran ${heldSlices.length - revivedSlices.length} slices: not its value and the reset revived`,
     );
     check(
-      heldSent.identities === (heldLate > 0 ? 2 : 1) && heldSent.resets === 1 + failed(heldSlices),
-      `the reviving device read its identity ${heldSent.identities} times after ${heldLate} late refusals and sent ${heldSent.resets} resets for ${failed(heldSlices)} failed slices, not one for the stalled answer and one for each failed slice`,
+      heldSent.identities === (heldLate > 0 ? 2 : 1) &&
+        heldSent.resets === 1 + failed(revivedSlices),
+      `the reviving device read its identity ${heldSent.identities} times after ${heldLate} late refusals and sent ${heldSent.resets} resets for ${failed(revivedSlices)} failed slices, not one for the stalled answer and one for each failed slice`,
     );
-    check(heldSlices.length >= 1, "no slice ran after the held reset was begun again");
+    check(revivedSlices.length >= 1, "no slice ran after the held reset was begun again");
     check(
       same(heldAfter, heldExpected),
       `after the held reset the rows read ${JSON.stringify(heldAfter)}, not ${JSON.stringify(heldExpected)}`,

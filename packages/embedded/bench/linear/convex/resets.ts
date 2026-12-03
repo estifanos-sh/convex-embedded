@@ -8,17 +8,41 @@ const history = revisions("kinds");
 // The `reset` product check (`bench/reset.ts`): rows of every kind a reset clears the state of, and
 // a device's and the deployment's reads of them.
 
-/** `value` without the `_id` of any item or node inside it. */
-const strip = (value: unknown): unknown =>
-  Array.isArray(value)
-    ? value.map(strip)
-    : typeof value === "object" && value !== null
-      ? Object.fromEntries(
-          Object.entries(value)
-            .filter(([key]) => key !== "_id")
-            .map(([key, inner]) => [key, strip(inner)]),
-        )
-      : value;
+/** What `value` holds under `key`, where it is an object. */
+const named = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null
+    ? Object.entries(value).find(([name]) => name === key)?.[1]
+    : undefined;
+
+/**
+ * `value` without the `_id` of any item or node inside it, a tree node naming its parent by the
+ * parent's index among the nodes: a reset mints every `_id` again and leaves the values
+ * (docs/spec/sync/reset.md, Ids), so a parent naming no node stays as it is.
+ */
+const strip = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    const at = new Map<string, number>();
+    value.forEach((item, position) => {
+      const id = named(item, "_id");
+      if (typeof id === "string") at.set(id, position);
+    });
+    return value.map((item) => {
+      const out = strip(item);
+      const parent = named(item, "parent");
+      const position = typeof parent === "string" ? at.get(parent) : undefined;
+      return position === undefined || typeof out !== "object" || out === null
+        ? out
+        : { ...out, parent: position };
+    });
+  }
+  return typeof value === "object" && value !== null
+    ? Object.fromEntries(
+        Object.entries(value)
+          .filter(([key]) => key !== "_id")
+          .map(([key, inner]) => [key, strip(inner)]),
+      )
+    : value;
+};
 
 /**
  * Row `n` of `run`: `text` as its text, a count, a set, a map, a list of `items` items (two when
