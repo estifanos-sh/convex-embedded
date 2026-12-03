@@ -39,6 +39,29 @@ struct Counted {
     dropped: Option<Value>,
 }
 
+/// The rows an answer names by their digests' places: each its `same` runs take, and each it
+/// carries by its place with collaborative values (docs/spec/sync/push.yaml, Answered).
+fn placed(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .map(|(key, field)| match (key.as_str(), field) {
+                ("same", serde_json::Value::Array(pages)) => pages
+                    .iter()
+                    .filter_map(serde_json::Value::as_array)
+                    .flat_map(|runs| runs.iter().skip(1).step_by(2))
+                    .filter_map(serde_json::Value::as_u64)
+                    .map(|take| usize::try_from(take).unwrap_or(usize::MAX))
+                    .sum(),
+                ("at", serde_json::Value::Number(_)) => 1,
+                _ => placed(field),
+            })
+            .sum(),
+        serde_json::Value::Array(items) => items.iter().map(placed).sum(),
+        _ => 0,
+    }
+}
+
 fn counted(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<Counted, String> {
     let run = format!("parity-{rows}");
     let mut driven = Driven::opened(pack, &dir.join(&run), true, &|_| Ok(()))?;
@@ -69,7 +92,8 @@ fn counted(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<Counted, 
             .unwrap_or_default()
             .iter()
             .filter(|frame| frame.contains("\"MutationResponse\""))
-            .map(|frame| frame.matches("{\"at\":").count())
+            .filter_map(|frame| serde_json::from_str(frame).ok())
+            .map(|frame| placed(&frame))
             .sum();
         let args = object(&[("run", Value::String(run.clone()))]);
         driven.drive(vec![CoreInput::Watch {

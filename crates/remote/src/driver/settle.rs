@@ -130,7 +130,7 @@ impl Settlement<'_> {
             cause,
             retained_revisions,
             hosted_ms: self.hosted_ms,
-            rows: self.answer.authoritative.len(),
+            rows: self.answer.rows(),
             mapped,
         });
         Ok(tick)
@@ -196,8 +196,9 @@ fn rejected(
     })
 }
 
-/// The rows an answer names, each bound to the local row it replaces. A row the deployment's run
-/// wrote that this device holds no row of is left to row sync.
+/// The rows an answer names, each bound to the local row it replaces: those it carries, then each
+/// its `same` ranges name by its place. A row the deployment's run wrote that this device holds no
+/// row of is left to row sync.
 fn authoritative_projections(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
@@ -205,8 +206,8 @@ fn authoritative_projections(
     now_ms: i64,
     committed_at: Option<Timestamp>,
 ) -> RemoteResult<Vec<AuthoritativeRow>> {
-    let mut projections = Vec::with_capacity(answer.authoritative.len());
-    if answer.authoritative.is_empty() {
+    let mut projections = Vec::with_capacity(answer.rows());
+    if answer.rows() == 0 {
         return Ok(projections);
     }
     let rows = Rows::new(store, queued, answer)?;
@@ -214,12 +215,18 @@ fn authoritative_projections(
         store,
         own: &rows.minted,
     };
-    for change in &answer.authoritative {
-        let (table, server_id) = addressed(store, queued, answer, change)?;
+    let same = answer
+        .same
+        .iter()
+        .flat_map(Clone::clone)
+        .map(|at| Cow::Owned(AuthoritativeChange::Same { at, fields: None }));
+    for change in answer.authoritative.iter().map(Cow::Borrowed).chain(same) {
+        let change = change.as_ref();
+        let (table, server_id) = addressed(store, queued, &rows, change)?;
         let Some(local_id) = rows.local_id(store, queued, table, &server_id)? else {
             continue;
         };
-        let (row, plain_hash) = answered(store, queued, answer, change, &minted)?;
+        let (row, plain_hash) = answered(queued, &rows, change, &minted)?;
         projections.push(AuthoritativeRow {
             table: table.to_owned(),
             local_document_id: Some(local_id),
@@ -249,7 +256,7 @@ fn authoritative_projections(
 fn addressed<'a>(
     store: &EmbeddedStore,
     queued: &'a PushEnvelope,
-    answer: &'a RecordAnswer,
+    rows: &Rows<'a>,
     change: &'a AuthoritativeChange,
 ) -> RemoteResult<(&'a str, Cow<'a, str>)> {
     match change {
@@ -281,18 +288,12 @@ fn addressed<'a>(
                     return Err(RemoteError::protocol("a written row is not an object"));
                 }
             }
-            let inserted = queued
-                .id_allocations
-                .iter()
-                .position(|local| *local == wrote.row_id)
-                .and_then(|ordinal| {
-                    answer
-                        .inserts
-                        .iter()
-                        .find(|insert| insert.ordinal == ordinal && insert.table == wrote.table)
-                });
+            let inserted = rows
+                .minted
+                .get(wrote.row_id.as_str())
+                .filter(|(table, _)| *table == wrote.table);
             let hosted = match inserted {
-                Some(insert) => Cow::Borrowed(insert.id.as_str()),
+                Some((_, hosted)) => Cow::Borrowed(*hosted),
                 None => hosted_id_of(store, &wrote.table, &wrote.key)?
                     .map_or(Cow::Borrowed(wrote.key.as_str()), Cow::Owned),
             };
@@ -312,9 +313,8 @@ fn object(fields: &value::Shared) -> bool {
 /// collaborative values it holds, each id it names of a row the record inserted bound to the
 /// hosted id `minted` names it by. [`addressed`] checked its shape.
 fn answered(
-    store: &EmbeddedStore,
     queued: &PushEnvelope,
-    answer: &RecordAnswer,
+    rows: &Rows<'_>,
     change: &AuthoritativeChange,
     minted: &Minted<'_>,
 ) -> RemoteResult<(Option<value::Shared>, String)> {
@@ -324,7 +324,7 @@ fn answered(
             row_id,
             fields,
         } => {
-            let def = store.table(table)?;
+            let def = minted.store.table(table)?;
             let collaborative: Vec<&str> = def
                 .merge_fields
                 .iter()
@@ -336,17 +336,12 @@ fn answered(
                 .transpose()
                 .map_err(|_| RemoteError::protocol("an answered row is not an object"))?;
             let plain = AuthoritativeRow::plain_encoded(entries, &collaborative);
-            let created = answer
-                .inserts
-                .iter()
-                .find(|insert| insert.id == *row_id && insert.table == *table)
-                .and_then(|insert| queued.id_allocations.get(insert.ordinal))
-                .and_then(|local| {
-                    queued
-                        .rows
-                        .iter()
-                        .find(|wrote| wrote.row_id == *local && wrote.table == *table)
-                })
+            let created = rows
+                .inserted
+                .get(&(table.as_str(), row_id.as_str()))
+                .and_then(|ordinal| queued.id_allocations.get(*ordinal))
+                .and_then(|local| rows.images.get(&(table.as_str(), local.as_str())))
+                .and_then(|at| queued.rows.get(*at))
                 .map(|wrote| Value::Float64(wrote.creation_time).encode());
             let row = fields
                 .as_ref()
@@ -402,12 +397,12 @@ fn answered(
 /// inserted the id that record's settlement filed, which the store holds by now.
 struct Minted<'a> {
     store: &'a EmbeddedStore,
-    own: &'a BTreeMap<&'a str, &'a str>,
+    own: &'a BTreeMap<&'a str, (&'a str, &'a str)>,
 }
 
 impl Minted<'_> {
     fn hosted(&self, text: &str) -> RemoteResult<Option<String>> {
-        if let Some(hosted) = self.own.get(text) {
+        if let Some((_, hosted)) = self.own.get(text) {
             return Ok(Some((*hosted).to_owned()));
         }
         Ok(named(self.store, text)?.and_then(Filing::hosted))
@@ -461,8 +456,13 @@ fn bound_value(value: &mut Value, minted: &Minted<'_>) -> RemoteResult<bool> {
 struct Rows<'a> {
     inserted: BTreeMap<(&'a str, &'a str), usize>,
     written: BTreeMap<String, (&'a str, Cow<'a, str>)>,
-    /// The hosted id each row the record inserted took, by the id its device minted for it.
-    minted: BTreeMap<&'a str, &'a str>,
+    /// The table and hosted id each row the record inserted took, by the id its device minted
+    /// for it.
+    minted: BTreeMap<&'a str, (&'a str, &'a str)>,
+    /// The place among the record's rows of each it wrote, by table and the id its device holds
+    /// it by, where the answer carries a row whole: such a row the record inserted keeps the
+    /// creation time its device gave it.
+    images: BTreeMap<(&'a str, &'a str), usize>,
 }
 
 impl<'a> Rows<'a> {
@@ -507,13 +507,26 @@ impl<'a> Rows<'a> {
             .iter()
             .filter_map(|insert| {
                 let local = queued.id_allocations.get(insert.ordinal)?;
-                Some((local.as_str(), insert.id.as_str()))
+                Some((local.as_str(), (insert.table.as_str(), insert.id.as_str())))
             })
             .collect();
+        let mut images = BTreeMap::new();
+        if answer
+            .authoritative
+            .iter()
+            .any(|change| matches!(change, AuthoritativeChange::Whole { .. }))
+        {
+            for (at, wrote) in queued.rows.iter().enumerate() {
+                images
+                    .entry((wrote.table.as_str(), wrote.row_id.as_str()))
+                    .or_insert(at);
+            }
+        }
         Ok(Self {
             inserted,
             written,
             minted,
+            images,
         })
     }
 

@@ -308,7 +308,8 @@ export class Runs {
           }
           for (const { field, refused: none } of replayed.deferred.push.fields)
             if (none === true) unshown.add(field);
-          answered.bytes += DocumentSize.value(replayed.rows);
+          answered.bytes +=
+            DocumentSize.value(replayed.rows) + DocumentSize.value(replayed.same ?? []);
         } else {
           count(replayed);
           answers.push(replayed);

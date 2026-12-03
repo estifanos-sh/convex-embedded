@@ -1108,8 +1108,9 @@ export class Capture implements HostedWriter {
   }
 
   /**
-   * The rows a mutation's answer carries ({@link Written}), each named by `digests`; a row the run
-   * inserted and wrote no more is the value its insert wrote, read again by no index range.
+   * The rows a mutation's answer carries ({@link Written}), each named by `digests`, which keeps the
+   * places of those its device holds as the run left them; a row the run inserted and wrote no more
+   * is the value its insert wrote, read again by no index range.
    */
   async changes(digests: Digests): Promise<Change[]> {
     const changes = [];
@@ -1121,7 +1122,8 @@ export class Capture implements HostedWriter {
         current === null ? inserted : !inserted && (this.#read.has(key) || !this.#replaced.has(key))
       )
         continue;
-      changes.push(digests.change(this.installation, table, id, current, inserted));
+      const change = digests.change(this.installation, table, id, current, inserted);
+      if (change !== undefined) changes.push(change);
     }
     return changes;
   }

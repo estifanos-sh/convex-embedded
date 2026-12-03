@@ -6,6 +6,7 @@ import { Prints } from "../lib/prints";
 import { Sip } from "../lib/sip";
 import type { changeValidator } from "../component/model";
 import type { Installation } from "./installation";
+import type { Same } from "./same";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 
 export type Change = Infer<ReturnType<typeof changeValidator>>;
@@ -17,6 +18,7 @@ export type Change = Infer<ReturnType<typeof changeValidator>>;
  */
 export class Digests {
   readonly #at = new Map<string, number>();
+  readonly #places: number[] = [];
   readonly #prints = new Prints();
   readonly #sip: Sip;
   static readonly #NONE: readonly string[] = [];
@@ -58,10 +60,17 @@ export class Digests {
     return this.#prints.wrote(this.#sip, name, row, omitted, this.minted);
   }
 
+  /** The places of the rows {@link change} found as their digests name them, holding no
+   * collaborative value, which the answer names as {@link Same} runs. */
+  get places(): readonly number[] {
+    return this.#places;
+  }
+
   /**
    * Row `rowId` of `table` as the run left it, `null` once deleted: the device's own where its
-   * digest names it, else whole, a row the run inserted without the creation time its device holds
-   * it by.
+   * digest names it, by its place with the collaborative values it holds, or kept in
+   * {@link places} where it holds none; else whole, a row the run inserted without the creation
+   * time its device holds it by.
    */
   change(
     { mergeFields }: Installation,
@@ -69,7 +78,7 @@ export class Digests {
     rowId: string,
     row: GenericDocument | null,
     inserted: boolean,
-  ): Change {
+  ): Change | undefined {
     const merged = mergeFields.get(table);
     const omitted = merged === undefined ? Digests.#NONE : [...merged.keys()];
     const at = this.#at.get(Digests.#key(this.digest(rowId, row, omitted), 0));
@@ -79,7 +88,10 @@ export class Digests {
       const { _creationTime: _created, ...made } = row;
       return { table, rowId, fields: made };
     }
-    if (row === null) return { at };
+    if (row === null) {
+      this.#places.push(at);
+      return undefined;
+    }
     let fields: Record<string, unknown> | undefined;
     for (const field of omitted) {
       const value = row[field];
@@ -87,6 +99,8 @@ export class Digests {
       fields ??= {};
       Value.put(fields, field, value);
     }
-    return fields === undefined ? { at } : { at, fields };
+    if (fields !== undefined) return { at, fields };
+    this.#places.push(at);
+    return undefined;
   }
 }

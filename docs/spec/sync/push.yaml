@@ -122,7 +122,10 @@ Answered:
     inside the image of a row the record writes is the id the device minted for a row the call's
     records inserted so far, as the deployment spells it to compare. Its answer names a row the run left as that digest names it
     by the digest's place alone, with the values the row holds of its collaborative fields, which
-    the image leaves out. The device takes up a row an answer names, and the row each record it
+    the image leaves out; and every such row holding none of them in its `same` runs, in places'
+    order how many places to pass and then how many to take, alternately, so a run that left each
+    row as its device wrote it is answered in two numbers however many rows it wrote, and builds
+    and sends no entry a row. The device takes up a row an answer names, and the row each record it
     answers wrote, by the id it files the row under when it takes the answer up: a row an earlier
     record of the same call inserted, by the hosted id that record's settlement bound it to. No answer names a creation time: a row the record inserted keeps the one
     its device gave it, whole or not, until a page answers the row as the deployment holds it
@@ -139,9 +142,9 @@ Answered:
     nothing in is absent from the answer, and the effects with them when all are; its inserts are
     the hosted id each of the record's inserts took, by its place, `null` for one the run made no
     row for, its table the record's insert's. An answer's `readyThrough` is absent where it is the
-    counter of the record it answers, and its rows where it names none. Its rows, the answers of its
-    fields and held fields, its inserts, and the chunks a call folded go as pages of at most 8,192
-    items an array, as the lists a record goes with do (Sent).
+    counter of the record it answers, and its rows and `same` runs where they name none. Its rows,
+    its `same` runs, the answers of its fields and held fields, its inserts, and the chunks a call
+    folded go as pages of at most 8,192 items an array, as the lists a record goes with do (Sent).
   from: [Sent, sync/pages.Lean, sync/pages.Applied, principles.Convex, principles.Cost]
 
 Stub:

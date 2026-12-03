@@ -48,6 +48,7 @@ import { Bases } from "./bases";
 import { type Capture, memberKey, type Render } from "./capture";
 import type { Installation } from "./installation";
 import { Digests } from "./digests";
+import { Same } from "./same";
 import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import { Paged } from "./paged";
@@ -562,24 +563,30 @@ export class Replays {
       else lefts?.set(ref, value);
     }
     let seats: ReadonlyMap<string, Seat> = new Map();
-    const left = async () => ({
-      ...(replay.heads === undefined
-        ? {}
-        : {
-            heads: heads.map((head) => {
-              const seat = seats.get(`${memberKey(head.table, head.rowId)}\u0000${head.name}`);
-              return seat === undefined ? head : { ...head, seat };
+    const left = async () => {
+      const digests = new Digests(pushed.rows, minted, pushed.randomSeed, placed);
+      const rows = await capture.changes(digests);
+      const same = Same.encode(digests.places);
+      return {
+        ...(replay.heads === undefined
+          ? {}
+          : {
+              heads: heads.map((head) => {
+                const seat = seats.get(`${memberKey(head.table, head.rowId)}\u0000${head.name}`);
+                return seat === undefined ? head : { ...head, seat };
+              }),
             }),
-          }),
-      rows: await capture.changes(new Digests(pushed.rows, minted, pushed.randomSeed, placed)),
-      written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
-        (rendering || plain) && !took.has(memberKey(table, id)) ? [{ table, rowId: id }] : [],
-      ),
-      named: capture.lineages.learned(replay.named, took),
-      numbers: capture.lineages.numbers,
-      unmetered: run.unmetered,
-      contexts: opened.count,
-    });
+        rows,
+        ...(same.length === 0 ? {} : { same }),
+        written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
+          (rendering || plain) && !took.has(memberKey(table, id)) ? [{ table, rowId: id }] : [],
+        ),
+        named: capture.lineages.learned(replay.named, took),
+        numbers: capture.lineages.numbers,
+        unmetered: run.unmetered,
+        contexts: opened.count,
+      };
+    };
     await run.owe(false);
     if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
     const logged =

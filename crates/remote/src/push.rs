@@ -1024,8 +1024,11 @@ pub struct RecordAnswer {
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
     pub revisions: std::sync::Arc<[storage::RemoteRevisionMapping]>,
-    /// The rows the deployment's run of the record wrote, as it left them.
+    /// The rows the deployment's run of the record wrote, as it left them, but those `same` names.
     pub authoritative: Vec<AuthoritativeChange>,
+    /// docs/spec/sync/push.yaml, Answered: the places of the rows the run left as their digests
+    /// name them, holding no collaborative value, as ascending ranges of the record's rows.
+    pub same: Vec<std::ops::Range<usize>>,
     /// docs/spec/fields/log.yaml, Stamped
     pub stamp: Option<u64>,
     /// docs/spec/fields/log.yaml, Answered
@@ -1093,6 +1096,7 @@ impl RecordAnswer {
                 "fields",
                 "held",
                 "rows",
+                "same",
             ],
         )?;
         let outcome = wire.string("outcome")?;
@@ -1130,6 +1134,7 @@ impl RecordAnswer {
         let authoritative = each(wire.paged("rows")?, |row| {
             AuthoritativeChange::decode(shared, row)
         })?;
+        let same = same(&wire.paged("same")?, record.rows.len())?;
         let stamp = wire.optional_count("stamp")?;
         let named = Self::named(wire.paged("fields")?)?;
         let held = each(wire.paged("held")?, held_verdict)?;
@@ -1144,6 +1149,7 @@ impl RecordAnswer {
             uploads: Vec::new(),
             revisions: std::sync::Arc::new([]),
             authoritative,
+            same,
             stamp,
             named,
             held,
@@ -1310,20 +1316,66 @@ impl RecordAnswer {
     }
 }
 
+impl RecordAnswer {
+    /// The rows the answer names: those it carries and those its `same` ranges name.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.authoritative.len() + self.same.iter().map(ExactSizeIterator::len).sum::<usize>()
+    }
+}
+
+/// docs/spec/sync/push.yaml, Answered: `runs`, how many of the record's `rows` places to pass and
+/// then how many to take, alternately, as the ascending ranges they take, each taking one or more
+/// and none past the record's rows.
+fn same(runs: &[&[u8]], rows: usize) -> RemoteResult<Vec<std::ops::Range<usize>>> {
+    if runs.len() % 2 != 0 {
+        return Err(RemoteError::protocol(
+            "an answer's same runs do not pair passes with takes",
+        ));
+    }
+    let count = |run: &[u8]| {
+        match Value::decode(run) {
+            Ok(Value::Float64(number)) => Number::decode(number),
+            Ok(Value::Int64(integer)) => Some(integer),
+            _ => None,
+        }
+        .and_then(|count| usize::try_from(count).ok())
+    };
+    let mut ranges = Vec::with_capacity(runs.len() / 2);
+    let mut next = 0_usize;
+    for [pass, take] in runs.as_chunks::<2>().0 {
+        let (Some(pass), Some(take)) = (count(pass), count(take)) else {
+            return Err(RemoteError::protocol(
+                "an answer's same run is not a nonnegative integer",
+            ));
+        };
+        let start = next.saturating_add(pass);
+        let end = start.saturating_add(take);
+        if take == 0 || end > rows {
+            return Err(RemoteError::protocol(
+                "an answer's same runs name a row its record did not write",
+            ));
+        }
+        ranges.push(start..end);
+        next = end;
+    }
+    Ok(ranges)
+}
+
 impl AuthoritativeChange {
     fn decode(shared: &value::Shared, bytes: &[u8]) -> RemoteResult<Self> {
         let row = Spans::open(bytes, "authoritative change")?;
-        let fields = row
-            .present("fields")
-            .map(|fields| part(shared, fields))
-            .transpose()?;
         if row.present("at").is_some() {
             row.only(&["at", "fields"])?;
             return Ok(Self::Same {
                 at: row.index("at")?,
-                fields,
+                fields: Some(part(shared, row.required("fields")?)?),
             });
         }
+        let fields = row
+            .present("fields")
+            .map(|fields| part(shared, fields))
+            .transpose()?;
         row.only(&["table", "rowId", "fields"])?;
         Ok(Self::Whole {
             table: row.string("table")?,

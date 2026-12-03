@@ -12,6 +12,7 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, type WireContractId } from "../c
 import { Hex } from "../lib/digest";
 import { hostedError, replicaRefused } from "../lib/error";
 import { Digests } from "./digests";
+import { Same } from "./same";
 import { Packed } from "./packed";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -1131,7 +1132,7 @@ export class Call {
     // {@link Replay}: where what the records ran leaves less than the log the call holds back, it
     // refuses typed, writing nothing, rather than cross a limit in its log untyped.
     Meter.held(await this.#meter.metrics(), this.#reserve);
-    const digested = { ...replied, rows: this.#digested(pushed, replied, took) };
+    const digested = { ...replied, ...this.#digested(pushed, replied, took) };
     this.#answer(
       held === undefined || held.length === 0
         ? digested
@@ -1146,27 +1147,33 @@ export class Call {
    */
   #digested(
     pushed: Entry,
-    answered: Pick<RecordAnswer, "rows">,
+    answered: Pick<RecordAnswer, "rows" | "same">,
     took: readonly Took[],
-  ): RecordAnswer["rows"] {
+  ): Pick<RecordAnswer, "rows" | "same"> {
     const taken = new Map<string, number>();
     for (const { id, localId, ordinal } of took) {
       taken.set(id, ordinal);
       this.#minted.set(id, localId);
     }
-    if (this.#minted.size === 0 || answered.rows.every((change) => "at" in change))
-      return answered.rows;
+    if (this.#minted.size === 0 || answered.rows.every((change) => "at" in change)) return answered;
     const digests = new Digests(pushed.rows, this.#minted, pushed.randomSeed, taken);
-    return answered.rows.map((change) => {
-      if ("at" in change) return change;
-      return digests.change(
-        this.installation,
-        change.table,
-        change.rowId,
-        change.fields ?? null,
-        taken.has(change.rowId),
-      );
-    });
+    const rows: RecordAnswer["rows"] = [];
+    for (const change of answered.rows) {
+      const named =
+        "at" in change
+          ? change
+          : digests.change(
+              this.installation,
+              change.table,
+              change.rowId,
+              change.fields ?? null,
+              taken.has(change.rowId),
+            );
+      if (named !== undefined) rows.push(named);
+    }
+    if (digests.places.length === 0)
+      return answered.same === undefined ? { rows } : { rows, same: answered.same };
+    return { rows, same: Same.encode([...Same.decode(answered.same ?? []), ...digests.places]) };
   }
 
   /** What a record's replay learned, and the rows its inserts took, which its answer names by its

@@ -27,6 +27,7 @@ import { Declared } from "../../src/server/declared";
 import { Mutation } from "../../src/server/mutation";
 import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
+import { Same } from "../../src/server/same";
 import { type RunRequest, ranValidator, runValidator } from "../../src/server/batch";
 import { Crossed } from "../../src/server/crossed";
 import type { Convex } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -228,7 +229,9 @@ export class InsertCost {
           pushed: calls.pushed,
           answered: DocumentSize.value(Crossed.encode(ranValidator(), answer)),
         },
-        at: rowsAnswered.filter((change) => "at" in change).length,
+        at:
+          rowsAnswered.filter((change) => "at" in change).length +
+          Same.decode(answer.answers[0]?.same ?? []).length,
       };
     }
     if (measured === undefined) throw new EmbeddedInvariantError("inserted: no round ran");

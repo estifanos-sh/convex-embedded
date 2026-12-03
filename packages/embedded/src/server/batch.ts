@@ -19,6 +19,7 @@ import { Judged } from "../component/sequenced/judged";
 import { Taken } from "../component/sequenced/taken";
 import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
+import type { Same } from "./same";
 import { namedValidator } from "../component/sequenced/lineage";
 import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
@@ -399,17 +400,21 @@ export function decodeSentBatch(sent: SentBatch): Batch {
   };
 }
 
-/** A record's answer: its settlement or refusal, and the rows it wrote as the deployment holds them. */
+/**
+ * A record's answer: its settlement or refusal, and the rows it wrote as the deployment holds them,
+ * those its device holds as the run left them with no collaborative value as {@link Same} runs.
+ */
 export const recordAnswerValidator = () =>
   v.object({
     ...answerValidator().fields,
     rows: v.array(changeValidator()),
+    same: v.optional(v.array(v.number())),
   });
 export type RecordAnswer = Infer<ReturnType<typeof recordAnswerValidator>>;
 
 /**
  * A record's answer as its device reads it ({@link Answered}): `readyThrough` absent where it is
- * the record's own counter, and `rows`, `fields`, `held` and its inserts, the hosted id each of
+ * the record's own counter, and `rows`, `same`, `fields`, `held` and its inserts, the hosted id each of
  * the record's inserts took by its place, `null` for one the run made no row for, each
  * {@link Paged} and absent where it names none.
  */
@@ -426,15 +431,17 @@ export const sentAnswerValidator = () =>
     fields: v.optional(pagedValidator(answerValidator().fields.fields.element)),
     held: v.optional(pagedValidator(heldAnswerValidator())),
     rows: v.optional(pagedValidator(changeValidator())),
+    same: v.optional(pagedValidator(v.number())),
   });
 export type SentAnswer = Infer<ReturnType<typeof sentAnswerValidator>>;
 
 /** {@link Answered}: `answer` as the device reads it, the answer of the record of `counter`. */
 export function encodeAnswer(answer: RecordAnswer, counter: number | undefined): SentAnswer {
-  const { readyThrough, rows, effects, fields, held, bare: _, ...rest } = answer;
+  const { readyThrough, rows, same, effects, fields, held, bare: _, ...rest } = answer;
   const sent: SentAnswer = rest;
   if (readyThrough !== counter) sent.readyThrough = readyThrough;
   if (rows.length > 0) sent.rows = Paged.encode(rows);
+  if (same !== undefined && same.length > 0) sent.same = Paged.encode(same);
   if (fields !== undefined && fields.length > 0) sent.fields = Paged.encode(fields);
   if (held !== undefined && held.each.length > 0) sent.held = Paged.encode(Judged.decode(held));
   if (effects !== undefined) {
@@ -485,6 +492,7 @@ const deferredValidator = () =>
       fresh: v.array(v.object({ field: v.string(), tail: tailValidator() })),
     }),
     rows: v.array(changeValidator()),
+    same: recordAnswerValidator().fields.same,
     written: leftValidator().written,
     named: leftValidator().named,
     numbers: leftValidator().numbers,
