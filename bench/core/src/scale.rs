@@ -73,7 +73,8 @@
 //! - `unread <pack> <socket> [dir]`: an offline write on a held field no write had started, which
 //!   another client then starts, over the same deployment (`unread.rs`).
 //! - `removed <pack> <socket> [dir]`: a held text another client removes after the device's write
-//!   of it folded, shown with no key on the device, over the same deployment (`removed.rs`).
+//!   of it folded, shown with no key on the device, and the device's later run of that row
+//!   pushing no presence op, over the same deployment (`removed.rs`).
 //! - `first <pack> <socket> [dir]`: a hosted watch added on a core's first connection, opened and
 //!   handed the same deployment's rows (`first.rs`).
 //! - `denied <pack> <socket> [dir] [case]`: the device's answered writes a reset cleared untold (a

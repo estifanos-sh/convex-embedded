@@ -20,6 +20,7 @@ pack = { workspace = true }
 remote = { workspace = true, features = ["counters"] }
 runtime = { workspace = true, features = ["counters"] }
 seal = { workspace = true }
+sequence = { workspace = true }
 serde_json = { workspace = true }
 storage = { workspace = true, features = ["counters"] }
 value = { workspace = true, features = ["counters"] }

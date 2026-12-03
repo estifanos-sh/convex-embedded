@@ -212,10 +212,10 @@ export class RemovedCheck {
             reject,
           );
         });
-      await a.tamper("presence");
+      const tampered = await a.tamper("presence");
       await a.mutation(put, { id: removed, field: "tag", value: "ran" });
       await agreed(removed, "text", undefined);
-      const stripped = await a.tamper(null);
+      const stripped = (await a.tamper(null)) - tampered;
       if (stripped !== 0) failures.push(`${stage}: ${stripped} rows carried a presence op`);
       stage = "a run empties a field no write stated on a row that stands";
       const unstated = (await hosted.mutation(insert, {

@@ -243,15 +243,7 @@ export class Tamper {
     const breaks = this.breaks;
     if (breaks === "answers") return this.doubled(text);
     if (breaks === "named") return this.unpaired(text);
-    if (
-      breaks === null ||
-      breaks === "pushes" ||
-      breaks === "unnamed" ||
-      breaks === "answer" ||
-      breaks === "binds"
-    )
-      return text;
-    if (typeof breaks === "object" && "mutation" in breaks) return text;
+    if (breaks !== "rows" && breaks !== "prints") return text;
     const frame: unknown = JSON.parse(text);
     if (!this.alter(frame)) return text;
     this.tampered += 1;

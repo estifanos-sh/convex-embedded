@@ -17,6 +17,10 @@
 //! it moved, so the page write naming that row waits on the device's resolve
 //! (docs/spec/sync/pages.yaml, Echo) while the settle's transition folds both records. Each write
 //! stays visible through that wait and after it, as the deployment's rows hold it.
+//!
+//! Last, the live check's last stage: the device's later run of a row whose held text another
+//! client removed after the device's write of it folded pushes no op on a presence register and
+//! leaves the text absent on both sides, counted from the pushes the device sent.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -519,7 +523,80 @@ impl Unsets {
                 self.beside(held, decided)?;
             }
         }
-        self.reopened()
+        self.reopened()?;
+        self.presence()
+    }
+
+    /// The live check's last stage: another client inserts a row with a held text, the device
+    /// writes it and the write folds, then the other client removes it, and the device's later run
+    /// writes another field of that row. A held field's presence is its row's key, so no row the
+    /// device pushes carries an op on a presence register and the text stays absent on both
+    /// sides (docs/spec/fields/log.yaml, Removed).
+    fn presence(&mut self) -> Result<(), String> {
+        let (id, watch) = self.watching(&serde_json::json!({
+            "run": format!("{UNSET}-presence"), "how": "alone", "field": "text", "last": "written",
+        }))?;
+        self.cycle()?;
+        self.call(
+            "borns:put",
+            &[
+                ("id", string(&id)),
+                ("field", string("text")),
+                ("value", string("written and pushed")),
+            ],
+        )?;
+        self.socket.answer(&mut self.driven)?;
+        self.cycle()?;
+        self.cycle()?;
+        self.socket.write(
+            "borns:unset",
+            &serde_json::json!({ "id": id, "field": "text", "how": "patch" }),
+        )?;
+        self.cycle()?;
+        self.cycle()?;
+        let place = (id.as_str(), watch, "text");
+        self.seen("the deployment removed the text the device wrote", place)?;
+        self.socket.heard = Some(Vec::new());
+        self.call(
+            "borns:put",
+            &[
+                ("id", string(&id)),
+                ("field", string("tag")),
+                ("value", string("ran")),
+            ],
+        )?;
+        self.socket.answer(&mut self.driven)?;
+        self.cycle()?;
+        self.cycle()?;
+        let heard = self.socket.heard.take().unwrap_or_default();
+        let mut found = Presence::default();
+        for text in &heard {
+            if let Ok(frame) = serde_json::from_str::<serde_json::Value>(text)
+                && frame["type"] == "Mutation"
+                && frame["udfPath"] == "embedded:push"
+            {
+                found.pushes += 1;
+                found.walk(&frame)?;
+            }
+        }
+        self.stages.push(Unset {
+            stage: format!(
+                "a device's run of a row whose held text the deployment removed: {} pushes, {} field rows, {} held entries, {} presence ops",
+                found.pushes, found.rows, found.held, found.ops
+            ),
+            online: format!(
+                "{}, {} presence ops",
+                watched(&self.driven, watch, "text")?,
+                found.ops
+            ),
+            deployed: format!(
+                "{}, {} presence ops",
+                deployed_row(&mut self.socket, &id, "text")?,
+                found.ops
+            ),
+            want: "absent, 0 presence ops".to_owned(),
+        });
+        Ok(())
     }
 
     /// The device's run of `borns:clear` removes or empties the text (`held`) while another
@@ -715,6 +792,59 @@ impl Unsets {
         }])?;
         self.socket.answer(&mut self.driven)?;
         Ok(self.watch)
+    }
+}
+
+/// What the device's pushes carried: field log rows, held entries, and the ops among them on a
+/// field's presence register (docs/spec/fields/log.yaml, Removed).
+#[derive(Default)]
+struct Presence {
+    pushes: u64,
+    rows: u64,
+    held: u64,
+    ops: u64,
+}
+
+impl Presence {
+    fn walk(&mut self, value: &serde_json::Value) -> Result<(), String> {
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    self.walk(item)?;
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                if let (Some(serde_json::Value::String(_)), Some(bytes)) = (
+                    fields.get("field"),
+                    fields.get("row").and_then(|row| row["$bytes"].as_str()),
+                ) {
+                    self.rows += 1;
+                    let row = sequence::fold::Row::decode(&super::driver::unbase64(bytes))
+                        .map_err(|_| "an undecodable field row".to_owned())?;
+                    self.ops += u64::try_from(
+                        row.ops
+                            .iter()
+                            .filter(|op| sequence::Step::present(&op.path))
+                            .count(),
+                    )
+                    .unwrap_or(u64::MAX);
+                    return Ok(());
+                }
+                if fields.contains_key("counter") && fields.contains_key("rows") {
+                    self.held += 1;
+                }
+                if let Some(serde_json::Value::Array(address)) = fields.get("address")
+                    && address.iter().any(|key| key == "$presence")
+                {
+                    self.ops += 1;
+                }
+                for item in fields.values() {
+                    self.walk(item)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
