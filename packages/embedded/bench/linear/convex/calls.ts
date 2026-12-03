@@ -36,6 +36,8 @@ export class Calls {
   /** Only under `EMBEDDED_BENCH_PULLS=1`: a pull's lines ride in its answer and defeat Convex's dedup. */
   static readonly PULL = "embedded-bench-pull";
   static readonly STEP = "embedded-bench-step";
+  /** The records a shared run's transport call carries, logged before it (docs/spec/mutations/replay.yaml, Runs). */
+  static readonly RECORDS = "embedded-bench-records";
   static readonly PULLED = "embedded-bench-pulled";
   /** Only under `EMBEDDED_BENCH_STARTS=1`: a line as each nested call starts and as each document or identity syscall returns, so the runtime's line stamps time a push's segments. */
   static readonly START = "embedded-bench-start";
@@ -383,6 +385,8 @@ export class Calls {
             : undefined;
         if (typeof target === "string" && (await mutating())) {
           if (Calls.#flag("EMBEDDED_BENCH_STARTS")) console.log(Calls.START, target, arg.length);
+          if (target.endsWith(":embeddedRun"))
+            console.log(Calls.RECORDS, arg.split('"functionName"').length - 1);
           if (arg.includes(Calls.GATE)) Calls.#absorbing ??= { tails: 0 };
           let result: unknown;
           try {

@@ -28,8 +28,6 @@ const trim = makeFunctionReference<"mutation">("papers:trim");
 const LINEAR = 1.5;
 /** The settle jobs per insert past which a born field woke one: a call's own wake is far below it. */
 const BORN = 1;
-/** The record of a push held to its second: its component calls carry what the second's do and a tail row more for each record between ({@link Tail}). */
-const RECORD = 40;
 /** The component calls of a record whose run writes the paper's held body at head: its push alone, a held field naming no view ({@link CallsLaw}). */
 const HEAD = ["embedded/fields/push"];
 /** The settle function, as the deployment's log names it. */
@@ -74,12 +72,20 @@ interface Measured {
   readonly headed: string[] | undefined;
 }
 
-/** The last longest push's second record and its {@link RECORD}th: the run's largest K, where a list's own ids weigh least. */
+/**
+ * The last longest push's largest run, a record's share of it: a run of consecutive records is one
+ * transport call, its records' component calls one walk and one push ({@link CallsLaw}, Runs), so
+ * the log holds no record apart from its run.
+ */
 interface Grown {
   readonly shown: number;
+  readonly runs: number;
   readonly record: number;
-  readonly second: Recorded;
-  readonly at: Recorded;
+  readonly each: Recorded;
+}
+
+interface Run extends Recorded {
+  readonly records: number;
 }
 
 interface Recorded {
@@ -87,7 +93,7 @@ interface Recorded {
   readonly tails: number;
   readonly answered: number;
   readonly reads: number;
-  /** The argument and result bytes of the record's transport call, beside its component calls'. */
+  /** The argument and result bytes of the run's transport call, beside its component calls'. */
   readonly run: number;
 }
 
@@ -95,13 +101,11 @@ interface Recorded {
  * The `inserts` product check and scale gate: a device holding a paper's outline inserts `scale`
  * blocks one after another, each after the last, then `10 × scale`: every insert lands, the device
  * reads `idle` with none left unsent, and pushes, records, store jobs and the deployment's documents
- * per insert, the push's documents read per insert, the documents per pull, and a push's second
- * record's component call bytes, documents read and transport call bytes ({@link Grown}), at about
- * N and 10N ids, its {@link RECORD}th record's transport call bytes and the tail bytes each record
- * between them added ({@link Tail})
- * at 10N stay within {@link LINEAR} of N's, and within a push a record's component calls carry
- * beside their tails what the second's do (the
- * push's execution per record and per insert, and plain Convex's per insert, reported beside them), beside plain Convex inserting as many blocks
+ * per insert, the push's documents read per insert, the documents per pull, and a record's share
+ * of its push's largest run: component call bytes, tail bytes, documents read and transport call
+ * bytes ({@link Grown}, {@link Tail}), at about N and 10N ids, at 10N stay within {@link LINEAR} of
+ * N's (the push's execution per record and per insert, and plain Convex's per insert, reported
+ * beside them), beside plain Convex inserting as many blocks
  * (`linear/convex/plain.ts`), and no field a push started pays a settle ({@link Born}): at N and
  * 10N the settle's jobs per insert stay below {@link BORN}, and 10N adopts no more than N, the
  * adoptions of the body the deployment created. Then a device
@@ -276,13 +280,7 @@ export class InsertsCheck {
           grown,
           headed,
         });
-        if (grown === undefined) failures.push(`${stage}: no push's log shows its second record`);
-        else if (
-          !(grown.at.bytes - grown.at.tails <= LINEAR * (grown.second.bytes - grown.second.tails))
-        )
-          failures.push(
-            `${stage}: record ${grown.record} of a push of ${grown.shown} logged records hands its component calls ${grown.at.bytes - grown.at.tails} bytes beside its tails to the second record's ${grown.second.bytes - grown.second.tails}, past ${LINEAR}x: more than its tail grew`,
-          );
+        if (grown === undefined) failures.push(`${stage}: no push's log shows a run of records`);
         if ((calls[SETTLE]?.count ?? 0) >= BORN * inserts)
           failures.push(`${stage}: ${calls[SETTLE]?.count} settle jobs for ${inserts} inserts`);
         await at.destroy();
@@ -357,11 +355,10 @@ export class InsertsCheck {
       readPerInsert: large.perInsert.read / small.perInsert.read,
       writtenPerInsert: large.perInsert.written / small.perInsert.written,
       pushReadPerInsert: large.perPushed.pushRead / small.perPushed.pushRead,
-      recordBytes: (large.grown?.second.bytes ?? 0) / (small.grown?.second.bytes ?? 1),
-      recordReads: (large.grown?.second.reads ?? 0) / (small.grown?.second.reads ?? 1),
-      recordRunBytes: (large.grown?.second.run ?? 0) / (small.grown?.second.run ?? 1),
-      recordRunBytesLater: (large.grown?.at.run ?? 0) / (small.grown?.at.run ?? 1),
-      tailPerRecord: InsertsCheck.tailed(large.grown) / InsertsCheck.tailed(small.grown),
+      recordBytes: (large.grown?.each.bytes ?? 0) / (small.grown?.each.bytes ?? 1),
+      recordReads: (large.grown?.each.reads ?? 0) / (small.grown?.each.reads ?? 1),
+      recordRunBytes: (large.grown?.each.run ?? 0) / (small.grown?.each.run ?? 1),
+      tailPerRecord: (large.grown?.each.tails ?? 0) / (small.grown?.each.tails ?? 1),
     };
     const adopted = ({ calls }: Measured) =>
       Object.values(calls).reduce((total, call) => total + call.adopts, 0);
@@ -424,26 +421,29 @@ export class InsertsCheck {
     return found;
   }
 
-  /** {@link Tail}: the tail bytes each record between the second and {@link RECORD} added to a record's component calls. */
-  static tailed(this: void, grown: Grown | undefined): number {
-    return grown === undefined || grown.record <= 2
-      ? Number.NaN
-      : (grown.at.tails - grown.second.tails) / (grown.record - 2);
-  }
-
-  /** {@link Grown}, a record ending at its transport's line, of the 256 a Convex run's log keeps. */
+  /**
+   * {@link Grown}, from the 256 log lines a Convex run keeps: a run ends at its transport's line, a
+   * shared run's (`embeddedRun`, which {@link Calls.RECORDS} counts the records of) or a lone
+   * record's `papers:insert`.
+   */
   static grown(marks: Marks, since: number, until: number): Grown | undefined {
-    let longest: Recorded[] = [];
+    let longest: Run[] = [];
+    let total = 0;
     for (const event of marks.lines(since)) {
       if (Number(event.timestamp) >= until || event.identifier !== "embedded:push") continue;
-      const records: Recorded[] = [];
+      const runs: Run[] = [];
       const empty = { bytes: 0, tails: 0, answered: 0, reads: 0, run: 0 };
       let open = empty;
+      let count = 1;
       let read = 0;
       for (const line of Array.isArray(event.logLines) ? event.logLines : []) {
         const messages = record(line)?.messages;
         if (!Array.isArray(messages)) continue;
         const parts = messages.map((part) => String(part).replace(/^'|'$/g, ""));
+        if (parts[0] === Calls.RECORDS) {
+          count = Number(parts[1]);
+          continue;
+        }
         const at = parts.findIndex((part) => part === Calls.RUN || part === Calls.MARK);
         if (at < 0) continue;
         const [mark, , target = "", args = "0", result = "0", tails = "0", , , documents = "0"] =
@@ -455,23 +455,36 @@ export class InsertsCheck {
             tails: open.tails + Number(tails),
             answered: open.answered + Math.max(0, Number(result)),
           };
-        else if (target.endsWith("/papers:insert")) {
-          records.push({
+        else if (target.endsWith("/papers:insert") || target.endsWith(":embeddedRun")) {
+          runs.push({
+            records: Math.max(1, count),
             ...open,
             reads: Number(documents) - read,
             run: Number(args) + Math.max(0, Number(result)),
           });
           read = Number(documents);
           open = empty;
+          count = 1;
         }
       }
-      if (records.length >= longest.length) longest = records;
+      const records = runs.reduce((sum, run) => sum + run.records, 0);
+      if (records >= total) [longest, total] = [runs, records];
     }
-    const index = Math.min(RECORD, longest.length);
-    const [second, at] = [longest[1], longest[index - 1]];
-    return second === undefined || at === undefined
-      ? undefined
-      : { shown: longest.length, record: index, second, at };
+    const [largest] = [...longest].sort((a, b) => b.records - a.records);
+    if (largest === undefined) return undefined;
+    const share = (bytes: number) => bytes / largest.records;
+    return {
+      shown: total,
+      runs: longest.length,
+      record: largest.records,
+      each: {
+        bytes: share(largest.bytes),
+        tails: share(largest.tails),
+        answered: share(largest.answered),
+        reads: share(largest.reads),
+        run: share(largest.run),
+      },
+    };
   }
 
   /**
