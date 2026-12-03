@@ -894,14 +894,25 @@ fn conflicts(dir: &Path, n: usize) -> Result<bool, String> {
         (small.applied, large.applied) == sizes,
     );
     let log = |n: u64| u64::from(n.next_power_of_two().ilog2());
-    let wave = |sizes: u64| sizes / 2;
+    let carries = count(1 + value::Limits::PUSH_CONTEXTS - value::Limits::SETTLE_CONTEXTS);
+    // docs/spec/sync/push.yaml, Closed, Carried: each call of c records, at most `carries`, closes
+    // and halves to one record, ceil(log2 c) closes, and each of its records past the first and
+    // before its last closes once more as an answer doubles the call to two.
+    let closes = |sizes: u64| {
+        let wave = sizes / 2;
+        let block = |c: u64| if c < 2 { 0 } else { log(c) + c - 2 };
+        2 * ((wave / carries) * block(carries) + block(wave % carries))
+    };
     line(
         "calls closed on a conflict, each wave's halvings and each record's doubling",
         "calls",
         (small.closed, large.closed),
-        "<= n + 2 log2 n",
-        small.closed <= sizes.0 + 2 * log(wave(sizes.0))
-            && large.closed <= sizes.1 + 2 * log(wave(sizes.1)),
+        &format!(
+            "<= sum over each wave's calls of c = min(rest, {carries}) of ceil(log2 c) + c - 2: {} / {}",
+            closes(sizes.0),
+            closes(sizes.1)
+        ),
+        small.closed <= closes(sizes.0) && large.closed <= closes(sizes.1),
     );
     line(
         "records a closed call carried, each wave's halvings and each record's doubling",
@@ -914,9 +925,12 @@ fn conflicts(dir: &Path, n: usize) -> Result<bool, String> {
         "calls",
         "calls",
         (small.calls, large.calls),
-        "<= 2n + 2 log2 n",
-        small.calls <= 2 * sizes.0 + 2 * log(wave(sizes.0))
-            && large.calls <= 2 * sizes.1 + 2 * log(wave(sizes.1)),
+        &format!(
+            "<= n + the closes, each record answered alone: {} / {}",
+            sizes.0 + closes(sizes.0),
+            sizes.1 + closes(sizes.1)
+        ),
+        small.calls <= sizes.0 + closes(sizes.0) && large.calls <= sizes.1 + closes(sizes.1),
     );
     line(
         "replication ended",

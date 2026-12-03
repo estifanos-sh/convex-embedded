@@ -1,6 +1,7 @@
 //! `alone`: the push calls of a record stream once a call failed, untyped, by its socket closing,
 //! or by the runs of one, every other or every record, or every call, against a deployment whose
-//! transaction runs `n` records a call (docs/spec/sync/push.yaml, Untyped, Closed, Carried); and
+//! transaction runs `n` records a call, cut as a real one cuts at the context bound
+//! (docs/spec/sync/push.yaml, Untyped, Closed, Carried); and
 //! a drain's failed calls when every call past `c` records fails, as Convex's user time ends one;
 //! and that no answered failure puts a call on the reconnect clock (Principle 3).
 
@@ -17,6 +18,64 @@ use crate::fixture::device::schema;
 /// holds (docs/spec/sync/push.yaml, Carried).
 const CARRIES: usize = 1 + value::Limits::PUSH_CONTEXTS - value::Limits::SETTLE_CONTEXTS;
 
+/// docs/spec/runtime/limits/transactions.yaml, Room: the records a call of a deployment whose
+/// transaction runs `capacity` runs, cut at a record boundary once its contexts leave no room.
+fn fit(capacity: usize) -> usize {
+    capacity.min(CARRIES)
+}
+
+/// The calls that answer `records`, each running at most `fit` (docs/spec/sync/push.yaml, Carried).
+const fn full(records: usize, fit: usize) -> usize {
+    records.div_ceil(fit)
+}
+
+/// docs/spec/sync/push.yaml, Untyped: a failed call of `carried` records sends its records in calls
+/// of half as many, and the largest answered since, no more than the deployment runs, bounds every
+/// later call of the queue: the failed call and then `records` at that size.
+fn untyped(carried: usize, records: usize, fit: usize) -> usize {
+    1 + full(records, carried.div_ceil(2).min(fit))
+}
+
+/// docs/spec/sync/push.yaml, Closed: a closed call of `carried` records sends them from half as
+/// many, each answer doubling the size, then the rest of `records` in full calls.
+fn closed(carried: usize, records: usize, fit: usize) -> usize {
+    let (mut size, mut sent, mut calls) = (carried.div_ceil(2), 0, 0);
+    while sent < carried {
+        sent += size.min(fit);
+        size = size.saturating_mul(2).min(CARRIES);
+        calls += 1;
+    }
+    1 + calls + full(records - carried, fit)
+}
+
+/// The plain and the failed run's calls of `times * n` records carried and `n` more queued once
+/// the first call failed as `failing` says.
+fn derived(failing: Failing, times: usize, n: usize) -> (usize, usize) {
+    let (k, records) = (times * n, times * n + n);
+    let (carried, fit) = (k.min(CARRIES), fit(n));
+    let failed = match failing {
+        Failing::Closed => closed(carried, records, fit),
+        _ => untyped(carried, records, fit),
+    };
+    (full(records, fit), failed)
+}
+
+/// The bound, and whether the plain and failed calls at `n` and `10n` (`counts`) meet it.
+fn derivation(failing: Failing, times: usize, n: usize, counts: [usize; 4]) -> (String, bool) {
+    let (small, large) = (derived(failing, times, n), derived(failing, times, 10 * n));
+    let rule = match failing {
+        Failing::Closed => "1 + the c calls from ceil(c / 2) doubling + ceil((R - c) / f)",
+        _ => "1 + ceil(R / min(ceil(c / 2), f))",
+    };
+    (
+        format!(
+            "= {rule}, c = min(k, {CARRIES}) carried, f = min(n, {CARRIES}) run, R = k + n: {} / {} (plain ceil(R / f) = {} / {})",
+            small.1, large.1, small.0, large.0
+        ),
+        counts == [small.0, large.0, small.1, large.1],
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Failing {
     Nothing,
@@ -29,6 +88,15 @@ enum Failing {
 }
 
 impl Failing {
+    const FAILED: [Self; 6] = [
+        Self::Untyped,
+        Self::Closed,
+        Self::Record,
+        Self::Alternate,
+        Self::Every,
+        Self::Always,
+    ];
+
     const fn name(self) -> &'static str {
         match self {
             Self::Nothing => "nothing",
@@ -70,7 +138,8 @@ impl Played {
             self.closed = true;
             return true;
         }
-        let ran = records.iter().take(self.capacity).collect::<Vec<_>>();
+        let fit = fit(self.capacity);
+        let ran = records.iter().take(fit).collect::<Vec<_>>();
         if self.always
             || ran.len() > self.fits
             || ran.iter().any(|record| {
@@ -103,7 +172,7 @@ impl Played {
             })
             .collect::<Vec<_>>()
             .join(",");
-        let room = self.capacity.saturating_sub(records.len());
+        let room = fit.saturating_sub(records.len());
         deployment.feed(&format!(
             r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":{room}}},"ts":"{}"}}"#,
             timestamp(deployment.version.1 + 1)
@@ -283,14 +352,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     for times in [2, 4] {
         let (plain, _, _) = calls(dir, n, times * n, Failing::Nothing)?;
         let (plain_large, _, _) = calls(dir, 10 * n, times * 10 * n, Failing::Nothing)?;
-        for failing in [
-            Failing::Untyped,
-            Failing::Closed,
-            Failing::Record,
-            Failing::Alternate,
-            Failing::Every,
-            Failing::Always,
-        ] {
+        for failing in Failing::FAILED {
             let (failed, stubs, clocked) = calls(dir, n, times * n, failing)?;
             let (failed_large, stubs_large, clocked_large) =
                 calls(dir, 10 * n, times * 10 * n, failing)?;
@@ -313,9 +375,16 @@ pub fn run(dir: &Path) -> Result<bool, String> {
                     failed.len() <= log(times * n) + 2
                         && failed_large.len() <= log(times * 10 * n) + 2,
                 ),
-                Failing::Untyped | Failing::Closed | Failing::Nothing => (
-                    "= plain + 1".to_owned(),
-                    failed.len() == plain.len() + 1 && failed_large.len() == plain_large.len() + 1,
+                Failing::Untyped | Failing::Closed | Failing::Nothing => derivation(
+                    failing,
+                    times,
+                    n,
+                    [
+                        plain.len(),
+                        plain_large.len(),
+                        failed.len(),
+                        failed_large.len(),
+                    ],
                 ),
                 Failing::Record => (
                     "<= plain + 4 log2 k + 3, one stub".to_owned(),
