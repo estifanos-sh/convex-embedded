@@ -918,7 +918,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       named: FunctionReference<
         "query",
         "internal",
-        { rows: Array<{ lineage: string; table: string }> },
+        {
+          held?: Array<{ lineage: string; table: string }>;
+          rows: Array<{ lineage: string; table: string }>;
+        },
         Array<string | null>,
         Name
       >;
