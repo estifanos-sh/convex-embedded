@@ -1985,13 +1985,14 @@ impl RemoteDriver {
     }
 
     /// Answers the deployment's mutations whose commits the device reads, after the tick that
-    /// landed their rows, so the core reruns the watches they moved first; with no scope written
-    /// no page waits, and the transition decides (docs/spec/sync/hosted.yaml, Resolved).
+    /// landed their rows, so the core reruns the watches they moved first; with no scope written,
+    /// or the pages stopped by a mismatch, no page waits, and the transition decides
+    /// (docs/spec/sync/hosted.yaml, Resolved).
     fn land(&mut self) {
         if !self.hosted.landing() {
             return;
         }
-        let through = if self.rows.scoped() {
+        let through = if self.rows.scoped() && !self.session.ops.mismatched {
             self.through()
         } else {
             self.session.results_ts

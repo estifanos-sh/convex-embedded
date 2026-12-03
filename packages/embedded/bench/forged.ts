@@ -317,7 +317,7 @@ export class ForgedCheck {
       signedOutReads: 0,
       changes: [] as boolean[],
     };
-    const wire: Wire = { batches: [], outcomes: new Map() };
+    const wire: Wire = { batches: [], outcomes: new Map(), replaced: 0 };
     const identityReads = new Set<unknown>();
     const carriers = new Map<string, string>();
     const moved = new Map<string, boolean>();

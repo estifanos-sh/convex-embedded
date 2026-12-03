@@ -45,6 +45,8 @@ export interface Wire {
   batches: { replicaId: string; replicaRoot: string; records: number }[];
   /** How the deployment answered the records of its batches, by outcome. */
   outcomes: Map<string, number>;
+  /** The held fields' writes the deployment answered replaced by its correction. */
+  replaced: number;
 }
 
 /**
@@ -69,9 +71,13 @@ export interface Wire {
  * answered `reclaimed` or `acked`, at least one is answered `taken`, the deployment's text holds
  * every keystroke before the copy, every one of the twin and every restored one exactly once (nothing
  * pushed twice, nothing lost), and the device shows what the deployment holds. The moved records
- * render on the deployment what their runs wrote, so all `RESTORED` keystrokes and the second
- * note's insert merge and none is archived ({@link Moved}; `docs/spec/mutations/revisions.yaml`,
- * Archive: a merged record keeps no revision). The second note lands under the prefix the first
+ * settle as their merge decides ({@link Moved}): all `RESTORED` keystrokes merge, and the second
+ * note's insert, which sends no row of a collaborative field, is answered `none`. A rich text's
+ * moved rows render on the deployment what their runs wrote, and keep no revision. A plain text's
+ * run at head appends after the twin's keystrokes where the moved rows render beside them, so the
+ * deployment replaces each with its correction, and each keeps the after-image the device showed
+ * as a revision (`docs/spec/mutations/revisions.yaml`, Archive): the archives are the replaced
+ * writes, each one an after-image the device showed. The second note lands under the prefix the first
  * note bound: every batch names one root, and the deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
  * and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.reclaim.json` and exits
  * 1 when red.
@@ -163,7 +169,7 @@ export class ReclaimCheck {
         }
       ).page.length;
 
-    const wire: Wire = { batches: [], outcomes: new Map() };
+    const wire: Wire = { batches: [], outcomes: new Map(), replaced: 0 };
     const path = join(stores, `reclaim-${run}`, "store.db");
     const copy = join(stores, `reclaim-${run}-copy`);
     const device = new Replica(path, url, {
@@ -233,6 +239,7 @@ export class ReclaimCheck {
     this.stage = `${how.name} reconnect`;
     const batches = wire.batches.length;
     wire.outcomes.clear();
+    wire.replaced = 0;
     await device.open(true);
     if (!awake) idle &&= await settles();
     await holds();
@@ -279,13 +286,16 @@ export class ReclaimCheck {
       if (count(ch) === 1) landed += 1;
       else if (count(ch) === 0) failed(`restored keystroke ${ch} is lost`);
     }
-    const moved = RESTORED + 1;
     const merges = wire.outcomes.get("merge") ?? 0;
-    if (merges !== moved) failed(`${merges} moved records merged, not the ${moved} restored`);
-    const shown = archives.filter((image) => images.includes(image)).length;
-    if (archives.length !== 0)
+    const none = wire.outcomes.get("none") ?? 0;
+    if (merges !== RESTORED || none !== 1)
       failed(
-        `${archives.length} archives (${shown} of them after-images the device showed) where every moved record merged`,
+        `${merges} moved keystrokes merged and ${none} records wrote no collaborative field, not the ${RESTORED} restored and the note's insert`,
+      );
+    const shown = archives.filter((image) => images.includes(image)).length;
+    if (archives.length !== wire.replaced || shown !== archives.length)
+      failed(
+        `${archives.length} archives (${shown} of them after-images the device showed) where ${wire.replaced} moved writes were replaced`,
       );
     return {
       idle,
@@ -303,6 +313,7 @@ export class ReclaimCheck {
         inserted,
         final: Array.from(final).length,
         outcomes: Object.fromEntries(wire.outcomes),
+        replaced: wire.replaced,
       },
     };
   }
@@ -349,10 +360,17 @@ export class ReclaimCheck {
   static received(wire: Wire, message: string): void {
     const parsed = ReclaimCheck.parse(message);
     if (parsed?.type !== "MutationResponse" || parsed.success !== true) return;
-    const result = parsed.result as { answers?: { outcome?: string }[] } | null | undefined;
-    for (const answer of result?.answers ?? [])
+    const result = parsed.result as
+      | { answers?: { outcome?: string; held?: { each?: string } }[] }
+      | null
+      | undefined;
+    for (const answer of result?.answers ?? []) {
       if (typeof answer.outcome === "string")
         wire.outcomes.set(answer.outcome, (wire.outcomes.get(answer.outcome) ?? 0) + 1);
+      wire.replaced += Array.from(answer.held?.each ?? "").filter(
+        (verdict) => verdict === "r",
+      ).length;
+    }
   }
 
   static parse(message: string): Record<string, unknown> | undefined {

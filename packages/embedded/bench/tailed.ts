@@ -7,6 +7,7 @@ import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
 import { record } from "../src/lib/record";
+import { Paged } from "../src/server/paged";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Tail } from "../../../docs/spec/fields/feeds.yaml";
@@ -93,7 +94,7 @@ export class TailedCheck {
       const asked: Asked = {
         case: name,
         holds: answer?.holds === true,
-        changes: TailedCheck.items(answer?.changes).length,
+        changes: TailedCheck.changes(answer).length,
         tails: TailedCheck.items(answer?.tails).map((tail) => ({
           field: String(tail.field),
           rows: TailedCheck.items(tail.rows).length,
@@ -142,7 +143,7 @@ export class TailedCheck {
         `unheld: ${unheld.asked.changes} changes and tails ${JSON.stringify(unheld.asked.tails)}`,
       );
 
-    const [change] = TailedCheck.items(unheld.answer?.changes);
+    const [change] = TailedCheck.changes(unheld.answer);
     const [cap] = TailedCheck.items(change?.caps);
     const [carried] = TailedCheck.items(unheld.answer?.tails);
     if (typeof carried?.upTo !== "bigint" || carried.upTo !== cap?.upTo)
@@ -208,6 +209,14 @@ export class TailedCheck {
           ? held.byteLength
           : held,
     );
+  }
+
+  /** A `rows` answer's changes, which it sends as {@link Paged} pages. */
+  private static changes(answer: Json | undefined): Json[] {
+    const pages = answer?.changes;
+    return Array.isArray(pages)
+      ? TailedCheck.items(Paged.decode(pages.filter((page) => Array.isArray(page))))
+      : [];
   }
 
   private static items(value: unknown): Json[] {

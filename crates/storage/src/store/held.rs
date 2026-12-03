@@ -539,7 +539,7 @@ impl Txn<'_> {
             place, view, keyed, ..
         } in moved
         {
-            if keyed.is_none() && self.held_unkeyed(&place, &view)? {
+            if keyed.is_none() && self.held_unkeyed(&place)? {
                 continue;
             }
             let runtime = self.store().runtime(&place.table)?;
@@ -1057,18 +1057,11 @@ impl Txn<'_> {
             .is_some_and(|doc| doc.get(name).is_some()))
     }
 
-    /// docs/spec/fields/log.yaml, Removed: a held field's presence is its row's key, so a view of
-    /// the kind's empty value, no pending record stating its key, leaves a row holding none
-    /// without one.
-    fn held_unkeyed(&self, place: &HeldPlace, view: &Value) -> Result<bool, StorageError> {
-        if Some(view)
-            != self
-                .fields_kind(&place.table, &place.name)?
-                .empty()
-                .as_ref()
-        {
-            return Ok(false);
-        }
+    /// docs/spec/fields/log.yaml, Removed: a held field's presence is its row's key, so a view no
+    /// pending record states the key of leaves a row holding none without one, whatever it
+    /// renders: the key is the deployment's, whose page may land the removal before the chunks
+    /// that empty the head (docs/spec/fields/base.yaml, Device).
+    fn held_unkeyed(&self, place: &HeldPlace) -> Result<bool, StorageError> {
         Ok(self
             .doc_before(&place.table, &place.row)?
             .is_some_and(|doc| doc.get(&place.name).is_none()))

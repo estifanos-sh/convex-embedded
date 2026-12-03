@@ -18,6 +18,7 @@ const caller = makeFunctionReference<"query">("signin:read");
 const pull = makeFunctionReference<"query">("embedded:pull");
 const set = makeFunctionReference<"mutation">("refused:set");
 const bump = makeFunctionReference<"mutation">("watch:bump");
+const side = makeFunctionReference<"mutation">("watch:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
 
 /** The body the `fixed` stage's first shrink leaves its row: 900,100 bytes of 1,000,100, so the run's 16,901,700 still pass 16 MiB. */
@@ -39,8 +40,10 @@ type Asked = { open?: Json; watch?: Json };
  * 2. `alone`: the device opens a query whose run alone reads past the 16 MiB a Convex query may,
  *    beside two small ones: the first is refused `limitExceeded`, typed, once and with no rows, and
  *    the other two answer every row and no error ({@link Alone}): three reads.
- * 3. `idle`: the device writes `operations` rows of its own, each settled: no read or connection
- *    goes out and the refused query answers nothing, for no event reopens it.
+ * 3. `idle`: the device writes `operations` rows of its own into another table, each settled: no
+ *    read or connection goes out and the refused query answers nothing, for no event reopens it.
+ *    A write to the table the refused query reads by a range would read back over its refusal until
+ *    released (`docs/spec/queries/watches.yaml`, OwnWrites: the trade), which is no event's.
  * 4. `reconnected`: the network drops and returns while the query stays refused: the new session
  *    reports its refusal once more, on the query's standing watch with no read of its own,
  *    as Convex reports a failing query again in a new session ({@link Withheld}).
@@ -183,9 +186,8 @@ export class WithheldCheck {
     const aloneAnswered = aloneRows.get(over);
 
     phase = "idle";
-    const side = `${run}:side`;
     for (let n = 0; n < operations; n += 1) {
-      await device.mutation(seed, { run: side, count: 1, from: n });
+      await device.mutation(side, { run: `${run}:side`, count: 1, bytes: 16, from: n });
       await device.idle();
     }
     const whileIdle = taken();

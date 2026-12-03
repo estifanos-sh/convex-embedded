@@ -600,3 +600,20 @@ export const rolls = replicated.mutation({
     return null;
   },
 });
+
+/**
+ * The run's row `n` with its optional held text `second` written, or removed where `second` is
+ * absent (`bench/core/src/scale/removed.rs`).
+ */
+export const second = replicated.mutation({
+  args: { run: v.string(), n: v.number(), second: v.optional(v.string()) },
+  handler: async (ctx, { run, n, second }) => {
+    const row = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row === null) return null;
+    await ctx.db.patch(row._id, { second });
+    return null;
+  },
+});

@@ -1130,21 +1130,32 @@ fn mark(driven: &mut Driven) -> Result<u32, String> {
 }
 
 /// docs/spec/sync/replication.yaml, Mismatch, Waiting: a signed-out store meets a deployment of
-/// another contract at its start, as the `mismatch` check's device does, calls a mutation of the
-/// deployment's own and then commits a write while it stands, loses its network and finds it again,
-/// and the deployment then comes to the device's contract on that socket, where a mutation of the
-/// deployment's own is called again.
+/// another contract at its start, as the `mismatch` check's device does, holding a watch of a
+/// replicated query (a scope no page of which opens while it stands), calls a mutation of the
+/// deployment's own (docs/spec/queries/watches.yaml, Mismatch) and then commits a write while it
+/// stands, loses its network and finds it again, and the deployment then comes to the device's
+/// contract on that socket, where a mutation of the deployment's own is called again.
 fn waited(pack: &str, dir: &Path, fault: Fault) -> Result<Waited, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     let schema = super::device::schema(&super::device::place(pack, &dir.join("laid"))?)?;
     let db = dir.join("device.db").to_string_lossy().into_owned();
-    client(&mut driven, &root)?;
+    let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::Nobody);
     deployment.token = None;
     deployment.pushing = Pushing::InOrder;
     deployment.fault = fault;
     deployment.answering = true;
-    let inputs = start(&mut driven, &root)?;
+    let mut inputs = vec![CoreInput::Watch {
+        watch: 1,
+        provider,
+        request: request(
+            CallKind::Query,
+            "watch:window",
+            &watch_args(RUN, &[("lo", 0.0), ("hi", 1000.0)]),
+        ),
+        hosted: true,
+    }];
+    inputs.extend(start(&mut driven, &root)?);
     driven.drive(inputs)?;
     deployment.settle(&mut driven)?;
     let call = mark(&mut driven)?;
