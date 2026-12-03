@@ -35,7 +35,8 @@
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
  * the scheduled jobs run so far by name and the documents they read and wrote (`{"frames": [],
  * "ran": {name: runs}, "jobs": {runs, read, written}}`); `{"written": true}` the bytes every
- * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`); a held
+ * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
+ * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
  * the stamp's contract rotated so a reset begins (`{"rotate": true}`), and every later patch of some
  * rows refused as the application's validator refuses a value (`{"refuse": {table, ids}}`,
@@ -472,6 +473,11 @@ class Socket {
   get written(): Record<string, number> {
     return Object.fromEntries(this.#store.written);
   }
+
+  /** How many documents `table` holds. */
+  documents(table: string): number {
+    return this.#store.docs(table).length;
+  }
 }
 
 // The built `socket.mjs` lives in the package's `node_modules/.cache/oracle-build`.
@@ -525,6 +531,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "written") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], written: socket.written })}\n`);
+    continue;
+  }
+  const counted: unknown = Reflect.get(Object(asked), "documents");
+  if (typeof counted === "string") {
+    process.stdout.write(
+      `${JSON.stringify({ frames: [], documents: socket.documents(counted) })}\n`,
+    );
     continue;
   }
   const batch: unknown = Reflect.get(Object(asked), "batch");

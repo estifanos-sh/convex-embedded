@@ -367,18 +367,32 @@ const RESUMED_KEYED: usize = 1;
 /// `component/meter.ts`), held for every field, for the device cannot see it started.
 const STARTS: usize = 3;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay: what the record's log spends bumping the fence
-/// of a row its run wrote plainly (docs/spec/fields/log.yaml, Fence): the range that finds the
-/// fence and its read again by `_id` as the bump patches it (convex-backend `patch_inner` reads
-/// through `get_inner`), the fence read each time and written once, a component row.
-/// `Meter.FENCE` (`component/meter.ts`) is the same.
-const FENCE: [(Metric, usize); 5] = [
-    (Metric::DatabaseQueries, 2),
-    (Metric::DocumentsRead, 2),
-    (Metric::BytesRead, 2 * Limits::COMPONENT_ROW_BYTES),
+/// docs/spec/runtime/limits/transactions.yaml, Replay: what the record's log spends fencing a row
+/// its run wrote plainly (docs/spec/fields/log.yaml, Fence): the fence's insert, a component row,
+/// which reads nothing, and its entry in the pass that keeps the row's newest fence, no larger than
+/// one. `Meter.FENCE` (`component/meter.ts`) is the same.
+const FENCE: [(Metric, usize); 2] = [
+    (Metric::DocumentsWritten, 1),
+    (Metric::BytesWritten, 2 * Limits::COMPONENT_ROW_BYTES),
+];
+
+/// docs/spec/fields/log.yaml, Collected: what a record's log spends for each pass its fences enter
+/// past their entries, the pass's marker and its schedule. `Meter.FENCES` (`component/meter.ts`)
+/// is the same.
+const FENCES: [(Metric, usize); 4] = [
     (Metric::DocumentsWritten, 1),
     (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
+    (Metric::FunctionsScheduled, 1),
+    (
+        Metric::ScheduledFunctionArgsBytes,
+        Limits::STEP_ARGUMENT_BYTES,
+    ),
 ];
+
+/// docs/spec/fields/log.yaml, Collected: the fences' entries one pass holds, as many as a document
+/// less a component row holds component rows.
+const FENCED: usize =
+    (Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES) / Limits::COMPONENT_ROW_BYTES;
 
 impl Hold {
     /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's check, log and hold of
@@ -490,7 +504,7 @@ fn missing() -> StorageError {
 /// collaborative field written in its field log, its view, its fold and the sequencer's wake at the
 /// first, and each held as chunks, the call's check, log and hold of it and the call's one wake; each row
 /// with collaborative fields deleted, and each of its fields detached; each row of a table with
-/// collaborative fields written plainly and not inserted, its fence's bump; each lineage lookup a
+/// collaborative fields written plainly and not inserted, its fence; each lineage lookup a
 /// revision's create, retain or list makes of its row and the ids its value holds; the binding's
 /// lookup of the ids the arguments hold and of the rows whose fields the record writes; and each
 /// nested call, its function's load once and the patch that seats each row the run wrote a
@@ -510,7 +524,7 @@ struct Replay {
     /// nothing of (docs/spec/fields/log.yaml, Born).
     born: FxHashSet<(String, String)>,
     /// The rows of tables with collaborative fields the record's run wrote plainly and did not
-    /// insert, whose fences its log bumps (docs/spec/fields/log.yaml, Fence).
+    /// insert, whose fences its log inserts (docs/spec/fields/log.yaml, Fence).
     fenced: FxHashSet<(String, String)>,
     fields: Seen,
     /// The pages the binding's lookup reaches.
@@ -946,8 +960,7 @@ impl Meter {
     /// A patch or replace of a row `read` bytes long, which the replay reads again unless its run
     /// holds the row, leaving it `size` bytes and setting the collaborative fields of `merged`;
     /// `deferred` when it set collaborative fields alone, which the row's seat writes, and else,
-    /// where its table has collaborative fields (`fenced`), a plain write whose fence the record's
-    /// log bumps.
+    /// where its table has collaborative fields (`fenced`), a plain write the record's log fences.
     #[expect(
         clippy::too_many_arguments,
         reason = "each is one fact of the write the replay meters"
@@ -980,8 +993,8 @@ impl Meter {
     }
 
     /// docs/spec/fields/log.yaml, Fence: a plain write of row `id` of `table`, a table with
-    /// collaborative fields, whose fence the record's log bumps once, unless its run inserted the
-    /// row.
+    /// collaborative fields, which the record's log fences once, unless its run inserted the row,
+    /// with a pass's marker and schedule for its first fence and each `FENCED` after.
     fn fence(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
@@ -989,6 +1002,9 @@ impl Meter {
         let row = (table.to_owned(), id.to_owned());
         if replay.born.contains(&row) || !replay.fenced.insert(row) {
             return Ok(());
+        }
+        if replay.fenced.len() % FENCED == 1 {
+            self.predict(&FENCES)?;
         }
         self.predict(&FENCE)
     }
@@ -1113,7 +1129,7 @@ impl Meter {
         Ok(())
     }
 
-    /// A delete of row `id` of `table`, with `fields` collaborative fields: its fence's bump, its
+    /// A delete of row `id` of `table`, with `fields` collaborative fields: its fence, its
     /// entry in the one collection pass its run starts (docs/spec/fields/log.yaml, Collected), the
     /// pass's marker and schedule at the run's first such delete, and the call that starts it
     /// loaded once.

@@ -231,19 +231,39 @@ export class Meter {
   };
 
   /**
-   * {@link Replay}: what a record's log spends bumping the fence of a row its run wrote plainly
-   * ({@link Fence}): the range that finds the fence and its read again by `_id` as the bump patches
-   * it (convex-backend `patch_inner` reads through `get_inner`), the fence read each time and
-   * written once, a component row. The device's meter holds the same
+   * {@link Replay}: what a record's log spends fencing a row its run wrote plainly ({@link Fence}):
+   * the fence's insert, a component row, which reads nothing, and its entry in the pass that keeps
+   * the row's newest fence, no larger than one. The device's meter holds the same
    * (`crates/kernel/src/handlers/meter.rs`, `FENCE`).
    */
   static readonly FENCE: Partial<Usage> = {
-    databaseQueries: 2,
-    documentsRead: 2,
-    bytesRead: 2 * LIMITS.componentRowBytes,
+    documentsWritten: 1,
+    bytesWritten: 2 * LIMITS.componentRowBytes,
+  };
+
+  /**
+   * {@link Replay}, {@link Collected}: what a record's log spends for each pass its fences enter
+   * past their entries, the pass's marker and its schedule; a pass holds as many entries as a
+   * document less a component row holds rows. The device's meter holds the same
+   * (`crates/kernel/src/handlers/meter.rs`, `FENCES`).
+   */
+  static readonly FENCES: Partial<Usage> = {
     documentsWritten: 1,
     bytesWritten: LIMITS.componentRowBytes,
+    functionsScheduled: 1,
+    scheduledFunctionArgsBytes: LIMITS.stepArgumentBytes,
   };
+
+  /** {@link Replay}: what a record's log spends fencing `rows` rows ({@link FENCE}, {@link FENCES}). */
+  static fences(this: void, rows: number): Partial<Usage> {
+    const entries = Math.floor(
+      (LIMITS.documentBytes - LIMITS.componentRowBytes) / LIMITS.componentRowBytes,
+    );
+    return Meter.plus(
+      Meter.times(Meter.FENCE, rows),
+      Meter.times(Meter.FENCES, Math.ceil(rows / entries)),
+    );
+  }
 
   /** {@link Started}, of a record whose lookup reads `spans`: a range each, and each page within. */
   static record(this: void, spans: readonly Span[]): Partial<Usage> {

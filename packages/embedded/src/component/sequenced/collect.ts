@@ -5,8 +5,8 @@ import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import type { Pass, Work } from "../pass";
 import { Resumed } from "./resumed";
-import type { Doc, MutationCtx } from "../server";
-import type { Collected } from "../../../../../docs/spec/fields/log.yaml";
+import type { Doc, Id, MutationCtx } from "../server";
+import type { Collected, Fence } from "../../../../../docs/spec/fields/log.yaml";
 
 const STEP_DOCUMENTS = 2048;
 const STEP_BYTES = 2_097_152;
@@ -43,10 +43,23 @@ export type Dropped = Infer<ReturnType<typeof droppedValidator>>;
 export class Collect {
   readonly #meter: Meter;
   private readonly db: MutationCtx["db"];
+  readonly #snapshot: bigint;
 
   constructor(ctx: MutationCtx) {
     this.db = ctx.db;
     this.#meter = new Meter(ctx);
+    this.#snapshot = ctx.meta.getSnapshotTs();
+  }
+
+  /**
+   * {@link Fence}: the passes that keep only the newest fence of each of `rows`, which a log just
+   * fenced: each entered naming no field, for it stands.
+   */
+  async fenced(pass: Pass, rows: readonly { table: string; rowId: string }[]): Promise<void> {
+    await this.start(
+      pass,
+      rows.map(({ table, rowId }) => ({ table, rowId, fields: [] })),
+    );
   }
 
   /**
@@ -96,6 +109,21 @@ export class Collect {
   }
 
   /**
+   * {@link Fence}: the fences of a row in commit order, all of a gone row's, and of a row that
+   * `stands` those committed at or before the step's snapshot, a range no later fence's insert
+   * falls in.
+   */
+  #fences(table: string, rowId: string, stands: boolean) {
+    return stands
+      ? this.db
+          .query("fieldFences")
+          .withIndex("by_row", (q) =>
+            q.eq("table", table).eq("rowId", rowId).lte("at", this.#snapshot),
+          )
+      : this.#fence(table, rowId);
+  }
+
+  /**
    * One bounded slice of the pass: from where `work` resumes, each row that holds documents still
    * has its fields' deleted, and the step answers the work that is left, resuming after the last
    * document it deleted or at the range its transaction had no room left for, or `null` once every
@@ -135,8 +163,13 @@ export class Collect {
             }
         }
       }
-      for await (const doc of this.#fence(table, rowId)) {
-        await this.db.delete(doc._id);
+      const stands = fields.length === 0;
+      let kept: Id<"fieldFences"> | undefined;
+      for await (const doc of this.#fences(table, rowId, stands)) {
+        const gone = stands ? kept : doc._id;
+        if (stands) kept = doc._id;
+        if (gone === undefined) continue;
+        await this.db.delete(gone);
         documents += 1;
         if (spent()) return { ...work, resume: { row, field: fields.length, range: 0 } };
       }

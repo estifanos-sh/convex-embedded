@@ -536,7 +536,9 @@ export class CeilingCheck {
     if (beyond !== "limit")
       failures.push(`ends: past the device's ceiling the device answered ${beyond}`);
     if (ending.outcome !== "applied")
-      failures.push(`ends: the device ran ${fewest} reads, which the deployment ${ending.outcome}`);
+      failures.push(
+        `ends: run at its dry runs' ceiling of ${fewest} reads, the record came to ${ending.outcome} (the device's own refusal unless it was pushed)`,
+      );
     enter("ends deployment");
     let [fits, past]: [number, number] =
       ending.outcome === "applied" ? [fewest, LIMITS.indexRanges] : [0, fewest];

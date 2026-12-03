@@ -209,10 +209,10 @@ Replay:
     a record of its call before it wrote, and its log, a call of the component's module that loads
     it as it starts free (Guarded) and pays the admit where the call made none and each record's
     settle, the record's own alone and in a run the run's last of it and the records it defers
-    before it, and the bump of the fence of each row the record and each record it defers wrote
-    plainly, by patch, replace or delete, and did not insert, in a table with collaborative fields
-    (fields/log.yaml, Fence): a range to find the fence, a read of it again by its `_id` as the bump
-    patches it, the fence read each time and written once, a component row, counted as the run
+    before it, and the fence of each row the record and each record it defers wrote plainly, by
+    patch, replace or delete, and did not insert, in a table with collaborative fields
+    (fields/log.yaml, Fence): one insert of a component row, which reads nothing, and its entry in
+    the pass that keeps the row's newest fence, with that pass's marker and schedule, counted as the run
     writes the row, for no plain write's fence is one the handler's metrics leave; and, where the
     record renders, the module's second call (`fields.rendered`), which spends its context again;
     and its replay, alone or in a run, refuses the record `limitExceeded`, writing
@@ -252,8 +252,8 @@ Replay:
     held. The push endpoint's own module context Convex adds to the transaction as the push
     starts, before any record, as the build counted it. The device's prediction (Predicted) holds
     the same terms: the push's context, the
-    admit, the record's call's load, the replay's settle and the refusal's, its log and its fences'
-    bumps, a row's once a record however often its run writes it, each insert's lineage,
+    admit, the record's call's load, the replay's settle and the refusal's, its log and its fences,
+    a row's once a record however often its run writes it, each insert's lineage,
     and a held field's check, log and hold, so it never admits a record the deployment refuses.
   from: [Convex, principles.NoLoss]
 

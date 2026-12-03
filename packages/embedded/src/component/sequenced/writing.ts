@@ -457,25 +457,22 @@ export class Writing {
   }
 
   /** {@link Fence} */
-  async fence(row: { table: string; rowId: string }): Promise<void> {
-    await Writing.#fence(this.db, row);
-  }
-
-  /** {@link Fence} */
-  async bump({ table, rowId }: { table: string; rowId: string }): Promise<void> {
-    const held = await Writing.#fence(this.db, { table, rowId });
-    if (held === null) await this.db.insert("fieldFences", { table, rowId, n: 1 });
-    else await this.db.patch("fieldFences", held._id, { n: held.n + 1 });
-  }
-
-  static async #fence(
-    this: void,
-    db: MutationCtx["db"],
-    { table, rowId }: { table: string; rowId: string },
-  ) {
-    return await db
+  async fence({ table, rowId }: { table: string; rowId: string }): Promise<void> {
+    await this.db
       .query("fieldFences")
       .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
-      .unique();
+      .order("desc")
+      .first();
+  }
+
+  /**
+   * {@link Fence}: `at` is the transaction's commit timestamp, which convex-backend's
+   * `Committer::validate_commit` (`crates/database/src/committer.rs`, main 9516ae40) resolves in
+   * every write before it computes the index writes and the pending writes a later commit's reads
+   * are checked against, so the fence's `by_row` key is its commit timestamp wherever a conflict
+   * is judged.
+   */
+  async bump({ table, rowId }: { table: string; rowId: string }): Promise<void> {
+    await this.db.insert("fieldFences", { table, rowId, at: this.db.vars.commitTs });
   }
 }

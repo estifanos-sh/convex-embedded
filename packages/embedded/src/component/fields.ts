@@ -683,7 +683,9 @@ const logged = async (
     await stamped(field, begun.cuts, log, false, { value: undefined });
   }
   for (const row of Paged.decode(args.fence)) await writing.fence(row);
-  for (const row of Paged.decode(args.bump)) await writing.bump(row);
+  const bumped = Paged.decode(args.bump);
+  for (const row of bumped) await writing.bump(row);
+  await new Collect(ctx).fenced(new Pass(ctx), bumped);
   for (const { compile, at, refused, cap, upTo, rendered: cuts, held, ...named } of args.fields) {
     if (compile !== undefined) {
       const { row, cuts, log, passed } = await writing.head(
@@ -1041,6 +1043,7 @@ export const hosted = mutation({
     );
     const writing = new Writing(ctx.db, snapshot);
     for (const row of bump) await writing.bump(row);
+    await new Collect(ctx).fenced(new Pass(ctx), bump);
     const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
     const hosting = new Map(writes.map((write) => [write.field, write]));
     const woken = new Set<string>();

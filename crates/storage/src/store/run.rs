@@ -1000,6 +1000,7 @@ impl Txn<'_> {
                 read: 0,
                 written: size,
                 merged,
+                presence: false,
             });
         }
         let index = run.touch(target.table, target.id, target.root);
@@ -1032,6 +1033,7 @@ impl Txn<'_> {
             read: 0,
             written: size,
             merged,
+            presence: false,
         })
     }
 
@@ -1093,6 +1095,7 @@ impl Txn<'_> {
         let stored = !fresh && previous.is_none_or(|previous| previous.data_only);
         let merge_only = merge_only && previous.is_none_or(|previous| previous.merge_only);
         let set = placed(target.runtime, &written);
+        let presence = presence(target.runtime, &written, &partial, &current);
         let def = &target.runtime.def;
         let before = if def.placement != TablePlacement::Device && stored {
             Some(Columns::of(def, &keys, &current))
@@ -1119,6 +1122,7 @@ impl Txn<'_> {
             read,
             written: size,
             merged: set,
+            presence,
         };
         if read > target.room.read || size > target.room.written {
             return Ok(answer);
@@ -1206,6 +1210,7 @@ impl Txn<'_> {
             read,
             written: size,
             merged,
+            presence: false,
         };
         if read > target.room.read || size > target.room.written {
             return Ok(answer);
@@ -1237,6 +1242,7 @@ impl Txn<'_> {
             read,
             written: 0,
             merged: Vec::new(),
+            presence: false,
         };
         if read > target.room.read {
             return Ok(answer);
@@ -1711,6 +1717,33 @@ fn placed(runtime: &TableRuntime, fields: &[Arc<str>]) -> Vec<RunMerged> {
             }
         })
         .collect()
+}
+
+/// docs/spec/fields/log.yaml, Removed: whether a patch setting `partial` of the collaborative
+/// fields `written` moves a held field's key on the row `current`: it unsets one the row holds, or
+/// sets one the row lacks to its kind's empty value.
+fn presence(
+    runtime: &TableRuntime,
+    written: &[Arc<str>],
+    partial: &Object,
+    current: &Object,
+) -> bool {
+    written.iter().any(|field| {
+        let Some(kind) = runtime
+            .def
+            .merge_fields
+            .iter()
+            .position(|held| *held.field == **field)
+            .and_then(|at| runtime.kinds.get(at))
+            .filter(|kind| super::held::holds(kind))
+        else {
+            return false;
+        };
+        match partial.get(field) {
+            None => current.contains_key(field),
+            Some(value) => !current.contains_key(field) && kind.empty().as_ref() == Some(value),
+        }
+    })
 }
 
 /// Refuses a write naming a `_creationTime` other than its row's.

@@ -106,9 +106,9 @@ export default defineSchema({
     bound: v.optional(v.commitTs()),
     failure: v.optional(v.object({ code: v.string(), message: v.string() })),
   }).index("by_field", ["field"]),
-  fieldFences: defineTable({ table: v.string(), rowId: v.string(), n: v.number() }).index(
+  fieldFences: defineTable({ table: v.string(), rowId: v.string(), at: v.commitTs() }).index(
     "by_row",
-    ["table", "rowId"],
+    ["table", "rowId", "at"],
   ),
   fieldNodes: defineTable({
     field: v.string(),

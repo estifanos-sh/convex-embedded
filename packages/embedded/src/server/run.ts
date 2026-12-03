@@ -267,17 +267,16 @@ export class Run {
   }
 
   /** {@link Replay}: what the record still spends in its transaction past its handler, which its
-   * handler's metrics leave: its log and the bump of each row's fence its log makes ({@link Fence}),
+   * handler's metrics leave: its log and the fence of each row its log inserts ({@link Fence}),
    * unless `logged`, and the hold's read of each held row its run has not written, which a write of
    * the row spends, Convex counting a document once a transaction. */
   #owing(logged = false): Partial<Usage> {
     const logging = this.replayed?.logging;
-    if (logging === undefined) return {};
+    if (logging === undefined) return Meter.fences(this.capture.fences);
     const unread = this.#holds.filter(({ rowId }) => !this.capture.ledger.wrote(rowId)).length;
-    return Meter.plus(
-      logged ? {} : Meter.plus(logging, Meter.times(Meter.FENCE, this.capture.fences)),
-      { databaseQueries: unread * LIMITS.heldRowIndexRanges },
-    );
+    return Meter.plus(logged ? {} : Meter.plus(logging, Meter.fences(this.capture.fences)), {
+      databaseQueries: unread * LIMITS.heldRowIndexRanges,
+    });
   }
 
   /** {@link Replay}: past what the record still spends ({@link #owing}), what its handler's

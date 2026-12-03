@@ -120,6 +120,14 @@ impl Socket {
             .sum())
     }
 
+    /// How many documents the deployment's `table` holds.
+    pub(super) fn documents(&mut self, table: &str) -> Result<u64, String> {
+        let answer = self.line(&serde_json::json!({ "documents": table }).to_string())?;
+        answer["documents"]
+            .as_u64()
+            .ok_or_else(|| format!("the socket counted no documents of {table}"))
+    }
+
     fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
         let answer = self.line(line)?;
         self.closed = answer["closed"]["code"]

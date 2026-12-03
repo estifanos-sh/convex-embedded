@@ -1262,7 +1262,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 written.read,
                 written.written,
                 &written.merged,
-                deferred,
+                deferred && !written.presence,
                 !def.merge_fields.is_empty(),
             ),
         }
@@ -1445,13 +1445,12 @@ impl<'a, 'e> Session<'a, 'e> {
                 });
         self.state.meter.point(&def.name, &id).map_err(typed)?;
         self.moving(&def, &id, &fields, Some(&unset))?;
-        let deferred = (!fields.fields.is_empty() || !unset.is_empty())
-            && fields
-                .fields
-                .iter()
-                .map(|(name, _)| *name)
-                .chain(unset.iter().map(String::as_str))
-                .all(|name| def.merge_fields.iter().any(|merged| merged.field == name));
+        let deferred = fields
+            .fields
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(unset.iter().map(String::as_str))
+            .all(|name| def.merge_fields.iter().any(|merged| merged.field == name));
         let write = RunWrite::Patch {
             table: def.name.clone(),
             id,

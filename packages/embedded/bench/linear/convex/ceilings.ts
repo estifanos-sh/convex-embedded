@@ -570,7 +570,7 @@ export const fenced = replicated.query({
 
 /**
  * The `fences` stage's patches: the run's first `count` rows of `borns`, a table with
- * collaborative fields, each written plainly, so the record's log bumps each row's fence
+ * collaborative fields, each written plainly, so the record's log inserts each row's fence
  * (docs/spec/fields/log.yaml, Fence).
  */
 export const fences = replicated.mutation({

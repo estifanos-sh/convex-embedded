@@ -98,19 +98,34 @@ Deferred:
 
 Fence:
   rule: >-
-    A plain write of a row bumps its fence, a document per row, once a record, in the record's
-    log, which holds each bump back before it logs, on the device and the deployment alike
-    (runtime/limits/transactions.yaml, Replay), so a record whose plain writes leave its log no room
-    for their fences is refused `limitExceeded` and writes nothing. A deferred push reads the fence of
-    each row its stale snapshot handed its run, through a `get` or a nested query on that snapshot,
-    any other read of a row its fields name rendering the record (Deferred), and none for a row it
+    A plain write of a row fences it: the record's log inserts a fence, a document naming the row
+    and the commit timestamp of the transaction that writes it, once a record, reading nothing, so
+    a plain write costs its log one insert and no range past plain Convex's, and the row's fences
+    stand in commit order. A patch that moves a held field's key (Removed) is a plain write however
+    few plain fields it names, and one naming collaborative fields alone, or none, is not, on the
+    device and the deployment alike. The log holds each fence back before it logs, the device's
+    meter and the deployment's alike (runtime/limits/transactions.yaml, Replay), so a record whose
+    plain writes leave its log no room for their fences is refused `limitExceeded` and writes
+    nothing; a hosted run holds back its fences and its log's module context alike, through every
+    nested call, so it is refused `limitExceeded` rather than failing as its log starts. A deferred push reads the newest fence of each row its stale snapshot handed its run,
+    through a `get` or a nested query on that snapshot, one range from that fence to the row's last,
+    which the insert of every fence committed after the push's snapshot falls in, and one document,
+    however many fences the row holds; any other read of a row its fields name renders the record
+    (Deferred), and it reads none for a row it
     only patches in collaborative fields: a plain write since the row the record read conflicts with
     the push, a blind patch, whose handler saw no plain value, merges beside one, and the settle,
     which never writes the fence, conflicts with neither. The row the handler is handed is the one
     its transaction reads before the handler sees it: a stale answer stands only where its snapshot
     is its transaction's (runtime/meta.yaml, Stale), and a row read on an older one is read again in
-    the transaction, so a plain write committed past that snapshot is never handed unseen.
-  from: [Deferred, Snapshot, runtime/meta.Stale]
+    the transaction, so a plain write committed past that snapshot is never handed unseen. The log
+    that fences rows enters each, naming no field, in a pass of its own (Collected), whose step
+    deletes the row's fences committed at or before its snapshot but the newest, a range no later
+    fence's insert falls in: a push reads from its newest fence on, so a step deletes none a push
+    still reads but one a fence committed past that push's snapshot already conflicts with, and a
+    row keeps one fence and those committed since its last pass's step, however many records wrote
+    it. A fence costs its record one insert and its entry in the pass, and each pass a marker and a
+    schedule; a step, a range a row and a read and a delete a fence it takes.
+  from: [Deferred, Snapshot, Removed, runtime/meta.Stale]
 
 Shown:
   rule: >-
@@ -1738,7 +1753,8 @@ Collected:
     Deleting a row with collaborative fields, through a replicated function, enters it in the
     component passes the function's run starts for every row it drops, in one call that takes the
     rows as bytes (Convex bounds an array, not bytes) and inserts and schedules a pass for each
-    `documentBytes` less a component row (or `arrayItems` rows) of them, reading nothing, so a
+    `documentBytes` less a component row (or `arrayItems` rows) of them, reading nothing, as a log
+    that fences rows does for them, naming no field (Fence), so a
     delete costs the run what the application's own delete does and the share of a pass's insert
     its entry takes, and a run drops as many rows as it may write; each pass resumes and ends on its
     own, a step walking one pass's rows; a step of the pass finds whether a row still holds documents (its fence, a field's

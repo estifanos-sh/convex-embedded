@@ -99,6 +99,9 @@ pub struct RunWritten {
     pub read: usize,
     pub written: usize,
     pub merged: Vec<RunMerged>,
+    /// Whether a patch moves a held field's key, which makes it a plain write however few plain
+    /// fields it names (docs/spec/fields/log.yaml, Removed).
+    pub presence: bool,
 }
 
 /// A collaborative field a write sets, the lists and trees its kind declares, whether the device

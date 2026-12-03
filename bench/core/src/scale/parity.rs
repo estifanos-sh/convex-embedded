@@ -18,16 +18,22 @@
 //! (docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Deferred).
 //!
 //! Then the `fences` stage: `ceilings:fences` patches every row of a run of `borns`, a table with
-//! collaborative fields, plainly, so the record's log bumps each row's fence
-//! (docs/spec/fields/log.yaml, Fence) past the handler's own reads and writes. At 1,000 rows both
-//! meters hold it back and the record applies; at 3,000 the device refuses it `limitExceeded` and
-//! pushes nothing, where a meter that left the bumps out passed it to a log that crosses Convex's
-//! index ranges past its handler, uncatchably.
+//! collaborative fields, plainly, so the record's log inserts each row's fence
+//! (docs/spec/fields/log.yaml, Fence) past the handler's own reads and writes. A fence reads
+//! nothing, so the record spends no range past plain Convex's but the log's own: at 1,000 and at
+//! 3,000 rows, which plain Convex patches in one mutation, both meters hold its fences back and the
+//! record applies.
+//!
+//! Then the `kept` stage: one row of `borns` patched plainly by 10 and by 100 records in turn, each
+//! applied and every job it scheduled run, keeps one fence (docs/spec/fields/log.yaml, Fence).
+//!
+//! Then the `ends` stage: `ceilings:ends`, whose last call is a `rev.create` taking its checkpoint
+//! from the join, pushed at the ceiling the device's dry runs find, applies.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreInput};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
@@ -37,9 +43,10 @@ use super::heavy::Socket;
 const BATCH: u32 = 1_000;
 /// The `patches` stage at `m`: the rows plain Convex patches, and what the replicated op must.
 const PATCHES: (u32, u32) = (4_000, 4_000 - 32);
-/// The `fences` stage: the rows of a table with collaborative fields one record patches plainly,
-/// and whether its log's bump of their fences fits the transaction with them.
-const FENCES: [(u32, bool); 2] = [(1_000, true), (3_000, false)];
+/// The `fences` stage: the rows of a table with collaborative fields one record patches plainly.
+const FENCES: [u32; 2] = [1_000, 3_000];
+/// The `kept` stage: how many records in turn patch one row of `borns` plainly.
+const KEPT: [u32; 2] = [10, 100];
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -265,29 +272,20 @@ fn shown(device: &Result<Option<Value>, String>) -> String {
     }
 }
 
-/// The `fences` stage at each of `FENCES`: whether every size held as it should.
+/// The `fences` stage at each of `FENCES`: whether every size applied.
 fn fences(pack: &str, program: &str, dir: &Path) -> bool {
     let mut pass = true;
-    for (rows, fits) in FENCES {
+    for rows in FENCES {
         match patched(pack, program, dir, &Stage::fences(rows)) {
             Ok(patched) => {
-                let held = if fits {
-                    matches!(&patched.device, Ok(Some(Value::Float64(n))) if (*n - f64::from(rows)).abs() < f64::EPSILON)
-                        && patched.pushed
-                        && patched.refused.is_none()
-                } else {
-                    matches!(&patched.device, Err(text) if text.contains("Too many"))
-                        && !patched.pushed
-                };
+                let held = matches!(&patched.device, Ok(Some(Value::Float64(n))) if (*n - f64::from(rows)).abs() < f64::EPSILON)
+                    && patched.pushed
+                    && patched.refused.is_none();
                 pass &= held;
                 println!(
                     "gate {}",
                     serde_json::json!({
-                        "gate": if fits {
-                            format!("a plain patch of {rows} rows with collaborative fields applies, its log bumping each row's fence")
-                        } else {
-                            format!("a plain patch of {rows} rows with collaborative fields is refused limitExceeded on the device for the fences its log bumps, pushing nothing")
-                        },
+                        "gate": format!("a plain patch of {rows} rows with collaborative fields applies, its log inserting each row's fence"),
                         "device": shown(&patched.device),
                         "pushed": patched.pushed,
                         "refused": patched.refused,
@@ -299,6 +297,215 @@ fn fences(pack: &str, program: &str, dir: &Path) -> bool {
             Err(error) => {
                 pass = false;
                 eprintln!("parity fences {rows}: {error}");
+            }
+        }
+    }
+    pass
+}
+
+/// The fences row `run` keeps once `records` records in turn patched it plainly, each applied and
+/// every job it scheduled run.
+fn kept(pack: &str, program: &str, dir: &Path, records: u32) -> Result<(u32, u64), String> {
+    let run = format!("kept-{records}");
+    let mut driven = Driven::opened(pack, &dir.join(&run), true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<(u32, u64), String> {
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(
+                CallKind::Mutation,
+                "ceilings:bare",
+                &object(&[
+                    ("run", Value::String(run.clone())),
+                    ("rows", Value::Float64(1.0)),
+                ]),
+            ),
+        }])?;
+        socket.answer(&mut driven)?;
+        let args = object(&[
+            ("run", Value::String(run.clone())),
+            ("count", Value::Float64(1.0)),
+        ]);
+        driven.drive(vec![CoreInput::Watch {
+            watch: 1,
+            provider: 0,
+            request: request(CallKind::Query, "ceilings:fenced", &args),
+            hosted: true,
+        }])?;
+        socket.answer(&mut driven)?;
+        let mut applied = 0;
+        for _ in 0..records {
+            if matches!(
+                driven.call(CallKind::Mutation, "ceilings:fences", &args),
+                Ok(Some(Value::Float64(n))) if (n - 1.0).abs() < f64::EPSILON
+            ) {
+                applied += 1;
+            }
+            socket.answer(&mut driven)?;
+        }
+        Ok((applied, socket.documents("fieldFences")?))
+    })();
+    socket.close();
+    ran
+}
+
+/// What a run of `ceilings:ends` of `reads` reads came to: `fits`, `limit`, or the failure.
+fn ended(
+    driven: &mut Driven,
+    socket: &mut Socket,
+    run: &str,
+    reads: u32,
+    dry: bool,
+) -> Result<String, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "ceilings:ends",
+            &object(&[
+                ("run", Value::String(run.to_owned())),
+                ("reads", Value::Float64(f64::from(reads))),
+                ("dry", Value::Boolean(dry)),
+            ]),
+        ),
+    }])?;
+    socket.answer(driven)?;
+    Ok(match driven.settled(call) {
+        Some(CoreAnswer::Returned { .. }) => "fits".to_owned(),
+        Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+            let text = failure.message;
+            if text.contains(&format!("fits {reads} ")) {
+                "fits".to_owned()
+            } else if text.contains("Too many") || text.contains("limitExceeded") {
+                "limit".to_owned()
+            } else {
+                text.chars().take(200).collect()
+            }
+        }
+        _ => "unsettled".to_owned(),
+    })
+}
+
+/// The `ends` stage: the device's ceiling of `ceilings:ends`, whose last call is a `rev.create`
+/// taking its checkpoint from the join, found by its dry runs while a watch holds the row, and
+/// what the record pushed at it came to: its run past the dry run's end plainly patches the row,
+/// so the fence its log inserts is the one term the dry runs leave out.
+fn ends(pack: &str, program: &str, dir: &Path) -> Result<(u32, String, Option<String>), String> {
+    let run = "ends".to_owned();
+    let mut driven = Driven::opened(pack, &dir.join(&run), true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<(u32, String, Option<String>), String> {
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(
+                CallKind::Mutation,
+                "nests:seed",
+                &object(&[
+                    ("run", Value::String(run.clone())),
+                    ("from", Value::Float64(0.0)),
+                    ("count", Value::Float64(1.0)),
+                    ("body", Value::String("a".to_owned())),
+                ]),
+            ),
+        }])?;
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Watch {
+            watch: 1,
+            provider: 0,
+            request: request(
+                CallKind::Query,
+                "nests:list",
+                &object(&[("run", Value::String(run.clone()))]),
+            ),
+            hosted: true,
+        }])?;
+        socket.answer(&mut driven)?;
+        let (mut fewest, mut most) = (0, 4_096);
+        while most - fewest > 1 {
+            let middle = u32::midpoint(fewest, most);
+            match ended(&mut driven, &mut socket, &run, middle, true)?.as_str() {
+                "fits" => fewest = middle,
+                "limit" => most = middle,
+                other => return Err(format!("a dry run of {middle} reads answered {other}")),
+            }
+        }
+        socket.heard = Some(Vec::new());
+        let device = ended(&mut driven, &mut socket, &run, fewest, false)?;
+        let refused = socket
+            .heard
+            .take()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+            .find(|frame| frame["type"] == "MutationResponse")
+            .map(|frame| frame.to_string())
+            .and_then(|text| {
+                text.find("Too many")
+                    .or_else(|| text.find("rejected"))
+                    .or_else(|| text.find("Server Error"))
+                    .map(|at| text[at..].chars().take(120).collect())
+            });
+        Ok((fewest, device, refused))
+    })();
+    socket.close();
+    ran
+}
+
+/// The `ends` stage's gate: the record run at its dry runs' ceiling applies, on the device and in
+/// the deployment.
+fn ending(pack: &str, program: &str, dir: &Path) -> bool {
+    match ends(pack, program, dir) {
+        Ok((ceiling, device, refused)) => {
+            let held = device == "fits" && refused.is_none();
+            println!(
+                "gate {}",
+                serde_json::json!({
+                    "gate": "ceilings:ends run at its dry runs' ceiling applies: a last call taking its checkpoint from the join, then a plain patch whose fence costs no range",
+                    "ceiling": ceiling,
+                    "device": device,
+                    "refused": refused,
+                    "pass": held,
+                })
+            );
+            held
+        }
+        Err(error) => {
+            eprintln!("parity ends: {error}");
+            false
+        }
+    }
+}
+
+/// The `kept` stage at each of `KEPT`: whether the row kept one fence however many records wrote it.
+fn keeps(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut pass = true;
+    for records in KEPT {
+        match kept(pack, program, dir, records) {
+            Ok((applied, fences)) => {
+                let held = applied == records && fences == 1;
+                pass &= held;
+                println!(
+                    "gate {}",
+                    serde_json::json!({
+                        "gate": format!("a row {records} records patch plainly in turn keeps one fence (docs/spec/fields/log.yaml, Fence)"),
+                        "applied": applied,
+                        "fences": fences,
+                        "pass": held,
+                    })
+                );
+            }
+            Err(error) => {
+                pass = false;
+                eprintln!("parity kept {records}: {error}");
             }
         }
     }
@@ -369,6 +576,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
     }
     pass &= fences(pack, program, &dir);
+    pass &= keeps(pack, program, &dir);
+    pass &= ending(pack, program, &dir);
     std::fs::remove_dir_all(&dir).ok();
     if pass {
         ExitCode::SUCCESS

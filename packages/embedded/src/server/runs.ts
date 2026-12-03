@@ -110,8 +110,8 @@ export class Runs {
     const pending: Pending[] = [];
     let { named, numbers, unmetered, admission } = common;
     const load = first === undefined ? {} : loads.of(first.installation.component.fields.push);
-    /** {@link Replay}: the fences the log of the records the run defers bumps ({@link Fence}). */
-    let fences = 0;
+    /** {@link Replay}: the fences the log of the records the run defers inserts ({@link Fence}). */
+    let fences: Partial<Usage> = {};
     /** {@link Replay}: what the run's log of `records` records spends, which it makes last, with
      * the fences of the records it deferred. */
     const logging = (records: number): Partial<Usage> =>
@@ -121,7 +121,7 @@ export class Runs {
           admission === undefined ? Meter.admits(common.epoch === null) : {},
           records,
         ),
-        Meter.times(Meter.FENCE, fences),
+        fences,
       );
     const written = new Set(common.written.map((row) => Runs.#key(row)));
     const woken = new Map(common.woken.map(({ field, job }) => [field, job]));
@@ -159,7 +159,7 @@ export class Runs {
     };
     const log = async (record?: Logging): Promise<Logs> => {
       const held = pending.splice(0);
-      fences = 0;
+      fences = {};
       const pushed = [
         ...held.map(({ deferred }) => deferred.push),
         ...(record === undefined ? [] : [record]),
@@ -334,7 +334,10 @@ export class Runs {
         unmetered = Meter.more(unmetered, replayed.unmetered);
         if ("deferred" in replayed) {
           pending.push(replayed);
-          fences += Paged.decode(replayed.deferred.push.bump).length;
+          fences = Meter.plus(
+            fences,
+            Meter.fences(Paged.decode(replayed.deferred.push.bump).length),
+          );
           owed = Meter.plus(
             owed,
             refs.every((ref) => reserved.has(ref))

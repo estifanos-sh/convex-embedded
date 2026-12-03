@@ -142,6 +142,14 @@ export class Mutation {
       const handles =
         writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
       const renders = await this.hold(ctx, run.capture, writes, handles);
+      if (logged.length > 0 || bump.length > 0)
+        Meter.held(
+          await ctx.meta.getTransactionMetrics(),
+          Meter.plus(
+            this.installation.loads.of(component.fields.hosted),
+            Meter.fences(bump.length),
+          ),
+        );
       const appended =
         logged.length === 0 && bump.length === 0
           ? { logged: [], named: [], woken: [] }
