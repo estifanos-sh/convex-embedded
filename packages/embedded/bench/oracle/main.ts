@@ -681,7 +681,23 @@ const reminted = async (): Promise<boolean> => {
   );
   if (blocks.failure !== undefined)
     for (const line of blocked.lines) process.stdout.write(`${line}\n`);
-  return blocks.failure === undefined;
+  if (blocks.failure !== undefined) return false;
+  let held = true;
+  for (const [name, shape] of [
+    ["reset eras", (replay: Replay) => replay.resets()],
+    ["reset revived", (replay: Replay) => replay.revived()],
+    ["reset clocks", (replay: Replay) => replay.clocked()],
+  ] as const) {
+    const replay = new Replay(1);
+    const ran = await shape(replay);
+    process.stdout.write(
+      `${name}: ${ran.said}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+    );
+    if (ran.failure !== undefined)
+      for (const line of replay.lines) process.stdout.write(`${line}\n`);
+    held &&= ran.failure === undefined;
+  }
+  return held;
 };
 
 /** `wedge`: a reset waiting on a settle whose write of the row the schema refuses, on a wedged

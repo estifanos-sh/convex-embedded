@@ -65,9 +65,9 @@ it stamps it (Current). While a reset runs, its own or another's, it writes its 
 the component: no log row and no fence, and no settle is woken. A field holds nothing once
 the reset ends and reads the value in its row (Kept), so that value is what the field starts from, as
 for a field no write started (fields/log.yaml, Hosted), and no push stands across the reset for a
-fence to meet (Pushed). It reads no slice (Job), so it conflicts with none, and meets only the
-reset's end, where Convex runs it again on the current state. It revives no stalled slice: only a
-device waits on a reset's end (Begin).
+fence to meet (Pushed). It reads the slice and its job (Job) and revives a stalled one, as a
+device's `reset` does (Minted), so a reset no device reaches still ends: it conflicts with a slice
+that ends meanwhile and with the reset's end, where Convex runs it again on the current state.
 
 ## Slices
 
@@ -157,22 +157,30 @@ it reads, and the field's next read at a push or a settle compiles a row from th
 
 Each row's `_id` stands, but a list item's or tree node's `_id` is minted again before the reset
 ends (owner, 2026-10-28). The last slice leaves the state cleared, having read, of each field's
-control it deleted, the size of its dictionary, past every index an `_id` the field ever held
-names; the reset keeps the greatest, and the application's rows are then minted again (Minted):
-each item of a row's list or tree held as chunks that names an `_id` takes the deployment's writer
-at one index past that greatest, its counter the next of the field's from 0 in the row's order,
-and each tree node naming its parent by `_id` names the parent's new one. So no item takes an `_id`
-read before the reset, and the field's first start after it, keeping each `_id` the row names and
-indexing its writers past them (fields/merge.yaml, Born), mints none read before it either
-(`lean/Embedded/ResetIds.lean`, `remint_fresh`, `after_fresh`; kept, an `_id` read before stood
-and a writer the restarted dictionary indexed met a retracted item's, `kept_applies`,
-`kept_reused`). A field the sequenced log holds names its items by writer and clock, and its first
+control it deleted, the size of its dictionary, past every index an `_id` the field held since the
+reset before names; the reset mints under the greater of the greatest and one past the index the
+reset before it minted under, which the `contracts` row keeps (`minted`) and no reset clears, so
+the index only grows, and the application's rows are then minted again (Minted): each item of a
+row's list or tree held as chunks that names an `_id` takes the deployment's writer at that index,
+its counter the next of the field's from 0 in the row's order, and each tree node naming its parent
+by `_id` names the parent's new one. Every field's dictionary then gives the writers it indexes,
+after its first state's adoption, indexes past that one, whatever its row names, while its first
+state stays the pure function of its value Born names. So no item takes an `_id` read before any
+reset, and the field's first start after it, keeping each `_id` the row names and indexing its
+writers past them and past the index (fields/merge.yaml, Born), mints none read before it either,
+its row emptied before the reset or not (`lean/Embedded/ResetIds.lean`, `remint_fresh`,
+`after_fresh`, `resets_fresh`; kept, an `_id` read before stood and a writer the restarted
+dictionary indexed met a retracted item's, `kept_applies`, `kept_reused`; under the greatest
+dictionary alone, a reset after one whose fields held fewer writers minted the index of a reset
+before it again, `restarted_reused`). A field the sequenced log holds names its items by writer and clock, and its first
 start compiles the empty value to its row's (fields/log.yaml, Adopted), which holds no `_id` that
 start does not mint: so its row's items are left naming none, a tree node naming its parent by its
 index among the nodes, as an insert's write names them (fields/merge.yaml, Assigned), and the
 deployment's greatest clock in the field, read off its root as the slice deletes it, is kept beside
 the field's reference (`fieldClocks`), which its next start takes and mints past, so no item takes
-an `_id` read before the reset (`unnamed_fresh`, `unnamed_refused`). A field of a row inserted after the reset keeps none, and its
+an `_id` read before the reset (`unnamed_fresh`, `unnamed_refused`); the pass that collects the
+field's row deletes it (fields/log.yaml, Collected), so a kept clock stands only while its row may
+start the field again. A field of a row inserted after the reset keeps none, and its
 first state stays the pure function of the value Assigned names. A device's write naming an item
 by an `_id` read before the reset, offline across it and replayed from its outbox, finds no item in
 the value (fields/kinds.yaml, Opaque), is refused `EMBEDDED_INVALID_ARGUMENT`, and ends a rejected
@@ -187,11 +195,20 @@ application's step that mints its rows as a function handle (`createFunctionHand
 `contracts` row. The slice that leaves the state cleared schedules that step itself, as it schedules
 its next slice (Job), so a reset ends with no device connected. A step mints a meter's worth of
 rows, by table and creation time, the line Cost holds, and where the meter runs short tells the
-component the table and the creation time it reached, which schedules the next step from there, the
-row it stopped at minted again to the same `_id`s (a row's `_id`s are a function of its order and
-the index, and a row already minted is unchanged). The last step ends the reset (Ended). Each step
-is named by its slice, so a step no longer named mints nothing, and a device's `reset` while one is
-scheduled only revives a stalled one (Begin): the rows are minted once. A hosted write while the
+component the table, the creation time and the `_id` of the row it reached, which schedules the
+next step past that row: the rows created at one time stand in the index by `_id`, so the next
+passes those up to it and mints on from the one after, and a group of rows created at one time
+larger than a step's meter is minted across steps (where that row was deleted since, the next mints
+every row of its time again: a row's `_id`s are a function of its order and the index, and a row
+already minted is unchanged). The last step ends the reset (Ended). Each step is named by its
+slice, so a step no longer named mints nothing, and every call that hands the step, a device's
+`reset` (Begin) and a hosted write (Hosted), only revives a stalled one: the rows are minted once.
+A step is a job of the component's, which scheduled it, as Convex records a job in the namespace of
+the component whose scheduler was called whatever function a handle names (convex-backend
+`crates/isolate/src/environment/udf/async_syscall.rs`, `schedule`, at da91c8a8), so the slice's
+`job` names it and a step that failed, was canceled, or that a reset begun with no handle could not
+schedule is stalled as a slice is (Job), and runs again at the next call that hands the step,
+handed again after a deploy moved it. A hosted write while the
 rows are minted writes its row as Hosted says, its items minted as the walk mints them: held as
 chunks, an item naming an `_id` not of the index past the greatest, minted under it past the
 greatest counter of the value, an item of it kept; held by the sequenced log, naming none. So a
@@ -205,8 +222,10 @@ transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each)
 takes read again as Convex reads it (convex-backend `Transaction::delete_inner` reads the document
 whole). So a slice's cost is what it reads and deletes, and a reset's is the state it clears, its
 log read once more beside each field's control (Folded), and the rows of each table holding a list
-or tree whose items name `_id`s, each read once and written where it names one (Minted), and
-one write of a field's kept clock (Ids) beside the root it deletes.
+or tree whose items name `_id`s, each read once and written where it names one (Minted), the rows
+of a creation time a step stopped in read once more by the next, and one write of a field's kept
+clock (Ids) beside the root it deletes. A hosted write while a reset runs reads its slice and job
+besides, and a dictionary giving a writer its index reads the `contracts` row once (Ids).
 
 ## Job
 

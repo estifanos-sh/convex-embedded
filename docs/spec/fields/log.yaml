@@ -1722,10 +1722,10 @@ Collected:
     `documentBytes` less a component row (or `arrayItems` rows) of them, reading nothing, so a
     delete costs the run what the application's own delete does and the share of a pass's insert
     its entry takes, and a run drops as many rows as it may write; each pass resumes and ends on its
-    own, a step walking one pass's rows; a step of the pass finds whether a row still holds documents (its fence or a field's
-    control) before it deletes them, and takes no range its transaction has no room left for. The
-    pass deletes each field's rendered, log, pages, nodes, ids, moves, keys, lists, seeds, root and
-    control documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
+    own, a step walking one pass's rows; a step of the pass finds whether a row still holds documents (its fence, a field's
+    control or kept clock) before it deletes them, and takes no range its transaction has no room left for. The
+    pass deletes each field's rendered, log, pages, nodes, ids, moves, keys, lists, seeds, root, kept
+    clock (sync/reset.md, Ids) and control documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
     concurrent wake finds it, the live mark and then the rendered document first, so a feed of a
     field being collected answers nothing from the pass's first step, as it did when the rendered
     document went first, and none reads a log the pass has begun as one a restore moved back

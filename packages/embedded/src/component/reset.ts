@@ -106,7 +106,14 @@ export class Reset {
         }
       }
     }
-    await Stamp.start(ctx, { table: "", after: 0, remint: true, ...kept() });
+    const minted = Math.max(index, row.minted === undefined ? 0 : row.minted + 1);
+    await ctx.db.patch("contracts", row._id, { minted });
+    await Stamp.start(ctx, {
+      table: "",
+      after: 0,
+      remint: true,
+      ...(minted === 0 ? {} : { index: minted }),
+    });
   }
 
   /** {@link Ids}: the deployment's greatest clock in the field `ref` clears, kept past it. */

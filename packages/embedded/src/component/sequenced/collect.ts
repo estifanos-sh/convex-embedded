@@ -25,6 +25,7 @@ type Held = Doc<
   | "fieldReached"
   | "fieldRendered"
   | "fieldRoots"
+  | "fieldClocks"
   | "fieldControl"
 >;
 type Keyed = AsyncGenerator<{ doc: Held; key: { [name: string]: Value } }>;
@@ -77,6 +78,10 @@ export class Collect {
       if (
         (await this.db
           .query("fieldControl")
+          .withIndex("by_field", (q) => q.eq("field", field))
+          .first()) !== null ||
+        (await this.db
+          .query("fieldClocks")
           .withIndex("by_field", (q) => q.eq("field", field))
           .first()) !== null
       )
@@ -139,7 +144,7 @@ export class Collect {
     return null;
   }
 
-  static readonly #RANGES = 14;
+  static readonly #RANGES = 15;
 
   /**
    * The queries that read a field's documents of one table in index order from `after`, the last
@@ -482,6 +487,16 @@ export class Collect {
         return [
           Collect.#keyed(
             db.query("fieldRoots").withIndex("by_field", (q) => {
+              const own = q.eq("field", field);
+              return after === undefined ? own : own.gte("_creationTime", after.number("time"));
+            }),
+            ({ _creationTime }) => ({ time: _creationTime }),
+          ),
+        ];
+      case 13:
+        return [
+          Collect.#keyed(
+            db.query("fieldClocks").withIndex("by_field", (q) => {
               const own = q.eq("field", field);
               return after === undefined ? own : own.gte("_creationTime", after.number("time"));
             }),

@@ -67,7 +67,8 @@ export default defineSchema({
   /**
    * The greatest clock the deployment's writer minted in a field a reset cleared, kept past it so
    * the field's next start mints past every `_id` read before (docs/spec/sync/reset.md, Ids); the
-   * start takes it.
+   * start takes it, and the collection of the field's row deletes it (docs/spec/fields/log.yaml,
+   * Collected).
    */
   fieldClocks: defineTable({ field: v.string(), clock: v.number() }).index("by_field", ["field"]),
   fieldRoots: defineTable({
@@ -257,6 +258,10 @@ export default defineSchema({
     /** The application's mutation minting its rows again once a reset cleared the state, as a
      * function handle (docs/spec/sync/reset.md, Minted). */
     remint: v.optional(v.string()),
+    /** The dictionary index the latest reset minted the rows' items again under, which every later
+     * reset mints past and every field's dictionary indexes its writers past
+     * (docs/spec/sync/reset.md, Ids). */
+    minted: v.optional(v.number()),
   }),
 
   /**
@@ -295,6 +300,7 @@ export default defineSchema({
         read: v.optional(v.literal(true)),
         index: v.optional(v.number()),
         remint: v.optional(v.literal(true)),
+        id: v.optional(v.string()),
       }),
     ),
     waits: v.optional(v.string()),

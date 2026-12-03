@@ -130,6 +130,12 @@ export type Answer =
   /** `more`: rows past the slice are left, which the handed link collects. */
   | { readonly kind: "collected"; readonly flipped: number; readonly more: boolean };
 
+/** The next index the dictionary gives, and whether it was raised to the store's floor yet. */
+interface Given {
+  n: number;
+  floored: boolean;
+}
+
 interface Flipped {
   readonly counter: number;
   readonly code: string;
@@ -187,11 +193,16 @@ export class Folding {
     for (const [at, writer] of unread.entries()) this.#named.set(writer, named[at]?.index);
   }
 
-  /** The writer dictionary's index of `writer`, given now if it has none. */
-  async #index(field: Field, writer: string, given: { n: number }): Promise<number> {
+  /** The writer dictionary's index of `writer`, given now if it has none: past the store's
+   * {@link Store.floor} unless it is an adoption's, whose index the field's chain names. */
+  async #index(field: Field, writer: string, given: Given, adoption = false): Promise<number> {
     await this.#read(field.field, [writer]);
     const held = this.#named.get(writer);
     if (held !== undefined) return held;
+    if (!adoption && !given.floored) {
+      given.n = Math.max(given.n, await this.store.floor());
+      given.floored = true;
+    }
     const index = given.n++;
     await this.store.insert("chunkNames", {
       field: field.field,
@@ -295,13 +306,13 @@ export class Folding {
     const { control, field } = opened;
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
     if (asked.value === undefined) return await this.#orphans(asked, stored);
-    const given = { n: control.writers };
+    const given: Given = { n: control.writers, floored: false };
     const counter = control.version.counter + 1;
     const from = asked.read ?? asked.value;
     await field.adopted(from);
     const chain = field.chain;
     for (const adoption of chain)
-      if ((await this.#index(field, adoption.writer.hex, given)) !== adoption.index)
+      if ((await this.#index(field, adoption.writer.hex, given, true)) !== adoption.index)
         throw new EmbeddedInvariantError("chunked: an adoption's index given apart");
     let changed = field.raw && field.digest(from) !== control.digest;
     const again = born
@@ -458,7 +469,7 @@ export class Folding {
   async #own(
     field: Field,
     row: Owned,
-    given: { n: number },
+    given: Given,
     bound: number,
     seed: string | undefined,
   ): Promise<void> {

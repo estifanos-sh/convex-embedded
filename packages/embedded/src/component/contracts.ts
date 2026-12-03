@@ -81,7 +81,6 @@ export const reset = mutation({
   },
   handler: async (ctx, { remint }) => {
     await Stamp.begin(ctx, remint);
-    await Stamp.revive(ctx);
     return null;
   },
 });
@@ -93,28 +92,46 @@ export const reminting = query({
     return { slice: v.number() };
   },
   get returns() {
-    return v.union(v.null(), v.object({ index: v.number(), table: v.string(), after: v.number() }));
+    return v.union(
+      v.null(),
+      v.object({
+        index: v.number(),
+        table: v.string(),
+        after: v.number(),
+        id: v.optional(v.string()),
+      }),
+    );
   },
   handler: async (ctx, { slice }) => {
     const resume = await Stamp.reminting(ctx.db, slice);
     if (resume === undefined) return null;
-    return { index: resume.index ?? 0, table: resume.table, after: resume.after };
+    return {
+      index: resume.index ?? 0,
+      table: resume.table,
+      after: resume.after,
+      ...(resume.id === undefined ? {} : { id: resume.id }),
+    };
   },
 });
 
 /**
- * {@link Minted}: the application's step `slice` minted its rows again up to `after` of `table`,
- * and the next step goes on from there; with no `table`, every row, which ends the reset
- * ({@link Epoch}). Nothing for a step no longer named.
+ * {@link Minted}: the application's step `slice` minted its rows again up to the row `id` of
+ * `table` created at `after`, and the next step goes on past it; with no `table`, every row, which
+ * ends the reset ({@link Epoch}). Nothing for a step no longer named.
  */
 export const reminted = mutation({
   get args() {
-    return { slice: v.number(), table: v.optional(v.string()), after: v.number() };
+    return {
+      slice: v.number(),
+      table: v.optional(v.string()),
+      after: v.number(),
+      id: v.optional(v.string()),
+    };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { slice, table, after }) => {
+  handler: async (ctx, { slice, table, after, id }) => {
     const row = await Stamp.row(ctx.db);
     const resume = await Stamp.reminting(ctx.db, slice);
     if (row === null || resume === undefined) return null;
@@ -125,6 +142,7 @@ export const reminted = mutation({
         after,
         remint: true,
         ...(resume.index === undefined ? {} : { index: resume.index }),
+        ...(id === undefined ? {} : { id }),
       });
     return null;
   },

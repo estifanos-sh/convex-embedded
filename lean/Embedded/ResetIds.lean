@@ -20,6 +20,10 @@ the row's value; Born then starts the field from that value keeping every id it 
   writer mints after it is fresh too (`after_fresh`), and a write naming an id read before the
   reset is refused (`stale_refused`): it ends a rejected revision on its device, never placed on
   another item.
+- Across several resets, each mints past the index the one before minted under as well as past the
+  field's dictionary, and every dictionary after one indexes its writers past it, so no id any era
+  held is one a later reset or writer gives (`resets_fresh`, `eras_apart`); under the dictionary's
+  size alone, resets reading 5, 2 and 5 writers mint index 5 twice (`restarted_reused`).
 -/
 
 namespace Embedded.ResetIds
@@ -143,5 +147,77 @@ theorem unnamed_refused {w c : Nat} {H : List Id} (hb : ∀ i ∈ H, i.slot = w 
   have hl : i ∉ liveIds (start (unnamed w c vs)) := fun h => unnamed_fresh hb vs i h hi
   have hd : i ∉ (start (unnamed w c vs) : St V).dead := by simp [start]
   simp [apply, hl, hd]
+
+/-! ## Several resets
+
+Each reset mints under `next`: past every index the field's dictionary gave since the reset before
+(`held`, its size), and past the index that reset minted under, which the deployment keeps and no
+reset clears (`contracts.minted`). Every dictionary after a reset indexes its writers past the index
+it minted under, so every id a field holds until the next reset names that index or one past it
+(`After`). -/
+
+/-- The index a reset mints under, `m` the one the reset before minted under. -/
+def next (m : Option Nat) (held : Nat) : Nat :=
+  match m with
+  | none => held
+  | some p => max held (p + 1)
+
+theorem next_held (m : Option Nat) (held : Nat) : held ≤ next m held := by
+  cases m with
+  | none => simp [next]
+  | some p => simp only [next]; omega
+
+theorem next_minted (p held : Nat) : p < next (some p) held := by
+  simp [next]
+  omega
+
+/-- The indexes a sequence of resets mints under, each reading its dictionary's size from `hs`. -/
+def mints : Option Nat → List Nat → List Nat
+  | _, [] => []
+  | m, h :: hs => next m h :: mints (some (next m h)) hs
+
+/-- Every later reset mints past an earlier one. -/
+theorem mints_past (p : Nat) (hs : List Nat) : ∀ q ∈ mints (some p) hs, p < q := by
+  induction hs generalizing p with
+  | nil => simp [mints]
+  | cons h hs ih =>
+    intro q hq
+    simp only [mints, List.mem_cons] at hq
+    have hn := next_minted p h
+    rcases hq with rfl | hq
+    · exact hn
+    · have := ih (next (some p) h) q hq
+      omega
+
+/-- What the field holds after a reset minting under `n`: ids naming `n` or past it. -/
+def After (n : Nat) (H : List Id) : Prop := ∀ i ∈ H, n ≤ i.slot
+
+/-- No id a field held before a reset, `H` below its dictionary's size `held`, is one any later
+reset mints or any writer a dictionary after one indexes: each names an index at or past the next
+reset's, past `held`. -/
+theorem resets_fresh {held : Nat} {H : List Id} (hb : Below held H) (m : Option Nat)
+    (hs : List Nat) (q : Nat) (hq : q ∈ mints m (held :: hs)) (i : Id) (hi : q ≤ i.slot) :
+    i ∉ H := by
+  intro hH
+  have hlt := hb _ hH
+  have hn := next_held m held
+  simp only [mints, List.mem_cons] at hq
+  rcases hq with rfl | hq
+  · omega
+  · have := mints_past (next m held) hs q hq
+    omega
+
+/-- So the field's ids across every reset are told apart: an era after a later reset holds none
+of an earlier era's. -/
+theorem eras_apart {held : Nat} {H H' : List Id} (hb : Below held H) (m : Option Nat)
+    (hs : List Nat) (q : Nat) (hq : q ∈ mints m (held :: hs)) (ha : After q H') :
+    ∀ i ∈ H', i ∉ H := fun i hi => resets_fresh hb m hs q hq i (ha i hi)
+
+/-- Minting under the dictionary's size alone, as a reset after one whose fields held fewer writers
+reads it, mints the index of a reset two before again: three resets reading 5, 2 and 5 writers
+mint item 0 under index 5 twice, which `next` mints under 5, 6 and 7. -/
+theorem restarted_reused :
+    ([5, 2, 5] : List Nat)[0]? = ([5, 2, 5] : List Nat)[2]? ∧ mints none [5, 2, 5] = [5, 6, 7] := by
+  decide
 
 end Embedded.ResetIds

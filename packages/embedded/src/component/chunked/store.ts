@@ -93,6 +93,9 @@ export interface Store extends Reads, Writes {
   /** {@link Front}: the greatest low each of `writers` stated, 0 for none, read on a stale
    * snapshot outside the read set: a stale low is never above the one its row holds now. */
   lows(writers: readonly string[]): Promise<number[]>;
+  /** The first dictionary index a writer may take: past the one the latest reset minted the rows'
+   * items again under (docs/spec/sync/reset.md, Ids), 0 before any. */
+  floor(): Promise<number>;
 }
 
 /** {@link Store} over a Convex mutation's `ctx.db`; `rowIds` as `ConvexReads` takes it. */
@@ -132,6 +135,11 @@ export class ConvexStore extends ConvexReads implements Store {
       { writers: [...writers] },
       { useStaleSnapshot: true },
     );
+  }
+
+  async floor(): Promise<number> {
+    const minted = (await this.writer.db.query("contracts").first())?.minted;
+    return minted === undefined ? 0 : minted + 1;
   }
 
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {

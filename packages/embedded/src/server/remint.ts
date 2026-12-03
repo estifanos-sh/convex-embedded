@@ -59,23 +59,43 @@ export class Remint {
       tables.findIndex(([table]) => table === owed.table),
     );
     for (const [table, fields] of tables.slice(from)) {
-      const after = table === owed.table ? owed.after : 0;
+      const resumed = table === owed.table ? owed : undefined;
+      const after = resumed?.after ?? 0;
+      let passed =
+        resumed?.id === undefined || !(await this.#holds(table, after, resumed.id))
+          ? undefined
+          : resumed.id;
       for await (const row of ctx.db
         .query(table)
         .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
+        const created = typeof row._creationTime === "number" ? row._creationTime : after;
+        const id = typeof row._id === "string" ? row._id : undefined;
+        if (passed !== undefined && created === after) {
+          if (id === passed) passed = undefined;
+          continue;
+        }
+        passed = undefined;
         await this.#row(table, row, fields, owed.index);
-        const created = row._creationTime;
         if ((await meter.shortfall(line)) !== undefined) {
           await ctx.runMutation(component.contracts.reminted, {
             slice,
             table,
-            after: typeof created === "number" ? created : after,
+            after: created,
+            ...(id === undefined ? {} : { id }),
           });
           return;
         }
       }
     }
     await ctx.runMutation(component.contracts.reminted, { slice, after: 0 });
+  }
+
+  /** Whether the row `id` of `table` stands, created at `after`: where it was deleted since a step
+   * stopped at it, the next goes over every row created then again, each minted as it was. */
+  async #holds(table: string, after: number, id: string): Promise<boolean> {
+    const normal = this.ctx.db.normalizeId(table, id);
+    const row = normal === null ? null : await this.ctx.db.get(table, normal);
+    return row?._creationTime === after;
   }
 
   async #row(

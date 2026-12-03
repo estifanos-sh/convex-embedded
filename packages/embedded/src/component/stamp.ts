@@ -36,7 +36,12 @@ export interface Resume {
   /** {@link Ids}: the component's state is cleared, and the application's rows from `table` and
    * `after` are minted again ({@link Minted}). */
   readonly remint?: true;
+  /** {@link Minted}: the last row of `table` minted again, created at `after`, which rows created
+   * at the same time stand before or after in the index. */
+  readonly id?: string;
 }
+
+const HANDLE = "function://";
 
 export const CLEARED = [
   "fieldControl",
@@ -192,11 +197,14 @@ export class Stamp {
     if (standing === "stale") await Stamp.start(ctx);
   }
 
-  /** {@link Minted}: `remint` kept on the `contracts` row, where it names another or none. */
+  /** {@link Minted}: `remint` kept on the `contracts` row, where it names another or none, and a
+   * stalled reset revived under it: every call that hands it is an event a stalled step waits on,
+   * a step that failed, or one a reset begun with no handle could not schedule. */
   static async #hand(this: void, ctx: MutationCtx, remint: string | undefined): Promise<void> {
     const row = await Stamp.row(ctx.db);
     if (remint !== undefined && row !== null && row.remint !== remint)
       await ctx.db.patch("contracts", row._id, { remint });
+    await Stamp.revive(ctx);
   }
 
   /**
@@ -247,7 +255,12 @@ export class Stamp {
   /**
    * Whether the reset runs with no slice to run next: the one named beside the stamp failed, was
    * canceled, or is gone, and waits on no settle ({@link Folded}). A query reading it is run again
-   * when that slice's state moves.
+   * when that slice's state moves. The job is the component's own, the application's step
+   * included: Convex records a job in the namespace of the component that schedules it, whatever
+   * function a handle names (convex-backend `crates/isolate/src/environment/udf/async_syscall.rs`,
+   * `schedule`, `VirtualSchedulerModel::new(tx, scheduling_component.into())`, and
+   * `crates/application/src/scheduled_jobs/mod.rs`, the job's state moved in the namespace of its
+   * id's table, at da91c8a8).
    */
   static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
     const row = await Stamp.row(db);
@@ -286,12 +299,13 @@ export class Stamp {
     return remint !== undefined && Stamp.#handed(remint) ? remint : undefined;
   }
 
-  /** The handle `createFunctionHandle` gave the application, which `contracts` keeps as text. */
+  /** The handle `createFunctionHandle` gave the application, which `contracts` keeps as text
+   * (convex-js `server/components/paths.ts`, `isFunctionHandle`). */
   static #handed(
     this: void,
     remint: string,
   ): remint is FunctionHandle<"mutation", { slice: number }> {
-    return remint.length > 0;
+    return remint.startsWith(HANDLE) && remint.length > HANDLE.length;
   }
 
   /**
