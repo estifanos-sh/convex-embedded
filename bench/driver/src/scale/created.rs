@@ -76,17 +76,14 @@ fn queued(store: &EmbeddedStore, rows: usize) -> Result<(), storage::StorageErro
     Ok(())
 }
 
-/// The record's answer: each row the device's own by its place, its inserts by place.
+/// The record's answer: every row the device's own, as one `same` run, its inserts by place
+/// (docs/spec/sync/push.yaml, Answered).
 fn answer(rows: usize) -> String {
-    let same = (0..rows)
-        .map(|at| format!(r#"{{"at":{at}}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
     let inserts = (0..rows)
         .map(|at| format!(r#""{}""#, hosted(at)))
         .collect::<Vec<_>>()
         .join(",");
-    format!(r#"{{"outcome":"none","rows":[[{same}]],"effects":{{"inserts":[[{inserts}]]}}}}"#)
+    format!(r#"{{"outcome":"none","same":[[0,{rows}]],"effects":{{"inserts":[[{inserts}]]}}}}"#)
 }
 
 /// The page's changes: every row whole, as the deployment holds it.

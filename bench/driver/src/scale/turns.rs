@@ -112,7 +112,11 @@ fn idle(dir: &Path, n: usize) -> Result<(u64, u64), String> {
 }
 
 /// What a turn allocates when one of `n` held fields, each with its records answered and not
-/// yet folded, has its chunks answered.
+/// yet folded, has its chunks answered. Each answer files its record's insert under a hosted id
+/// and leaves its row as sent (docs/spec/sync/push.yaml, Answered), so every row stands and no
+/// fallen field is counted again in the turn (docs/spec/fields/sequencer.yaml, Lag); the chunks
+/// read answered is the last one added, the field's read under the hosted id its settle refiled
+/// it to.
 fn answering(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("answering-{n}"))?;
     written(&store, n, 1)?;
@@ -123,6 +127,7 @@ fn answering(dir: &Path, n: usize) -> Result<u64, String> {
     let mut chunks = None;
     let mut markers = None;
     let mut version = 0;
+    let mut hosted = 900_000;
     let mut sent = flight;
     for effect in &sent {
         let Effect::Send { frame, .. } = effect else {
@@ -136,8 +141,18 @@ fn answering(dir: &Path, n: usize) -> Result<u64, String> {
             .flatten()
         {
             let counter = record["c"].as_i64().unwrap_or(0);
+            let inserts = record["i"]
+                .as_str()
+                .into_iter()
+                .flat_map(|ids| ids.split(','))
+                .map(|_| {
+                    hosted += 1;
+                    format!(r#""{}""#, super::store::convex_id(hosted))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
             answers.push(format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"same":[[0,1]],"effects":{{"inserts":[[{inserts}]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));
         }
     }
@@ -164,7 +179,7 @@ fn answering(dir: &Path, n: usize) -> Result<u64, String> {
                 continue;
             }
             match change["args"][0]["request"]["kind"].as_str() {
-                Some("chunks") if chunks.is_none() => chunks = change["queryId"].as_u64(),
+                Some("chunks") => chunks = change["queryId"].as_u64(),
                 Some("markers") if markers.is_none() => markers = change["queryId"].as_u64(),
                 _ => {}
             }

@@ -236,9 +236,9 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
 }
 
 /// docs/spec/sync/pages.yaml, Echo, and docs/spec/sync/peers.yaml, Placed: another member's
-/// insert placed here, then `k` verdicts from a link naming its row under a forged hosted id: no
-/// verdict files a pair; the driver's one resolve names the row once, and the deployment's answer
-/// files the true pair. `[resolves, rows named, request bytes, forged filed, true filed]`.
+/// insert placed here, its author listed (docs/spec/sync/peers.yaml, Bounded), then `k` verdicts
+/// from a link naming its row under a forged hosted id: no verdict files a pair; the driver's one
+/// resolve names the row once, and the deployment's answer files the true pair. `[resolves, rows named, request bytes, forged filed, true filed]`.
 fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
     use remote::link::wire::{Message, Verdict};
     let (store, mut entropy) = store(dir, &format!("adopted-peered-{k}"))?;
@@ -286,6 +286,8 @@ fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
     let seed = seal::Seed::take(vec![1; 32]).ok_or("a seed")?;
     let mut links =
         remote::link::Links::open(&store, 0, seed, true).map_err(|error| error.to_string())?;
+    let author = seal::Seed::take(vec![2; 32]).ok_or("a seed")?.key();
+    links.listed(std::collections::BTreeMap::from([(1, author)]));
     links
         .opened(&store, 9, [9; 32])
         .map_err(|error| error.to_string())?;
