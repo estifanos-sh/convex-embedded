@@ -73,25 +73,26 @@ export const LIMITS_DECLARATION = {
   /**
    * What a push holds back for each record it runs (`component/meter.ts`, `SETTLE`):
    * `settle*`, what settling a refused record reads after its run, its one component call, of the
-   * module the call's admit loaded, so it starts free, on the admission row the call holds
+   * module the call's admit loaded, whose start spends that module's reused context again (the
+   * component's 5 index ranges, 2026-11-25), on the admission row the call holds
    * (`mutations/replay.yaml`, Held): a new replica's root's last ancestry row, which its settle
    * files the replica beside, or a resent record's receipt, one component row
-   * (`componentRowBytes`), read by reasoning from `component/sequenced/replicas.ts` `open` and
-   * `settle` (2026-11-28, not yet counted on a deployment);
+   * (`componentRowBytes`) and its range, read by reasoning from `component/sequenced/replicas.ts`
+   * `open` and `settle` (2026-11-28, not yet counted on a deployment);
    * `staleIndexRanges`, what a stale read of the rows a refused record's fields name
    * costs the push (3 on a cloud deployment, 2026-11-25), each row read again besides as large as a
-   * document may be; `callIndexRanges`, what the transaction holds free as a run's first nested
-   * call of a module starts: the most a record's first two calls' modules read together on a
-   * cloud deployment, its transport's 12 index ranges and the component's 5 (2026-11-25), so it
-   * holds any one call's load; every call besides, the first and each later one, spends its
-   * module's reused context, which the build counts into the pack beside each function
+   * document may be; `callIndexRanges`, what the transaction holds free as each nested call a
+   * run makes starts: the most a record's first two calls' modules read
+   * together on a cloud deployment, its transport's 12 index ranges and the component's 5
+   * (2026-11-25), so it holds any one call's load; every call, the first and each later one,
+   * spends its module's reused context, which the build counts into the pack beside each function
    * (`docs/spec/runtime/limits/transactions.yaml`, Guarded);
-   * checked as the call starts, never held to the end. A device's run of a record it will push,
+   * checked as each call starts, never held to the end. A device's run of a record it will push,
    * and of a page, checks the same.
    */
   settleDocumentsRead: 1,
   settleBytesRead: 256,
-  settleIndexRanges: 1,
+  settleIndexRanges: 6,
   staleIndexRanges: 3,
   callIndexRanges: 17,
   /**
@@ -128,7 +129,8 @@ export const LIMITS_DECLARATION = {
    * two rows (`start*`), 2 documents of a component row's bytes each, its settle after the
    * handler reading none, a row the record inserted among them, which it answers from the value
    * its insert wrote (`docs/spec/sync/push.yaml`, Answered), a component call of the module the admit loaded on the admission row
-   * the call holds (`mutations/replay.yaml`, Held), so it starts free and loads and reads nothing,
+   * the call holds (`mutations/replay.yaml`, Held), so it loads and reads nothing but its module's
+   * context, which it spends again as it starts (`settleIndexRanges`),
    * the 2 rows it writes, its receipt and the replica's admission row with its acknowledgement,
    * and a new replica's ancestry besides, one row while no record of the replica was answered,
    * within the bytes, and the one job it schedules to retire the receipts that acknowledgement

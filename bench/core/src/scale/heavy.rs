@@ -127,6 +127,22 @@ impl Socket {
         name: &str,
         args: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        let response = self.respond(name, args)?;
+        if response["success"] == true {
+            Ok(response["result"].clone())
+        } else {
+            Err(format!("{name} answered {response}"))
+        }
+    }
+
+    /// The response the deployment answers mutation `name` with, run as [`Self::write`] runs it,
+    /// failed or not; a refusal only where it closed that client's socket instead, as a lost
+    /// transaction does.
+    pub(super) fn respond(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
         let frame = serde_json::json!({
             "type": "Mutation",
             "requestId": 0,
@@ -135,6 +151,10 @@ impl Socket {
         });
         let line = serde_json::json!({ "other": frame.to_string() }).to_string();
         let answered = self.exchange(&line)?;
+        if let Some((code, reason)) = self.closed.take() {
+            self.closes.push(reason.clone());
+            return Err(format!("{name} closed its socket {code}: {reason}"));
+        }
         let response: serde_json::Value = answered
             .first()
             .and_then(|text| serde_json::from_str(text).ok())
@@ -142,11 +162,7 @@ impl Socket {
         self.spent = response["spent"]["read"]
             .as_u64()
             .zip(response["spent"]["written"].as_u64());
-        if response["success"] == true {
-            Ok(response["result"].clone())
-        } else {
-            Err(format!("{name} answered {:?}", answered.first()))
-        }
+        Ok(response)
     }
 
     /// The frames the deployment answers `frame` with over a connection of its own, a new

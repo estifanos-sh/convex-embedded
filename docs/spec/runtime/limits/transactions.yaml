@@ -146,7 +146,9 @@ Replay:
     (mutations/admission.yaml, Bound), a replica admitted before bound by its admission row alone,
     a new one by its root's last ancestry row, and the answers the push asked again
     (mutations/admission.yaml, Asked); every settle of the call after it, where the call admitted, a replay's or a
-    refusal's, is a call of the module it loaded, so it starts free (Guarded), on the admission row
+    refusal's, is a call of the module it loaded, which spends that module's context again as it
+    starts (Guarded), within what the push holds back for the settle (`settleIndexRanges`, the
+    component's context and the settle's own range), on the admission row
     the call holds (mutations/replay.yaml, Held), the stamp and the bind standing in the same
     transaction: it reads no row of the replica's but a new replica's root's last ancestry row,
     which it files the replica beside, and a field's capability check reads the secret once. A replay runs on what its push left less a refusal's settling cost: a
@@ -200,12 +202,12 @@ Replay:
 
 Guarded:
   rule: >-
-    A run's first nested call of each module, in a replicated run, starts only while the
-    transaction holds a call's load (`callIndexRanges`) back, else it is refused
+    Every nested call of a replicated run, its first of a module and each later one, starts only
+    while the transaction holds a call's load (`callIndexRanges`) back, else it is refused
     `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a limit as
-    its modules load fails the transaction uncatchably; the run's later calls of a function of that
-    module, and a replay's calls of the component module its push's admit loaded (Replay), load
-    nothing and start free. Each call is checked once, as it starts, never held to the end. Every
+    its context's reads apply fails the transaction uncatchably; only the push's settles and births
+    (Replay; fields/log.yaml, Born) start on what the push holds back for them instead. Each call is
+    checked once, as it starts, never held to the end. Every
     call of a module that keeps its context, the record's own, a nested call's and a component
     call's, its first and each later one, spends that module's context reads as it starts, for
     Convex adds a context's reads to the transaction by count at each call, whatever the
@@ -218,11 +220,11 @@ Guarded:
     the snapshot spent as the read it stands for (fields/log.yaml, Snapshot), so where a push read
     `B` changes no outcome the handler sees, and that check covers the module the call reaches (a
     replicated mutation's transport); a call the deployment makes of its component counts it
-    as Convex does, once a transaction for each module, the modules a handler's check covered
-    among them. The device checks the same at each nested call of its run of a record, a dry
-    run's too, and of a page, beside what the replay is predicted to spend, and checks the
-    deployment's own calls it predicts (a lookup, a collection pass) at each; the replay's settle
-    after the handler starts free, its module loaded by the admit (Replay); a run with no record, a job a device that does
+    as Convex does, at each call, but the one call a handler's check covered. The device checks the
+    same at each nested call of its run of a record, a dry run's too, and of a page, beside what the
+    replay is predicted to spend, and checks the deployment's own calls it predicts (a lookup, a
+    collection pass) at each; the replay's settle after the handler starts on what the push holds
+    back for it (Replay); a run with no record, a job a device that does
     not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none.
   from: [Convex, Predicted, principles.Deterministic]
   checked: [ceiling]

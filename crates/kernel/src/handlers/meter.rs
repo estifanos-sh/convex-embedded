@@ -538,10 +538,6 @@ pub(crate) struct Meter {
     paged: [u64; 2],
     /// The functions whose modules the transaction loaded.
     loaded: FxHashSet<String>,
-    /// The functions each open run of a guarded transaction called, its own first and each nested
-    /// application call it is in after it, innermost last (docs/spec/runtime/limits/transactions.yaml,
-    /// Guarded).
-    runs: Vec<FxHashSet<String>>,
 }
 
 impl Meter {
@@ -564,7 +560,6 @@ impl Meter {
             page: false,
             paged: [0; 2],
             loaded: FxHashSet::default(),
-            runs: Vec::new(),
         }
     }
 
@@ -584,7 +579,6 @@ impl Meter {
             *held = (*held).min(metric.limit().saturating_sub(overhead as u64));
         }
         self.page = true;
-        self.runs = vec![FxHashSet::default()];
     }
 
     /// Holds the run to its record's replay from here on, starting with what the push spends and
@@ -593,9 +587,11 @@ impl Meter {
     /// call, before any handler, which loads the component and reads the stamp's row and the
     /// replica's admission, and stamps the state only while the device's pushes name no epoch; the
     /// load of the record's own call and the `context` its module's reused context adds
-    /// (docs/spec/runtime/limits/transactions.yaml, Guarded); the replay's settle and what settling the record refused
-    /// reads, calls of the module the admit loaded on the admission row the call holds
-    /// (docs/spec/mutations/replay.yaml, Held), so neither loads nor reads that row; while no
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded); the replay's settle, or the refusal's,
+    /// a call of the module the admit loaded on the admission row the call holds
+    /// (docs/spec/mutations/replay.yaml, Held), which spends that module's context again as it
+    /// starts and reads no more than the push holds back for it; and what settling the record
+    /// refused reads; while no
     /// record of the replica was answered, its root's last ancestry row, which its bind and each
     /// of the two settles read, and its ancestry's write; the stamp's writes; then the binding of
     /// `args`. No call's load is held to the end: each call checks it as it starts
@@ -607,7 +603,6 @@ impl Meter {
         context: usize,
     ) -> Result<(), StorageError> {
         self.replay = Some(Replay::default());
-        self.runs = vec![FxHashSet::default()];
         let stamped = usize::from(!held.epoch);
         let ancestry = usize::from(!held.answered);
         let filed = 3 * ancestry;
@@ -626,6 +621,7 @@ impl Meter {
                     + stamped * Limits::STAMP_INDEX_RANGES
                     + Limits::LOAD_INDEX_RANGES
                     + context
+                    + Limits::SETTLE_INDEX_RANGES
                     + filed * Limits::SETTLE_INDEX_RANGES,
             ),
             (
@@ -663,7 +659,7 @@ impl Meter {
             return Ok(());
         }
         let load = Self::load(&mut self.loaded, NAMED);
-        self.guarded()?;
+        self.guarded(0)?;
         self.predict(&[
             (Metric::DatabaseQueries, load + added[0]),
             (Metric::DocumentsRead, added[1]),
@@ -724,18 +720,11 @@ impl Meter {
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded: refuses a call unless the transaction
-    /// holds a call's load free, beside what the replay is predicted to spend.
-    fn guarded(&self) -> Result<(), StorageError> {
-        self.reserve(&[(Metric::DatabaseQueries, Limits::CALL_INDEX_RANGES as u64)])
-    }
-
-    /// The module `name` (`module:function`, a component's too) is in, which a transaction
-    /// loads once, as the deployment's guard keys its calls (`component/meter.ts`, `guard`).
-    fn module(name: &str) -> &str {
-        match name.rsplit_once(':') {
-            Some((module, _)) => module,
-            None => name,
-        }
+    /// holds a call's load free, and the `context` its module's reused context adds where that is
+    /// more, beside what the replay is predicted to spend.
+    fn guarded(&self, context: usize) -> Result<(), StorageError> {
+        let held = Limits::CALL_INDEX_RANGES.max(context);
+        self.reserve(&[(Metric::DatabaseQueries, held as u64)])
     }
 
     /// The index ranges loading `name`'s modules reads: its load the first time, none after.
@@ -1016,7 +1005,7 @@ impl Meter {
         frame.pass_rows += 1;
         frame.pass_bytes += entry;
         let load = Self::load(&mut self.loaded, COLLECT);
-        self.guarded()?;
+        self.guarded(0)?;
         self.predict(&[
             (Metric::DatabaseQueries, load),
             (Metric::DocumentsWritten, first),
@@ -1097,7 +1086,7 @@ impl Meter {
             }
         }
         let load = Self::load(&mut self.loaded, LINEAGES);
-        self.guarded()?;
+        self.guarded(0)?;
         self.predict(&[
             (
                 Metric::DatabaseQueries,
@@ -1109,8 +1098,9 @@ impl Meter {
     }
 
     /// A nested call of `name` in a guarded run, a replay's or a page's: refused unless a call's load
-    /// is free where it is the first call of `name` its run makes, as the deployment's guard of that
-    /// run holds it (docs/spec/runtime/limits/transactions.yaml, Guarded); then the modules it loads,
+    /// is free, or its module's `context` where that is more, at every call, for each spends its
+    /// module's context again as it starts (docs/spec/runtime/limits/transactions.yaml, Guarded);
+    /// then the modules it loads,
     /// once a function, since a call's reads of them merge with the last's, and its module's
     /// `context` at every call, which Convex adds by count, both of which a
     /// page's run spends and a replay predicts; for a replay, besides, for a mutation of the component's, the
@@ -1134,14 +1124,7 @@ impl Meter {
         if replaying && !component {
             self.seat()?;
         }
-        let module = Self::module(name);
-        let first = self.runs.last().is_none_or(|run| !run.contains(module));
-        if first {
-            self.guarded()?;
-            if let Some(run) = self.runs.last_mut() {
-                run.insert(module.to_owned());
-            }
-        }
+        self.guarded(context)?;
         let load = Self::load(&mut self.loaded, name) + context;
         if replaying {
             self.predict(&[(Metric::DatabaseQueries, load)])?;
@@ -1159,12 +1142,9 @@ impl Meter {
                 i64::try_from(load).unwrap_or(i64::MAX),
             )])?;
         }
-        if !component {
-            if let Some(replay) = &mut self.replay {
-                Self::frame(replay)?;
-                replay.frames.push(Frame::default());
-            }
-            self.runs.push(FxHashSet::default());
+        if !component && let Some(replay) = &mut self.replay {
+            Self::frame(replay)?;
+            replay.frames.push(Frame::default());
         }
         Ok(())
     }
@@ -1191,9 +1171,6 @@ impl Meter {
             && replay.frames.len() > 1
         {
             replay.frames.pop();
-        }
-        if self.runs.len() > 1 {
-            self.runs.pop();
         }
     }
 
@@ -1229,9 +1206,6 @@ impl Meter {
             } else {
                 None
             };
-        }
-        if self.runs.len() > 1 {
-            self.runs.pop();
         }
     }
 

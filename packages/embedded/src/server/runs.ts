@@ -95,11 +95,11 @@ export class Runs {
     const opened: Opened = { count: 1, ...(lone === true || room === undefined ? {} : { room }) };
     const first =
       records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
-    const admitted =
-      first === undefined || common.admission === undefined
+    const settles =
+      first === undefined
         ? []
-        : [first.installation.component.fields.admit];
-    const guarded = Meter.guard(this.ctx, opened, admitted);
+        : [first.installation.component.fields.push, first.installation.component.fields.rendered];
+    const guarded = Meter.guard(this.ctx, opened, settles);
     const meter = new Meter(this.ctx);
     const answers: Replayed[] = [];
     const pending: Pending[] = [];
@@ -219,7 +219,7 @@ export class Runs {
         marks.add("validate", validating);
         const replaying = marks.now();
         const replayed = await target.replay(
-          Transport.ctx(Meter.guard(this.ctx, opened, admitted), "public", record.functionName),
+          Transport.ctx(Meter.guard(this.ctx, opened, settles), "public", record.functionName),
           record.functionName,
           record.args,
           {

@@ -155,13 +155,10 @@ export class Replays {
       ...(room === undefined ? {} : { room }),
     };
     const guarded = Transport.ctx(
-      Meter.guard(
-        ctx,
-        opened,
-        "replay" in transport && transport.replay.admission !== undefined
-          ? [installation.component.fields.admit]
-          : [],
-      ),
+      Meter.guard(ctx, opened, [
+        installation.component.fields.push,
+        installation.component.fields.rendered,
+      ]),
       this.replayable ? "public" : "internal",
     );
     if ("join" in transport) return await this.joined(guarded, authored, transport.join, opened);

@@ -180,7 +180,8 @@ export class Call {
     this.#writer = Writer.replica(request.replicaId).bytes.slice().buffer;
     this.#meter = new Meter(ctx);
     this.#calling = this.#marks.now();
-    this.#guarded = Meter.guard(ctx, this.#opened);
+    const { fields } = installation.component;
+    this.#guarded = Meter.guard(ctx, this.#opened, [fields.refuse, fields.resent, fields.born]);
     this.#lineages = new Lineages(this.#guarded, installation);
     this.#plan = new Plan(
       ctx,

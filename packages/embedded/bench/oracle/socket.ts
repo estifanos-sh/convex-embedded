@@ -23,9 +23,9 @@
  * when another call on it (an action whose nested mutation crossed a limit) lost its transaction
  * while that mutation waited, or a new connection
  * (`{"connect": true}`, which clears the query set as a new session's); one JSON line
- * out the frames it answers (`{"frames": [text]}`), and the close a lost transaction ends the
- * core's socket with (`"closed": {code, reason}`, Convex's 1011 and the error's short code, its
- * frames none); to another client's mutation its response
+ * out the frames it answers (`{"frames": [text]}`), and the close a lost transaction ends its
+ * session's socket with, the core's or another client's (`"closed": {code, reason}`, Convex's 1011
+ * and the error's short code, its frames none); to another client's mutation its response
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
  * the scheduled jobs run so far by name and the documents they read and wrote (`{"frames": [],
  * "ran": {name: runs}, "jobs": {runs, read, written}}`); `{"written": true}` the bytes every
@@ -37,9 +37,11 @@
  * the index ranges and point reads it spent, on stderr at the end.
  */
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
+import { Contexts } from "../../src/bundler/contexts";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EmbeddedInvariantError } from "../../src/lib/error";
@@ -116,7 +118,8 @@ class Socket {
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<string, { runs: number; ranges: number; gets: number }>();
 
-  constructor() {
+  /** `contexts`: each module's context reads, as the build counts them into the application's pack. */
+  constructor(contexts: Readonly<Record<string, number>>) {
     const installation = new Installation({
       component: components.embedded,
       manifest: embeddedManifest,
@@ -128,7 +131,7 @@ class Socket {
       new Map(tables.map((table, at) => [table, 10_001 + at])),
       installation.indexes,
     );
-    this.#registry = new Registry(this.#store);
+    this.#registry = new Registry(this.#store, contexts);
     this.#registry.add("embedded:push", push);
     this.#registry.add("embedded:pull", pull);
     for (const [module, app, transport] of [
@@ -283,7 +286,7 @@ class Socket {
       };
     }
     const lost = this.#store.lost;
-    if (lost !== undefined && own) {
+    if (lost !== undefined) {
       this.closed = { code: Socket.INTERNAL, reason: lost };
       return [];
     }
@@ -400,7 +403,10 @@ class Socket {
   }
 }
 
-const socket = new Socket();
+// The built `socket.mjs` lives in the package's `node_modules/.cache/oracle-build`.
+const convexDir = fileURLToPath(new URL("../../../bench/linear/convex", import.meta.url));
+const contexts = await Contexts.open(convexDir, `${convexDir}/_embedded/transport`, new Set());
+const socket = new Socket(contexts.reads);
 const quiet = { log: console.log, info: console.info, warn: console.warn, error: console.error };
 const said = (...args: unknown[]): void => {
   if (process.env.SOCKET_DEBUG !== undefined)

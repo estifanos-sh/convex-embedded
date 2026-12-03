@@ -75,8 +75,8 @@ export interface Opened {
   /** The contexts the push handed a record's replay, its transport among them; none for a call's first record. */
   room?: number;
   past?: Error;
-  /** {@link Guarded}: the modules whose first call the transaction checked, whose later calls start free. */
-  loaded?: Set<string>;
+  /** {@link Guarded}: the modules a handler's check covered, each for the one call it checked. */
+  covered?: Set<string>;
 }
 
 /**
@@ -109,10 +109,10 @@ export class Meter {
 
   /**
    * {@link Replay}: what a push reads after a replay to settle the record refused, a call of the
-   * component's module its admit loaded at the call's start, so it starts free ({@link Guarded}),
-   * on the admission row the call holds: a new replica's last ancestry row, or a resent record's
-   * receipt. A refused replay's writes roll back and its reads stay counted, so only reads are
-   * reserved.
+   * component's module its admit loaded at the call's start, which spends that module's context
+   * again as it starts ({@link Guarded}), on the admission row the call holds: a new replica's last
+   * ancestry row, or a resent record's receipt. A refused replay's writes roll back and its reads
+   * stay counted, so only reads are reserved.
    */
   static readonly SETTLE: Partial<Usage> = {
     documentsRead: LIMITS.settleDocumentsRead,
@@ -166,9 +166,10 @@ export class Meter {
 
   /**
    * What a nested call reads before its handler runs: its function's module, its component and
-   * the modules it imports, which Convex merges into the transaction at its first call and reads
-   * again for none after (`callIndexRanges`, measured on a cloud deployment), held back past each.
-   * A nested call that crosses a limit there fails the whole transaction, uncatchably
+   * the modules it imports, which Convex merges into the transaction at every call as it applies
+   * the reads that built the module's reused context (`callIndexRanges`, measured on a cloud
+   * deployment), held back past each. A nested call that crosses a limit there fails the whole
+   * transaction, uncatchably
    * (convex-backend `isolate/src/environment/udf/async_syscall.rs` `run_udf` upgrades its error to
    * a system error), so none starts without it ({@link guard}).
    */
@@ -380,22 +381,23 @@ export class Meter {
   }
 
   /**
-   * `ctx` whose first nested call of each module starts only while the transaction holds
-   * {@link CALL} back, and is refused `limitExceeded` otherwise, typed and catchable, naming the
-   * limit it would cross; a later call of a module `ctx` called, or of one of `loaded`, the
-   * functions whose modules the transaction loaded before `ctx` runs, loads nothing and starts free.
+   * `ctx` whose every nested call starts only while the transaction holds {@link CALL} back, and
+   * is refused `limitExceeded` otherwise, typed and catchable, naming the limit it would cross, for
+   * each call spends its module's context again as it starts; a call a handler's check covered is
+   * not checked twice, and a call of one of `settles`, which the push holds back what they spend
+   * for (its settles, {@link SETTLE}, and its births, {@link born}), starts on that reserve.
    */
-  static guard(this: void, ctx: Ctx, opened?: Opened, loaded?: readonly unknown[]): Ctx;
-  static guard(this: void, ctx: Reader, opened?: Opened, loaded?: readonly unknown[]): Reader;
+  static guard(this: void, ctx: Ctx, opened?: Opened, settles?: readonly unknown[]): Ctx;
+  static guard(this: void, ctx: Reader, opened?: Opened, settles?: readonly unknown[]): Reader;
   static guard(
     this: void,
     ctx: Ctx | Reader,
     opened?: Opened,
-    loaded: readonly unknown[] = [],
+    settles: readonly unknown[] = [],
   ): Ctx | Reader {
     const meter = new Meter(ctx);
-    const called = opened === undefined ? new Set<string>() : (opened.loaded ??= new Set());
-    for (const reference of loaded) called.add(Meter.module(reference));
+    const covered = opened === undefined ? new Set<string>() : (opened.covered ??= new Set());
+    const free = new Set(settles.map((reference) => Meter.#path(reference)));
     const runQuery = async <
       Query extends
         | FunctionReference<"query", "public" | "internal">
@@ -404,7 +406,7 @@ export class Meter {
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
-      await meter.#call(called, Meter.module(query));
+      await meter.#call(covered, free, query);
       Meter.#open(opened);
       return await ctx.runQuery(query, ...args);
     };
@@ -417,7 +419,7 @@ export class Meter {
       mutation: Mutation,
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
-      await meter.#call(called, Meter.module(mutation));
+      await meter.#call(covered, free, mutation);
       Meter.#open(opened);
       return await ctx.runMutation(mutation, ...args);
     };
@@ -446,10 +448,15 @@ export class Meter {
       : undefined;
   }
 
-  async #call(called: Set<string>, module: string): Promise<void> {
-    if (called.has(module)) return;
+  async #call(covered: Set<string>, free: ReadonlySet<string>, called: unknown): Promise<void> {
+    if (covered.delete(Meter.module(called)) || free.has(Meter.#path(called))) return;
     await this.hold(Meter.CALL);
-    called.add(module);
+  }
+
+  /** The function a reference names: its `module:name`, a component's reference path, or its handle. */
+  static #path(this: void, reference: unknown): string {
+    const { name, reference: path, functionHandle } = getFunctionAddress(reference);
+    return (typeof name === "string" ? name : undefined) ?? path ?? functionHandle ?? "";
   }
 
   /**

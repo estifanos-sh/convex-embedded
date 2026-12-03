@@ -77,8 +77,6 @@ export class Run {
   readonly #checkpoints: Checkpoints;
   /** {@link Framed}: how many times the run called each application mutation. */
   readonly #counted = new Map<string, number>();
-  /** {@link Guarded}: the modules the handler called, whose later calls start free. */
-  readonly #called = new Set<string>();
   /**
    * {@link Carried}: the record was pushed by another device than its author's, whose request
    * metadata is that device's, so the run answers it null ({@link Members}).
@@ -240,18 +238,15 @@ export class Run {
   }
 
   /**
-   * {@link Guarded}: the handler's first call of a module starts only while its metrics hold a
-   * call's load back; its later calls of that module load nothing and start free. `called` is the
-   * function the call reaches, a replicated mutation's transport, whose module the context's own
-   * guard then counts checked.
+   * {@link Guarded}: each call the handler makes starts only while its metrics hold a call's load
+   * back, for every call spends its module's context again as it starts. `called` is the function
+   * the call reaches, a replicated mutation's transport, whose call the context's own guard then
+   * counts checked.
    */
-  async #guard(reference: unknown, called: unknown = reference): Promise<void> {
-    const name = Meter.module(reference);
-    if (this.#called.has(name)) return;
+  async #guard(called: unknown): Promise<void> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
     Meter.held(Meter.spent(metrics, this.#standing), Meter.CALL);
-    this.#called.add(name);
-    this.opened.loaded?.add(Meter.module(called));
+    this.opened.covered?.add(Meter.module(called));
   }
 
   /** {@link Snapshot} */
@@ -398,7 +393,7 @@ export class Run {
     await this.#seat();
     const name = getFunctionName(reference);
     const transport = Transport.reference<"mutation">(name);
-    await this.#guard(reference, transport);
+    await this.#guard(transport);
     const replay = this.#snapshot(key);
     const carried = {
       ...args,

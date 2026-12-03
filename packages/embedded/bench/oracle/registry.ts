@@ -26,12 +26,17 @@ import * as rows from "../../src/component/rows";
 import * as steps from "../../src/component/steps";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
+import { LIMITS } from "../../src/lib/limits";
 import { type Ctx, type Doc, type Used, Versions } from "./store";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
 const COMPONENT = "_reference/childComponent/embedded/";
 const JOBS = "_scheduled_functions";
+/** Where an application's transports are, and its embedded component's modules, as the build
+ * names each module's context (`src/bundler/contexts.ts`). */
+const TRANSPORT = "_embedded/transport/";
+const COUNTED = "_component/embedded/";
 
 /** A function reference's name: `module:export` as Convex's `getFunctionName` spells it, and a
  * component reference (`components.embedded.fields.push`) by its module and export too. */
@@ -62,7 +67,15 @@ export class Registry {
   /** What the last {@link mutation} spent. */
   used: Used | undefined;
 
-  constructor(private readonly store: Versions) {
+  readonly #components = new Set<string>();
+
+  /** `contexts`: the index ranges each module's reused context adds to a call, as the build counts
+   * them into a pack (`src/bundler/contexts.ts`); a module it counted none for adds a call's load
+   * (`callIndexRanges`). */
+  constructor(
+    private readonly store: Versions,
+    private readonly contexts: Readonly<Record<string, number>> = {},
+  ) {
     for (const [module, exports] of Object.entries({
       chunks,
       contracts,
@@ -75,9 +88,11 @@ export class Registry {
       rev,
       rows,
       steps,
-    }))
+    })) {
+      this.#components.add(module);
       for (const [name, registration] of Object.entries(exports))
         this.add(`${module}:${name}`, registration);
+    }
   }
 
   /** `value` typed as a Convex value: the oracle's own values are built as Convex's. */
@@ -214,13 +229,19 @@ export class Registry {
    * crossing a limit as its module loads does ({@link Ctx.load}). */
   losing: string | undefined;
 
-  /** A nested call of `name` starting in `ctx`'s transaction: its module's load. */
+  /** A nested call of `name` starting in `ctx`'s transaction: its module's context, at every call. */
   #start(ctx: Ctx, name: string): void {
     if (name === this.losing) {
       this.store.lost = Versions.LOST;
       throw new Error(Limit.text("databaseQueries"));
     }
-    ctx.load(name.slice(0, name.lastIndexOf(":")));
+    const module = name.slice(0, name.lastIndexOf(":"));
+    const counted = this.#components.has(module)
+      ? `${COUNTED}${module}`
+      : module.startsWith(TRANSPORT)
+        ? module.slice(TRANSPORT.length)
+        : module;
+    ctx.load(this.contexts[counted] ?? LIMITS.callIndexRanges);
   }
 
   #cross(name: string, args: unknown, result: unknown): void {

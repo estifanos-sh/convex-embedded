@@ -201,8 +201,6 @@ export type Used = Record<
 class Txn {
   #copied = new Map<string, Map<string, Doc>>();
   readonly written = new Set<Doc>();
-  /** The modules whose context the transaction loaded. */
-  readonly #loaded = new Set<string>();
   readonly reads: Read[] = [];
   readonly writes: Write[] = [];
   readonly used: Used = {
@@ -257,16 +255,16 @@ class Txn {
   }
 
   /**
-   * A nested call of `module` starting: its first in the transaction loads the module's context,
-   * `callIndexRanges` reads. A load past `indexRanges` loses the transaction: Convex fails the
-   * nested call before its handler runs and upgrades the deterministic error to a system one no
-   * handler can catch (convex-backend `isolate/src/environment/udf/async_syscall.rs` `run_udf`),
-   * so the whole mutation fails and its socket closes ({@link Versions.lost}).
+   * A nested call starting, whose module's reused context adds `context` reads at every call,
+   * first or later, as Convex applies the reads that built it to the transaction by count
+   * (convex-backend `validate_reused_context`, `TransactionReadSet::merge`). A start past
+   * {@link room} loses the transaction: Convex fails the nested call before its handler runs and
+   * upgrades the deterministic error to a system one no handler can catch (convex-backend
+   * `isolate/src/environment/udf/async_syscall.rs` `run_udf`), so the whole mutation fails and its
+   * socket closes ({@link Versions.lost}).
    */
-  load(module: string): void {
-    if (this.#loaded.has(module)) return;
-    this.#loaded.add(module);
-    this.used.databaseQueries += LIMITS.callIndexRanges;
+  load(context: number): void {
+    this.used.databaseQueries += context;
     if (this.used.databaseQueries <= this.room) return;
     this.versions.lost = Versions.LOST;
     throw new Error(Limit.text("databaseQueries"));
@@ -435,7 +433,7 @@ export interface Ctx {
   /** {@link Txn.mark} */
   readonly mark: () => () => void;
   /** {@link Txn.load} */
-  readonly load: (module: string) => void;
+  readonly load: (context: number) => void;
   /** {@link Txn.bound} */
   readonly bound: <T>(ranges: number, body: () => Promise<T>) => Promise<T>;
   /** What the transaction spent so far. */
@@ -594,7 +592,7 @@ export class Versions {
       // The fold's one nested query, its writers' stale lows: none past 0.
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
       mark: () => txn.mark(),
-      load: (module) => txn.load(module),
+      load: (context) => txn.load(context),
       bound: async (ranges, body) => await txn.bound(ranges, body),
       used: txn.used,
     };
