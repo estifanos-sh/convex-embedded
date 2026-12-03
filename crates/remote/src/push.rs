@@ -951,6 +951,17 @@ impl RejectionCode {
         }
     }
 
+    /// The code's text (`packages/embedded/src/contract/codes.ts`), a refusal's cause where the
+    /// deployment's answer carries no reason of its own, as a bare `reclaimed` answer does.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Rejected => "the application's own handler refused the write on the deployment",
+            Self::Inadmissible(_) => "the write crossed a bound, which its refusal names",
+            Self::Reclaimed => "the deployment already settled and reclaimed the write",
+        }
+    }
+
     /// The closed rejection storage keeps on the settled mutation.
     #[must_use]
     pub const fn rejection(self) -> storage::Rejection {

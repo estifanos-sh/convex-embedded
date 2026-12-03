@@ -466,7 +466,7 @@ export class Replays {
       root: replay.replicaRoot,
       envelope: Envelopes.of(replay.replicaId, contractId, {
         ...pushed,
-        args: authored,
+        args: await capture.lineages.bind(authored),
         functionName,
       } satisfies Pushed),
       clock: pushed.clock,

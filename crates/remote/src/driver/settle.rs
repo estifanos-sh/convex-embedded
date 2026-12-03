@@ -106,6 +106,11 @@ impl Settlement<'_> {
         if let Some(cause) = &cause {
             tick.push_error(cause.describe());
         }
+        let cause = cause.or_else(|| {
+            self.settled
+                .err()
+                .map(|code| RemoteMutationCause::new(Some(code.as_str()), code.text()))
+        });
         let (outcome, mapped) = match self.settled {
             Ok(_) => {
                 tick.push_accepted += 1;

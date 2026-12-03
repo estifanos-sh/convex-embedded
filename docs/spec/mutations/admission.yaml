@@ -75,8 +75,9 @@ Claim:
     record sends them, one string of the ids its device minted joined by `,` (sync/push.yaml,
     Sent), so no count of rows a record inserts fails a call carrying its envelope untyped past
     Convex's 8,192 items an array where plain Convex applies the record. Its arguments are the ones its handler is handed, each minted id bound as the
-    call binds it (storage/ids.md, Behind), whether the record is settled or refused, so a resend
-    meets the claim its receipt holds.
+    call binds it (storage/ids.md, Behind), whether the record is settled or refused, and an id
+    an earlier record of its run inserts as the run bound it (mutations/replay.yaml, Runs), never
+    as its device minted it, so a resend meets the claim its receipt holds.
   from: [Verdict]
 
 Resend:

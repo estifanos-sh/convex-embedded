@@ -43,6 +43,8 @@ pub(super) struct Socket {
     closed: Option<(u32, String)>,
     /// The sockets the deployment closed, each with the reason its close named.
     pub(super) closes: Vec<String>,
+    /// The message of each `embedded:push` the deployment failed, in order.
+    pub(super) failed: Vec<String>,
     /// Whether the transition to a mutation's commit is handed before the mutation's response, as
     /// Convex's sync worker sends one when a query the commit invalidated reran before the
     /// mutation's own answer reached it.
@@ -73,6 +75,7 @@ impl Socket {
             spent: None,
             closed: None,
             closes: Vec::new(),
+            failed: Vec::new(),
             early: false,
             queued: std::collections::VecDeque::new(),
             responded: false,
@@ -395,6 +398,44 @@ impl Socket {
         Ok(true)
     }
 
+    /// Answers as [`Self::answer`] does until the core sends an `embedded:push`, which the
+    /// deployment runs and whose answer is lost with the socket, closed under it before any frame
+    /// the deployment answered reaches the core: whether one was sent.
+    pub(super) fn lost(&mut self, driven: &mut Driven) -> Result<bool, String> {
+        for _ in 0..ROUNDS {
+            let effects = std::mem::take(&mut driven.wire);
+            if effects.is_empty() {
+                return Ok(false);
+            }
+            let mut replies = Vec::new();
+            for effect in effects {
+                if let CoreEffect::Send { socket, message } = &effect
+                    && *socket == self.current
+                    && serde_json::from_str::<serde_json::Value>(message).is_ok_and(|frame| {
+                        frame["type"] == "Mutation"
+                            && frame["args"][0]["request"]["kind"].is_string()
+                    })
+                {
+                    *self.sent.entry("lost push".to_owned()).or_default() += 1;
+                    self.exchange(&serde_json::json!({ "frame": message }).to_string())?;
+                    self.current = u32::MAX;
+                    replies.push(CoreInput::Closed {
+                        socket: *socket,
+                        reason: "the network went with the push's answer".to_owned(),
+                        code: None,
+                    });
+                    driven.drive(replies)?;
+                    return Ok(true);
+                }
+                self.reply(effect, &|_| false, None, &mut replies)?;
+            }
+            if !replies.is_empty() {
+                driven.drive(replies)?;
+            }
+        }
+        Err("the core never sent a push".to_owned())
+    }
+
     /// Drops what the deployment answered that the core was not handed, as a closed socket does.
     pub(super) fn drop_queued(&mut self) {
         self.queued.clear();
@@ -486,6 +527,14 @@ impl Socket {
                     heard.push(message);
                 }
                 let mut texts = self.exchange(&line)?;
+                if pushed {
+                    self.failed.extend(texts.iter().filter_map(|text| {
+                        let response: serde_json::Value = serde_json::from_str(text).ok()?;
+                        (response["type"] == "MutationResponse" && response["success"] == false)
+                            .then(|| response["errorData"]["message"].as_str().map(str::to_owned))
+                            .flatten()
+                    }));
+                }
                 if self.early
                     && texts.len() > 1
                     && texts[0].starts_with(r#"{"type":"MutationResponse""#)
