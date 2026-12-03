@@ -61,6 +61,7 @@ import { HeldKind } from "../../src/server/held";
 import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
+import * as sequencer from "../linear/convex/sequencer";
 import { Nested } from "../walker/nested";
 import {
   App,
@@ -2765,6 +2766,43 @@ export class Replay {
               "refused",
               `the device's write naming ${read}, minted before the imports, ${stale === "applied" ? "applied" : `met ${stale}`}`,
             );
+        });
+        return { said: said() };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, said: said() };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A reset begun as the live checks begin one (`sequencer:reset`, a device's `reset`,
+   * docs/spec/sync/reset.md, Begin), with no other call after: the call hands the step minting the
+   * rows (Minted), so the reset's own jobs end it, the stamp current (Ended).
+   */
+  async begun(): Promise<Resets> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const said = (): string =>
+        `the reset is ${JSON.stringify(this.#store.docs("contracts")[0]?.resetting ?? null)} resetting, its slice ${JSON.stringify(this.#store.docs("slices")[0]?.resume ?? null)}`;
+      try {
+        await this.#guard(async () => {
+          this.#registry.add("sequencer:reset", sequencer.reset);
+          await this.#registry.mutation("notes:born", {
+            key,
+            field: "items",
+            value: [{ k: "a" }, { k: "b" }],
+          });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          this.#model.set(key, { ...EMPTY, key, items: [{ k: "a" }, { k: "b" }] });
+          await this.#typed(key, "x");
+          await this.#settle();
+          await this.#rotate();
+          await this.#registry.mutation("sequencer:reset", {});
+          await this.#settle();
+          this.#ended();
         });
         return { said: said() };
       } catch (error) {

@@ -2,6 +2,8 @@ import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
+import { Remint } from "../../../src/server/remint";
+import type { Begin, Minted } from "../../../../../docs/spec/sync/reset.md";
 
 /** Each row's lineage id, which names its fields: a device's insert keeps the id it minted. */
 export const lineages = queryGeneric({
@@ -38,11 +40,13 @@ export const standing = queryGeneric({
   handler: (ctx) => ctx.runQuery(components.embedded.contracts.read, {}),
 });
 
+/** A device's `reset` ({@link Begin}): it hands the step minting the rows again, so the reset
+ * ends on its own jobs, never stalled at its last slice for a call that hands it ({@link Minted}). */
 export const reset = mutationGeneric({
   args: {},
   handler: async (ctx) => {
     const found = await ctx.runQuery(components.embedded.contracts.read, {});
-    await ctx.runMutation(components.embedded.contracts.reset, {});
+    await ctx.runMutation(components.embedded.contracts.reset, { remint: await Remint.handle() });
     return found;
   },
 });
