@@ -10,9 +10,21 @@ import { Banner, decodeFailure, type Failure } from "./ui";
 type Kind = "shared" | "private";
 
 /**
- * A new space. A private space's name is sealed, so it is created untitled and its home page's
- * title sealed after: the deployment never holds the name.
+ * Creates a space and opens its home. A private space's name is sealed, so it is created untitled
+ * and its home page's title sealed after: the deployment never holds the name.
  */
+async function create(kind: Kind, name: string): Promise<void> {
+  const title = name.trim();
+  const made = await client.mutation(api.spaces.create, {
+    kind,
+    title: kind === "private" ? "" : title,
+  });
+  if (kind === "private" && title !== "")
+    await client.mutation(api.pages.sealTitle, { space: made.space, id: made.home, sealed: title });
+  router.go({ kind: "page", id: made.home });
+}
+
+/** The new-space dialog, shared or private. */
 export function NewSpace(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -23,23 +35,12 @@ export function NewSpace(props: {
   const [failure, setFailure] = useState<Failure | null>(null);
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    const title = name.trim();
     setBusy(true);
     setFailure(null);
     try {
-      const made = await client.mutation(api.spaces.create, {
-        kind,
-        title: kind === "private" ? "" : title,
-      });
-      if (kind === "private" && title !== "")
-        await client.mutation(api.pages.sealTitle, {
-          space: made.space,
-          id: made.home,
-          sealed: title,
-        });
+      await create(kind, name);
       setName("");
       props.onOpenChange(false);
-      router.go({ kind: "page", id: made.home });
     } catch (error) {
       setFailure(decodeFailure(error));
     } finally {
@@ -104,5 +105,52 @@ export function NewSpace(props: {
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+/**
+ * The workspace before its first space: one field that names it and creates it shared, and the
+ * dialog for a private one.
+ */
+export function FirstSpace(props: { onMore: () => void }): ReactElement {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    setBusy(true);
+    setFailure(null);
+    try {
+      await create("shared", name);
+    } catch (error) {
+      setFailure(decodeFailure(error));
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="firstSpace">
+      <Icon name="space" size={32} className="emptyIcon" />
+      <h1 className="firstSpaceTitle">Create your first space</h1>
+      <p className="emptyBody">A space holds your pages and the people you share them with.</p>
+      <form className="firstSpaceForm" onSubmit={(event) => void submit(event)}>
+        <input
+          className="input"
+          aria-label="Space name"
+          placeholder="Name your space"
+          autoFocus
+          value={name}
+          onChange={(event) => setName(event.currentTarget.value)}
+        />
+        <button className="button primary" type="submit" disabled={busy || name.trim() === ""}>
+          {busy ? <span className="spinner" /> : null}
+          Create
+        </button>
+      </form>
+      {failure === null ? null : <Banner failure={failure} />}
+      <button className="button quiet small" type="button" onClick={props.onMore}>
+        <Icon name="locked" size={16} />
+        Make a private space instead
+      </button>
+    </div>
   );
 }

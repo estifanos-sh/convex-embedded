@@ -18,7 +18,7 @@ export function Trash(props: { now: number }): ReactElement {
   const shell = useShell();
   const purge = useMutation(api.pages.purge);
   return (
-    <div className="column wide">
+    <div className="column">
       <h1 className="screenTitle">Trash</h1>
       <p className="footnote">Pages stay in Trash for 30 days, then are deleted for good.</p>
       {spaces.status === "LoadingFirstPage" ? (
@@ -76,11 +76,7 @@ function Groups(props: {
         </Region>
       ))}
       <div className="trashEmpty">
-        <Empty
-          icon="trash"
-          title="Trash is empty"
-          body="Pages you move to Trash stay here for 30 days, then are deleted for good."
-        />
+        <Empty icon="trash" title="Trash is empty" />
       </div>
     </div>
   );

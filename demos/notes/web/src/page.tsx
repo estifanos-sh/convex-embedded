@@ -30,6 +30,7 @@ import { Icon } from "./icon";
 import { Locked, useLock } from "./keys";
 import type { EditorStatus, UploadNotice } from "./lib/body";
 import { held, router, session, titles } from "./lib/client";
+import { FirstSpace } from "./new-space";
 import { Pill } from "./pill";
 import { useShell } from "./shell";
 import { Banner, Empty, Loading, pending, Region, SealedRow, when, type Failure } from "./ui";
@@ -623,26 +624,27 @@ function Properties(props: { page: Id<"pages">; meta: Meta; sealed: boolean }): 
 /** The canvas when no page is open: the locked device's way in, or a quiet start. */
 export function Home(): ReactElement {
   const lock = useLock();
-  const shell = useShell();
   return (
     <div className="canvas">
       <TopBar crumbs={[]} />
       {lock.kind === "locked" ? (
         <Locked />
       ) : (
-        <Empty
-          icon="page"
-          title="Pick a page"
-          body="Open a page from the sidebar, or start a new space."
-        >
-          <button className="button primary" type="button" onClick={shell.newSpace}>
-            <Icon name="new" size={18} />
-            New space
-          </button>
-        </Empty>
+        <Region>
+          <Start />
+        </Region>
       )}
     </div>
   );
+}
+
+/** The canvas with no page open: the first space to create, or a page to pick. */
+function Start(): ReactElement {
+  const shell = useShell();
+  const { results, status } = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 1 });
+  if (status === "LoadingFirstPage") return <Loading />;
+  if (results.length === 0) return <FirstSpace onMore={shell.newSpace} />;
+  return <Empty icon="page" title="Pick a page" body="Open a page from the sidebar." />;
 }
 
 export { TopBar };

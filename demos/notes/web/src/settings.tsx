@@ -11,7 +11,7 @@ type Section = "devices" | "account";
 export function Settings(props: { name: string }): ReactElement {
   const [section, setSection] = useState<Section>("devices");
   return (
-    <div className="column wide settings">
+    <div className="column settings">
       <h1 className="screenTitle">Settings</h1>
       <div className="segments" role="tablist">
         <button

@@ -35,7 +35,7 @@ function useRoute() {
 }
 
 /**
- * The sidebar: who is signed in, the status pill, search, this device's favorites and recent
+ * The sidebar: who is signed in beside the sync status, search, this device's favorites and recent
  * pages, one section per space with its page tree, then Trash and Settings.
  */
 export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElement {
@@ -65,6 +65,7 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
             </Menu.Positioner>
           </Menu.Portal>
         </Menu.Root>
+        <Pill />
         {shell.compact ? null : (
           <button
             className="iconButton"
@@ -76,9 +77,6 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
             <Icon name="sidebar" size={18} />
           </button>
         )}
-      </div>
-      <div className="sidebarPill">
-        <Pill />
       </div>
       <button className="sidebarSearch" type="button" onClick={shell.search}>
         <Icon name="search" size={18} />
@@ -93,26 +91,26 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
           <Recent route={route} />
         </Region>
         <Spaces route={route} />
-      </div>
-      <div className="sidebarBottom">
-        <button
-          className="sidebarRow"
-          type="button"
-          data-active={route.kind === "trash" ? "" : undefined}
-          onClick={() => router.go({ kind: "trash" })}
-        >
-          <Icon name="trash" size={18} />
-          <span className="rowTitle">Trash</span>
-        </button>
-        <button
-          className="sidebarRow"
-          type="button"
-          data-active={route.kind === "settings" ? "" : undefined}
-          onClick={() => router.go({ kind: "settings" })}
-        >
-          <Icon name="settings" size={18} />
-          <span className="rowTitle">Settings</span>
-        </button>
+        <div className="sidebarSection">
+          <button
+            className="sidebarRow"
+            type="button"
+            data-active={route.kind === "trash" ? "" : undefined}
+            onClick={() => router.go({ kind: "trash" })}
+          >
+            <Icon name="trash" size={18} />
+            <span className="rowTitle">Trash</span>
+          </button>
+          <button
+            className="sidebarRow"
+            type="button"
+            data-active={route.kind === "settings" ? "" : undefined}
+            onClick={() => router.go({ kind: "settings" })}
+          >
+            <Icon name="settings" size={18} />
+            <span className="rowTitle">Settings</span>
+          </button>
+        </div>
       </div>
     </nav>
   );
@@ -219,13 +217,10 @@ function Spaces(props: Routed): ReactElement {
       {status === "LoadingFirstPage" ? (
         <Loading />
       ) : results.length === 0 ? (
-        <div className="sidebarEmpty">
-          <p>No spaces yet.</p>
-          <button className="button primary small" type="button" onClick={shell.newSpace}>
-            <Icon name="new" size={16} />
-            New space
-          </button>
-        </div>
+        <button className="sidebarRow quiet" type="button" onClick={shell.newSpace}>
+          <Icon name="new" size={18} />
+          <span className="rowTitle">New space</span>
+        </button>
       ) : (
         results.map((space) => (
           <Region

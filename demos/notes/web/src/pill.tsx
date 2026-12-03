@@ -10,9 +10,9 @@ import { useProtocol } from "./lib/protocol";
 type Link = "synced" | "syncing" | "offline" | "connecting" | "outdated";
 
 /**
- * The status pill: the deployment link from Convex's `ConnectionState`, the writes still to send,
- * and the devices this one is linked to directly (`Session.state()`). It crossfades between
- * states; a peer's edit looks like any edit.
+ * The sync status: the deployment link from Convex's `ConnectionState`, the writes still to send,
+ * and the devices this one is linked to directly (`Session.state()`), as a glyph and a word whose
+ * popover says the rest. A peer's edit looks like any edit.
  */
 export function Pill(): ReactElement {
   const connection = useConvexConnectionState();
@@ -65,42 +65,35 @@ const Shown = memo(function Shown(props: {
         ? `${unsent} to send`
         : null;
   return (
-    <div className="pillWrap">
-      <Popover.Root>
-        <Popover.Trigger className="pill" data-link={link} aria-label={label}>
-          <Icon
-            name={GLYPH[link]}
-            size={16}
-            className={link === "syncing" ? "turning" : undefined}
-          />
-          <span className="pillLabel">{LABEL[link]}</span>
-          {links > 0 ? (
-            <span className="pillPeer">
-              <span className="pillDot" />
-              {links}
-            </span>
-          ) : null}
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Positioner side="bottom" align="start" sideOffset={6} className="positioner">
-            <Popover.Popup className="popup pillPopup">
-              <p className="pillPopupTitle">
-                <Icon name={GLYPH[link]} size={18} />
-                {LABEL[link]}
-              </p>
-              {footnote === null ? null : <p className="footnote">{footnote}</p>}
-              <p className="pillPopupRow">
-                <Icon name="nearby" size={18} />
-                {links > 0 ? linked : "No device linked nearby"}
-              </p>
-              <p className="footnote">
-                Your devices on one network share edits directly, before the deployment answers.
-              </p>
-            </Popover.Popup>
-          </Popover.Positioner>
-        </Popover.Portal>
-      </Popover.Root>
-      {link === "offline" && footnote !== null ? <p className="pillNote">{footnote}</p> : null}
-    </div>
+    <Popover.Root>
+      <Popover.Trigger className="pill" data-link={link} aria-label={label}>
+        <Icon name={GLYPH[link]} size={16} className={link === "syncing" ? "turning" : undefined} />
+        <span className="pillLabel">{LABEL[link]}</span>
+        {links > 0 ? (
+          <span className="pillPeer">
+            <span className="pillDot" />
+            {links}
+          </span>
+        ) : null}
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="end" sideOffset={6} className="positioner">
+          <Popover.Popup className="popup pillPopup">
+            <p className="pillPopupTitle">
+              <Icon name={GLYPH[link]} size={18} />
+              {LABEL[link]}
+            </p>
+            {footnote === null ? null : <p className="footnote">{footnote}</p>}
+            <p className="pillPopupRow">
+              <Icon name="devices" size={18} />
+              {links > 0 ? linked : "No other device linked"}
+            </p>
+            <p className="footnote">
+              Your other signed-in devices share edits directly, before the deployment answers.
+            </p>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 });
