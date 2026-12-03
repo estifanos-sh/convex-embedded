@@ -20,7 +20,11 @@
  * block `link` inserts, the cell kept or written anew, or at one `relink` names, `relink`
  * appending a cell (the `relinked` shape), and `skim`: the row's text written or not, then reads
  * until its transaction has no index range left (the `unwritten` shape), and `put`: one field of a
- * row patched by its id unread, a write that defers its fold (the `wedge` shape). Each
+ * row patched by its id unread, a write that defers its fold (the `wedge` shape), and `parent`,
+`rank` and `child`: a `parents` row, which holds no collaborative field, inserted and its number
+set, and a `notes` row inserted copying the number of the parent its argument names by id, refused
+where that parent is not found, as an application refuses a parent its lookup cannot find (the
+`child` shape). Each
  * is registered in a
  * {@link Registry} as Convex registers the application's modules: its functions, their
  * transports, the module's run, the settle module and the push endpoint.
@@ -81,6 +85,7 @@ const schema = defineEmbeddedSchema({
     order: e.list(v.id("blocks")),
     cells: v.optional(e.list(v.object({ ref: v.id("blocks") }))),
   }).index("by_key", ["key"]),
+  parents: replicatedTable({ key: v.string(), n: v.number() }).index("by_key", ["key"]),
 });
 
 const MODULE = "notes";
@@ -107,6 +112,9 @@ const NAMES = [
   "skim",
   "put",
   "blind",
+  "parent",
+  "rank",
+  "child",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -356,6 +364,31 @@ const notes = {
       return null;
     },
   }),
+  parent: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => await ctx.db.insert("parents", { key, n: 0 }),
+  }),
+  rank: replicated.mutation({
+    args: { key: v.string(), n: v.number() },
+    handler: async (ctx, { key, n }) => {
+      const row = await ctx.db
+        .query("parents")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no parent");
+      await ctx.db.patch("parents", row._id, { n });
+      return null;
+    },
+  }),
+  child: replicated.mutation({
+    args: { parent: v.id("parents"), key: v.string() },
+    handler: async (ctx, { parent, key }) => {
+      const held = await ctx.db.get("parents", parent);
+      if (held === null) throw new ConvexError("oracle: no parent");
+      await ctx.db.insert("notes", { key, ...FIRST, n: held.n });
+      return null;
+    },
+  }),
   skim: replicated.mutation({
     args: { key: v.string(), value: v.string(), write: v.boolean() },
     handler: async (ctx, { key, value, write }) => {
@@ -511,6 +544,9 @@ export class App {
   /** The table of the `split` shape, whose held `order` lists its rows by id. */
   static readonly BLOCKS = "blocks";
   static readonly BLOCKS_NUMBER = 10_102;
+  /** The table of the `child` shape, which no collaborative field names. */
+  static readonly PARENTS = "parents";
+  static readonly PARENTS_NUMBER = 10_103;
   static readonly PUSH = "embedded:push";
   /** The module's run, which a push hands its records ({@link Runs}). */
   static readonly RUN = `${Transport.MODULE}/${MODULE}:${Transport.RUN}`;
@@ -547,7 +583,7 @@ export class App {
     if (cells === undefined) throw new EmbeddedInvariantError("oracle app: no kind cells");
     this.cells = cells;
     this.indexes = new Map(
-      [App.TABLE, App.BLOCKS].map((table) => [
+      [App.TABLE, App.BLOCKS, App.PARENTS].map((table) => [
         table,
         new Map(this.installation.indexes.get(table) ?? []),
       ]),

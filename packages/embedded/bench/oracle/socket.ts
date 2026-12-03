@@ -2,7 +2,7 @@
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
  * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `nests`,
- * `papers`, `parts`, `settled`, `spreads` and `watch` modules, their transports and run, the settle module, `embedded:push` and
+ * `papers`, `parts`, `settled`, `spreads` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push` and
  * `embedded:pull`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
@@ -82,6 +82,7 @@ import * as spreadsTransport from "../linear/convex/_embedded/transport/spreads"
 import * as watchTransport from "../linear/convex/_embedded/transport/watch";
 import * as settledTransport from "../linear/convex/_embedded/transport/settled";
 import * as parented from "../linear/convex/settled";
+import * as settledJobs from "../linear/convex/settledJobs";
 import * as settled from "../linear/convex/_embedded/transport/_settle";
 import { embeddedManifest } from "../linear/convex/_embedded/contract";
 import { components } from "../linear/convex/mount";
@@ -169,6 +170,8 @@ class Socket {
       this.#registry.add(`_embedded/transport/_settle:${name}`, registration);
     for (const [name, registration] of Object.entries(raw))
       this.#registry.add(`raw:${name}`, registration);
+    for (const [name, registration] of Object.entries(settledJobs))
+      this.#registry.add(`settledJobs:${name}`, registration);
   }
 
   static #stamp(this: void, ts: number): string {

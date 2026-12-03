@@ -345,6 +345,16 @@ export class Lineages {
     return typeof found === "string" ? found : this.#minted.get(id);
   }
 
+  /** {@link Runs}: of `inserted`, the pairs of the rows an earlier record of the run inserted,
+   * by lineage, those whose minted id `values` name. */
+  pairs(values: unknown, inserted: ReadonlyMap<string, Named>): Named[] {
+    if (inserted.size === 0) return [];
+    return [...this.#mints(values).keys()].flatMap((id) => {
+      const pair = inserted.get(id);
+      return pair === undefined ? [] : [pair];
+    });
+  }
+
   /** Whether `values` name a minted id of `ids`. */
   names(values: unknown, ids: ReadonlySet<string>): boolean {
     if (ids.size === 0) return false;

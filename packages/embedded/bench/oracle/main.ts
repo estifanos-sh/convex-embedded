@@ -8,7 +8,8 @@
  * line states the wall and CPU time it took, and the last the histories a second. Each seed also
  * draws a history of application calls through the whole push path ({@link Replay}); `calls <n>`
  * runs one with its log; `behind` the behind check's push, every run ending after its record
- * ({@link Behind}); `large [texts...]` the live `nested` check's large stage, counted.
+ * ({@link Behind}); `large [texts...]` the live `nested` check's large stage, counted; `child` the
+ * live `settled` check's `child minted` stage ({@link Replay.child}).
  */
 import { performance } from "node:perf_hooks";
 
@@ -757,6 +758,23 @@ const unwritten = async (): Promise<boolean> => {
   return held;
 };
 
+/** `child`: a parent inserted, its number set or not, and a child naming it by its minted id, in
+ * one call: each applies, the child reading the parent as the edit left it ({@link Replay.child}). */
+const child = async (): Promise<boolean> => {
+  let held = true;
+  for (const between of [false, true]) {
+    const replay = new Replay(1);
+    const ran = await replay.child(between);
+    held &&= ran.failure === undefined;
+    process.stdout.write(
+      `child ${between ? "ranked" : "inserted"}: ${ran.runs} run(s), answers ${ran.answers.join(", ")}, the child's n ${JSON.stringify(ran.n)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+    );
+    if (ran.failure !== undefined)
+      for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  }
+  return held;
+};
+
 /** `found`: a record leaving a held field it does not name as found, its push meeting a hosted
  * write of that field past its snapshot ({@link Replay.skipped}). */
 const asFound = async (): Promise<boolean> => {
@@ -862,6 +880,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "reset") return (await reset()) ? 0 : 1;
   if (args[0] === "wedge") return (await wedge()) ? 0 : 1;
   if (args[0] === "unwritten") return (await unwritten()) ? 0 : 1;
+  if (args[0] === "child") return (await child()) ? 0 : 1;
   if (args[0] === "found") return (await asFound()) ? 0 : 1;
   if (args[0] === "lagged") return (await lagged()) ? 0 : 1;
   if (args[0] === "planted")
@@ -1010,6 +1029,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const wedged = await wedge();
   const unwrote = await unwritten();
   const skip = await asFound();
+  const children = await child();
   const lags = await lagged();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
@@ -1026,6 +1046,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     wedged &&
     unwrote &&
     skip &&
+    children &&
     lags &&
     grown
     ? 0

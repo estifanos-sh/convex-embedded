@@ -129,7 +129,10 @@ interface Sent {
     | "relink"
     | "skim"
     | "put"
-    | "blind";
+    | "blind"
+    | "parent"
+    | "rank"
+    | "child";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -337,6 +340,15 @@ export interface Unwritten {
   readonly body: string;
 }
 
+/** What the `child` shape left ({@link Replay.child}): each record's answer, the module runs its
+ * push took, and the child row's `n` on the deployment once settled. */
+export interface Child {
+  readonly failure?: Failure;
+  readonly answers: readonly string[];
+  readonly runs: number;
+  readonly n: Value;
+}
+
 /** What the `skipped` shape found ({@link Replay.skipped}): the tables the push's transaction read
  * that a hosted write of the field its record leaves as found, committed past the push's snapshot,
  * wrote, and the tables that write wrote. */
@@ -385,6 +397,7 @@ export class Replay {
     new Map([
       [App.TABLE, App.NUMBER],
       [App.BLOCKS, App.BLOCKS_NUMBER],
+      [App.PARENTS, App.PARENTS_NUMBER],
     ]),
     this.#app.indexes,
   );
@@ -1377,6 +1390,89 @@ export class Replay {
       } catch (error) {
         if (error instanceof Stop)
           return { failure: error.failure, answers, runs: runs(), body: body() };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The live `settled` check's `child minted` stage: offline, a device inserts a parent, a row of a
+   * table no collaborative field names, whose log its run defers, sets its number and inserts a
+   * child naming it by the id it minted, then pushes the three records in one call; with `between`
+   * false the number is left unset. The child's argument names a row an earlier record of the call
+   * inserts, so the run binds it to the row that record's replay inserted
+   * (docs/spec/mutations/replay.yaml, Runs; docs/spec/storage/ids.md, Behind), however many records
+   * of the run stand between them. Plain Convex's run of the three applies each, the child copying
+   * the parent's number as the edit left it.
+   */
+  async child(between: boolean): Promise<Child> {
+    return await this.#quiet(async () => {
+      const parent = this.#key();
+      const key = this.#key();
+      const answers: string[] = [];
+      const before = this.#registry.handed.get(App.RUN)?.calls ?? 0;
+      const runs = (): number => (this.#registry.handed.get(App.RUN)?.calls ?? 0) - before;
+      const n = (): Value =>
+        Registry.value(this.#store.docs(App.TABLE).find((each) => each.key === key)?.n ?? null);
+      try {
+        await this.#guard(async () => {
+          const local = this.#local(App.PARENTS);
+          this.#counter += 1;
+          const sent: Sent[] = [
+            this.#sent(
+              "parent",
+              { key: parent },
+              this.#counter,
+              parent,
+              false,
+              [],
+              local,
+              () => {},
+            ),
+          ];
+          if (between) {
+            this.#counter += 1;
+            sent.push(
+              this.#sent(
+                "rank",
+                { key: parent, n: 8 },
+                this.#counter,
+                parent,
+                false,
+                [],
+                undefined,
+                () => {},
+              ),
+            );
+          }
+          const minted = this.#local();
+          this.#counter += 1;
+          sent.push(
+            this.#sent(
+              "child",
+              { parent: local, key },
+              this.#counter,
+              key,
+              false,
+              [],
+              minted,
+              (model) => {
+                model.set(key, { ...EMPTY, key, n: between ? 8 : 0 });
+              },
+            ),
+          );
+          await this.#push(sent);
+          for (const record of sent) answers.push(this.#answers.get(record.counter) ?? "none");
+          await this.#settle();
+          if (n() !== (between ? 8 : 0))
+            this.#fail(
+              "lost",
+              `the child of a parent its call inserted holds n ${JSON.stringify(n())} on the deployment`,
+            );
+        });
+        return { answers, runs: runs(), n: n() };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, answers, runs: runs(), n: n() };
         throw error;
       }
     });
@@ -3234,7 +3330,13 @@ export class Replay {
     q?: string;
     b?: { table: string; rowId: string; name: string; field: string }[][];
   } {
-    if (record.name === "insert" || record.name === "born" || record.name === "put") return {};
+    if (
+      record.name === "insert" ||
+      record.name === "born" ||
+      record.name === "put" ||
+      record.name === "parent"
+    )
+      return {};
     const split =
       record.name === "split" ||
       record.name === "join" ||

@@ -20,7 +20,7 @@ import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
 import { Chain } from "./chain";
 import { Marks } from "./marks";
-import { Lineage } from "../component/sequenced/lineage";
+import { Lineage, type Named } from "../component/sequenced/lineage";
 import { Lineages } from "./lineage";
 import {
   type Pending,
@@ -134,6 +134,9 @@ export class Runs {
     const read = new Map(rows.map((held) => [Runs.#key(held), held]));
     const lefts = new Map<string, Value>();
     const taken = new Map<string, string>();
+    /** {@link Runs}: the rows the run's records inserted, by the id their devices minted, which a
+     * later record of the run naming one in its arguments is handed whatever ran between. */
+    const inserted = new Map<string, Named>();
     /** {@link Runs}: the ids an earlier record of the run minted for an insert its run did not
      * make, which only a lookup its record's room does not hold binds. */
     const untaken = new Set<string>();
@@ -244,6 +247,7 @@ export class Runs {
         ids.hand([], numbers);
         validateJson(record.args, target.args, "args", ids);
         numbers = ids.numbers;
+        const behind = ids.pairs(record.args, inserted);
         marks.add("validate", validating);
         const replaying = marks.now();
         const replayed = await target.replay(
@@ -258,7 +262,7 @@ export class Runs {
             ...common,
             written,
             woken,
-            named,
+            named: behind.length === 0 ? named : [...named, ...behind],
             numbers,
             unmetered,
             seq: record.seq,
@@ -308,7 +312,10 @@ export class Runs {
           ...replayed.named,
           ...took.map(({ table, id, localId }) => ({ table, id, lineage: localId })),
         ];
-        for (const { id, localId } of took) taken.set(id, localId);
+        for (const { table, id, localId } of took) {
+          taken.set(id, localId);
+          inserted.set(localId, { table, id, lineage: localId });
+        }
         const made = new Set(took.map(({ localId }) => localId));
         for (const id of Inserts.minted(record.pushed.inserts)) if (!made.has(id)) untaken.add(id);
         numbers = replayed.numbers;
