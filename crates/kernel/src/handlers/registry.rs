@@ -33,6 +33,9 @@ pub(crate) const EMBEDDED_PREFIX: &str = "__e_";
 /// The pack's module id prefix of the embedded component's functions.
 const COMPONENT: &str = "_component/embedded/";
 
+/// The component module of the lookups and the collection pass a replay predicts.
+const FIELDS: &str = "_component/embedded/fields";
+
 pub(crate) struct Function {
     pub(crate) kind: Kind,
     pub(crate) internal: bool,
@@ -73,6 +76,9 @@ pub(crate) struct Registry {
     /// The deployment's own functions by path, which the pack names but never holds: a replicated
     /// mutation may schedule one, and the device runs none.
     hosted: FxHashMap<String, Kind>,
+    /// The counted context of each of the deployment's modules the device predicts calls of and
+    /// holds no function of, by module id.
+    contexts: FxHashMap<String, usize>,
     /// The deployment's own tables, which the schema names and the device never holds.
     tables: FxHashSet<String>,
     /// The descriptions of the pack's own functions as it answered them, which hosts read.
@@ -86,6 +92,14 @@ fn malformed() -> StorageError {
     StorageError::Invariant(
         "the pack described its functions in a shape the core does not read".to_owned(),
     )
+}
+
+/// The context an item names, a whole count.
+fn counted(item: &Value) -> Result<usize, StorageError> {
+    match item.get("context") {
+        Some(Value::Float64(count)) if *count >= 0.0 && count.fract() == 0.0 => Ok(*count as usize),
+        _ => Err(malformed()),
+    }
 }
 
 /// The validator `item` declares as `field`, the JSON text its registration's `export` printed,
@@ -118,6 +132,7 @@ impl Registry {
         };
         let mut functions = FxHashMap::default();
         let mut hosted = FxHashMap::default();
+        let mut contexts = FxHashMap::default();
         let mut tables = FxHashSet::default();
         let mut held = Vec::with_capacity(items.len());
         for item in items {
@@ -129,6 +144,10 @@ impl Registry {
             let kind = match item.get("kind").and_then(Value::as_str) {
                 Some("table") if hosts => {
                     tables.insert(name.to_owned());
+                    continue;
+                }
+                Some("context") => {
+                    contexts.insert(name.to_owned(), counted(&item)?);
                     continue;
                 }
                 Some("query") => Kind::Query,
@@ -144,12 +163,9 @@ impl Registry {
                 Some("local") => Placement::Local,
                 _ => Placement::Replicated,
             };
-            let context = match (placement, item.get("context")) {
-                (Placement::Local, _) => 0,
-                (_, Some(Value::Float64(count))) if *count >= 0.0 && count.fract() == 0.0 => {
-                    *count as usize
-                }
-                _ => return Err(malformed()),
+            let context = match placement {
+                Placement::Local => 0,
+                Placement::Replicated => counted(&item)?,
             };
             functions.insert(
                 name.to_owned(),
@@ -167,6 +183,7 @@ impl Registry {
         Ok(Self {
             functions,
             hosted,
+            contexts,
             tables,
             described: Value::Array(held),
         })
@@ -235,6 +252,13 @@ impl Registry {
     /// Whether `table` is the deployment's own, which no device function reads.
     pub(crate) fn hosts(&self, table: &str) -> bool {
         self.tables.contains(table)
+    }
+
+    /// The index ranges the reused context of the component's `fields` module, whose lookups and
+    /// collection passes a replay predicts, adds at each call, as the build counted it, none where
+    /// it counted none (docs/spec/runtime/limits/transactions.yaml, Guarded).
+    pub(crate) fn fields(&self) -> usize {
+        self.contexts.get(FIELDS).copied().unwrap_or(0)
     }
 
     /// The kind of the deployment's function at `name`, which the device never runs.

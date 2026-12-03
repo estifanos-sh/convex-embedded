@@ -600,13 +600,14 @@ fn prefix(entropy: &mut Entropy) -> u64 {
 
 /// Holds a run that pushes a record to its replay, by whether the store's pushes name an epoch and
 /// whether the deployment answered a record of its replica
-/// (docs/spec/runtime/limits/transactions.yaml, Replay).
+/// (docs/spec/runtime/limits/transactions.yaml, Replay), and the counted contexts of the record's
+/// own module and of the component's `fields`.
 #[inline(never)]
 fn replays(
     store: &EmbeddedStore,
     state: &mut State,
     args: &Value,
-    context: usize,
+    contexts: [usize; 2],
 ) -> Result<(), storage::StorageError> {
     if state.replay.is_none() {
         return Ok(());
@@ -615,7 +616,7 @@ fn replays(
         epoch: matches!(store.deployment().epoch()?, Some(storage::Epoch::Named(_))),
         answered: store.fields().acked()?.is_some(),
     };
-    state.meter.replays(args, held, context)
+    state.meter.replays(args, held, contexts)
 }
 
 /// A thrown failure in the shape the store records it, which the deployment's replay reads.
@@ -1027,7 +1028,7 @@ impl Handlers {
             return Ran::failed(message);
         }
         let placement = function.placement;
-        let context = function.context;
+        let contexts = [function.context, self.registry.fields()];
         let declared = match self.registry.declared(function) {
             Ok(declared) => declared,
             Err(error) => return Ran::failed(typed(error)),
@@ -1081,7 +1082,7 @@ impl Handlers {
                             checkpoints: Vec::new(),
                             files: Vec::new(),
                         });
-                        if let Err(error) = replays(cx.store, &mut state, &args, context) {
+                        if let Err(error) = replays(cx.store, &mut state, &args, contexts) {
                             return Ran::failed(typed(error));
                         }
                     }

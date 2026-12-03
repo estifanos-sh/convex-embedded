@@ -148,7 +148,16 @@ impl Session<'_, '_> {
         {
             return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
         }
-        let arguments = self.metered(&name, kind == Kind::Mutation, function.context, &args)?;
+        // docs/spec/runtime/meta.yaml, Uncharged: a stale query starts on its own meter, so its
+        // start, its frame and its narrowed limits are that meter's, never its caller's.
+        let stale = stale.then(|| self.enter());
+        let arguments = match self.metered(&name, kind == Kind::Mutation, function.context, &args) {
+            Ok(arguments) => arguments,
+            Err(error) => {
+                self.leave(stale);
+                return Err(error);
+            }
+        };
         let staged = self.staged();
         let limits = match self
             .revision_args(&name, &mut args)
@@ -157,6 +166,7 @@ impl Session<'_, '_> {
             Ok(limits) => limits,
             Err(error) => {
                 self.unstart(&name, staged);
+                self.leave(stale);
                 return Err(error);
             }
         };
@@ -168,6 +178,7 @@ impl Session<'_, '_> {
                         self.state.meter.restore(limits);
                     }
                     self.unstart(&name, staged);
+                    self.leave(stale);
                     return Err(typed(error));
                 }
             };
@@ -181,14 +192,6 @@ impl Session<'_, '_> {
             None
         };
         let placement = function.placement;
-        let stale = if stale {
-            let narrowed = self.state.meter.stale();
-            let meter = std::mem::replace(&mut self.state.meter, narrowed);
-            let mutation = std::mem::replace(&mut self.state.mutation, false);
-            Some((mutation, meter))
-        } else {
-            None
-        };
         self.state.frames.push(Frame {
             scope: scope_of(&name),
             name: name.clone(),
@@ -415,6 +418,14 @@ impl Session<'_, '_> {
         Ok(Some(self.state.meter.within(&named)))
     }
 
+    /// Sets the caller's meter aside for a call on a stale snapshot's own.
+    fn enter(&mut self) -> (bool, Meter) {
+        let narrowed = self.state.meter.stale();
+        let meter = std::mem::replace(&mut self.state.meter, narrowed);
+        let mutation = std::mem::replace(&mut self.state.mutation, false);
+        (mutation, meter)
+    }
+
     /// Hands back what a call on a stale snapshot set aside.
     fn leave(&mut self, stale: Option<(bool, Meter)>) {
         if let Some((mutation, meter)) = stale {
@@ -432,8 +443,8 @@ impl Session<'_, '_> {
         if let Some(limits) = frame.limits {
             self.state.meter.restore(limits);
         }
-        self.leave(frame.stale);
         self.state.meter.returned(&frame.name);
+        self.leave(frame.stale);
         if let Some(mark) = frame.mark {
             let answered = self
                 .state
@@ -476,8 +487,8 @@ impl Session<'_, '_> {
         if let Some(limits) = frame.limits {
             self.state.meter.restore(limits);
         }
-        self.leave(frame.stale);
         self.state.meter.returned(&frame.name);
+        self.leave(frame.stale);
         if let Some(mark) = frame.mark {
             self.rolled(mark)?;
         }

@@ -539,6 +539,9 @@ pub(crate) struct Meter {
     paged: [u64; 2],
     /// The functions whose modules the transaction loaded.
     loaded: FxHashSet<String>,
+    /// The context the component's `fields` module adds at each call, as the build counted it,
+    /// none where it counted none.
+    fields: usize,
 }
 
 impl Meter {
@@ -561,6 +564,7 @@ impl Meter {
             page: false,
             paged: [0; 2],
             loaded: FxHashSet::default(),
+            fields: 0,
         }
     }
 
@@ -601,9 +605,10 @@ impl Meter {
         &mut self,
         args: &Value,
         held: Held,
-        context: usize,
+        [context, fields]: [usize; 2],
     ) -> Result<(), StorageError> {
         self.replay = Some(Replay::default());
+        self.fields = fields;
         let stamped = usize::from(!held.epoch);
         let ancestry = usize::from(!held.answered);
         let filed = 3 * ancestry;
@@ -659,8 +664,8 @@ impl Meter {
         if added == [0; 3] {
             return Ok(());
         }
-        let load = Self::load(&mut self.loaded, NAMED);
-        self.guarded(0)?;
+        let load = self.lookup(NAMED);
+        self.guarded(self.fields)?;
         self.predict(&[
             (Metric::DatabaseQueries, load + added[0]),
             (Metric::DocumentsRead, added[1]),
@@ -730,6 +735,17 @@ impl Meter {
             context
         };
         self.reserve(&[(Metric::DatabaseQueries, held as u64)])
+    }
+
+    /// The index ranges the deployment's calls of the component's `fields` function `name` add:
+    /// the first time, the module's context as the build counted it, or its load where it counted
+    /// none; none after (docs/spec/runtime/limits/transactions.yaml, Guarded).
+    fn lookup(&mut self, name: &str) -> usize {
+        match Self::load(&mut self.loaded, name) {
+            0 => 0,
+            load if self.fields == 0 => load,
+            _ => self.fields,
+        }
     }
 
     /// The index ranges loading `name`'s modules reads: its load the first time, none after.
@@ -1009,8 +1025,8 @@ impl Meter {
         }
         frame.pass_rows += 1;
         frame.pass_bytes += entry;
-        let load = Self::load(&mut self.loaded, COLLECT);
-        self.guarded(0)?;
+        let load = self.lookup(COLLECT);
+        self.guarded(self.fields)?;
         self.predict(&[
             (Metric::DatabaseQueries, load),
             (Metric::DocumentsWritten, first),
@@ -1090,8 +1106,8 @@ impl Meter {
                 ranges += 1;
             }
         }
-        let load = Self::load(&mut self.loaded, LINEAGES);
-        self.guarded(0)?;
+        let load = self.lookup(LINEAGES);
+        self.guarded(self.fields)?;
         self.predict(&[
             (
                 Metric::DatabaseQueries,
@@ -1232,7 +1248,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            0,
+            [0, 0],
         )?;
         let mut page = Self::new(true);
         page.pages();
@@ -1265,7 +1281,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            0,
+            [0, 0],
         )?;
         let merged = [RunMerged {
             field: Arc::from("body"),
@@ -1299,7 +1315,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            0,
+            [0, 0],
         )?;
         for at in 0..rows {
             let mut bits = [7u8; 16];
@@ -1336,7 +1352,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            context,
+            [context, 0],
         )?;
         let merged = [RunMerged {
             field: Arc::from("body"),

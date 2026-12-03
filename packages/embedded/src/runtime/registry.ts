@@ -18,6 +18,9 @@ export interface Hosted {
   contexts: Record<string, number>;
 }
 
+/** The module id prefix of the embedded component's functions. */
+const COMPONENT = "_component/embedded/";
+
 /** Where a function runs: on the device and the deployment, or on the device alone. */
 export type Placement = "replicated" | "local";
 
@@ -182,8 +185,9 @@ export class Registry {
   /**
    * Every function of the pack as the pack compiler records it: its path, kind, visibility,
    * placement, validators; then each of the deployment's own functions the pack names but never
-   * runs, by path and kind, which a replicated mutation may schedule, and each of its tables, kind
-   * `table`. It evaluates every module, which only the pack compiler asks.
+   * runs, by path and kind, which a replicated mutation may schedule, each of its tables, kind
+   * `table`, and each module of the embedded component, kind `context`, with its counted context,
+   * which a device predicts the deployment's own calls of ({@link Guarded}). It evaluates every module, which only the pack compiler asks.
    */
   describe(): Described[] {
     for (const module of this.unloaded.keys()) this.load(module);
@@ -205,6 +209,9 @@ export class Registry {
         placement: "hosted",
       })),
       ...this.hosted.tables.map((name) => ({ name, kind: "table", placement: "hosted" })),
+      ...Object.entries(this.hosted.contexts)
+        .filter(([module]) => module.startsWith(COMPONENT))
+        .map(([name, context]) => ({ name, kind: "context", context })),
     ];
   }
 
