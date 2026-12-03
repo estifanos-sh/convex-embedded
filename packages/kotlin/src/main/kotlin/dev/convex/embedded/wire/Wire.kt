@@ -199,7 +199,16 @@ enum class Outcome(val text: String) {
 
 data class Settlement(val mutationId: String, val functionName: String, val outcome: dev.convex.embedded.wire.Outcome, val retainedRevisions: List<dev.convex.embedded.wire.Reroot>, val hostedMs: Double, val rows: Long, val code: String? = null, val refusal: String? = null, val cause: dev.convex.embedded.wire.Cause? = null)
 
-data class Pending(val inflight: Long, val mutations: Long, val refused: Long, val scope: Long, val settlements: Long, val uploads: Long)
+data class Pending(val inflight: Long, val mutations: Long, val refused: Long, val scope: Long, val settlements: Long, val uploads: Long, val paused: dev.convex.embedded.wire.Paused? = null)
+
+enum class Paused(val text: String) {
+  Token("token"),
+  Identity("identity");
+
+  companion object {
+    fun decode(text: String): Paused? = entries.firstOrNull { it.text == text }
+  }
+}
 
 enum class LogFunction(val text: String) {
   Query("query"),
@@ -1418,6 +1427,7 @@ internal fun writePending(out: Writer, value: Pending) {
   out.u32(value.scope)
   out.u32(value.settlements)
   out.u32(value.uploads)
+  out.option(value.paused) { o0 -> writePaused(out, o0) }
 }
 
 internal fun readPending(input: Reader): Pending {
@@ -1427,7 +1437,19 @@ internal fun readPending(input: Reader): Pending {
   val f_scope = input.u32()
   val f_settlements = input.u32()
   val f_uploads = input.u32()
-  return Pending(inflight = f_inflight, mutations = f_mutations, refused = f_refused, scope = f_scope, settlements = f_settlements, uploads = f_uploads)
+  val f_paused = input.option { readPaused(input) }
+  return Pending(inflight = f_inflight, mutations = f_mutations, refused = f_refused, scope = f_scope, settlements = f_settlements, uploads = f_uploads, paused = f_paused)
+}
+
+internal fun writePaused(out: Writer, value: Paused) {
+  out.u32(value.ordinal.toLong())
+}
+
+internal fun readPaused(input: Reader): Paused {
+  return when (input.tag(2)) {
+    0 -> Paused.Token
+    else -> Paused.Identity
+  }
 }
 
 internal fun writeLogFunction(out: Writer, value: LogFunction) {

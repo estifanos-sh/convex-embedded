@@ -1961,6 +1961,7 @@ pub struct Pending {
     pub scope: u32,
     pub settlements: u32,
     pub uploads: u32,
+    pub paused: Option<Paused>,
 }
 
 impl Pending {
@@ -1971,6 +1972,9 @@ impl Pending {
         out.u32(self.scope);
         out.u32(self.settlements);
         out.u32(self.uploads);
+        out.option(self.paused.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -1981,7 +1985,39 @@ impl Pending {
             scope: input.u32()?,
             settlements: input.u32()?,
             uploads: input.u32()?,
+            paused: input.option(&mut |input| Paused::decode(input))?,
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paused {
+    Token,
+    Identity,
+}
+
+impl Paused {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u64(match self {
+            Self::Token => 0,
+            Self::Identity => 1,
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::Token,
+            _ => Self::Identity,
+        })
+    }
+
+    /// The value's declared spelling.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Token => "token",
+            Self::Identity => "identity",
+        }
     }
 }
 
@@ -5999,6 +6035,16 @@ impl Pending {
         input.u32()?;
         input.u32()?;
         input.u32()?;
+        if input.bool()? {
+            Paused::skip(input)?;
+        }
+        Ok(())
+    }
+}
+
+impl Paused {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.tag(2)?;
         Ok(())
     }
 }

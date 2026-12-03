@@ -276,7 +276,9 @@ export interface Pending {
   scope: number;
   settlements: number;
   uploads: number;
+  paused?: Paused;
 }
+export type Paused = "token" | "identity";
 export type LogFunction = "query" | "mutation" | "action";
 export interface Logged {
   function: LogFunction;
@@ -1387,6 +1389,7 @@ function readPending(input: Reader): Pending {
   const $scope = input.u32();
   const $settlements = input.u32();
   const $uploads = input.u32();
+  const $paused = input.bool() ? readPaused(input) : undefined;
   const result: Pending = {
     inflight: $inflight,
     mutations: $mutations,
@@ -1395,7 +1398,16 @@ function readPending(input: Reader): Pending {
     settlements: $settlements,
     uploads: $uploads,
   };
+  if ($paused !== undefined) result.paused = $paused;
   return result;
+}
+function readPaused(input: Reader): Paused {
+  switch (input.tag(2)) {
+    case 0:
+      return "token";
+    default:
+      return "identity";
+  }
 }
 function readLogFunction(input: Reader): LogFunction {
   switch (input.tag(3)) {

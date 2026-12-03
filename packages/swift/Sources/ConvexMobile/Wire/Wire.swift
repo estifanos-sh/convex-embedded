@@ -537,15 +537,22 @@ extension Wire {
     var scope: UInt32
     var settlements: UInt32
     var uploads: UInt32
+    var paused: Paused?
 
-    init(inflight: UInt32, mutations: UInt32, refused: UInt32, scope: UInt32, settlements: UInt32, uploads: UInt32) {
+    init(inflight: UInt32, mutations: UInt32, refused: UInt32, scope: UInt32, settlements: UInt32, uploads: UInt32, paused: Paused? = nil) {
       self.inflight = inflight
       self.mutations = mutations
       self.refused = refused
       self.scope = scope
       self.settlements = settlements
       self.uploads = uploads
+      self.paused = paused
     }
+  }
+
+  enum Paused: String {
+    case token = "token"
+    case identity = "identity"
   }
 
   enum LogFunction: String {
@@ -2027,6 +2034,7 @@ extension Wire {
     out.u32(value.scope)
     out.u32(value.settlements)
     out.u32(value.uploads)
+    try out.option(value.paused) { o0 in try Wire.writePaused(out, o0) }
   }
 
   static func readPending(_ input: Reader) throws -> Pending {
@@ -2036,7 +2044,22 @@ extension Wire {
     let f_scope = try input.u32()
     let f_settlements = try input.u32()
     let f_uploads = try input.u32()
-    return Pending(inflight: f_inflight, mutations: f_mutations, refused: f_refused, scope: f_scope, settlements: f_settlements, uploads: f_uploads)
+    let f_paused = try input.option { try Wire.readPaused(input) }
+    return Pending(inflight: f_inflight, mutations: f_mutations, refused: f_refused, scope: f_scope, settlements: f_settlements, uploads: f_uploads, paused: f_paused)
+  }
+
+  static func writePaused(_ out: Writer, _ value: Paused) throws {
+    switch value {
+      case .token: out.u32(0)
+      case .identity: out.u32(1)
+    }
+  }
+
+  static func readPaused(_ input: Reader) throws -> Paused {
+    switch try input.tag(2) {
+      case 0: return .token
+      default: return .identity
+    }
   }
 
   static func writeLogFunction(_ out: Writer, _ value: LogFunction) throws {
