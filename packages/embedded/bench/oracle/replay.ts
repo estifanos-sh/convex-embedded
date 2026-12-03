@@ -35,7 +35,7 @@
  * every list and tree item's `_id` aside), so a record answered applied whose value its row does
  * not hold is a lost write; no scheduled job fails, and nothing answers `EMBEDDED_INVARIANT`.
  */
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING } from "../../src/component/chunked/field";
@@ -314,7 +314,7 @@ export interface Reminted {
 }
 
 /** What one of the shapes of several resets left ({@link Replay.resets}, {@link Replay.revived},
- * {@link Replay.imported}, {@link Replay.clocked}): what it saw, and the first failure. */
+ * {@link Replay.imported}, {@link Replay.clocked}, {@link Replay.refused}): what it saw, and the first failure. */
 export interface Resets {
   readonly failure?: Failure;
   readonly said: string;
@@ -2136,6 +2136,96 @@ export class Replay {
               "refused",
               `the device's write naming ${read}, read two resets before, ${stale === "applied" ? "applied" : `met ${stale}`}`,
             );
+        });
+        return { said: said() };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, said: said() };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A device's writing batch naming the epoch before a reset, sent after it ended
+   * (docs/spec/sync/reset.md, Pushed): the deployment refuses it `EMBEDDED_PROTOCOL_MISMATCH`
+   * and writes nothing, so every table holds the documents it held before the push.
+   */
+  async refused(): Promise<Resets> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      let met = "none";
+      let kept = true;
+      const said = (): string =>
+        `the batch naming the epoch before the reset: ${met}, the deployment unchanged: ${kept}`;
+      const held = (): string =>
+        JSON.stringify(
+          [...Object.keys(schema.tables), App.TABLE, "_scheduled_functions"]
+            .sort()
+            .map((table) => [table, this.#store.docs(table)]),
+          (_, value: unknown) =>
+            typeof value === "bigint"
+              ? String(value)
+              : value instanceof ArrayBuffer
+                ? [...new Uint8Array(value)]
+                : value,
+        );
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:note", { key, insert: true });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          this.#ids.set(key, String(doc._id));
+          this.#model.set(key, { ...EMPTY, key });
+          await this.#typed(key, "x");
+          await this.#settle();
+          this.#ended();
+          const stale = this.#epoch;
+          if (stale === undefined) this.#fail("threw", "no call began the state's first epoch");
+          await this.#rotate();
+          await this.#typed(key, "xx");
+          await this.#settle();
+          this.#ended();
+          const current = this.#epoch;
+          if (current === undefined || current === stale)
+            this.#fail("lost", "the reset began no epoch other than the one before it");
+          const viewed = await this.#view(key, "items", new Map(), new Map());
+          const value = [{ k: "a" }];
+          const sent = [
+            this.#sent(
+              "edit",
+              { key, field: "items", value },
+              0,
+              key,
+              false,
+              [await this.#held(viewed, "items", value, 0)],
+              undefined,
+              () => undefined,
+            ),
+          ];
+          const before = held();
+          this.#epoch = stale;
+          try {
+            await this.#push(sent);
+            met = "answered";
+          } catch (error) {
+            met =
+              error instanceof ConvexError &&
+              typeof error.data === "object" &&
+              error.data !== null &&
+              "code" in error.data
+                ? String(error.data.code)
+                : message(error);
+          } finally {
+            this.#epoch = current;
+          }
+          kept = held() === before;
+          this.#say(`the batch naming epoch ${stale}, the state at ${current}: ${met}`);
+          if (met !== "EMBEDDED_PROTOCOL_MISMATCH")
+            this.#fail(
+              "refused",
+              `a writing batch naming another epoch ${met === "answered" ? "was answered" : `met ${met}`}`,
+            );
+          if (!kept) this.#fail("lost", "the refused batch wrote to the deployment");
         });
         return { said: said() };
       } catch (error) {

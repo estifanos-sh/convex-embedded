@@ -710,6 +710,7 @@ const reminted = async (): Promise<boolean> => {
     ["reset revived", (replay: Replay) => replay.revived()],
     ["reset imported", (replay: Replay) => replay.imported()],
     ["reset clocks", (replay: Replay) => replay.clocked()],
+    ["reset refused", (replay: Replay) => replay.refused()],
   ] as const) {
     const replay = new Replay(1);
     const ran = await shape(replay);

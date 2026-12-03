@@ -7,8 +7,10 @@
 //! cannot empty it, and the device comes online, once writing nothing and once writing a note
 //! before the deployment answers anything. The identity read stays subscribed (Identity), so its
 //! answer on the reconnect names the moved epoch whether or not a push of the device's is refused
-//! first (Pushed): the core reports its end (`ended`) and every call after answers
-//! `EMBEDDED_STORE_ENDED` (Carried).
+//! first: the core reports its end (`ended`) and every call after answers
+//! `EMBEDDED_STORE_ENDED` (Carried). The push a writing run sends before that answer names the
+//! epoch the store replicated, so the deployment refuses each batch `EMBEDDED_PROTOCOL_MISMATCH`
+//! and its committed mutations write no byte from the reconnect on (Pushed).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -30,6 +32,9 @@ struct Epochs {
     /// The pushes the device sent on the reconnect, and those the deployment refused.
     batches: u64,
     refused: u64,
+    /// The bytes the deployment's committed mutations wrote from the reconnect on, which a push it
+    /// refused wrote none of (docs/spec/sync/reset.md, Pushed).
+    wrote: u64,
     /// The identity reads the reconnect asked for, as query-set adds.
     identities: u64,
     /// What each call made after the end answered: its failure's code, or `answered`.
@@ -39,6 +44,8 @@ struct Epochs {
 impl Epochs {
     fn pass(&self) -> bool {
         self.ended
+            && (!self.written
+                || (self.batches > 0 && self.refused == self.batches && self.wrote == 0))
             && self.after.len() == AFTER
             && self.after.iter().all(|code| code == "EMBEDDED_STORE_ENDED")
     }
@@ -49,6 +56,7 @@ impl Epochs {
             "ended": self.ended,
             "batches": self.batches,
             "refused": self.refused,
+            "wrote": self.wrote,
             "identities": self.identities,
             "after": self.after,
             "pass": self.pass(),
@@ -101,11 +109,13 @@ fn epochs(pack: &str, program: &str, dir: &Path, written: bool) -> Result<Epochs
         socket.sent.clear();
         socket.heard = Some(Vec::new());
         driven.heard = Some(Vec::new());
+        let before = socket.written()?;
         driven.drive(vec![CoreInput::Network { online: true }])?;
         if written {
             driven.note()?;
         }
         socket.answer(&mut driven)?;
+        let wrote = socket.written()?.saturating_sub(before);
         let ended = driven
             .heard
             .take()
@@ -132,6 +142,7 @@ fn epochs(pack: &str, program: &str, dir: &Path, written: bool) -> Result<Epochs
                         && text.contains("EMBEDDED_PROTOCOL_MISMATCH")
                 })
                 .count() as u64,
+            wrote,
             identities,
             after,
         })
@@ -167,7 +178,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
     }
     let line = serde_json::json!({
-        "gate": "a device that cannot empty its store for another epoch learns it from its identity read on the reconnect, written or not, and every call after answers EMBEDDED_STORE_ENDED",
+        "gate": "a device that cannot empty its store for another epoch learns it from its identity read on the reconnect, written or not, the deployment refuses each batch it pushed first EMBEDDED_PROTOCOL_MISMATCH writing nothing, and every call after answers EMBEDDED_STORE_ENDED",
         "runs": lines,
         "pass": pass,
     });

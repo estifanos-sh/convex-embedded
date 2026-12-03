@@ -75,9 +75,10 @@ type Kinds = { run: string; text: string };
  *    tamper never lets come.
  * 5. `failed`: a device whose write the deployment holds, so the state the stamp moves off is not
  *    empty ({@link Current}), cannot empty its store on the reopen (its directory read-only): the
- *    identity read's answer on the reconnect names the moved epoch ({@link Identity}), whether or
- *    not a push of the device's is refused before it, and once replication reports its end every
- *    call answers `EMBEDDED_STORE_ENDED` rather than waiting for a reopen that will not come.
+ *    identity read's answer on the reconnect names the moved epoch ({@link Identity}), and once
+ *    replication reports its end every call answers `EMBEDDED_STORE_ENDED` rather than waiting
+ *    for a reopen that will not come. The push of the device's that precedes the answer is
+ *    refused `EMBEDDED_PROTOCOL_MISMATCH` ({@link Pushed}), which `bench-core scale epochs` holds.
  */
 export class EpochsCheck {
   constructor(private readonly setting: Setting) {}
