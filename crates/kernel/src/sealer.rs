@@ -1000,10 +1000,9 @@ impl Sealer {
         if !self.sealing() {
             return Err(keyless());
         }
-        let answerable = self.answerable();
         match self.keys.as_ref() {
-            Some(keys) => Self::read(keys.status(answerable)),
-            None => Self::read(Read::<Status>::of(None, answerable)),
+            Some(keys) => Self::read(keys.status(self.answerable())),
+            None => Self::read(Read::<Status>::of(None, self.loadable())),
         }
     }
 
@@ -1013,9 +1012,10 @@ impl Sealer {
             return Err(keyless());
         }
         let answerable = self.answerable();
+        let loadable = self.loadable();
         match self.keys.as_mut() {
             Some(keys) => Self::read(keys.devices(answerable)),
-            None => Self::read(Read::<Vec<Listed>>::of(None, answerable)),
+            None => Self::read(Read::<Vec<Listed>>::of(None, loadable)),
         }
     }
 
@@ -1067,6 +1067,19 @@ impl Sealer {
     /// Whether the deployment or the device key's slot may still answer what the keys wait on.
     fn answerable(&self) -> bool {
         self.online || self.keying
+    }
+
+    /// Whether keys that stand unloaded may still load: their slot is still to answer, or, online,
+    /// the identity read is still to name the store's user. Unloaded keys hold no read, so once
+    /// the store names its user and the slot has answered, nothing the deployment sends loads them
+    /// (docs/spec/sync/keys.yaml, Unlocked).
+    fn loadable(&self) -> bool {
+        self.keying
+            || (self.online
+                && !self
+                    .store
+                    .as_deref()
+                    .is_some_and(|store| principal(store).is_ok_and(|user| user.is_some())))
     }
 
     /// The deployment's reachability or the slot's answer moved, which what `_embedded/keys`

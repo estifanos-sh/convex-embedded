@@ -489,7 +489,8 @@ Unlocked:
     `locked`, with the fingerprint of the account its user's log roots and the request it shows
     for that root (Texts, Approved), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
     refused `EMBEDDED_PENDING` once neither can, a device that holds no keys of its account being
-    offline. `keys.devices` is the verified log's devices, each its key in hex, its label
+    offline, and keys its store could not load being past both once the store names its user and
+    the slot answered, for unloaded keys hold no read the deployment answers. `keys.devices` is the verified log's devices, each its key in hex, its label
     (Labeled) and whether it is this one, answered as the state is. A read is held as any device
     read is and runs again when a keyring answer, a slot answer, an append this device signed, an
     act's end or the deployment's reachability moves what it reads, and a call that waits on
