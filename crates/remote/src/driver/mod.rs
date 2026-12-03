@@ -576,7 +576,7 @@ impl RemoteDriver {
             .discard(&mut self.session, &mut self.pulls, page_id)
     }
 
-    /// The driver's next identity adoption fails transiently.
+    /// The driver's next identity adoption fails as a commit the store withdrew does.
     #[cfg(feature = "counters")]
     pub fn refuse_write(&self) {
         self.session.store.refuse();
@@ -1819,11 +1819,10 @@ impl RemoteDriver {
     fn queue_changed_results(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         loop {
-            match self.rows.advance(&mut self.session, &mut self.pulls, false) {
-                Ok(advanced) => tick.merge(advanced),
-                Err(error) if error.is_transient() => {}
-                Err(error) => return Err(error),
-            }
+            tick.merge(
+                self.rows
+                    .advance(&mut self.session, &mut self.pulls, false)?,
+            );
             self.rows_fence_release();
             let echo = self.pushes.echo(self.fenced);
             let Some(written) = self.pulls.write_next(&mut self.session, echo)? else {

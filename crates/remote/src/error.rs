@@ -90,15 +90,6 @@ impl RemoteError {
         }
     }
 
-    /// Whether retrying the failed operation may succeed. Network failures and temporary local
-    /// storage contention/resource failures are transient; invalid protocol data, configuration,
-    /// corruption, and lifecycle errors are permanent.
-    #[must_use]
-    pub fn is_transient(&self) -> bool {
-        matches!(self, RemoteError::Transport(_))
-            || matches!(self, RemoteError::Storage(error) if error.is_transient())
-    }
-
     /// Stable cross-binding category for the lane this failure is reported on.
     ///
     /// A narrower registered code always wins where the failure carries one, so a storage failure
@@ -169,18 +160,12 @@ impl Ending {
             RemoteError::Transport(_)
             | RemoteError::Auth(_)
             | RemoteError::Closed
-            | RemoteError::Offline(_) => Self::Transient,
-            RemoteError::Storage(error)
-                if error.is_transient()
-                    || matches!(
-                        error,
-                        storage::StorageError::Ended
-                            | storage::StorageError::Closed
-                            | storage::StorageError::CommitIndeterminate(_)
-                    ) =>
-            {
-                Self::Transient
-            }
+            | RemoteError::Offline(_)
+            | RemoteError::Storage(
+                storage::StorageError::Ended
+                | storage::StorageError::Closed
+                | storage::StorageError::CommitIndeterminate(_),
+            ) => Self::Transient,
             RemoteError::Storage(_)
             | RemoteError::Command(_)
             | RemoteError::Foreign(_)

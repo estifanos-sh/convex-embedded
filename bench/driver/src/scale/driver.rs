@@ -2637,8 +2637,9 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
 }
 
 /// docs/spec/sync/auth/switch.yaml, Ends: an identity read, in place or not, answering another
-/// partition while the store's write of it fails transiently: whether the driver ended with the
-/// failure, the store stayed in its partition, and the next session waits on the reconnect clock.
+/// partition while the store withdraws its write of it (docs/spec/storage/outbox.md, Withdrawn):
+/// whether the driver ended with the failure, the store stayed in its partition, and the next
+/// session waits on the reconnect clock.
 fn unadopted(dir: &Path) -> Result<(bool, bool, bool), String> {
     let (store, entropy) = store(dir, "unadopted")?;
     (|| {

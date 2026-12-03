@@ -446,12 +446,10 @@ impl Uploads {
 
     /// docs/spec/files/upload.yaml, One
     fn survive(tick: &mut RemoteTick, error: RemoteError) -> RemoteResult<()> {
-        if matches!(error, RemoteError::Protocol(_)) {
-            tick.diagnostic(error.cause());
-        } else if error.is_transient() {
-            tick.notice(error.cause());
-        } else {
-            return Err(error);
+        match error {
+            RemoteError::Protocol(_) => tick.diagnostic(error.cause()),
+            RemoteError::Transport(_) => tick.notice(error.cause()),
+            _ => return Err(error),
         }
         Ok(())
     }

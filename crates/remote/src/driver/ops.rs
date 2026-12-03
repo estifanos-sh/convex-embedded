@@ -327,20 +327,12 @@ impl Operations {
         };
         let mut reply = Some(reply);
         let mut settled = Ok(());
-        let kept = posted.clone();
-        let ran = store.job(&mut |store| {
+        store.job(&mut |store| {
             if let Some(reply) = reply.take() {
                 settled = posted.settle(store, reply, false, now.now_ms()).map(drop);
             }
-        });
-        let failure = ran
-            .map_err(RemoteError::from)
-            .and_then(|()| settled.map_err(RemoteError::from));
-        if failure.as_ref().is_err_and(RemoteError::is_transient) {
-            self.host.insert(op, Host::Post(kept));
-            self.sync_posts();
-        }
-        failure
+        })?;
+        Ok(settled?)
     }
 
     /// A fresh id, for a socket or a host operation.

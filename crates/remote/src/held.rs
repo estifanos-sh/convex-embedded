@@ -26,8 +26,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
 use storage::held::{
-    Cell, Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, Saved, State,
-    Unkeyed,
+    Cell, Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, State, Unkeyed,
 };
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
@@ -615,24 +614,6 @@ pub struct Resumed {
     pub answered: bool,
     /// Whether that answer retracted it (docs/spec/fields/log.yaml, Prepared).
     pub retracted: bool,
-}
-
-/// What a holding keeps across a reopen beside its field's store.
-#[derive(Clone, Debug)]
-pub struct Kept {
-    pub saved: Saved,
-    answered: Option<(Option<Version>, Page)>,
-}
-
-/// The driver's state as its store holds it at a fence.
-#[derive(Clone, Debug)]
-pub struct Durable {
-    writer: Writer,
-    retired: Vec<Writer>,
-    order: Vec<(String, i64)>,
-    cost: BTreeMap<(String, i64), u64>,
-    pub fields: BTreeMap<String, Kept>,
-    revised: BTreeSet<u64>,
 }
 
 /// What one held field asks the deployment for.
@@ -2224,97 +2205,6 @@ impl Held {
         self.successor = None;
         self.dirty = None;
         Ok(true)
-    }
-
-    /// The driver's state as its store holds it, written at a call's fence.
-    pub fn save(&self, held: &Fields) -> Out<Durable> {
-        let mut fields = BTreeMap::new();
-        for (name, holding) in &self.fields {
-            let field = held
-                .get(name)
-                .and_then(Field::chars)
-                .ok_or_else(|| broken("a held text"))?;
-            fields.insert(
-                name.clone(),
-                Kept {
-                    saved: field.save()?,
-                    answered: holding.answered,
-                },
-            );
-        }
-        let mut order: Vec<(u64, String, i64)> = self
-            .order
-            .iter()
-            .map(|(seq, (name, counter))| (*seq, name.clone(), *counter))
-            .collect();
-        let mut seq = self.next;
-        for (name, holding) in &self.fields {
-            for counter in holding.pending.keys().filter_map(|dot| dot.owned()) {
-                seq += 1;
-                order.push((seq, name.clone(), counter));
-            }
-        }
-        order.sort_by_key(|(seq, name, counter)| {
-            let pending = self
-                .fields
-                .get(name)
-                .is_some_and(|holding| holding.pending.contains_key(&Dot::own(*counter)));
-            (!pending, *seq)
-        });
-        Ok(Durable {
-            writer: self.writer,
-            retired: self.retired.clone(),
-            order: order
-                .into_iter()
-                .map(|(_, name, counter)| (name, counter))
-                .collect(),
-            cost: self.cost.clone(),
-            fields,
-            revised: self.durable.clone(),
-        })
-    }
-
-    /// The driver its store held: every record it held unanswered or unfolded goes again,
-    /// byte for byte where it was minted (Lost); the deployment answers those it logged from
-    /// their receipts (C12).
-    pub fn open(durable: &Durable, fields: &mut Fields) -> Out<Self> {
-        let mut held = Self::new(durable.writer);
-        held.retired.clone_from(&durable.retired);
-        for (name, kept) in &durable.fields {
-            fields.insert(
-                name.clone(),
-                Field::Text(Box::new(Chars::open(&kept.saved)?)),
-            );
-            held.hold(name);
-            let holding = held.holding(name)?;
-            holding.answered = kept.answered;
-        }
-        let mut order: Vec<(String, i64)> = Vec::new();
-        for (name, counter) in &durable.order {
-            let live = fields
-                .get(name)
-                .is_some_and(|field| field.record(*counter).is_some());
-            if live {
-                order.push((name.clone(), *counter));
-            }
-        }
-        order.sort_by_key(|(name, counter)| (name.clone(), *counter));
-        let mut by_field: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-        for (name, counter) in &order {
-            by_field.entry(name.clone()).or_default().push(*counter);
-        }
-        let mut merged = Vec::new();
-        for (name, counter) in &durable.order {
-            if order.contains(&(name.clone(), *counter)) {
-                merged.push((name.clone(), *counter));
-            }
-        }
-        held.order = (1..).zip(merged).collect();
-        held.next = held.order.len() as u64;
-        held.cost.clone_from(&durable.cost);
-        held.revised.clone_from(&durable.revised);
-        held.durable.clone_from(&durable.revised);
-        Ok(held)
     }
 }
 

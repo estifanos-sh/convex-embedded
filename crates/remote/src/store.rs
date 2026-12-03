@@ -37,14 +37,6 @@ fn left() -> StorageError {
     StorageError::Closed
 }
 
-#[cfg(feature = "counters")]
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn busy() -> StorageError {
-    StorageError::Owner(std::io::ErrorKind::WouldBlock.into())
-}
-
 impl Store {
     pub(crate) const fn new(store: Arc<EmbeddedStore>) -> Self {
         Self {
@@ -195,7 +187,7 @@ impl Store {
         self.exec(false, work)
     }
 
-    /// The next identity adoption fails as a store another owner holds busy does.
+    /// The next identity adoption fails as a commit the store withdrew does.
     #[cfg(feature = "counters")]
     pub(crate) fn refuse(&self) {
         self.refusing.set(true);
@@ -204,7 +196,7 @@ impl Store {
     #[cfg(feature = "counters")]
     pub(crate) fn refused(&self) -> RemoteResult<()> {
         if self.refusing.take() {
-            return Err(busy().into());
+            return Err(StorageError::withdrawn().into());
         }
         Ok(())
     }

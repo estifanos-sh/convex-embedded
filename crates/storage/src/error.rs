@@ -158,36 +158,15 @@ impl StorageError {
         }
     }
 
-    /// True when retrying the same storage operation may succeed without changing its input, so
-    /// the failure must not permanently quarantine an otherwise valid authoritative result.
+    /// For the bench alone: the failure of a commit the store withdrew
+    /// (docs/spec/storage/outbox.md, Withdrawn).
+    #[cfg(feature = "counters")]
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
     #[must_use]
-    pub fn is_transient(&self) -> bool {
-        match self {
-            Self::Owner(error) => matches!(
-                error.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-            ),
-            Self::Clock
-            | Self::CommitIndeterminate(_)
-            | Self::Decode { .. }
-            | Self::Ended
-            | Self::Closed
-            | Self::Invariant(_)
-            | Self::Engine(_)
-            | Self::Desync { .. }
-            | Self::Inadmissible(..)
-            | Self::Exceeded(_)
-            | Self::InvalidArgument(_)
-            | Self::Convex(_)
-            | Self::IncompatibleStore(_)
-            | Self::Layout(_)
-            | Self::Outbox(_)
-            | Self::InvalidIdent(_)
-            | Self::Pending(_)
-            | Self::ReservedColumn(_)
-            | Self::Unsatisfiable(_)
-            | Self::Rejected(_) => false,
-        }
+    pub fn withdrawn() -> Self {
+        crate::keyspace::engine(lsm::Error::Withdrawn)
     }
 
     /// Whether the store refused what it was handed, rather than failing itself: its engine,

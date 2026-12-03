@@ -306,14 +306,8 @@ impl Core {
         posted: &mut VecDeque<CoreInput<'static>>,
     ) -> Result<(), remote::RemoteError> {
         while let Some(input) = posted.pop_front() {
-            if let CoreInput::Uploaded { op, reply, failure } = &input {
-                let answer = client::uploaded(reply.clone(), failure.clone());
-                if let Err(error) = operations.uploaded(store, now, *op, answer) {
-                    if error.is_transient() {
-                        posted.push_front(input);
-                    }
-                    return Err(error);
-                }
+            if let CoreInput::Uploaded { op, reply, failure } = input {
+                operations.uploaded(store, now, op, client::uploaded(reply, failure))?;
             }
         }
         Ok(())
