@@ -1009,18 +1009,22 @@ impl Held {
         self.release(fields)
     }
 
-    /// docs/spec/sync/reset.md, Denied: this writer's answered records a reset cleared unfolded,
-    /// each by its field's name and counter, refused with its code before the store empties, so
-    /// the keep carries each as a `rejected` revision; a field or record held here no more names
+    /// docs/spec/sync/reset.md, Denied: the store's answered records a reset cleared untold, each
+    /// by its field's name, counter and the writer it was pushed under, the current one or one a
+    /// fresh writer at an open retired (a record holding another writer's is not it), refused with its code before the store empties, so the
+    /// keep carries each as a `rejected` revision; a field or record held here no more names
     /// nothing.
     pub fn denied(
         &mut self,
         fields: &mut Fields,
-        denied: &[(String, i64, Code)],
+        denied: &[(String, i64, Code, Writer)],
     ) -> Out<Vec<Settled>> {
         let mut settled = Vec::new();
-        for (name, counter, code) in denied {
-            if !fields.contains_key(name) {
+        for (name, counter, code, writer) in denied {
+            let Some(record) = fields.get(name).and_then(|held| held.record(*counter)) else {
+                continue;
+            };
+            if record.writer.is_some_and(|pushed| pushed != *writer) {
                 continue;
             }
             mark(&mut self.dirty, name);

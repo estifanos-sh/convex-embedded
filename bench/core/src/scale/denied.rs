@@ -12,10 +12,13 @@
 //! begun, and every held job run: the settles, and the slices waiting on them. The device then
 //! comes online, meets the new epoch, and its store empties and opens afresh.
 //!
-//! Two cases: `online`, the identity answer read by the driver that pushed, once its next push is
-//! refused under the old epoch; `reopened`, the core closed and reopened over the same store before
-//! it, so the driver holds no read of its own yet. Judged: the store keeps one `rejected` revision
-//! for each of the three writes (principles.NoLoss), and no push stays queued.
+//! Three cases: `online`, the driver that pushed reconnecting idle, its standing identity read
+//! answered anew with the reset's end and no write of its own sent (sync/reset.md, Identity);
+//! `reopened`, the core closed and reopened over the same store before it, so the driver holds no
+//! read of its own yet, and a note created once it met the new epoch; `crashed`, the core ended with no close
+//! before it, so the store reopens under a fresh writer and the three writes stand under a retired
+//! one (sync/reclaim.yaml, Fresh). Judged: the store keeps one `rejected` revision for each of the
+//! three writes and none more (principles.NoLoss, principles.Typed), and no push stays queued.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -36,6 +39,7 @@ const WRITES: u64 = 3;
 enum Case {
     Online,
     Reopened,
+    Crashed,
 }
 
 impl Case {
@@ -43,6 +47,7 @@ impl Case {
         match self {
             Self::Online => "online",
             Self::Reopened => "reopened",
+            Self::Crashed => "crashed",
         }
     }
 }
@@ -161,21 +166,12 @@ fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, S
         socket.write("contracts:reset", &serde_json::json!({}))?;
         socket.released()?;
         socket.tell(&serde_json::json!({ "refuse": null }))?;
-        if matches!(case, Case::Reopened) {
-            let call = driven.next_call();
-            driven.drive(vec![CoreInput::Close { call }])?;
-            let step = driven.step;
-            drop(driven);
-            let db = path.join("device.db").to_string_lossy().into_owned();
-            driven = Driven::after(&db, true, 7, step + 1)?;
-            start(&mut driven, &root)?;
+        if matches!(case, Case::Reopened | Case::Crashed) {
+            driven = relaunched(driven, case, &path, &root)?;
         }
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
-        // A driver holding an epoch reads the identity again only once a push is refused under it
-        // (sync/reset.md, Identity): online, the device's next write is that push; reopened, the
-        // read its start makes answers first.
-        if matches!(case, Case::Online) {
+        if matches!(case, Case::Reopened) {
             driven.call(CallKind::Mutation, "notes:create", &object(&[]))?;
             socket.answer(&mut driven)?;
         }
@@ -191,6 +187,23 @@ fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, S
     socket.close();
     drop(ran?);
     kept(pack, &path)
+}
+
+/// The core ended, closed or crashed as `case` names, and a fresh one opened over its store at
+/// `path`, installing `root` and starting, as a host's relaunch does.
+fn relaunched(mut driven: Driven, case: Case, path: &Path, root: &str) -> Result<Driven, String> {
+    if matches!(case, Case::Reopened) {
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Close { call }])?;
+    } else {
+        driven.core.crash();
+    }
+    let step = driven.step;
+    drop(driven);
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let mut driven = Driven::after(&db, true, 7, step + 1)?;
+    start(&mut driven, root)?;
+    Ok(driven)
 }
 
 /// The revisions the store at `path` keeps and the pushes it holds queued.
@@ -224,7 +237,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let mut red = Vec::new();
-    for case in [Case::Online, Case::Reopened] {
+    for case in [Case::Online, Case::Reopened, Case::Crashed] {
         match denied(pack, program, &dir, case) {
             Ok(denied) => {
                 println!(
@@ -250,7 +263,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "the device's answered writes a reset cleared untold, a wedged held text, a wedged rich text and a flip it never read, are each kept rejected, online and across a reopen before the identity answer",
+            "gate": "the device's answered writes a reset cleared untold, a wedged held text, a wedged rich text and a flip it never read, are each kept rejected and nothing more, learned idle online, across a reopen before the identity answer and across a crash that retired their writer",
             "red": red,
             "pass": red.is_empty(),
         })

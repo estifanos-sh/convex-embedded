@@ -906,6 +906,9 @@ impl Session {
         // docs/spec/sync/reset.md, Denied: the writer is named from the store's first read, for
         // the deployment answers this subscription again across a reset without its arguments
         // moving, and a store that authored nothing yet holds the replica's writer all the same.
+        // docs/spec/sync/reset.md, Denied: each writer a fresh writer at an open retired is named
+        // beside it while a field holds a record of it, so its answered records a reset cleared
+        // reach the store under the writer they were pushed under.
         let replica = ReplicaId::decode(self.store.replica()?);
         let answered = self.store.read(|store| {
             let fields = store.fields();
@@ -914,7 +917,9 @@ impl Session {
                 (None, Some(replica)) => sequence::Writer::replica(replica.as_str()),
                 (None, None) => return Ok(None),
             };
-            Ok(Some((writer, fields.acked()?.unwrap_or_default())))
+            let mut retired = store.replica().writers()?;
+            retired.retain(|each| *each != writer);
+            Ok(Some((writer, fields.acked()?.unwrap_or_default(), retired)))
         })?;
         self.query_args(
             waiter,
@@ -987,11 +992,11 @@ impl Session {
         })
     }
 
-    /// docs/spec/sync/reset.md, Denied: the asking writer's answered records an identity answer
-    /// names as cleared unfolded, each by its field's wire reference, counter and code.
+    /// docs/spec/sync/reset.md, Denied: the asking writers' answered records an identity answer
+    /// names as cleared untold, each by its field's wire reference, counter, code and writer.
     pub(crate) fn denied(
         result: Option<&FunctionResult>,
-    ) -> RemoteResult<Vec<(String, i64, Code)>> {
+    ) -> RemoteResult<Vec<(String, i64, Code, sequence::Writer)>> {
         let Some(FunctionResult::Value(value)) = result else {
             return Ok(Vec::new());
         };
@@ -1009,8 +1014,22 @@ impl Session {
                 Some(Value::Int64(integer)) => Some(*integer),
                 _ => None,
             };
-            let (Some(Value::String(field)), Some(counter), Some(Value::String(code))) =
-                (record.get("field"), counter, record.get("code"))
+            let (
+                Some(Value::String(field)),
+                Some(counter),
+                Some(Value::String(code)),
+                Some(writer),
+            ) = (
+                record.get("field"),
+                counter,
+                record.get("code"),
+                record
+                    .get("writer")
+                    .and_then(Value::as_str)
+                    .and_then(value::Hex::decode)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map(sequence::Writer),
+            )
             else {
                 return Err(denial_unread());
             };
@@ -1018,6 +1037,7 @@ impl Session {
                 field.clone(),
                 counter,
                 Code::decode(code).unwrap_or(Code::Invariant),
+                writer,
             ));
         }
         Ok(out)

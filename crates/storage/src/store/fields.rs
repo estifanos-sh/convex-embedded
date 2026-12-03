@@ -2838,19 +2838,18 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Denied: each of `denied`, a record of this replica's writer by its
+    /// docs/spec/sync/reset.md, Denied: each of `denied`, a record of one of this replica's
+    /// writers, the current one or one a fresh writer at an open retired, by its writer, its
     /// field's reference and counter, which the deployment answered merged and a reset cleared
     /// untold, refused as its log refusing it would refuse it where the store holds its deferred
     /// row, its write kept as a `rejected` revision under its rejection. The places are those the
     /// store holds a deferred row of, so what it reads is what it holds unsettled.
     pub(crate) fn fields_denied(
         &self,
-        denied: &[(String, u64, crate::types::Rejection)],
+        denied: &[(Writer, String, u64, crate::types::Rejection)],
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let Some(writer) = self.fields_replica()?.writer else {
-            return Ok(Vec::new());
-        };
+        let own = self.fields_replica()?.writer;
         let identity = self.fields_identity();
         let places = self
             .driver
@@ -2861,15 +2860,15 @@ impl Txn<'_> {
             named.insert(super::reference(&place.0, &hosted, &place.2), place);
         }
         let mut committed = Vec::new();
-        for (field, counter, rejection) in denied {
+        for (writer, field, counter, rejection) in denied {
             let Some(place) = named.get(field) else {
                 continue;
             };
             let at = at_place(&identity, place);
             let (ordinal, deferred) = self.driver.keys(&mut |keys| {
                 Ok((
-                    keys.field_own_read(at, &writer, *counter)?,
-                    keys.field_deferred_read(at, &writer, *counter)?,
+                    keys.field_own_read(at, writer, *counter)?,
+                    keys.field_deferred_read(at, writer, *counter)?,
                 ))
             })?;
             let (Some(ordinal), Some(deferred)) = (ordinal, deferred) else {
@@ -2893,8 +2892,8 @@ impl Txn<'_> {
                 Some(*rejection),
                 Some(&deferred),
             )?;
-            self.fields_unstood(at, &mut meta, (&writer, *counter))?;
-            self.fields_unretire(at, Some(writer), &mut meta)?;
+            self.fields_unstood(at, &mut meta, (writer, *counter))?;
+            self.fields_unretire(at, own, &mut meta)?;
             self.driver
                 .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
             committed.extend(listed);

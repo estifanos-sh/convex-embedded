@@ -63,6 +63,16 @@ impl Replica<'_> {
             .read(|txn| Ok(txn.replica_record()?.writer_of(commit_seq)))
     }
 
+    /// docs/spec/sync/reclaim.yaml, Fresh, Owners: the store's own writers, the current one and
+    /// each retired one the replica names while a field holds a row of it.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
+    pub fn writers(&self) -> Result<Vec<sequence::Writer>, StorageError> {
+        self.store.read(|txn| txn.replica_writers())
+    }
+
     /// docs/spec/sync/reclaim.yaml, Fresh, Sealed: the writers the replica retired and no answer
     /// it holds named sealed, oldest first, each with the commit sequence of its last queued
     /// record.

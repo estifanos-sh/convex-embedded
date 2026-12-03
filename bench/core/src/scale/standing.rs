@@ -8,7 +8,8 @@
 //! transitions, after the one ending the reset (Late). Either way the write must settle and the
 //! store, open across a reset, must meet another epoch (Epoch): the last status reads `online`
 //! with nothing queued, a status reads `offline` after one read `online` (the reopen), and the
-//! device read its identity twice, on opening and for the reset begun under it, and sent one reset.
+//! device read its identity once, on opening, the reset begun under it reaching it as that read's
+//! next answer (Identity), and sent one reset.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -35,7 +36,7 @@ struct Standing {
 
 impl Standing {
     const fn pass(&self) -> bool {
-        self.idle && self.reopened && self.identities == 2 && self.resets == 1
+        self.idle && self.reopened && self.identities == 1 && self.resets == 1
     }
 
     fn line(&self) -> serde_json::Value {

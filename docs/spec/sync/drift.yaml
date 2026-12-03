@@ -63,7 +63,8 @@ Diverged:
     field the restore took whole answers nothing the same way, for nothing the deployment holds
     tells the two apart. What it wrote is the newest counter whose answer it holds: an identity read
     names it with the store's writer and answers `diverged` when that writer's admission
-    (mutations/admission.yaml, Counter) stands below it, one read a connection, which catches a
+    (mutations/admission.yaml, Counter) stands below it, read again as that admission moves, for the
+    device keeps the read subscribed (sync/reset.md, Identity), which catches a
     device whose cursor never passed its own rows, and (sync/reset.md, Forgotten) stays what a
     device that was connected across the restore meets at its next push. Both are read after what
     refuses a caller: the feed's capability, the identity read's standing, so `diverged` discloses

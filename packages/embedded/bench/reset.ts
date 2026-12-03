@@ -23,8 +23,10 @@ import type {
   Cost,
   Ended,
   Hosted,
+  Identity,
   Ids,
   Loading,
+  Restamped,
   Slices,
   Unreached,
 } from "../../../docs/spec/sync/reset.md";
@@ -238,8 +240,9 @@ class Reads {
  *    hosted mutation lands and revives nothing, and the next device's reset schedules the slice
  *    again, which runs it to the end; a write that device makes before it ends lands after.
  * 3. `standing`: a device whose identity read answered `current` stays open while the operator's
- *    stamp says a reset runs again: the refusal of its next write is the only event it sees, and it
- *    reads its identity again once, revives the reset, and its write lands after.
+ *    stamp says a reset runs again: its identity read, kept subscribed, answers the reset begun
+ *    ({@link Identity}), and it revives the reset and its write lands after; it reads its identity
+ *    once more only where its write's refusal reaches it before that answer ({@link Restamped}).
  * 4. `deployed`: a device reads the deployment mismatched, built against a contract it does not
  *    speak, until a deploy of its own contract answers its identity read `resetting`: it begins
  *    the reset once, reading nothing more and writing nothing, and the reset runs to the stamp.
@@ -874,8 +877,8 @@ export class ResetCheck {
       `after the held reset the rows read ${JSON.stringify(heldAfter)}, not ${JSON.stringify(heldExpected)}`,
     );
     check(
-      standingSent.identities === 2,
-      `the standing device read its identity ${standingSent.identities} times, not once on opening and once for the reset begun under it`,
+      standingSent.identities === 1 || standingSent.identities === 2,
+      `the standing device read its identity ${standingSent.identities} times, not once on opening and at most once more, for its write's refusal arriving before its standing read's answer of the reset begun under it`,
     );
     check(
       midwayed.opened &&

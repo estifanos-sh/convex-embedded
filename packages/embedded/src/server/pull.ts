@@ -57,7 +57,16 @@ const pullRequestValidator = () =>
     v.object({
       kind: v.literal("identity"),
       contractIds: v.array(v.string()),
-      answered: v.optional(v.object({ writer: v.bytes(), through: v.number() })),
+      /** The store's writer and the newest counter whose answer it holds ({@link Diverged}), and
+       * each writer a fresh writer at an open retired whose records a field holds yet
+       * ({@link Denied}). */
+      answered: v.optional(
+        v.object({
+          writer: v.bytes(),
+          through: v.number(),
+          retired: v.optional(v.array(v.bytes())),
+        }),
+      ),
     }),
     /** {@link Said} */
     v.object({ kind: v.literal("contract"), contract: contractValidator() }),
@@ -121,11 +130,18 @@ const pullReturnsValidator = () =>
        */
       epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
       /**
-       * The asking writer's answered records resets cleared unfolded, their fields wedged, by field
-       * and counter, each with its code ({@link Denied}); absent for none.
+       * The asking writers' answered records resets cleared untold, by writer (hex), field and
+       * counter, each with its code ({@link Denied}); absent for none.
        */
       denied: v.optional(
-        v.array(v.object({ field: v.string(), counter: v.number(), code: v.string() })),
+        v.array(
+          v.object({
+            writer: v.string(),
+            field: v.string(),
+            counter: v.number(),
+            code: v.string(),
+          }),
+        ),
       ),
       diverged: v.optional(v.literal(true)),
       deployment: v.object({
@@ -216,7 +232,9 @@ export class Pull {
         epoch === null || args.answered === undefined
           ? []
           : await ctx.runQuery(component.contracts.denied, {
-              writer: Hex.encode(args.answered.writer),
+              writers: [args.answered.writer, ...(args.answered.retired ?? [])].map((writer) =>
+                Hex.encode(writer),
+              ),
             });
       const diverged =
         standing === "current" &&

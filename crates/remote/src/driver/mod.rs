@@ -22,7 +22,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use storage::{EmbeddedStore, Epoch};
+use storage::EmbeddedStore;
 
 use crate::{
     ConvexArgs, RemoteError, RemoteExit, RemoteMutationCause, RemotePending, RemoteResult,
@@ -1520,10 +1520,9 @@ impl RemoteDriver {
             if identity {
                 Self::moved(&self.session, &mut self.pushes, results.get(&subscriber))?;
             }
-            // docs/spec/sync/reset.md, Adopted
-            let kept = identity
-                && !self.session.ops.watching()
-                && self.session.epoch()? == Some(Epoch::Before);
+            // docs/spec/sync/reset.md, Identity, Adopted: the read stays subscribed, so the next
+            // reset's begin and end reach the store as its answers, whatever the device sends.
+            let kept = identity && !self.session.ops.watching();
             // docs/spec/sync/pages.yaml, Standing
             if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {
                 let failed = results

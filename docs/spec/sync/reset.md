@@ -27,7 +27,11 @@ which no read but a write ends.
 A refused call rolls back and so begins nothing: the identity read (`embedded:pull` `identity`)
 answers `resetting` while the state is not current or the deployment holds no secret, whose `reset`
 stamps it (sync/pages.yaml, Sealed), and `stalled` once the stamp's slice has failed, been canceled
-or gone and waits on no settle (Folded), rerunning as that job's state moves.
+or gone and waits on no settle (Folded), rerunning as that job's state moves. A device keeps the read
+subscribed whatever it answers, so each reset's begin and end reach it as the read's next answers,
+idle or reconnecting, never by a write of its own: the read reads the stamp, the epoch and the
+writers' denials (Denied), and reruns as the asking writer's admission moves (sync/drift.yaml,
+Diverged), one run a push it admits.
 
 ## Begin
 
@@ -114,15 +118,19 @@ that ran before the reset or while it waited, with the flip's own code, read aft
 every fold that could flip one ran (fields/log.yaml, Flipped). Each is recorded by writer, field and
 counter, with its code, no content (mutations/revisions.yaml, Denial), beside the epoch, where no
 reset clears it, once however often a slice reads its row again. An identity read naming the epoch
-answers the asking writer's records (`denied`). A device names its writer in every identity read,
-its replica's before it authored any, for the deployment answers that subscription again across a
-reset without its arguments moving, beside the newest counter it holds an answer of, `0` for none,
-the counter the deployment reads for a writer it holds no row of, so naming none never reads as
-diverged (sync/drift.yaml, Diverged). Its device, meeting another epoch, refuses each
+answers the asking writers' records (`denied`), each with its writer. A device names its writer in
+every identity read, its replica's before it authored any, for the deployment answers that
+subscription again across a reset without its arguments moving, beside the newest counter it holds
+an answer of, `0` for none, the counter the deployment reads for a writer it holds no row of, so
+naming none never reads as diverged (sync/drift.yaml, Diverged), and each writer a fresh writer at
+an open retired while a field holds a record of it (`retired`, sync/reclaim.yaml, Fresh, Owners):
+a crash after the push that answered a record rotates the writer, and the record stands under the
+retired one. Its device, meeting another epoch, refuses each
 it still holds unsettled with that code, a held field's record as its held state holds it and a
 sequenced log's as its deferred row, each found by the field's reference over the rows the store
 holds, never by a read the driver holds open, so a store reopened before the answer refuses them
-alike; each is kept as a `rejected` revision before its store empties, so the keep carries it
+alike, each under the writer it was pushed under; each is kept as a `rejected` revision before its
+store empties, so the keep carries it
 (storage/outbox.md, Kept): an answered write the reset cleared untold is refused, typed, on its
 device, never vanished (principles.NoLoss).
 
@@ -193,7 +201,8 @@ request number once an identity read answers that no reset runs.
 
 Such a refusal while no identity read is outstanding, the last having said no reset runs, means the
 stamp moved: the device reads its identity once more for it and any refusals arriving before the
-answer.
+answer. The read kept subscribed after that answer (Identity) is not outstanding: it answers again
+only once its answer moves, which a refusal sent apart from and after it never does.
 
 ## Epoch
 
@@ -241,9 +250,9 @@ emptying: what it replicated before the stamp is what the stamped state holds, s
 fresh deployment do not empty when their first write stamps it. The identity answer says
 whether its epoch is that first one (`first`); one a reset began is met as another epoch, so a
 store that read none before a stamp and a reset after it empties. A push naming no epoch is such a
-store's, which the first epoch takes and a reset's refuses (Pushed). Such a store keeps its identity read subscribed
-until an answer names an epoch, so the stamp its own write makes reaches it as that read's
-next answer, and a store opened against another deployment after it meets another epoch.
+store's, which the first epoch takes and a reset's refuses (Pushed). Its identity read, subscribed
+as every store's is (Identity), answers the stamp its own write makes as its next answer, and a
+store opened against another deployment after it meets another epoch.
 
 ## Accepted
 

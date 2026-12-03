@@ -47,16 +47,23 @@ export const epoch = query({
   handler: async (ctx) => await new Stamp(ctx.db).epoch(),
 });
 
-/** {@link Denied}: the answered records of `writer` (hex) resets cleared unfolded, their fields
- * wedged, which an identity read naming the epoch answers beside it. */
+/** {@link Denied}: the answered records of each of `writers` (hex) resets cleared untold, which an
+ * identity read naming the epoch answers beside it, by writer. */
 export const denied = query({
   get args() {
-    return { writer: v.string() };
+    return { writers: v.array(v.string()) };
   },
   get returns() {
-    return v.array(v.object({ field: v.string(), counter: v.number(), code: v.string() }));
+    return v.array(
+      v.object({ writer: v.string(), field: v.string(), counter: v.number(), code: v.string() }),
+    );
   },
-  handler: async (ctx, { writer }) => await Reset.denied(ctx.db, writer),
+  handler: async (ctx, { writers }) => {
+    const out = [];
+    for (const writer of new Set(writers))
+      for (const denial of await Reset.denied(ctx.db, writer)) out.push({ writer, ...denial });
+    return out;
+  },
 });
 
 /**

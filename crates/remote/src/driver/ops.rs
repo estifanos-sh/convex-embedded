@@ -463,9 +463,13 @@ impl Operations {
     }
 
     /// Whether an identity read is outstanding: its token asked for, its query unanswered, or
-    /// parked until a reset ends.
+    /// parked until a reset ends. The standing read (`Waiter::Epoch`) is not: it answered that no
+    /// reset runs, and answers again only once its answer moves (docs/spec/sync/reset.md,
+    /// Restamped).
     pub(crate) fn reading(&self) -> bool {
-        !self.parked.is_empty()
+        self.parked
+            .iter()
+            .any(|(_, waiter, _)| !matches!(waiter, Waiter::Epoch))
             || self
                 .host
                 .values()

@@ -3,8 +3,11 @@
 Archive:
   rule: >-
     A replay settled `rejected`, whatever its code, or applied as Head or `none` keeps on its device
-    one revision per row it wrote (Head or `none`: per row whose collaborative fields it wrote); a
-    refused write no device row carries (an outbox replay) is archived from its after-image alone.
+    one revision per row it wrote (Head or `none`: per row whose collaborative fields its record
+    names, as logged or held rows or removals (Named); an inserted row's collaborative value the
+    record names nowhere, an empty one with nothing to log, is a plain write the run applied as
+    written (mutations/admission.yaml, Empty), and keeps none); a refused write no device row carries (an
+    outbox replay) is archived from its after-image alone.
     A held record answered `replaced` with a correction is applied as Head: its handler ran at head
     and wrote another value than the record's ops render there (fields/log.yaml, Prepared), so
     the value its device showed is not the one that stands, and its row keeps that shown value as

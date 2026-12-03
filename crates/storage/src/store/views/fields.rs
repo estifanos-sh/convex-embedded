@@ -172,11 +172,12 @@ impl Fields<'_> {
     }
 
     /// docs/spec/sync/reset.md, Denied: this replica's answered records of logged fields a reset
-    /// cleared untold, each by its field's reference and counter, refused with its rejection and
-    /// kept as a `rejected` revision; one the store holds no deferred row of names nothing.
+    /// cleared untold, each by its writer, its field's reference and counter, refused with its
+    /// rejection and kept as a `rejected` revision; one the store holds no deferred row of names
+    /// nothing.
     pub fn denied(
         &self,
-        denied: &[(String, u64, crate::types::Rejection)],
+        denied: &[(Writer, String, u64, crate::types::Rejection)],
     ) -> Result<(Vec<CommitResult>, Vec<RetainedRevision>), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {

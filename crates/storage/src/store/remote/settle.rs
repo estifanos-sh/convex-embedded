@@ -361,7 +361,10 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Archives the after-image of each row whose collaborative fields the queued push wrote.
+    /// Archives the after-image of each row whose collaborative fields the queued push wrote:
+    /// those its record names, as logged or held rows or removals. An inserted row's collaborative
+    /// values no row of the record names (an empty value, nothing to log) are its plain write,
+    /// which the run applied as written (docs/spec/mutations/admission.yaml, Empty).
     pub(super) fn remote_push_archive(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -371,7 +374,7 @@ impl Txn<'_> {
             StorageError::Invariant("settled push envelope is missing".to_owned())
         })?;
         let mut retained = Vec::new();
-        for image in &push.after_images {
+        for (at, image) in push.after_images.iter().enumerate() {
             if let Image::Value {
                 table,
                 row_id,
@@ -379,7 +382,18 @@ impl Txn<'_> {
                 ..
             } = image
             {
-                if collaborative.is_empty() {
+                let named =
+                    push.fields
+                        .iter()
+                        .any(|field| field.table == *table && field.row_id == *row_id)
+                        || push
+                            .held
+                            .iter()
+                            .any(|held| held.table == *table && held.row_id == *row_id)
+                        || push.unset.iter().any(|unset| {
+                            usize::try_from(unset.image).is_ok_and(|image| image == at)
+                        });
+                if collaborative.is_empty() || !named {
                     continue;
                 }
                 retained.extend(self.archive_after_image(

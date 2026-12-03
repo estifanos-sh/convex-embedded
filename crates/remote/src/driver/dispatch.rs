@@ -1065,8 +1065,9 @@ impl PushLane {
         })
     }
 
-    /// docs/spec/sync/reset.md, Denied: the records of this writer a reset cleared untold, as the
-    /// identity answer `result` names them, kept as `rejected` revisions before the store empties
+    /// docs/spec/sync/reset.md, Denied: the records of the store's writers a reset cleared untold,
+    /// the current one's and each one a fresh writer at an open retired, as the identity answer
+    /// `result` names them, kept as `rejected` revisions before the store empties
     /// for the epoch it named: a held field's as the held state, resumed from the store where the
     /// driver holds none yet, holds it, by the place the store files it under, and a logged
     /// field's as the store holds its deferred row, so no read the driver holds open decides
@@ -1106,10 +1107,10 @@ impl PushLane {
             let (records, logged): (Vec<_>, Vec<_>) = denied
                 .into_iter()
                 .partition(|(field, ..)| named.contains_key(field));
-            let records: Vec<(String, i64, Code)> = records
+            let records: Vec<(String, i64, Code, Writer)> = records
                 .into_iter()
-                .filter_map(|(field, counter, code)| {
-                    Some((named.get(&field)?.clone(), counter, code))
+                .filter_map(|(field, counter, code, writer)| {
+                    Some((named.get(&field)?.clone(), counter, code, writer))
                 })
                 .collect();
             if !records.is_empty() {
@@ -1125,10 +1126,15 @@ impl PushLane {
                     Ok(())
                 })?;
             }
-            let logged: Vec<(String, u64, storage::Rejection)> = logged
+            let logged: Vec<(Writer, String, u64, storage::Rejection)> = logged
                 .into_iter()
-                .filter_map(|(field, counter, code)| {
-                    Some((field, u64::try_from(counter).ok()?, code.rejection()))
+                .filter_map(|(field, counter, code, writer)| {
+                    Some((
+                        writer,
+                        field,
+                        u64::try_from(counter).ok()?,
+                        code.rejection(),
+                    ))
                 })
                 .collect();
             if !logged.is_empty() {
