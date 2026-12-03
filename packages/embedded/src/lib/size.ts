@@ -88,7 +88,8 @@ export class DocumentSize {
         !(next instanceof ArrayBuffer) &&
         next !== commitTsPlaceholder
       ) {
-        for (const [key, entry] of Object.entries(next)) {
+        for (const key of Object.keys(next)) {
+          const entry: unknown = Reflect.get(next, key);
           if (entry === undefined) continue;
           size.key(key);
           stack.push(entry);

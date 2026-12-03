@@ -1,8 +1,8 @@
 use crate::Domain;
 
 /// docs/spec/sync/push.yaml, Answered: SipHash-1-3 (Aumasson and Bernstein, 2012; one compression
-/// round a word, three to finish) under the key the first sixteen bytes of the `remote/print-key`
-/// digest of a record's seed's UTF-8, as `Sip`
+/// round a word, three to finish) under the key the first sixteen bytes of the
+/// `remote/record-print-key` digest of a record's seed's UTF-8, as `Sip`
 /// (`packages/embedded/src/lib/sip.ts`) computes it.
 pub struct Sip {
     k0: u64,

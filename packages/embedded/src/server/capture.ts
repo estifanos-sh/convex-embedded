@@ -224,8 +224,7 @@ export class Capture implements HostedWriter {
     const [table, id] =
       address.length === 2 ? address : this.lineages.address(address[0], this.tables);
     if (table === undefined || id === undefined) return null;
-    if (this.#hosted.has(table))
-      return await this.turn.after(async () => await this.real.get(table, id));
+    if (this.#hosted.has(table)) return await this.turn.after(() => this.real.get(table, id));
     ensureReplicatedTable(this.installation.tableNames, table);
     return await this.turn.after(async () => await this.#held(table, await this.row(table, id)));
   }
@@ -251,18 +250,20 @@ export class Capture implements HostedWriter {
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     if (this.#hosted.has(table))
-      return await this.turn.after(async () => await this.writer().insert(table, handed));
+      return await this.turn.after(() => this.writer().insert(table, handed));
     ensureReplicatedTable(this.installation.tableNames, table);
-    const value = Capture.#unversioned(this.installation.mergeFields.get(table), owned(handed));
-    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
-      const held = fieldValue(value, field);
-      if (held !== undefined) assignField(value, field, await this.#named(table, field, held));
-    }
+    const declared = this.installation.mergeFields.get(table);
+    const value = Capture.#unversioned(declared, owned(handed));
+    if (declared !== undefined)
+      for (const field of declared.keys()) {
+        const held = fieldValue(value, field);
+        if (held !== undefined) assignField(value, field, await this.#named(table, field, held));
+      }
     const stored = bounded(value, (shortest) => this.idLength(table, shortest));
-    const id = await this.turn.after(async () => await this.writer().insert(table, value));
+    const id = await this.turn.after(() => this.writer().insert(table, value));
     this.#inserted.set(memberKey(table, id), { ...stored, _id: id });
     this.ledger.insert(table, id);
-    this.recordInitialMerge(table, id, value);
+    if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
   }
 
@@ -279,7 +280,7 @@ export class Capture implements HostedWriter {
     idOrValue: GenericId<string> | PatchValue<GenericDocument>,
     maybeValue?: PatchValue<GenericDocument>,
   ): Promise<void> {
-    await this.turn.after(async () => await this.#patch(tableOrId, idOrValue, maybeValue));
+    await this.turn.after(() => this.#patch(tableOrId, idOrValue, maybeValue));
   }
 
   async #patch(
@@ -350,7 +351,7 @@ export class Capture implements HostedWriter {
     idOrValue: GenericId<string> | GenericDocument,
     maybeValue?: GenericDocument,
   ): Promise<void> {
-    await this.turn.after(async () => await this.#replace(tableOrId, idOrValue, maybeValue));
+    await this.turn.after(() => this.#replace(tableOrId, idOrValue, maybeValue));
   }
 
   async #replace(
@@ -382,7 +383,7 @@ export class Capture implements HostedWriter {
   }
 
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
-    await this.turn.after(async () => await this.#delete(tableOrId, maybeId));
+    await this.turn.after(() => this.#delete(tableOrId, maybeId));
   }
 
   async #delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
@@ -1226,9 +1227,12 @@ export class Capture implements HostedWriter {
    * The collaborative fields the insert of `id` names: each starts as its own field at seq 0, its
    * value the seed its first record writes.
    */
-  private recordInitialMerge(table: string, id: string, value: GenericDocument): void {
-    const declared = this.installation.mergeFields.get(table);
-    if (!declared) return;
+  private recordInitialMerge(
+    declared: ReadonlyMap<string, unknown>,
+    table: string,
+    id: string,
+    value: GenericDocument,
+  ): void {
     for (const field of declared.keys()) {
       const seeded = fieldValue(value, field);
       if (seeded !== undefined) this.ledger.seed(table, id, field, seeded);

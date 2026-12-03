@@ -40,7 +40,7 @@ impl Domain {
     /// A page row's fingerprint: its table, id, body, manifests and files.
     pub const MEMBER: Self = Self::new(b"convex-embedded/remote/member\0");
     /// The key a record's row prints are keyed by, from its seed.
-    pub const PRINT_KEY: Self = Self::new(b"convex-embedded/remote/print-key\0");
+    pub const PRINT_KEY: Self = Self::new(b"convex-embedded/remote/record-print-key\0");
     /// A queued mutation's logical fingerprint.
     pub const FINGERPRINT: Self = Self::new(b"convex-embedded/remote/fingerprint\0");
     /// A Convex value's encoding, as a replay or page names it.

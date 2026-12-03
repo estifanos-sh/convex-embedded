@@ -126,8 +126,12 @@ fn answered(path: Option<&String>) -> ExitCode {
                 row_id: key.clone(),
             },
         };
+        let place = match row.get("place") {
+            Some(value::Value::String(place)) => place.parse::<usize>().ok(),
+            _ => None,
+        };
         let mut wrote = remote::push::Wrote::new(image);
-        wrote.bind(key, &sip);
+        wrote.bind(key, place, &sip);
         println!("ANSWERED {at} {}", Hex::encode(&wrote.print));
     }
     ExitCode::SUCCESS

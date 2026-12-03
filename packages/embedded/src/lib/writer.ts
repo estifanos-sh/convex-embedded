@@ -1,4 +1,5 @@
 import { commitTsPlaceholder } from "./commit";
+import { compare } from "./compare";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "./error";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
@@ -30,6 +31,8 @@ export class Writer {
   private at = 0;
   /** Whether {@link stored} is writing, so a page's arrays and objects go as their records. */
   #runs = false;
+  /** What {@link value} writes each string and field name it holds as, while it writes. */
+  #spelled: ReadonlyMap<string, string> | undefined;
   #hosted = 0;
 
   constructor(
@@ -292,10 +295,17 @@ export class Writer {
   /**
    * A Convex value in the one encoding `crates/value` reads: an absent value or field is left
    * out, every NaN is written as one, a string a device mints as an id is written as its table
-   * and sixteen bytes (`Minted`), and an object's fields go in ascending UTF-8 order.
+   * and sixteen bytes (`Minted`), and an object's fields go in ascending UTF-8 order. Each string
+   * and field name `spelling` holds is written as the text it maps to, its fields in that text's
+   * order.
    */
-  value(value: unknown): void {
-    this.nested(value, 0);
+  value(value: unknown, spelling?: ReadonlyMap<string, string>): void {
+    this.#spelled = spelling;
+    try {
+      this.nested(value, 0);
+    } finally {
+      this.#spelled = undefined;
+    }
   }
 
   /**
@@ -380,17 +390,18 @@ export class Writer {
         this.byte(value ? Tag.TRUE : Tag.FALSE);
         return;
       case "string": {
-        const split = Minted.split(value);
+        const text = this.#spelled?.get(value) ?? value;
+        const split = Minted.split(text);
         if (split < 0) {
           this.byte(Tag.STRING);
-          this.str(value);
+          this.str(text);
           return;
         }
         const start = this.at;
         this.byte(Tag.ID);
-        this.str(value.slice(0, split));
+        this.str(text.slice(0, split));
         this.reserve(16);
-        Minted.pack(value, split, this.buffer, this.at);
+        Minted.pack(text, split, this.buffer, this.at);
         this.at += 16;
         this.#hosted += Math.max(0, HOSTED - (this.at - start));
         return;
@@ -481,18 +492,24 @@ export class Writer {
       this.run(source, first, last, count);
   }
 
-  /** The object's present fields in the order an object writes them. */
+  /** The object's present fields in the order an object writes their names. */
   private keys(value: object): string[] {
     const keys: string[] = [];
     let ordered = true;
+    let last = "";
     for (const key of Object.keys(value)) {
       if (Reflect.get(value, key) === undefined) continue;
+      const name = this.#spelled?.get(key) ?? key;
       // A stored object holds its fields in ascending order already, so most need no sort.
-      if (ordered && keys.length > 0 && keys[keys.length - 1] > key) ordered = false;
+      if (ordered && keys.length > 0 && last > name) ordered = false;
+      last = name;
       keys.push(key);
     }
     // Field names are ASCII (`field`), whose code unit order is UTF-8 byte order.
-    if (!ordered) keys.sort();
+    if (ordered) return keys;
+    const spelled = this.#spelled;
+    if (spelled === undefined) keys.sort();
+    else keys.sort((a, b) => compare(spelled.get(a) ?? a, spelled.get(b) ?? b));
     return keys;
   }
 
@@ -501,7 +518,7 @@ export class Writer {
     this.byte(Tag.OBJECT);
     this.count(keys.length);
     for (const key of keys) {
-      this.field(key);
+      this.field(this.#spelled?.get(key) ?? key);
       this.nested(Reflect.get(value, key), depth + 1);
     }
   }

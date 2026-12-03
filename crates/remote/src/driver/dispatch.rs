@@ -1,7 +1,7 @@
 //! The push lane (docs/spec/sync/push.yaml, Serial): the replica's queued mutations, each with the
 //! rows it logged, sent as one `embedded:push` batch call, and each answer settled in counter order.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use sequence::Writer;
@@ -1891,13 +1891,20 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
     }
     bind_ids(store, &mut envelope.args)?;
     let sip = value::Sip::new(&envelope.mutation_id);
+    let places: HashMap<&str, usize> = envelope
+        .inserts
+        .iter()
+        .enumerate()
+        .map(|(place, insert)| (insert.local_id.as_str(), place))
+        .collect();
     for row in &mut envelope.rows {
         if let Some(value) = &mut row.value {
             bind_ids(store, value)?;
         }
+        let place = places.get(row.row_id.as_str()).copied();
         let key =
             hosted_id_of(store, &row.table, &row.row_id)?.unwrap_or_else(|| row.row_id.clone());
-        row.bind(key, &sip);
+        row.bind(key, place, &sip);
     }
     for row in &mut envelope.fields {
         if let Some(hosted) = hosted_id_of(store, &row.table, &row.row_id)? {

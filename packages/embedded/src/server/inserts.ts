@@ -55,20 +55,21 @@ export class Inserts {
 
   /**
    * The rows a record's device inserts took, by `text`, its answer's {@link Taken}: each row by its
-   * table, the hosted id its run made and the id its device minted. A replay's answer names these
-   * rows as written and their lineage by this alone, never row by row.
+   * table, the hosted id its run made, the id its device minted and its place among the record's
+   * inserts. A replay's answer names these rows as written and their lineage by this alone, never
+   * row by row.
    */
   static taken(
     this: void,
     minted: string,
     text: string,
-  ): { table: string; id: string; localId: string }[] {
+  ): { ordinal: number; table: string; id: string; localId: string }[] {
     const ids = Taken.decode(text);
-    const taken: { table: string; id: string; localId: string }[] = [];
+    const taken: { ordinal: number; table: string; id: string; localId: string }[] = [];
     if (ids.length === 0) return taken;
     for (const { ordinal, table, localId } of Inserts.decode(minted)) {
       const id = ids[ordinal];
-      if (id !== undefined && id !== null) taken.push({ table, id, localId });
+      if (id !== undefined && id !== null) taken.push({ ordinal, table, id, localId });
     }
     return taken;
   }

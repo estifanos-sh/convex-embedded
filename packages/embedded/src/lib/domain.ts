@@ -49,7 +49,7 @@ export class Domain {
   /** A page row's fingerprint: its table, id, body, manifests and files. */
   static readonly MEMBER = new Domain("convex-embedded/remote/member");
   /** The key a record's row prints are keyed by, from its seed. */
-  static readonly PRINT_KEY = new Domain("convex-embedded/remote/print-key");
+  static readonly PRINT_KEY = new Domain("convex-embedded/remote/record-print-key");
   /** A queued mutation's logical fingerprint. */
   static readonly FINGERPRINT = new Domain("convex-embedded/remote/fingerprint");
   /** A Convex value's encoding, as a replay or page names it. */

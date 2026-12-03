@@ -833,14 +833,15 @@ impl Wrote {
     }
 
     /// Names the row by `key`, the id the call names it by, once its values are bound, its print
-    /// under `sip`, its record's key.
-    pub fn bind(&mut self, key: String, sip: &value::Sip) {
+    /// under `sip`, its record's key, by `place`, its place among the record's inserts where the
+    /// record inserted it.
+    pub fn bind(&mut self, key: String, place: Option<usize>, sip: &value::Sip) {
         let row = match &self.value {
             Some(Value::Object(row)) => Some(row),
             _ => None,
         };
         self.plain = storage::AuthoritativeRow::plain(row, &[]);
-        self.print = storage::Fingerprint::wrote(sip, &key, row).print;
+        self.print = storage::Fingerprint::wrote(sip, &key, place, row).print;
         self.key = key;
     }
 }

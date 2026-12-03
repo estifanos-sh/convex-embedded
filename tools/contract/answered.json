@@ -50,6 +50,7 @@
       "table": "notes",
       "rowId": "jd73a8gcb4as593wts72eee7n58hfg5j",
       "minted": "notes|0123456789abcdef0123456789abcdef0001",
+      "place": "0",
       "merge": ["body"],
       "image": {
         "title": "child",
@@ -75,6 +76,7 @@
       "table": "notes",
       "rowId": "jd73a8gcb4as593wts72eee7n58hfg5k",
       "minted": "notes|0123456789abcdef0123456789abcdef0002",
+      "place": "300",
       "merge": [],
       "image": {
         "title": "a later record's insert",

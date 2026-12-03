@@ -25,15 +25,26 @@ export class Prints {
 
   /**
    * {@link Answered}: a row a record wrote, `null` once deleted, by the {@link Sip} hash under its
-   * record's key of its id and then its body but its system fields, each as the value encoding
-   * writes it, so it costs the body's encoding and no SHA-256 block. The id names its table: a
-   * hosted id its table's number, a minted one its table's name.
+   * record's key of its name and then its body but its system fields as the value encoding writes
+   * it, so it costs the body's encoding and no SHA-256 block. A row the record inserted is named by
+   * its place among the record's inserts, a zero byte and that count; any other by its id as the
+   * value encoding writes a string, whose length is never zero. Each string and field name of the
+   * body `spelling` holds is hashed as the text it maps to.
    */
-  wrote(sip: Sip, rowId: string, value: unknown, omitted: readonly string[] = []): Uint8Array {
+  wrote(
+    sip: Sip,
+    name: string | number,
+    value: unknown,
+    omitted: readonly string[],
+    spelling: ReadonlyMap<string, string>,
+  ): Uint8Array {
     const out = this.#out;
     out.clear();
-    out.str(rowId);
-    out.value(Prints.#body(value, omitted));
+    if (typeof name === "number") {
+      out.byte(0);
+      out.count(name);
+    } else out.str(name);
+    out.value(Prints.#body(value, omitted), spelling);
     return sip.hash(out.finish());
   }
 

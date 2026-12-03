@@ -70,8 +70,9 @@ export class Ledger {
   insert(table: string, id: string): void {
     const place = this.#tables[table] ?? 0;
     this.#tables[table] = place + 1;
-    this.#places.set(key(table, id), place);
-    this.#rows.set(key(table, id), {
+    const row = key(table, id);
+    this.#places.set(row, place);
+    this.#rows.set(row, {
       table,
       id,
       inserted: true,

@@ -1075,14 +1075,17 @@ export class Call {
    * answer binds it.
    */
   #digested(pushed: Entry, answered: Pick<RecordAnswer, "rows" | "effects">): RecordAnswer["rows"] {
-    const taken = new Set<string>();
-    for (const { id, localId } of Inserts.taken(pushed.inserts, answered.effects?.inserts ?? "")) {
-      taken.add(id);
+    const taken = new Map<string, number>();
+    for (const { id, localId, ordinal } of Inserts.taken(
+      pushed.inserts,
+      answered.effects?.inserts ?? "",
+    )) {
+      taken.set(id, ordinal);
       this.#minted.set(id, localId);
     }
     if (this.#minted.size === 0 || answered.rows.every((change) => "at" in change))
       return answered.rows;
-    const digests = new Digests(pushed.rows, this.#minted, pushed.randomSeed);
+    const digests = new Digests(pushed.rows, this.#minted, pushed.randomSeed, taken);
     return answered.rows.map((change) => {
       if ("at" in change) return change;
       return digests.change(

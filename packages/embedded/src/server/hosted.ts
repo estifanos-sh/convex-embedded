@@ -155,7 +155,7 @@ export class ProjectedQuery implements HostedQuery {
         ? await this.capture.turn.after(
             async () => await this.capture.paginated(() => this.inner.paginate(options)),
           )
-        : await this.capture.turn.after(async () => await this.sought(boundary, options));
+        : await this.capture.turn.after(() => this.sought(boundary, options));
     const measure = this.capture.measure;
     if (measure !== undefined) {
       this.capture.measure = undefined;
@@ -173,27 +173,27 @@ export class ProjectedQuery implements HostedQuery {
   async collect(): Promise<GenericDocument[]> {
     return this.capture.projectRows(
       this.table,
-      await this.capture.turn.after(async () => await this.inner.collect()),
+      await this.capture.turn.after(() => this.inner.collect()),
     );
   }
 
   async take(n: number): Promise<GenericDocument[]> {
     return this.capture.projectRows(
       this.table,
-      await this.capture.turn.after(async () => await this.inner.take(n)),
+      await this.capture.turn.after(() => this.inner.take(n)),
     );
   }
 
   async first(): Promise<GenericDocument | null> {
     return this.capture.project(
       this.table,
-      await this.capture.turn.after(async () => await this.inner.first()),
+      await this.capture.turn.after(() => this.inner.first()),
     );
   }
 
   /** Convex's `unique`, whose error it repeats. */
   async unique(): Promise<GenericDocument | null> {
-    const rows = await this.capture.turn.after(async () => await this.inner.take(2));
+    const rows = await this.capture.turn.after(() => this.inner.take(2));
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
       const ids = [first._id, second._id].map((id) => (typeof id === "string" ? id : ""));
@@ -212,7 +212,7 @@ export class ProjectedQuery implements HostedQuery {
     try {
       for (;;) {
         open = false;
-        const step = await this.capture.turn.after(async () => await rows.next());
+        const step = await this.capture.turn.after(() => rows.next());
         if (step.done === true) return;
         open = true;
         const projected = await this.capture.project(this.table, step.value);

@@ -7,8 +7,9 @@ const encoder = new TextEncoder();
 /**
  * {@link Answered}: SipHash-1-3 (Aumasson and Bernstein, "SipHash: a fast short-input PRF", 2012;
  * one compression round a word, three to finish, as Rust's own `HashMap` keys it) under the key
- * the first sixteen bytes of the `remote/print-key` digest of a record's seed's UTF-8, as `Sip` in `crates/value`
- * computes it. Each 64-bit word is held as two int32 halves, high and low, which V8 keeps unboxed.
+ * the first sixteen bytes of the `remote/record-print-key` digest of a record's seed's UTF-8, as
+ * `Sip` in `crates/value` computes it. Each 64-bit word is held as two int32 halves, high and low,
+ * which V8 keeps unboxed; a word is read little-endian through one view of the bytes.
  */
 export class Sip {
   readonly #key = new Int32Array(4);
@@ -35,13 +36,14 @@ export class Sip {
     let v3h = k1h ^ 0x74656462;
     let v3l = k1l ^ 0x79746573;
     const length = bytes.length;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, length);
     const words = (length >>> 3) + 1;
     for (let step = 0; step < words + 3; step += 1) {
       let ml = 0;
       let mh = 0;
       if (step < words - 1) {
-        ml = Sip.#word(bytes, step * 8);
-        mh = Sip.#word(bytes, step * 8 + 4);
+        ml = view.getInt32(step * 8, true);
+        mh = view.getInt32(step * 8 + 4, true);
       } else if (step === words - 1) {
         const at = step * 8;
         for (let index = length - 1; index >= at; index -= 1) {

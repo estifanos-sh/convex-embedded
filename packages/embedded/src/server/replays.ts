@@ -384,10 +384,12 @@ export class Replays {
     // The rows the device's inserts took go by `effects.inserts` alone (Inserts.taken).
     const took = new Set<string>();
     const minted = new Map<string, string>();
-    for (const { table, id, localId } of inserts.taken) {
+    const placed = new Map<string, number>();
+    for (const { ordinal, table, id, localId } of inserts.taken) {
       took.add(memberKey(table, id));
       if (localId === undefined) continue;
       minted.set(id, localId);
+      placed.set(id, ordinal);
       capture.lineages.inserted(table, id, localId);
     }
     let hosted: ReadonlyMap<string, string> | undefined;
@@ -560,7 +562,7 @@ export class Replays {
               return seat === undefined ? head : { ...head, seat };
             }),
           }),
-      rows: await capture.changes(new Digests(pushed.rows, minted, pushed.randomSeed)),
+      rows: await capture.changes(new Digests(pushed.rows, minted, pushed.randomSeed, placed)),
       written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
         (rendering || plain) && !took.has(memberKey(table, id)) ? [{ table, rowId: id }] : [],
       ),

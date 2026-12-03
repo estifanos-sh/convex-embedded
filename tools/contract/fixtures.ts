@@ -50,11 +50,12 @@ interface Digests {
     rows: ArrayBuffer | undefined,
     minted: ReadonlyMap<string, string>,
     seed: string,
+    inserted: ReadonlyMap<string, number>,
   ) => {
     digest(
       rowId: string,
       row: Record<string, unknown> | null,
-      merged: Iterable<string>,
+      omitted: readonly string[],
     ): Uint8Array;
   };
 }
@@ -65,6 +66,8 @@ interface Answered {
     table: string;
     rowId: string;
     minted?: string;
+    /** Its place among the record's inserts, where the record inserted it, as decimal text. */
+    place?: string;
     merge: string[];
     row?: Record<string, JSONValue>;
   }[];
@@ -99,6 +102,11 @@ if (process.argv[3] === "answered" && process.argv[4] !== undefined) {
       ),
     ),
     fixture.seed,
+    new Map(
+      fixture.rows.flatMap(({ rowId, place }) =>
+        place === undefined ? [] : [[rowId, Number(place)] as const],
+      ),
+    ),
   );
   let out = "";
   for (const [at, { rowId, merge, row }] of fixture.rows.entries()) {

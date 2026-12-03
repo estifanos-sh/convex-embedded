@@ -127,10 +127,15 @@ export class InsertCost {
       new DataView(bits.buffer).setUint32(12, at + 1);
       return Minted.text(TABLE, bits);
     });
-    const digests = new Digests(undefined, new Map(ids.map((id) => [id, id])), SEED);
+    const digests = new Digests(
+      undefined,
+      new Map(ids.map((id) => [id, id])),
+      SEED,
+      new Map(ids.map((id, place) => [id, place])),
+    );
     const prints = new Uint8Array(rows * 8);
     ids.forEach((id, n) =>
-      prints.set(digests.digest(id, { run: "r", n, body: "", _id: id }), n * 8),
+      prints.set(digests.digest(id, { run: "r", n, body: "", _id: id }, []), n * 8),
     );
     return {
       replicaId: "1".repeat(32),

@@ -464,13 +464,26 @@ impl Fingerprint {
     }
 
     /// docs/spec/sync/push.yaml, Answered: a row a record wrote, `None` once deleted, by the
-    /// [`value::Sip`] hash under its record's key of its id and then its body but its id and
-    /// creation time, each as the value encoding writes it, as `Prints.wrote`
-    /// (`packages/embedded/src/lib/prints.ts`) computes it.
+    /// [`value::Sip`] hash under its record's key of its name and then its body but its id and
+    /// creation time as the value encoding writes it, as `Prints.wrote`
+    /// (`packages/embedded/src/lib/prints.ts`) computes it: a row the record inserted by `place`,
+    /// its place among the record's inserts, as a zero byte and that count, any other by `id` as
+    /// the value encoding writes a string, whose length is never zero.
     #[must_use]
-    pub fn wrote(sip: &value::Sip, id: &str, row: Option<&value::Object>) -> Self {
+    pub fn wrote(
+        sip: &value::Sip,
+        id: &str,
+        place: Option<usize>,
+        row: Option<&value::Object>,
+    ) -> Self {
         let mut out = value::Writer::new();
-        out.str(id);
+        match place {
+            Some(place) => {
+                out.byte(0);
+                out.count(place);
+            }
+            None => out.str(id),
+        }
         match row {
             None => value::Value::Null.write(&mut out),
             Some(row) => {
