@@ -11,10 +11,11 @@
 //! which holds none of the rows (docs/spec/queries/watches.yaml, Shown), at 3,000 and 30,000 rows.
 //!
 //! Then the `patches` stage at `m`: plain Convex patches 4,000 rows in one mutation, an index range
-//! each, so `ceilings:patch` of 4,000 less the check's 32 (`PARITY_EPSILON`) must apply, its push
-//! holding back past the handler only what the record's log spends: the component's load once
-//! and its settle, the second load only where the record renders
-//! (docs/spec/runtime/limits/transactions.yaml, Replay).
+//! each, so `ceilings:patch` of 4,000 less the check's 32 (`PARITY_EPSILON`) must apply on the
+//! device, which holds the rows by a hosted watch of `ceilings:rows` and patches every one of them,
+//! and on the deployment, each holding back past the handler only what the record's log spends:
+//! the component's load once and its settle, the second load only where the record renders
+//! (docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Deferred).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -166,11 +167,18 @@ fn patched(pack: &str, program: &str, dir: &Path) -> Result<Patched, String> {
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
         fill(&mut driven, &mut socket, &run, rows)?;
-        socket.heard = Some(Vec::new());
         let args = object(&[
             ("run", Value::String(run.clone())),
             ("count", Value::Float64(f64::from(count))),
         ]);
+        driven.drive(vec![CoreInput::Watch {
+            watch: 1,
+            provider: 0,
+            request: request(CallKind::Query, "ceilings:rows", &args),
+            hosted: true,
+        }])?;
+        socket.answer(&mut driven)?;
+        socket.heard = Some(Vec::new());
         let device = driven.call(CallKind::Mutation, "ceilings:patch", &args);
         socket.answer(&mut driven)?;
         let response = socket
@@ -239,7 +247,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match patched(pack, program, &dir) {
         Ok(patched) => {
             let (rows, count) = PATCHES;
-            let applied = matches!(patched.device, Ok(Some(_))) && patched.refused.is_none();
+            let applied = matches!(&patched.device, Ok(Some(Value::Float64(n))) if (*n - f64::from(count)).abs() < f64::EPSILON)
+                && patched.refused.is_none();
             pass &= applied;
             println!(
                 "gate {}",

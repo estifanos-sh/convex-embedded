@@ -504,6 +504,9 @@ struct Replay {
     placed: usize,
     /// The fields it holds as chunks, in the order the run wrote them.
     holds: Vec<Hold>,
+    /// Whether the record renders, so its log makes the module's second call
+    /// (docs/spec/fields/log.yaml, Deferred).
+    rendering: bool,
     /// The rows the run wrote a collaborative field of since its last seat.
     seats: Seats,
     /// The record's run, then each nested application call it is in, innermost last.
@@ -611,9 +614,9 @@ impl Meter {
     /// refused reads; the record's log, in its replay's transaction past its handler, as the first
     /// record of its call logs it (`Meter.log`): a call of the component's `fields` module that
     /// loads it or pays the admit, whose terms it holds always, for the device cannot see whether
-    /// the call admitted before it, the settle, and the module's second call where the record
-    /// renders; a later record or a run's that finds less room is cut to a call of its own, so its
-    /// verdict is the one it meets as a call's first; while no
+    /// the call admitted before it, and the settle, the module's second call held from the moment
+    /// the record renders ([`Self::render`]); a later record or a run's that finds less room is
+    /// cut to a call of its own, so its verdict is the one it meets as a call's first; while no
     /// record of the replica was answered, its root's last ancestry row, which its bind and each
     /// of the two settles read, and its ancestry's write; the stamp's writes; then the binding of
     /// `args`. No call's load is held to the end: each call checks it as it starts
@@ -630,12 +633,7 @@ impl Meter {
         let ancestry = usize::from(!held.answered);
         let filed = 3 * ancestry;
         let admit = Limits::START_INDEX_RANGES + stamped * Limits::STAMP_INDEX_RANGES;
-        let module = if fields == 0 {
-            Limits::CALL_INDEX_RANGES
-        } else {
-            fields
-        };
-        let log = admit.max(module) + module + Limits::SETTLE_INDEX_RANGES;
+        let log = admit.max(Self::reserved(fields)) + Limits::SETTLE_INDEX_RANGES;
         for (metric, reserved) in [
             (
                 Metric::DocumentsRead,
@@ -673,6 +671,32 @@ impl Meter {
             self.predicted[metric.at()] = reserved as u64;
         }
         self.bound(&mut |pages, added| Self::mints(args, pages, added))
+    }
+
+    /// docs/spec/fields/log.yaml, Deferred: the record renders from here on, so its log's call of
+    /// the component's `fields` module is followed by `fields.rendered`, a second call that spends
+    /// the module's context again, held once a record (`Run.owe`, `server/run.ts`). The deployment
+    /// renders a record that writes at head, names a revision or whose transaction holds a row its
+    /// collaborative fields name, which the device cannot tell from a merge on rows its
+    /// transaction never held, so it holds the call once the run writes any collaborative field,
+    /// creates or retains a revision, or calls an application function on the transaction's
+    /// snapshot, and never where the record does none of these.
+    fn render(&mut self) -> Result<(), StorageError> {
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
+        if replay.rendering {
+            return Ok(());
+        }
+        replay.rendering = true;
+        self.predict(&[(Metric::DatabaseQueries, Self::reserved(self.fields))])
+    }
+
+    /// A nested call of the application's function the run joins to its transaction, on its
+    /// snapshot, before anything refuses it, as the deployment's run joins it
+    /// (docs/spec/fields/log.yaml, Deferred).
+    pub(crate) fn joined(&mut self) -> Result<(), StorageError> {
+        self.render()
     }
 
     /// The lookup a push's binding makes, by the component's `fields/named`, of each id a replica
@@ -952,6 +976,7 @@ impl Meter {
         deferred: bool,
     ) -> Result<(), StorageError> {
         if !merged.is_empty() {
+            self.render()?;
             self.bound(&mut |pages, added| Self::minted(id, pages, added))?;
         }
         for RunMerged {
@@ -1119,6 +1144,9 @@ impl Meter {
         checkpointed: bool,
         references: &[Reference],
     ) -> Result<(), StorageError> {
+        if checkpointed {
+            self.render()?;
+        }
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };

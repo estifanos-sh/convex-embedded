@@ -216,7 +216,11 @@ Replay:
     handler read past it, so no log crosses a limit as its module loads, which fails the
     transaction uncatchably; the device, whose meter charged its run's patch of the row, holds the
     log back from the start as its record's call logs it as the call's first, the admit's terms
-    always, for it cannot see whether the call admitted before it: a record later in its call or
+    always, for it cannot see whether the call admitted before it, and the module's second call
+    from the moment the record renders (fields/log.yaml, Deferred), which it holds once its run
+    writes a collaborative field, creates or retains a revision, or calls an application function
+    on the transaction's snapshot, for it cannot tell a merge on rows its transaction never held
+    from a write at head, and never where the record does none of these: a record later in its call or
     in a run that finds less room is cut to a call of its own, never refused there, so its verdict
     is the one it meets as a call's first. A field the call's
     check read started writing no start and reading its control alone, its row's adoption log only

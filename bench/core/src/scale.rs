@@ -51,6 +51,8 @@
 //!   same deployment's row showing the last rewrite, a device behind it returning (`parts.rs`).
 //! - `keeps <pack> <socket> [dir]`: the `ceiling` check's `keeps` create and restore ceilings
 //!   searched over the same deployment, replication idle after each push (`keeps.rs`).
+//! - `parented <pack> <socket> [dir]`: the `ceiling` check's `keeps parented` at one call and at
+//!   16 over the same deployment: what the device adds per call past the replay (`keeps.rs`).
 //! - `roomless <pack> <socket> [dir]`: a later nested call starting with no room for its module's
 //!   context, refused typed by the same deployment and the device, never closing (`roomless.rs`).
 //! - `ended <pack> <socket> [dir]`: replication ended for good by a stub's untyped failure while
@@ -258,6 +260,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("papers") => papers::run(&args[1..]),
         Some("parts") => parts::run(&args[1..]),
         Some("keeps") => keeps::run(&args[1..]),
+        Some("parented") => keeps::parented(&args[1..]),
         Some("roomless") => roomless::run(&args[1..]),
         Some("ended") => ended::run(&args[1..]),
         Some("closed") => closed::run(&args[1..]),
@@ -295,7 +298,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | keysload | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | overrun | first | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | found | watched | stand | cleared | masked | entered | holder | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | keysload | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | parented | roomless | ended | closed | overrun | first | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | found | watched | stand | cleared | masked | entered | holder | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

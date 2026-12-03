@@ -513,6 +513,16 @@ export const patch = replicated.mutation({
   },
 });
 
+/** The `parity` stage's held rows: the run's first `count` rows, which a device watching it holds. */
+export const rows = replicated.query({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) =>
+    await ctx.db
+      .query("ceilings")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(count),
+});
+
 /** The `parity` stage's read: every row of the run, outside paginate. */
 export const all = replicated.query({
   args: { run: v.string() },

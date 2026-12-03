@@ -57,8 +57,9 @@ const MIXED = 4;
  * `keeps` shapes beside its ceilings, each run at one call and at `SHAPED_CALLS`, under
  * {@link Undercounted}: whether its record writes a view, and for a shape whose excess is
  * measured, what the device adds past the replay's addition, within `within` of it. `parented`'s
- * 32 is the inserts' overcount, measured on a cloud deployment once (the device 137 over 16
- * calls, the replay 105, 2026-12-03).
+ * 15 is a cloud deployment's replay adding a range a call less than the device, measured once (the
+ * device 120 over 16 calls, the replay 105, 2026-12-03); in process the replay adds the device's
+ * 120 (`bench-core scale parented`).
  */
 const SHAPED: Record<string, { views: boolean; excess?: { at: number; within: number } }> = {
   first: { views: true },
@@ -68,7 +69,7 @@ const SHAPED: Record<string, { views: boolean; excess?: { at: number; within: nu
   peeked: { views: false },
   owned: { views: false },
   shared: { views: false, excess: { at: 0, within: 0 } },
-  parented: { views: false, excess: { at: 32, within: 1 } },
+  parented: { views: false, excess: { at: 15, within: 1 } },
   moved: { views: false, excess: { at: 0, within: 0 } },
 };
 const SHAPED_CALLS = 16;

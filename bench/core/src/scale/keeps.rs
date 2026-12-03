@@ -15,6 +15,7 @@
 //! `restore` runs while a watch of `ceilings:kept` holds the revisions it restores, as the check's
 //! does, for the device's own leave once applied (docs/spec/mutations/revisions.yaml, Replicas).
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, ReplicationPhase};
@@ -127,6 +128,22 @@ struct Keeps {
 }
 
 impl Keeps {
+    /// A device over a store in `dir` and the deployment behind `program`'s socket, its run `run`.
+    fn open(pack: &str, program: &str, dir: &Path, run: &str) -> Result<Self, String> {
+        let driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+        let socket = Socket::open(program)?;
+        let mut keeps = Self {
+            driven,
+            socket,
+            run: run.to_owned(),
+            steps: Vec::new(),
+            returned: None,
+            kept: KEPT,
+        };
+        keeps.driven.heard = Some(Vec::new());
+        Ok(keeps)
+    }
+
     /// The wait the step left pending: the run unanswered, or replication not idle.
     fn pending(&mut self, step: &str, answered: bool) -> Result<(), String> {
         let status = self
@@ -389,20 +406,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/keeps"),
         std::path::PathBuf::from,
     );
-    let ran = (|| -> Result<Keeps, String> {
-        let driven = Driven::opened(pack, &dir.join("keeps"), true, &|_| Ok(()))?;
-        let socket = Socket::open(program)?;
-        let mut keeps = Keeps {
-            driven,
-            socket,
-            run: "held-keeps".to_owned(),
-            steps: Vec::new(),
-            returned: None,
-            kept: KEPT,
-        };
-        keeps.driven.heard = Some(Vec::new());
-        Ok(keeps)
-    })();
+    let ran = Keeps::open(pack, program, &dir.join("keeps"), "held-keeps");
     let (verdict, steps, spends) = match ran {
         Ok(mut keeps) => {
             let mut spends = keeps.seed().and_then(|()| keeps.spends());
@@ -448,6 +452,67 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "spends": spends.iter().map(Spend::report).collect::<Vec<_>>(),
             "shared added": shared.map(|(device, replay)| serde_json::json!({ "device": device, "replay": replay, "calls": SHAPED - 1 })),
             "stalled": verdict.as_ref().err(),
+            "pass": pass,
+        })
+    );
+    if pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `parented <pack> <socket> [dir]`: the check's `keeps parented` at one call and at `SHAPED`, as
+/// its `Undercount.step` reads them: what the device adds over the calls past one, the same as
+/// the replay in process adds, and each run holding the replay's spend and a call's load
+/// (docs/spec/runtime/limits/transactions.yaml, Undercounted). The check's excess on a cloud
+/// deployment (`SHAPED.parented`, `packages/embedded/bench/ceiling.ts`) is that deployment's
+/// replay adding less than this one's.
+pub(crate) fn parented(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale parented <pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness/parented"),
+        std::path::PathBuf::from,
+    );
+    let spends =
+        Keeps::open(pack, program, &dir.join("parented"), "held-parented").and_then(|mut keeps| {
+            let spends = keeps.seed().and_then(|()| {
+                Ok([
+                    keeps.spend("parented", 1, &[])?,
+                    keeps.spend("parented", SHAPED, &[])?,
+                ])
+            });
+            keeps.socket.close();
+            spends
+        });
+    std::fs::remove_dir_all(&dir).ok();
+    let [one, many] = match spends {
+        Ok(spends) => spends,
+        Err(error) => {
+            eprintln!("parented: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let added = match (one.own, one.replay, many.own, many.replay) {
+        (Some(own), Some(replay), Some(owns), Some(replays)) => Some((
+            Spend::total(owns) - Spend::total(own),
+            Spend::total(replays) - Spend::total(replay),
+        )),
+        _ => None,
+    };
+    let excess = added.map(|(device, replay)| device - replay);
+    let pass =
+        one.covered() && many.covered() && excess.is_some_and(|excess| excess.abs() < f64::EPSILON);
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "keeps parented: the device adds over 16 calls what the replay adds, each run holding the replay's spend and a call's load",
+            "spends": [one.report(), many.report()],
+            "added": added.map(|(device, replay)| serde_json::json!({ "device": device, "replay": replay, "calls": SHAPED - 1 })),
+            "excess": excess,
             "pass": pass,
         })
     );
