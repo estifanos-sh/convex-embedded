@@ -993,7 +993,7 @@ impl Txn<'_> {
         let clock = self.store().clock.lock().next();
         let creation_time = run.creation(clock);
         let written = top(def, &fields);
-        let merged = placed(target.runtime, &written, &fields);
+        let merged = placed(target.runtime, &written);
         let (fields, size) = stage_check(target.runtime, fields, target.hosted, &self.numbers())?;
         if size > target.room.written {
             return Ok(RunWritten {
@@ -1092,7 +1092,7 @@ impl Txn<'_> {
         }
         let stored = !fresh && previous.is_none_or(|previous| previous.data_only);
         let merge_only = merge_only && previous.is_none_or(|previous| previous.merge_only);
-        let set = placed(target.runtime, &written, &partial);
+        let set = placed(target.runtime, &written);
         let def = &target.runtime.def;
         let before = if def.placement != TablePlacement::Device && stored {
             Some(Columns::of(def, &keys, &current))
@@ -1196,7 +1196,7 @@ impl Txn<'_> {
         };
         let keys: Vec<&str> = replaced.keys().collect();
         let written = collaborative(target.runtime, &keys, &replaced, &self.numbers())?;
-        let merged = placed(target.runtime, &written, &replaced);
+        let merged = placed(target.runtime, &written);
         if fresh {
             cleared.clear();
         }
@@ -1685,10 +1685,8 @@ fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
 }
 
 /// Each of `fields` with the lists and trees its kind declares and whether it is held: what a
-/// replay's join stores of it (`server/run.ts`); and of a held one, the documents its hold writes
-/// past its control as `values` sets it and their bytes (docs/spec/runtime/limits/transactions.yaml,
-/// Replay).
-fn placed(runtime: &TableRuntime, fields: &[Arc<str>], values: &Object) -> Vec<RunMerged> {
+/// replay's join stores of it (`server/run.ts`).
+fn placed(runtime: &TableRuntime, fields: &[Arc<str>]) -> Vec<RunMerged> {
     fields
         .iter()
         .map(|field| {
@@ -1710,21 +1708,6 @@ fn placed(runtime: &TableRuntime, fields: &[Arc<str>], values: &Object) -> Vec<R
                         Ok(sequence::chunk::fold::Content::Keyed)
                     )
                 }),
-                bodies: match kind {
-                    Some(kind) if held => sequence::chunk::fold::documents(
-                        kind,
-                        values.get(field).unwrap_or(&Value::Null),
-                        &crate::held::BOUND,
-                    ),
-                    _ => 0,
-                },
-                content: match kind {
-                    Some(kind) if held => sequence::chunk::fold::bytes(
-                        kind,
-                        values.get(field).unwrap_or(&Value::Null),
-                    ),
-                    _ => 0,
-                },
             }
         })
         .collect()

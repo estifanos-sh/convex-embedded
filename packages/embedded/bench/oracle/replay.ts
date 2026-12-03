@@ -88,6 +88,12 @@ const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
 const OTHER = "e2".repeat(16);
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
+/** Past {@link JOBS}, the most job runs a settle takes a row its pushes left logged: its row's
+ * settle and its fields' folds, a handful each, never a count that grows with the rows. */
+const JOBS_A_ROW = 8;
+/** The most characters of rows {@link Replay.holds} sends in one push, well within a push's 16 MiB
+ * written; the records a call ends before are sent again, as a device sends them. */
+const BORN = 768_000;
 
 type Row = Record<string, Value>;
 /** A row a record of the call inserted: its local id, whether its insert throws, and what the
@@ -300,6 +306,21 @@ export interface Unwritten {
   readonly answers: readonly string[];
   readonly runs: number;
   readonly body: string;
+}
+
+/** What the `holds` shape spent ({@link Replay.holds}): each push's answers (or the error that
+ * failed it whole), and over its pushes the calls by function and what their transactions wrote. */
+export interface Holds {
+  readonly failure?: Failure;
+  readonly pushes: readonly { readonly answers: readonly string[]; readonly failed?: string }[];
+  readonly crossed: ReadonlyMap<string, number>;
+  readonly written: { readonly documents: number; readonly bytes: number };
+  /** The most bytes one settle job wrote in its transaction, once every job the pushes left ran
+   * and every row was held to plain Convex's run of the records answered applied. */
+  readonly settled: number;
+  /** The jobs that settle ran, and the rows the pushes left logged for it. */
+  readonly jobs: number;
+  readonly logged: number;
 }
 
 /** What the `planted` shape left ({@link Replay.planted}): the row's tree. */
@@ -557,6 +578,152 @@ export class Replay {
         throw error;
       }
     });
+  }
+
+  /**
+   * `writes.length` records of `notes:large` over rows each inserted holding a text of `text`
+   * characters, record `k` writing the held text of the `writes[k]` rows after those the records
+   * before it wrote, or (`same`) the first `writes[k]` rows, built over the device's views and
+   * pushed in one call, or (`alone`) each in a
+   * push of its own, the views read again settled before each: each push's answers, the calls by
+   * function and what the pushes' transactions wrote, which a call's hold of its records' rows
+   * writes beside their runs, then settled, every row held to plain Convex's run of the records
+   * answered applied (docs/spec/fields/log.yaml, Holding;
+   * docs/spec/runtime/limits/transactions.yaml, Replay).
+   */
+  async holds(
+    text: number,
+    writes: readonly number[],
+    alone: boolean,
+    same = false,
+  ): Promise<Holds> {
+    return await this.#quiet(async () => {
+      const pushes: { answers: string[]; failed?: string }[] = [];
+      const crossed = new Map<string, number>();
+      const written = { documents: 0, bytes: 0 };
+      try {
+        const keys: string[] = [];
+        const rows = same ? Math.max(0, ...writes) : writes.reduce((sum, each) => sum + each, 0);
+        await this.#guard(async () => {
+          let born: Sent[] = [];
+          for (let n = 0; n < rows; n += 1) {
+            const key = this.#key();
+            keys.push(key);
+            const local = this.#local();
+            this.#counter += 1;
+            const value = String.fromCharCode(0x61 + (n % 26)).repeat(text);
+            born.push(
+              this.#sent(
+                "born",
+                { key, field: "body", value },
+                this.#counter,
+                key,
+                false,
+                [],
+                local,
+                (model) => {
+                  model.set(key, { ...EMPTY, key, body: value });
+                },
+              ),
+            );
+            if ((born.length + 1) * text <= BORN && n + 1 < rows) continue;
+            while (born.length > 0) born = born.slice((await this.#push(born)).answered);
+          }
+          await this.#settle();
+        });
+        const sent: Sent[] = [];
+        let views = new Map<string, Viewed>();
+        let from = 0;
+        for (const count of writes) {
+          if (alone) views = new Map();
+          if (alone && !this.#settled) await this.#settle();
+          const owned = keys.slice(same ? 0 : from, from + count);
+          if (!same) from += count;
+          this.#counter += 1;
+          const counter = this.#counter;
+          const held: HeldSent[] = [];
+          const values = new Map<string, string>();
+          for (const [n, key] of owned.entries()) {
+            const viewed = await this.#view(key, "body", new Map(), views);
+            const read = Values.text(await viewed.field.render());
+            const value = n === 0 ? `${read}!?` : `${read}!`;
+            values.set(key, value);
+            held.push(await this.#held(viewed, "body", value, counter, true));
+          }
+          const first = owned[0] ?? "";
+          const record = this.#sent(
+            "large",
+            { keys: owned, writes: count },
+            counter,
+            first,
+            false,
+            held,
+            undefined,
+            (model) => {
+              for (const [key, value] of values) {
+                const row = model.get(key);
+                if (row !== undefined)
+                  model.set(key, {
+                    ...row,
+                    body: value,
+                    n: Number(row.n) + (key === first ? 2 : 0),
+                  });
+              }
+            },
+          );
+          if (!alone) {
+            sent.push(record);
+            continue;
+          }
+          pushes.push(await this.#counted([record], crossed, written));
+          this.#settled = false;
+        }
+        if (!alone) pushes.push(await this.#counted(sent, crossed, written));
+        this.#settled = false;
+        this.#registry.jobBytes = 0;
+        const logged = new Set(this.#store.docs("chunkRows").map((row) => row.rowId)).size;
+        let jobs = 0;
+        await this.#guard(async () => {
+          jobs = await this.#settle(JOBS + JOBS_A_ROW * logged);
+        });
+        return { pushes, crossed, written, settled: this.#registry.jobBytes, jobs, logged };
+      } catch (error) {
+        if (error instanceof Stop)
+          return {
+            failure: error.failure,
+            pushes,
+            crossed,
+            written,
+            settled: 0,
+            jobs: 0,
+            logged: 0,
+          };
+        throw error;
+      }
+    });
+  }
+
+  /** One push of `records` as {@link holds} counts it, the error that failed it whole kept. */
+  async #counted(
+    records: readonly Sent[],
+    crossed: Map<string, number>,
+    written: { documents: number; bytes: number },
+  ): Promise<{ answers: string[]; failed?: string }> {
+    const crossings = new Map<string, { calls: number; args: number; result: number }>();
+    this.#registry.crossings = crossings;
+    try {
+      await this.#push(records);
+      written.documents += this.#registry.used?.documentsWritten ?? 0;
+      written.bytes += this.#registry.used?.bytesWritten ?? 0;
+    } catch (error) {
+      if (error instanceof Stop) throw error;
+      return { answers: [], failed: message(error) };
+    } finally {
+      this.#registry.crossings = undefined;
+      for (const [name, { calls }] of crossings)
+        crossed.set(name, (crossed.get(name) ?? 0) + calls);
+    }
+    return { answers: records.map(({ counter }) => this.#answers.get(counter) ?? "unanswered") };
   }
 
   /**
@@ -1439,7 +1606,9 @@ export class Replay {
         if (this.#random.next() < 0.5) await this.#settle();
         await this.#guard(async () => await this.#call());
       }
-      await this.#guard(async () => await this.#settle());
+      await this.#guard(async () => {
+        await this.#settle();
+      });
       return this.#ran();
     } catch (error) {
       if (error instanceof Stop) return this.#ran(error.failure);
@@ -1473,12 +1642,12 @@ export class Replay {
   }
 
   /** Every scheduled job run until none is left, then every row held to the model. */
-  async #settle(): Promise<void> {
+  async #settle(most = JOBS): Promise<number> {
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
         `debug before settle: logged ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [row.rowId, row.seed, row.hosted ?? null]))}; ids ${JSON.stringify([...this.#ids])}; ${["chunkRows", "chunkHeads", "chunkBodies", "_scheduled_functions"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; rows ${JSON.stringify(this.#store.docs(App.TABLE).map((doc) => [doc.key, doc.body]))}; jobs ${JSON.stringify([...this.#store.docs("_scheduled_functions")].filter((job) => Reflect.get(Object(job.state), "kind") === "pending").map((job) => job.name))}`,
       );
-    const { runs, failed } = await this.#registry.drain(JOBS);
+    const { runs, failed } = await this.#registry.drain(most);
     if (runs > 0) this.#say(`settled in ${runs} job(s)`);
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
@@ -1489,6 +1658,7 @@ export class Replay {
     this.#unfolded.clear();
     this.#flips();
     this.#hold();
+    return runs;
   }
 
   /** docs/spec/fields/log.yaml, Flipped: a record a fold flipped after its answer said applied

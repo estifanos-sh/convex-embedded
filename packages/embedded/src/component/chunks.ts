@@ -27,6 +27,7 @@ import { ensureKind, kindValidator } from "./chunked/kind";
 import { pairValidator, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
+import { Patched } from "./chunked/patched";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
@@ -46,6 +47,7 @@ import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -436,7 +438,9 @@ export const attempt = internalMutation({
  * reaches, its chunks at the call's version for it, which the push answers so the device lands
  * its own write without a chunks read. A field `unstarted` is one the push's check read holding
  * no control on the push's own snapshot, in its read set, which the fold starts without reading
- * the control again. */
+ * the control again. Before it answers it measures the push's patches of the rows it showed
+ * ({@link Patched}) and refuses, rolled back with every write it made, where they would leave the
+ * transaction less than `keep` written, which the push then logs for the settle ({@link Replay}). */
 export const hold = mutation({
   get args() {
     return {
@@ -452,6 +456,9 @@ export const hold = mutation({
           ),
           read: v.optional(v.any()),
           left: v.optional(v.string()),
+          framed: v.optional(
+            v.object({ row: v.string(), base: v.number(), absent: v.optional(v.literal(true)) }),
+          ),
           answer: v.optional(
             v.object({
               version: v.optional(versionValidator()),
@@ -464,6 +471,7 @@ export const hold = mutation({
           ),
         }),
       ),
+      keep: v.object({ bytes: v.number(), documents: v.number() }),
     };
   },
   get returns() {
@@ -475,15 +483,16 @@ export const hold = mutation({
       }),
     );
   },
-  handler: async (ctx, { fields: pages }) => {
+  handler: async (ctx, { fields: pages, keep }) => {
     const fields = Paged.decode(pages);
     const answers = [];
+    const patched = new Patched();
     const capabilities = await Capabilities.open(ctx.db);
     const reads = new Answers(new ConvexReads(ctx));
     const ready = new Map<string, number | undefined>();
     const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
     const adoptions = new Adoptions(store);
-    for (const { answer, stood, level, adoption, unstarted, left, ...asked } of fields) {
+    for (const { answer, stood, level, adoption, unstarted, left, framed, ...asked } of fields) {
       if (
         adoption !== undefined &&
         (stood === undefined ||
@@ -525,6 +534,18 @@ export const hold = mutation({
         folding.control?.digest === (left ?? folding.handed)
           ? Folding.kept(folded)
           : folded;
+      if (framed !== undefined)
+        patched.add(
+          {
+            name: asked.name,
+            kind,
+            value: asked.value,
+            entry: asked.entry,
+            restored: left !== undefined,
+            framed,
+          },
+          told,
+        );
       if (chunks?.kind !== "started") {
         answers.push({ folded: told, held });
         continue;
@@ -546,6 +567,10 @@ export const hold = mutation({
         chunks: ship.members === undefined ? ship : { ...ship, members },
       });
     }
+    await new Meter(ctx).hold({
+      bytesWritten: patched.bytes + keep.bytes,
+      documentsWritten: patched.documents + keep.documents,
+    });
     return Paged.encode(answers);
   },
 });

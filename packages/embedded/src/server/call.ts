@@ -154,9 +154,6 @@ export class Call {
   readonly #missed = new Map<number, Map<string, Miss>>();
   /** {@link Replay}: the held fields, and their rows, whose log and hold the call holds back. */
   readonly #logged = { fields: new Set<string>(), rows: new Set<string>() };
-  /** {@link Replay}: of each held field the call's records wrote, the documents past its control
-   * its hold was predicted to write ({@link Meter.bodies}), the most any record left it holding. */
-  readonly #bodied = new Map<string, number>();
   /** {@link Resent}: each field a resent record's call held bare, as its receipt answers it. */
   readonly #bare = new Map<string, Landed>();
   #identity: string | undefined;
@@ -827,6 +824,7 @@ export class Call {
       ...((await this.#heads?.log(
         (place) => this.#written.has(Call.#at(this.#hosted(place))),
         this.#identity,
+        this.#born.size > 0 ? Meter.SETTLE : {},
       )) ?? []),
     ];
     if (this.#born.size > 0) {
@@ -1123,19 +1121,15 @@ export class Call {
     for (const { field, job } of moved) this.#woken.set(field, job);
     for (const { field, kind } of started) this.#born.set(field, kind);
     const holds = this.#holds(pushed, true);
-    for (const { field, table, rowId, name } of pushed.held ?? []) {
+    for (const { field, table, rowId } of pushed.held ?? []) {
       this.#logged.fields.add(field);
       this.#logged.rows.add(`${table}\u0000${rowId}`);
-      this.#bodied.set(
-        field,
-        Math.max(this.#bodied.get(field) ?? 0, this.#bodies(field, table, name)),
-      );
     }
     if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
       this.#folds = Meter.plus(this.#folds, Meter.plus(this.#folding(pushed), holds));
     else this.#folds = Meter.plus(this.#folds, holds);
-    // {@link Replay}: a record's run can grow a field past what was held back before it, so the
-    // call refuses typed, writing nothing, rather than cross a limit in its hold untyped.
+    // {@link Replay}: where what the records ran leaves less than the log the call holds back, it
+    // refuses typed, writing nothing, rather than cross a limit in its log untyped.
     Meter.held(await this.#meter.metrics(), this.#reserve);
     const digested = { ...replied, rows: this.#digested(pushed, replied, took) };
     this.#answer(
@@ -1304,7 +1298,6 @@ export class Call {
     read: {
       fields: 0,
       rows: 0,
-      bodies: 0,
       bytes: 0,
       started: { fields: 0, keyed: 0, rows: 0 },
     },
@@ -1323,7 +1316,6 @@ export class Call {
     const born = { fields: new Set<string>(), rows: new Set<string>() };
     const started = { fields: 0, keyed: 0, rows: new Set<string>() };
     const once = this.#logged.fields.size === 0;
-    let bodies = 0;
     let bytes = 0;
     const steps: Terms[] = [];
     for (const { field, table, rowId, name } of pushed.held ?? []) {
@@ -1336,7 +1328,6 @@ export class Call {
       if (counted === read) {
         const size = ran ? 0 : (this.#heads?.held(field)?.bytes ?? 0);
         bytes += (woke ? size : 0) + (fresh ? size : 0);
-        bodies += Math.max(0, this.#bodies(field, table, name) - (this.#bodied.get(field) ?? 0));
         if (fresh && this.#heads?.held(field)?.started === true) {
           started.fields += 1;
           const kind = this.installation.kinds.get(table)?.get(name);
@@ -1348,7 +1339,6 @@ export class Call {
         read: {
           fields: read.fields.size,
           rows: read.rows.size,
-          bodies,
           bytes,
           started: { fields: started.fields, keyed: started.keyed, rows: started.rows.size },
         },
@@ -1376,13 +1366,6 @@ export class Call {
         return part;
       }),
     };
-  }
-
-  /** {@link Meter.bodies} of a held field as the call holds it ({@link Heads.held}); of no value,
-   * each container's first documents, where the call has not opened it. */
-  #bodies(field: string, table: string, name: string): number {
-    const kind = this.installation.kinds.get(table)?.get(name);
-    return kind === undefined ? 0 : Meter.bodies(kind, this.#heads?.held(field)?.value ?? null);
   }
 
   /** {@link Snapshot}: of the rows the call wrote, those `rows` names, the only ones a replay

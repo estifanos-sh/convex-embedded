@@ -326,8 +326,7 @@ pub(crate) struct Mark {
 /// row's first, which carried the ranges its fields share, and how it stands: a field of a row the
 /// record's run inserted is bare, the push spending only its check's read of the row the insert
 /// wrote, a document and no range, for the insert's own id range holds it
-/// (docs/spec/fields/log.yaml, Born); and the documents past its control its hold writes, each
-/// once, the most a write of the record left it holding, and whether it is a map (`RunMerged`).
+/// (docs/spec/fields/log.yaml, Born); and whether it is a map (`RunMerged`).
 struct Hold {
     table: String,
     id: String,
@@ -336,18 +335,12 @@ struct Hold {
     woke: bool,
     born: bool,
     keyed: usize,
-    bodies: usize,
-    /// The most bytes its hold writes into its documents past their framing (`RunMerged`), each
-    /// document's framing counted as a component row: the value written whole, for the device
-    /// cannot see what of a started field's documents the deployment's hold rewrites, which the
-    /// deployment's hold measures as it writes.
-    content: usize,
     /// The bytes of its row's document, which the hold reads again on the row's first field and
     /// patches once a field, Convex measuring a patch's read of its row whole (`Bodied.bytes`): the
     /// read again always, for the device cannot know whether the deployment's run leaves a seat
-    /// over the row, which the hold reads only by its patches (`Folds.reads`); and which the hold
-    /// writes at most once, on the row's first field, whether or not it shows a field of it, which
-    /// the device cannot see and the deployment's hold measures before it patches.
+    /// over the row, which the hold reads only by its patches (`Folds.reads`). What the hold writes
+    /// is held back by no one: a hold that would leave its call too little written logs its fields
+    /// for the settle instead (docs/spec/fields/log.yaml, Holding).
     row: usize,
 }
 
@@ -399,17 +392,11 @@ impl Hold {
             ),
             (
                 Metric::DocumentsWritten,
-                once * Limits::HELD_DOCUMENTS_WRITTEN
-                    + read * (Limits::HELD_FIELD_DOCUMENTS_WRITTEN + self.bodies),
+                once * Limits::HELD_DOCUMENTS_WRITTEN + read * Limits::HELD_FIELD_DOCUMENTS_WRITTEN,
             ),
             (
                 Metric::BytesWritten,
-                once * Limits::HELD_BYTES_WRITTEN
-                    + read
-                        * (Limits::HELD_FIELD_BYTES_WRITTEN
-                            + self.content
-                            + self.bodies * Limits::COMPONENT_ROW_BYTES
-                            + woke * self.row),
+                once * Limits::HELD_BYTES_WRITTEN + read * Limits::HELD_FIELD_BYTES_WRITTEN,
             ),
             (Metric::FunctionsScheduled, once),
             (
@@ -452,11 +439,11 @@ type Added = [usize; 3];
 /// What reaches the binding's pages for an id or a value's ids, adding what each new one reads.
 type Reach<'a> = dyn FnMut(&mut Pages, &mut Added) -> Result<(), StorageError> + 'a;
 
-/// The collaborative fields a row's writes set, each held one with its place among the replay's
-/// holds, and how many of them are held as chunks, its settle's wake once one is.
+/// The collaborative fields a row's writes set, and how many of them are held as chunks, its
+/// settle's wake once one is.
 #[derive(Default)]
 struct Written {
-    fields: FxHashMap<Arc<str>, Option<usize>>,
+    fields: FxHashSet<Arc<str>>,
     held: usize,
 }
 
@@ -921,8 +908,6 @@ impl Meter {
             containers,
             held,
             keyed,
-            bodies,
-            content,
         } in merged
         {
             let Some(replay) = &mut self.replay else {
@@ -931,28 +916,10 @@ impl Meter {
             let seat = slot(slot(&mut replay.seats, table)?, id)?;
             *seat = (seat.0.max(size), seat.1 || deferred);
             let seen = slot(slot(&mut replay.fields, table)?, id)?;
-            if let Some(&at) = seen.fields.get(&**field) {
-                let [grown, wrote] =
-                    at.and_then(|at| replay.holds.get_mut(at))
-                        .map_or_default(|hold| {
-                            let read = usize::from(!hold.born);
-                            let grown = bodies.saturating_sub(hold.bodies) * read;
-                            let wrote = (grown * Limits::COMPONENT_ROW_BYTES
-                                + content.saturating_sub(hold.content))
-                                * read;
-                            hold.bodies = hold.bodies.max(*bodies);
-                            hold.content = hold.content.max(*content);
-                            [grown, wrote]
-                        });
-                self.predict(&[
-                    (Metric::DocumentsWritten, grown),
-                    (Metric::BytesWritten, wrote),
-                ])?;
+            if !seen.fields.insert(Arc::clone(field)) {
                 continue;
             }
             if *held {
-                seen.fields
-                    .insert(Arc::clone(field), Some(replay.holds.len()));
                 seen.held += 1;
                 let hold = Hold {
                     table: table.to_owned(),
@@ -962,8 +929,6 @@ impl Meter {
                     woke: seen.held == 1,
                     born: replay.born.contains(&(table.to_owned(), id.to_owned())),
                     keyed: usize::from(*keyed),
-                    bodies: *bodies,
-                    content: *content,
                     row: size,
                 };
                 let cost = hold.cost();
@@ -971,7 +936,6 @@ impl Meter {
                 self.predict(&cost)?;
                 continue;
             }
-            seen.fields.insert(Arc::clone(field), None);
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
@@ -1326,8 +1290,6 @@ impl Meter {
             containers: 0,
             held,
             keyed: false,
-            bodies: usize::from(held),
-            content: 0,
         }];
         for at in 0..rows {
             replay.merged("notes", &format!("notes:{at}"), size, &merged, false)?;
@@ -1398,8 +1360,6 @@ impl Meter {
             containers: 0,
             held: true,
             keyed: false,
-            bodies: 1,
-            content: 0,
         }];
         for at in 0..calls {
             let id = format!("nests:{at}");

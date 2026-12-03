@@ -1227,8 +1227,14 @@ export class Heads {
    * ({@link Behind}). A call that trusted its view and refused a held record logs with no row, so
    * its view is checked again. A row whose view adopted an outside write names the control version
    * it stood on and how many of the window's adoptions, and carries the one its view derived past
-   * the window's log, which the hold or the log writes ({@link Adopted}). */
-  async log(holds: (place: Place) => boolean, identity?: string): Promise<Landed[]> {
+   * the window's log, which the hold or the log writes ({@link Adopted}). The hold leaves the
+   * transaction room for the log's writes and `after`, what the call writes past its log, or logs
+   * every field it would have held ({@link Replay}). */
+  async log(
+    holds: (place: Place) => boolean,
+    identity?: string,
+    after: Partial<Usage> = {},
+  ): Promise<Landed[]> {
     const logged: { holding: Held; last: number; row: Omit<Line, "wake"> }[] = [];
     let deployed: number | undefined;
     for (const holding of this.#fields.values()) {
@@ -1333,6 +1339,16 @@ export class Heads {
           },
         ];
       }),
+      {
+        bytes:
+          LIMITS.heldBytesWritten +
+          logged.length * LIMITS.heldFieldBytesWritten +
+          (after.bytesWritten ?? 0),
+        documents:
+          LIMITS.heldDocumentsWritten +
+          logged.length * LIMITS.heldFieldDocumentsWritten +
+          (after.documentsWritten ?? 0),
+      },
     );
     const held = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
     const landed: Landed[] = [

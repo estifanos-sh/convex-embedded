@@ -214,17 +214,16 @@ export const LIMITS_DECLARATION = {
    * 3 ranges and a point read once it read its row's adoption log only where its control counts
    * one (2026-12-03). The documents and bytes read are counted from the reads
    * `component/chunked/reads.ts` names, not measured. `heldFieldDocumentsWritten` is what
-   * one held field's hold writes past the documents of its containers, which both meters add from
-   * the value it holds (`Meter.bodies`, `sequence::chunk::fold::documents`: a container's first
-   * chunk, a list's or tree's index, and past the chunk bound each chunk a re-key halves it into
-   * and its map, and each index or entry chunk a split halves it into): its control, the
+   * one held field's hold writes past the documents of its containers, which neither meter holds
+   * back: `chunks/hold` counts them as it writes them, and refuses itself rolled back where they
+   * would leave the call less than its log (docs/spec/fields/log.yaml, Holding). Its control, the
    * dictionary entries of the row value's adoption and of its writer, and the patch of the value
    * into its row, each once, a field the meter knows started writing the second and the last of
    * none (`Meter.START`) (`bench/oracle` `carry rows`, 2026-11-30, every write counted as Convex
    * counts it). An unstarted list whose row holds items without ids wrote 5 a field at 1 to 10,000
-   * rows (4 and 1 body, predicted 6), a map of two lists 9 (predicted 9), of six lists and trees 17
-   * (predicted 17), of three texts 7 (predicted 8), a 12 KB text 8 (predicted 11), a list of 300
-   * items 11 (predicted 13); a started field 1 with no ops (predicted 4), a reborn list 3.
+   * rows, 4 and 1 body; with their containers, a map of two lists 9, of six lists and trees 17, of
+   * three texts 7, a 12 KB text 8, a list of 300 items 11; a started field 1 with no ops, a reborn
+   * list 3.
    */
   startIndexRanges: 17,
   stampIndexRanges: 31,

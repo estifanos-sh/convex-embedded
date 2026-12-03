@@ -66,6 +66,8 @@ export class Registry {
   crossings: Map<string, { calls: number; args: number; result: number }> | undefined;
   /** What the last {@link mutation} spent. */
   used: Used | undefined;
+  /** The most bytes one job {@link step} ran wrote in its transaction. */
+  jobBytes = 0;
 
   readonly #components = new Set<string>();
 
@@ -315,6 +317,7 @@ export class Registry {
         await ctx.db.patch(JOBS, next._id, { state: { kind: "inProgress" } });
         await run(this.ctx(ctx, name, true, next._id), crossed(next.args));
         await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
+        this.jobBytes = Math.max(this.jobBytes, ctx.used.bytesWritten);
       });
       return undefined;
     } catch (error) {

@@ -372,6 +372,7 @@ export class LargeCost {
               }),
         };
       }),
+      { bytes: 0, documents: 0 },
     );
     return { plain, check, run, hold, reserve, landed: ran.answers.length };
   }

@@ -175,26 +175,22 @@ Replay:
     transaction otherwise only by the handler that reads it and the writes that patch it, as plain
     Convex's run reads it, the stale read charging nothing; and its call logs and
     holds them after its last record: what that reads and writes once a call, and for each held
-    field and row, a field's writes by the value it holds, the device's as its record wrote it and
-    the deployment's as its call holds it (each container's documents as a fold that writes the
-    value whole writes them, every document once: a chunk, a list's or tree's index, and past the
-    chunk bound each chunk a re-key halves it into and its map, a text's parts counted as though
-    each char were as wide as its widest, for a re-key halves it by chars, each index or entry chunk
-    a split halves it into), and a field's and its row's reads by how it stands, besides the
+    field and row, its log's writes, and a field's and its row's reads by how it stands, besides the
     row's whole document read again once by its hold, where no seat its run left stands over the
     row with the row as the run left it (mutations/nested.yaml, Seated), and once for each field
     the hold patches into it, Convex measuring a patch's read of its row whole: a seat's row at
     the size its run left it, any other at the size the call's check read, the device's by the row
-    it holds. What the hold writes past its log's bytes is measured, never held back: its
-    component call writes its documents as a nested call, a write past Convex's bytes or documents
-    written failing there and rolled back with it, and before it patches its rows, each once
-    whatever fields of it it shows, it counts each patch at the row's new size, as Convex counts a
-    patch's write, against what the transaction has left; either crossing refuses
-    the call typed (`EMBEDDED_INADMISSIBLE` `limitExceeded`), writing nothing, so a record is
-    refused no earlier than its hold's writes cross Convex's. The device, which cannot see what the
-    hold shows or what of a started field a fold rewrites, holds back the most: the value's content
-    at its Convex size as a fold writing it whole spells it, each document framed as a component
-    row, and the row once at its whole size. The call holds back the hold's read of a row before its record runs and, once it ran,
+    it holds. What the hold writes past its log's is measured, never held back, by the device or
+    the deployment, whatever the value it folds: its component call writes its containers'
+    documents as a nested call, a write past Convex's bytes or documents written failing there and
+    rolled back with it, and before it answers it counts the push's patches of the rows it shows,
+    a document each row once whatever fields of it it shows, at the row's new size, as Convex
+    counts a patch's write, against what the
+    transaction has left past the log's writes and the call's after it, refusing itself where they
+    would not fit, rolled back with every write it made; either way the hold folds nothing and the
+    call logs every field it would have held for the settle (fields/log.yaml, Holding), so a hold
+    neither refuses a record nor fails its call, and the call's records stand as plain Convex's
+    runs of them do. The call holds back the hold's read of a row before its record runs and, once it ran,
     only where the run left no seat over it, the record's answer naming each seat it left; the
     device, which cannot know whether the deployment's run leaves its seat, a seat staying only
     where the call's check read the row on its transaction's snapshot, holds the read back always. The hold's

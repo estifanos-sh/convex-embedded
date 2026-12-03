@@ -14,8 +14,7 @@
  * weighed for a record replayed alone hands against one run (`lean/Embedded/Reads.lean`,
  * `needed`, `startsTotal`): the product's, handed by need (docs/spec/fields/log.yaml, Reads).
  */
-import { ConvexError, convexToJson, type Value } from "convex/values";
-import type { TransactionMetrics } from "convex/server";
+import { convexToJson, type Value } from "convex/values";
 
 import { Meter } from "../../src/component/meter";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -26,8 +25,7 @@ import { digest } from "../../src/component/chunked/version";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
-import { Limit, type Metric } from "../../src/lib/limit";
-import { record as recordOf } from "../../src/lib/record";
+import { Limit } from "../../src/lib/limit";
 import {
   decodeSent,
   encodeAnswer,
@@ -221,18 +219,13 @@ export interface Wide {
   /** Convex's text for the limit the push's meter found its call short of, holding back the
    * record's settle and its fields' log and hold before it ran (`server/call.ts`, `#record`): the
    * record's call, or the one before it that started or bore its rows, refused it
-   * `EMBEDDED_INADMISSIBLE` `limitExceeded` and ran nothing of it; or the hold, measuring the
-   * bytes its fold and its rows' patches write in its transaction, refused the call so, writing
-   * nothing ({@link measured}); none where every call ran. */
+   * `EMBEDDED_INADMISSIBLE` `limitExceeded` and ran nothing of it; none where every call ran. */
   readonly refused?: string;
-  /** Whether {@link refused} is the hold's measure of what it writes, not the meters' prediction
-   * before the record ran. */
-  readonly measured: boolean;
   /** The bytes the call wrote, as Convex counts its 16 MiB, where it ran. */
   readonly bytes: number;
-  /** The documents the meters predict the call writes for the record's held fields
-   * (`Meter.chunks`): the once term and each field's, a started one's writing no start, and its
-   * containers' as the value its row holds takes them (`Meter.bodies`); none of rows the record
+  /** The documents the meters hold back for the record's held fields (`Meter.chunks`): the once
+   * term and each field's, a started one's writing no start; never its containers', which the hold
+   * measures as it writes them (docs/spec/fields/log.yaml, Holding); none of rows the record
    * inserts, whose writes are its handler's. */
   readonly predicted: number;
   /** The fields left unfolded after the call, logged for the settle or holding no control: none
@@ -240,6 +233,9 @@ export interface Wide {
    * control, none where the hold kept them bare or dropped them (docs/spec/fields/log.yaml, Born);
    * of `deferred` rows, every one not logged, none where the log wrote each. */
   readonly unfolded: number;
+  /** The fields the call left logged for the settle: every one where its hold rolled back past
+   * Convex's limits (docs/spec/fields/log.yaml, Holding), none where it folded each. */
+  readonly logged: number;
   /** Of `replaced` rows, the fields the push answered otherwise than unstarted on the digest of
    * what the handler wrote. Of `kept` rows, the fields whose start renders a value other than the row's, re-minting an
    * `_id`; of `member` rows, the fields not held Raw, none where the check refused the record
@@ -302,16 +298,6 @@ export interface Unviewed {
   readonly checked: number;
   readonly spent: number;
   readonly reserved: number;
-}
-
-/** One record writing the held fields of a call's rows past Convex's 16,000 documents written:
- * what the meter predicted, the typed refusal it threw before the record ran, and the mutations
- * the store committed, none where the refusal rolled the call back. */
-export interface Crossing {
-  readonly rows: number;
-  readonly predicted: number;
-  readonly refusal?: { readonly code: unknown; readonly refusal: unknown };
-  readonly committed: number;
 }
 
 export class Carry {
@@ -577,11 +563,10 @@ export class Carry {
     const fields = this.fields * this.rows;
     const reserved = Meter.chunks(
       born
-        ? { ...NONE, bodies: 0, bytes: 0, started: { ...NONE, keyed: 0 } }
+        ? { ...NONE, bytes: 0, started: { ...NONE, keyed: 0 } }
         : {
             fields,
             rows: this.rows,
-            bodies: fields * Meter.bodies(this.shape.kind, plain ?? this.shape.items),
             bytes: 0,
             started:
               stand === "started"
@@ -611,6 +596,7 @@ export class Carry {
         | "stand"
         | "reserved"
         | "unfolded"
+        | "logged"
         | "written"
         | "rewritten"
         | "predicted"
@@ -619,7 +605,6 @@ export class Carry {
         | "past"
         | "receipt"
         | "charged"
-        | "measured"
         | "bytes"
       >
     > =>
@@ -792,17 +777,7 @@ export class Carry {
       });
     if (born) for (const rowId of rowIds) this.#unborn.add(rowId);
     const jobs = deployment.jobs;
-    let measured = false;
-    const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1).catch(
-      (error: unknown) => {
-        const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
-        if (data?.refusal !== "limitExceeded" || typeof data.message !== "string") throw error;
-        short = data.message;
-        measured = true;
-        const none = { ranges: 0, gets: 0 };
-        return { check: none, view: none, admit: none, log: none, hold: none };
-      },
-    );
+    const phases = await call(stand === "started" || stand === "reborn" ? 2 : 1);
     if (short !== undefined)
       return {
         fields: this.fields,
@@ -816,10 +791,10 @@ export class Carry {
         reserved: reserved.databaseQueries ?? 0,
         predicted: born ? 0 : (reserved.documentsWritten ?? 0),
         unfolded: 0,
+        logged: 0,
         moved: 0,
         past: new Map(),
         refused: short,
-        measured,
         bytes: 0,
       };
     const written: Record<string, number> = {};
@@ -851,6 +826,7 @@ export class Carry {
           ? this.fields * this.rows - store.count("chunkRows")
           : store.count("chunkRows") +
             Math.max(0, this.fields * this.rows - store.count("chunkHeads")),
+      logged: store.count("chunkRows"),
       moved:
         stand === "kept" || stand === "replaced"
           ? read
@@ -858,7 +834,6 @@ export class Carry {
             ? this.fields * this.rows - raw
             : 0,
       past: store.past,
-      measured,
       bytes: store.spent?.bytesWritten ?? 0,
     };
   }
@@ -899,7 +874,6 @@ export class Carry {
         {
           fields: 1,
           rows: 1,
-          bodies: Meter.bodies(this.shape.kind, this.shape.items),
           bytes: 0,
           started: { ...NONE, keyed: 0 },
         },
@@ -950,98 +924,6 @@ export class Carry {
         reserved: reserve.databaseQueries ?? 0,
       };
     });
-  }
-
-  /** {@link Crossing}: one record naming the held field of each of the call's rows, unstarted, as
-   * the push's meter holds back its hold before the record runs (`server/call.ts`, `#holds`): each
-   * field's documents from the value the call's check read ({@link Heads.held}), its row's. */
-  async crossing(): Promise<Crossing> {
-    const { store, deployment } = this.#open();
-    const rowIds = Array.from({ length: this.rows }, (_, at) => Carry.#row(at));
-    const entries: HeldField[] = rowIds.flatMap((rowId) =>
-      this.#names.map((name) => ({
-        table: TABLE,
-        rowId,
-        name,
-        field: Lineage.ref(TABLE, rowId, name),
-        counter: 1,
-        rows: [],
-        pair: { seed: digest(this.shape.items) },
-      })),
-    );
-    const before = store.now;
-    let predicted = 0;
-    let refusal: { code: unknown; refusal: unknown } | undefined;
-    try {
-      await store.write(async (ctx) => {
-        const heads: Heads = Reflect.construct(Heads, [
-          deployment.ctx(ctx, store.now),
-          deployment.installation,
-          CALL,
-          Carry.#places(deployment, entries),
-          [entries],
-          new Set<string>(),
-        ]);
-        await heads.reads(
-          1,
-          new Set(entries.map(({ field }) => field)),
-          true,
-          new Set(rowIds.map((rowId) => `${TABLE}\u0000${rowId}`)),
-          async () => undefined,
-        );
-        let bodies = 0;
-        let started = 0;
-        for (const { field, name } of entries) {
-          const held = heads.held(field);
-          const kind = deployment.installation.kinds.get(TABLE)?.get(name);
-          if (kind === undefined)
-            throw new EmbeddedInvariantError("carry: a held field undeclared");
-          bodies += Meter.bodies(kind, held?.value ?? null);
-          if (held?.started === true) started += 1;
-        }
-        const reserve = Meter.chunks(
-          {
-            fields: entries.length,
-            rows: this.rows,
-            bodies,
-            bytes: 0,
-            started: { fields: started, rows: started, keyed: 0 },
-          },
-          NONE,
-          true,
-        );
-        predicted = reserve.documentsWritten ?? 0;
-        Meter.held(Carry.#fresh(), reserve);
-      });
-    } catch (error) {
-      if (!(error instanceof ConvexError)) throw error;
-      const data = recordOf(error.data);
-      refusal = { code: data?.code, refusal: data?.refusal };
-    }
-    return {
-      rows: this.rows,
-      predicted,
-      ...(refusal === undefined ? {} : { refusal }),
-      committed: store.now - before,
-    };
-  }
-
-  /** A transaction's metrics before it spent any. */
-  static #fresh(this: void): TransactionMetrics {
-    const fresh = (metric: Metric) => ({ used: 0, remaining: Limit.OF[metric] });
-    return {
-      bytesRead: fresh("bytesRead"),
-      bytesWritten: fresh("bytesWritten"),
-      databaseQueries: fresh("databaseQueries"),
-      documentsRead: fresh("documentsRead"),
-      documentsWritten: fresh("documentsWritten"),
-      functionsScheduled: fresh("functionsScheduled"),
-      scheduledFunctionArgsBytes: fresh("scheduledFunctionArgsBytes"),
-      filesWritten: fresh("filesWritten"),
-      fileWriteBytes: fresh("fileWriteBytes"),
-      filesRead: fresh("filesRead"),
-      fileReadBytes: fresh("fileReadBytes"),
-    };
   }
 
   /** {@link Siblings}: where `started`, a call before them named both fields and held them. */

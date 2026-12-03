@@ -1,4 +1,4 @@
-import { ConvexError, type Infer, v, type Value } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 import { getFunctionAddress } from "convex/server";
 import type {
   AdvancedRunQueryOptions,
@@ -16,9 +16,6 @@ import type {
 
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import { Fold } from "../sequence/chunk/fold";
-import type { Kind } from "../sequence/schema";
-import { BOUND } from "./chunked/container";
 import type { Loads } from "./loads";
 import type {
   Adopted,
@@ -59,11 +56,10 @@ export interface Counted {
   readonly rows: number;
 }
 
-/** {@link Counted} held fields, the documents past their controls their holds write
- * ({@link Meter.bodies}), and those of them and of their rows the call's check read started, whose
- * holds write no start ({@link Meter.START}) and read what a start writes ({@link Meter.RESUMED}). */
+/** {@link Counted} held fields, and those of them and of their rows the call's check read
+ * started, whose holds write no start ({@link Meter.START}) and read what a start writes
+ * ({@link Meter.RESUMED}). */
 export interface Bodied extends Counted {
-  readonly bodies: number;
   /** {@link Replay}: the bytes of the rows a hold reads again, each once, and patches, once a
    * field it shows: Convex measures a patch's read of its row whole. */
   readonly bytes: number;
@@ -272,15 +268,6 @@ export class Meter {
     };
   }
 
-  /** {@link Replay}: the documents past its control a hold of a field of `kind` holding `value`
-   * writes, each once ({@link Begun}): its containers' chunks, maps and indices as a fold that
-   * writes it whole writes them ({@link Fold.documents}), a start's whole and the most a started
-   * field's fold rewrites. The device's meter counts the same from the value its record wrote
-   * (`crates/storage/src/store/run.rs`, `placed`). */
-  static bodies(this: void, kind: Kind, value: Value): number {
-    return Fold.documents(kind, value, BOUND);
-  }
-
   /** {@link Replay}: of `heldFieldDocumentsWritten`, what only a hold's start writes: the
    * dictionary entry of the row value's adoption and the patch of the value into its row
    * ({@link Begun}); a started field's hold writes its control and its writer's entry. The
@@ -378,8 +365,7 @@ export class Meter {
       documentsWritten:
         first * LIMITS.heldDocumentsWritten +
         read.fields * LIMITS.heldFieldDocumentsWritten -
-        read.started.fields * Meter.START +
-        read.bodies,
+        read.started.fields * Meter.START,
       bytesWritten: first * LIMITS.heldBytesWritten + read.fields * LIMITS.heldFieldBytesWritten,
       functionsScheduled: first,
       scheduledFunctionArgsBytes: read.fields * LIMITS.stepArgumentBytes,
