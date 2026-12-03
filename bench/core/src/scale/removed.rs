@@ -514,6 +514,85 @@ impl Unsets {
         for (held, decided, want) in [("empty", "remove", "absent"), ("remove", "empty", "\"\"")] {
             self.clear(held, decided, want)?;
         }
+        for held in ["remove", "empty"] {
+            for decided in ["remove", "empty"] {
+                self.beside(held, decided)?;
+            }
+        }
+        self.reopened()
+    }
+
+    /// The device's run of `borns:clear` removes or empties the text (`held`) while another
+    /// client types beside what the device read, and the deployment's run does `decided`: the
+    /// deployment's run authors what the device's did, a removal what a write of the empty value
+    /// authors (docs/spec/fields/log.yaml, Removed), so the typing stands for every pair.
+    fn beside(&mut self, held: &str, decided: &str) -> Result<(), String> {
+        let (id, watch) = self.watching(&serde_json::json!({
+            "run": format!("{UNSET}-beside-{held}-{decided}"), "how": "alone", "field": "text", "last": "written",
+        }))?;
+        self.put(&id, "tag", &serde_json::json!(held))?;
+        self.cycle()?;
+        self.offline()?;
+        self.call("borns:clear", &[("id", string(&id))])?;
+        self.put(&id, "tag", &serde_json::json!(decided))?;
+        self.put(&id, "text", &serde_json::json!("written and pushed"))?;
+        self.settled(
+            format!(
+                "the device's run {held}s beside another client's typing, the deployment's {decided}s"
+            ),
+            (&id, watch, "text"),
+            "\" and pushed\"",
+        )
+    }
+
+    /// The device's run empties the text where the deployment's removes it, and the store reopens
+    /// offline once the push is answered, before the settle folds it (the scheduler held): the
+    /// view reads absent as the row does, answered, reopened and folded alike, never the empty
+    /// value it swaps from (docs/spec/fields/log.yaml, Removed; docs/spec/principles.yaml, Deterministic).
+    fn reopened(&mut self) -> Result<(), String> {
+        let (id, watch) = self.watching(&serde_json::json!({
+            "run": format!("{UNSET}-reopened"), "how": "alone", "field": "text", "last": "written",
+        }))?;
+        self.put(&id, "tag", &serde_json::json!("empty"))?;
+        self.cycle()?;
+        self.offline()?;
+        self.call("borns:clear", &[("id", string(&id))])?;
+        self.put(&id, "tag", &serde_json::json!("remove"))?;
+        self.socket.hold()?;
+        self.cycle()?;
+        let place = (id.as_str(), watch, "text");
+        self.seen(
+            "the device's run empties, the deployment's removes: answered",
+            place,
+        )?;
+        self.driven.reopen()?;
+        self.watch = 0;
+        self.offline()?;
+        let watch = self.watch(&id)?;
+        let place = (id.as_str(), watch, "text");
+        self.seen(
+            "the device's run empties, the deployment's removes: reopened offline before the fold",
+            place,
+        )?;
+        self.driven
+            .drive(vec![CoreInput::Network { online: true }])?;
+        self.socket.answer(&mut self.driven)?;
+        self.socket.release(&mut self.driven)?;
+        self.cycle()?;
+        self.seen(
+            "the device's run empties, the deployment's removes: reopened and folded",
+            place,
+        )
+    }
+
+    /// What the device's watch and the deployment's row hold of `field` now, wanted absent.
+    fn seen(&mut self, stage: &str, (id, watch, field): (&str, u32, &str)) -> Result<(), String> {
+        self.stages.push(Unset {
+            stage: stage.to_owned(),
+            online: watched(&self.driven, watch, field)?,
+            deployed: deployed_row(&mut self.socket, id, field)?,
+            want: "absent".to_owned(),
+        });
         Ok(())
     }
 
@@ -617,6 +696,12 @@ impl Unsets {
             .as_str()
             .ok_or_else(|| format!("the insert answered {id}"))?
             .to_owned();
+        let watch = self.watch(&id)?;
+        Ok((id, watch))
+    }
+
+    /// The device watches the row `id` hosted.
+    fn watch(&mut self, id: &str) -> Result<u32, String> {
         self.watch += 1;
         self.driven.drive(vec![CoreInput::Watch {
             watch: self.watch,
@@ -624,12 +709,12 @@ impl Unsets {
             request: request(
                 CallKind::Query,
                 "borns:row",
-                &object(&[("id", Value::String(id.clone()))]),
+                &object(&[("id", Value::String(id.to_owned()))]),
             ),
             hosted: true,
         }])?;
         self.socket.answer(&mut self.driven)?;
-        Ok((id, self.watch))
+        Ok(self.watch)
     }
 }
 

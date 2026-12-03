@@ -313,7 +313,7 @@ impl Minting {
                 entry.row_id = hosted;
             }
             let mut at = self.cursors.get(&entry.held).copied();
-            let (ops, pair, stamp, fence, (writer, removed)) =
+            let (ops, pair, stamp, fence, (writer, emptied)) =
                 fields.minted(&entry.held, |holds| {
                     let (ops, pair, stamp, fence) = held
                         .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
@@ -322,10 +322,10 @@ impl Minting {
                     let writer = field
                         .and_then(|field| field.writer_of(entry.counter))
                         .unwrap_or(held.writer);
-                    let removed = field
+                    let emptied = field
                         .and_then(|field| field.record(entry.counter))
-                        .is_some_and(|record| record.removed);
-                    Ok((ops, pair, stamp, fence, (writer, removed)))
+                        .is_some_and(|record| record.emptied);
+                    Ok((ops, pair, stamp, fence, (writer, emptied)))
                 })?;
             self.fence |= fence;
             if let Some(at) = at {
@@ -341,7 +341,7 @@ impl Minting {
             }
             entry.minted = Some((rows, pair));
             entry.stamp = stamp;
-            entry.removed = removed;
+            entry.emptied = emptied;
             entries.push((entry.held.clone(), entry.counter));
         }
         Ok(entries)
@@ -888,8 +888,8 @@ impl PushLane {
         Ok(())
     }
 
-    /// The held state the store holds under `writer` as it opened: each held record whose push
-    /// the outbox holds no more was answered before it closed, and waits on its fold again; each
+    /// The held state the store holds under `writer` as it opened: each held record the store
+    /// read in answered, its push queued no more, waits on its fold again; each
     /// field with an unsent record is held, so every such field's chunks are asked for at once
     /// rather than each once the record before it went (docs/spec/fields/log.yaml, Unlanded). A
     /// minted record whose push the outbox still holds goes again byte for byte
@@ -897,8 +897,8 @@ impl PushLane {
     /// on the wire is minted again, as a store read from disk holds it.
     fn resumed(session: &Session, writer: Writer) -> RemoteResult<Held> {
         session.store.read(|store| {
-            let ((sent, unsent), _) = store.fields().held(&[], |holds| {
-                let mut sent = Vec::new();
+            let ((minted, unsent), _) = store.fields().held(&[], |holds| {
+                let mut minted = Vec::new();
                 let mut unsent = Vec::new();
                 for (name, field) in &holds.fields {
                     let mut local = false;
@@ -907,32 +907,24 @@ impl PushLane {
                             local = true;
                             continue;
                         }
-                        sent.push((
-                            Resumed {
-                                name: name.clone(),
-                                counter: record.counter,
-                                writer: record.writer,
-                                answered: false,
-                            },
-                            record.mutation.id.clone(),
-                        ));
+                        minted.push(Resumed {
+                            name: name.clone(),
+                            counter: record.counter,
+                            writer: record.writer,
+                            answered: record.answered,
+                        });
                     }
                     if local {
                         unsent.push(name.clone());
                     }
                 }
-                Ok((sent, unsent))
+                Ok((minted, unsent))
             })?;
-            let queue = store.remote().envelope();
-            let mut minted = Vec::with_capacity(sent.len());
-            let mut lost: BTreeSet<String> = BTreeSet::new();
-            for (mut record, mutation) in sent {
-                record.answered = queue.seq(&mutation)?.is_none();
-                if !record.answered {
-                    lost.insert(record.name.clone());
-                }
-                minted.push(record);
-            }
+            let lost: BTreeSet<String> = minted
+                .iter()
+                .filter(|record| !record.answered)
+                .map(|record| record.name.clone())
+                .collect();
             if !lost.is_empty() {
                 let names: Vec<String> = lost.into_iter().collect();
                 store.fields().held(&names, |holds| {

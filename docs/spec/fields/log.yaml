@@ -1071,14 +1071,17 @@ Removed:
     the kind's empty value, so a removal stands absent while nothing beside it left a value. The
     device's view takes the key from its latest pending own record as it takes the value from its
     records, the row's key deciding while none is pending or once the deployment ran the latest,
-    whose run wrote the key in its own transaction as the last writer, whatever the view renders: a page may
+    whose run wrote the key in its own transaction as the last writer, a sent record whose push the
+    outbox holds no more being one it ran, as a reopen reads it in, whatever the view renders: a page may
     land a hosted removal's row before the chunks that empty the head, which trails it until they
     land (fields/base.yaml, Device), so an unsent removal reads absent at once and stays so whatever
     a pulled row holds, and a landed one stays absent whatever a trailing head renders; a call that moves only the key (a removal of the empty value, or a write of it where the view
-    shows none) is a record of no ops. A device's record of a removal goes marked so (`removed`),
-    and its replay judges the handler's removal by it (Prepared): where the record removed the
-    field, the handler's removal is the record's write as authored, `render(S + ops)`, so what a
-    write beside it left stands, as it does on the device; where the record wrote the field, the
+    shows none) is a record of no ops. A device's record that wrote the kind's empty value, a
+    removal among them, goes marked so (`emptied`), and its replay judges the handler by it
+    (Prepared): a removal authoring what a write of the empty value authors, a handler that removed
+    the field or wrote that value ran the record's write as authored, `render(S + ops)`, the key as
+    the handler left it, so what a write beside it left stands, as it does on the device, whichever
+    of the two the device's run and the deployment's did; where the record wrote another value, the
     handler's removal wrote the kind's empty value, judged by `render(S + ops)` as any write is. A
     removal and a write of the empty value end as the later
     to commit wrote, as plain Convex's last writer decides, for each run writes the row's key in
@@ -1523,8 +1526,8 @@ Prepared:
     value into the record's replay at most once and only where the handler takes it: `render(S)`
     only where it is not the row's value as the call's check read it on the call's own snapshot,
     which the replay reads its rows on (Snapshot), so the handler reads it from its row; and
-    `render(S + ops)` only as the declared argument it rewrites, or as what a record that removed
-    the field left, which a later record of its run reads (Removed). The replay judges what the handler
+    `render(S + ops)` only as the declared argument it rewrites, or as what a record that wrote the
+    kind's empty value left, which a later record of its run reads (Removed). The replay judges what the handler
     left by `render(S + ops)`'s digest, and by the digest of its unminted form where the record
     added a list item or tree node: each item `render(S)` does not hold written new, without the
     `_id` the record's ops minted it, and a new node's parent by its index, as a handler's run,

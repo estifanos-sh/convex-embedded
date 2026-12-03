@@ -15,7 +15,9 @@ use sequence::chunk::text::{Seg, Span, Text};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::owners::Owners;
-use super::record::{Anchor, Delete, Insert, Mutation, Pair, Phase, Record, Target, Version};
+use super::record::{
+    Anchor, Delete, Emptied, Insert, Mutation, Pair, Phase, Record, Target, Version,
+};
 use super::view::{Cell, Handle, State, inc_of, lost};
 use super::{Arrived, Chars};
 use crate::error::StorageError;
@@ -26,8 +28,9 @@ use crate::error::StorageError;
 pub struct Kept {
     pub counter: i64,
     pub mutation: Mutation,
-    /// Whether its call removed the field (docs/spec/fields/log.yaml, Removed).
-    pub removed: bool,
+    /// Whether its call emptied the field, by a write of the kind's empty value or a removal
+    /// (docs/spec/fields/log.yaml, Removed).
+    pub emptied: Emptied,
     pub inserts: Vec<(Anchor, String)>,
     pub deletes: Vec<Target>,
     /// Its minted row, sent again byte for byte after a crash past the call's fence.
@@ -145,7 +148,7 @@ impl Chars {
         Ok(Kept {
             counter: record.counter,
             mutation: record.mutation().clone(),
-            removed: record.removed,
+            emptied: record.emptied,
             inserts,
             deletes,
             row: (record.phase != Phase::Local).then(|| record.row().to_vec()),
@@ -358,7 +361,7 @@ impl Chars {
         field.gaps(&saved.landings)?;
         for kept in &saved.records {
             let mut record = Record::new(kept.counter, kept.mutation.clone());
-            record.removed = kept.removed;
+            record.emptied = kept.emptied;
             record.sequence = kept.sequence;
             match &kept.row {
                 Some(row) => {
@@ -557,7 +560,7 @@ impl Kept {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
-        out.bool(self.removed);
+        out.byte(self.emptied.byte());
         out.count(self.inserts.len());
         for (anchor, text) in &self.inserts {
             match anchor {
@@ -640,7 +643,9 @@ impl Kept {
             id: reader.str()?,
             time: f64::from_bits(reader.u64()?),
         };
-        let removed = reader.bool()?;
+        let at = reader.at();
+        let emptied = Emptied::decode(reader.byte()?)
+            .ok_or_else(|| reader.refusal_at(at, "a kept record's removal"))?;
         let n = reader.count()?;
         let mut inserts = Vec::with_capacity(n.min(reader.rest().len()));
         for _ in 0..n {
@@ -705,7 +710,7 @@ impl Kept {
         Ok(Self {
             counter,
             mutation,
-            removed,
+            emptied,
             inserts,
             deletes,
             row,

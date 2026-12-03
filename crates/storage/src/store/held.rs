@@ -16,13 +16,14 @@ use super::Txn;
 use super::batch::BatchRows;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Mutation};
+use crate::held::{Field, Mutation, Phase};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::Turn;
 use crate::push::HeldRow;
+use crate::store::codec::push_seq;
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DeleteIn, FieldWrite, MergeFieldDef,
-    Rejection, RetainedRevision, RowKey, WriteBatch,
+    OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
 };
 
 /// Where a held field renders: its row's table and id on this device, and its name there.
@@ -835,7 +836,9 @@ impl Txn<'_> {
     }
 
     /// The held fields, read in from the store at the first touch after it opened: a reopen
-    /// reads each field's chunks and pending records as they were flushed, and folds nothing. Each
+    /// reads each field's chunks and pending records as they were flushed, and folds nothing; a
+    /// sent record whose push the outbox queues no more was answered, the deployment having run
+    /// it (docs/spec/fields/log.yaml, Removed). Each
     /// field takes the writer the store writes as before any frame spells its own records against
     /// that writer's tie (docs/spec/sync/peers.yaml, Indexed).
     fn holds(&self) -> Result<MutexGuard<'_, Holds>, StorageError> {
@@ -858,6 +861,29 @@ impl Txn<'_> {
                 continue;
             };
             let mut field = Field::open(&self.fields_kind(&table, &name)?, &stored)?;
+            let sent: Vec<(i64, String)> = field
+                .recorded()
+                .filter(|record| record.phase != Phase::Local)
+                .map(|record| (record.counter, record.mutation.id.clone()))
+                .collect();
+            for (counter, id) in sent {
+                let queued = self.driver.keys(&mut |keys| {
+                    let Some(bytes) = keys.origin_bytes_read(
+                        &identity,
+                        OriginKind::PushEnvelope as i64,
+                        id.as_bytes(),
+                    )?
+                    else {
+                        return Ok(false);
+                    };
+                    Ok(keys
+                        .remote_read(&identity, push_seq(&bytes)?)?
+                        .is_some_and(|header| header.mutation_id == id))
+                })?;
+                if !queued {
+                    field.answered(counter);
+                }
+            }
             field.frame_as(principal, own, 0);
             if let Some(own) = own {
                 field.write_as(own)?;

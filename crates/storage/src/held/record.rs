@@ -193,6 +193,39 @@ static UNPUSHED: Mutation = Mutation {
     time: 0.0,
 };
 
+/// How a record's call emptied its field (docs/spec/fields/log.yaml, Removed): not at all, by a
+/// write of the kind's empty value, or by a removal, which writes that value and takes the row's
+/// key. Its replay's run authors the same write by removing the field or writing that value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Emptied {
+    #[default]
+    No,
+    Written,
+    Removed,
+}
+
+impl Emptied {
+    /// Its byte in its record's store.
+    #[must_use]
+    pub const fn byte(self) -> u8 {
+        match self {
+            Self::No => 0,
+            Self::Written => 1,
+            Self::Removed => 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn decode(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::No),
+            1 => Some(Self::Written),
+            2 => Some(Self::Removed),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Record {
     pub counter: i64,
@@ -202,8 +235,9 @@ pub struct Record {
     pub inserts: Inserts,
     pub deletes: Vec<Delete>,
     pub phase: Phase,
-    /// Whether its call removed the field (docs/spec/fields/log.yaml, Removed).
-    pub removed: bool,
+    /// Whether its call emptied the field, by a write of the kind's empty value or a removal
+    /// (docs/spec/fields/log.yaml, Removed).
+    pub emptied: Emptied,
     /// The deployment ran it, whose run wrote the row's key in its own transaction, so the row's
     /// key decides from then (docs/spec/fields/log.yaml, Removed).
     pub answered: bool,
@@ -220,7 +254,7 @@ impl Record {
             inserts: Inserts::Few(None),
             deletes: Vec::new(),
             phase: Phase::Local,
-            removed: false,
+            emptied: Emptied::No,
             answered: false,
             pushed: (mutation != Mutation::default()).then(|| {
                 Box::new(Pushed {

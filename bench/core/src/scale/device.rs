@@ -122,6 +122,9 @@ pub(super) struct Driven {
     /// Each call settled and what the core had published for every watch as it settled, kept
     /// only for a gate that reads them.
     pub(super) settles: Option<Vec<Settlement>>,
+    /// The store it opened, and the root its install placed, which [`Self::reopen`] opens again.
+    db: String,
+    root: Option<String>,
 }
 
 /// A call the core settled, and what it had published for each watch as it did.
@@ -161,17 +164,34 @@ impl Driven {
         prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
         with: Vec<CoreInput<'static>>,
     ) -> Result<Self, String> {
-        let (mut driven, root) = Self::prepared(pack, None, path, plays, prepare)?;
+        let (driven, root) = Self::prepared(pack, None, path, plays, prepare)?;
+        driven.started(root, with)
+    }
+
+    /// The core installs `root`, handed `with` in the same exchange, and starts.
+    fn started(mut self, root: String, with: Vec<CoreInput<'static>>) -> Result<Self, String> {
         let options = remote_options(&root)?;
-        if let Some(failure) = driven.install(root, None, with)? {
+        if let Some(failure) = self.install(root.clone(), None, with)? {
             return Err(format!("install: {}", failure.message));
         }
-        let call = driven.next_call();
-        driven.drive(vec![
+        self.root = Some(root);
+        let call = self.next_call();
+        self.drive(vec![
             CoreInput::Jobs { local: true },
             CoreInput::Start { call, options },
         ])?;
-        Ok(driven)
+        Ok(self)
+    }
+
+    /// The core closed, its store closing with it, and opened by a fresh core that installs the
+    /// same root and starts, as a host's relaunch does: no watch of the closed one stands.
+    pub(super) fn reopen(&mut self) -> Result<(), String> {
+        let root = self.root.clone().ok_or("a core that installed no root")?;
+        self.core
+            .close(now(self.step + 1))
+            .map_err(|error| error.to_string())?;
+        *self = Self::after(&self.db, self.plays, 8, self.step + 2)?.started(root, Vec::new())?;
+        Ok(())
     }
 
     /// A core over `pack` placed at `path`, its manifest read from `manifest` when one is named,
@@ -255,6 +275,8 @@ impl Driven {
             logged: BTreeMap::new(),
             landed: None,
             settles: None,
+            db: db.to_owned(),
+            root: None,
         })
     }
 

@@ -10,7 +10,7 @@ use value::{Domain, Hasher, Value};
 
 use super::containers::Origin;
 use super::flush::{Flush, Stored, Writing};
-use super::record::{Dot, Mutation, Pair, Phase};
+use super::record::{Dot, Emptied, Mutation, Pair, Phase};
 use super::{Chars, Containers, Saved};
 use crate::error::StorageError;
 
@@ -28,8 +28,11 @@ pub struct Recorded<'a> {
     pub writer: Option<Writer>,
     pub pair: Pair,
     pub stamp: u64,
-    /// Whether its call removed the field (docs/spec/fields/log.yaml, Removed).
-    pub removed: bool,
+    /// Whether its call wrote the kind's empty value, a removal among them
+    /// (docs/spec/fields/log.yaml, Removed).
+    pub emptied: bool,
+    /// Whether the deployment ran it (docs/spec/fields/log.yaml, Removed).
+    pub answered: bool,
 }
 
 impl Field {
@@ -290,13 +293,13 @@ impl Field {
                 .values()
                 .next_back()
                 .filter(|record| !record.answered)
-                .map(|record| !record.removed),
+                .map(|record| record.emptied != Emptied::Removed),
             Self::Kinds(containers) => containers
                 .records
                 .values()
                 .next_back()
                 .filter(|record| !record.answered)
-                .map(|record| !record.removed),
+                .map(|record| record.emptied != Emptied::Removed),
         }
     }
 
@@ -399,7 +402,8 @@ impl Field {
                 writer: record.writer(),
                 pair: record.pair(),
                 stamp: 0,
-                removed: record.removed,
+                emptied: record.emptied != Emptied::No,
+                answered: record.answered,
             })),
             Self::Kinds(containers) => {
                 Box::new(containers.records.values().map(|record| Recorded {
@@ -409,7 +413,8 @@ impl Field {
                     writer: record.writer,
                     pair: record.pair,
                     stamp: record.stamp,
-                    removed: record.removed,
+                    emptied: record.emptied != Emptied::No,
+                    answered: record.answered,
                 }))
             }
         }
@@ -425,7 +430,8 @@ impl Field {
                 writer: record.writer(),
                 pair: record.pair(),
                 stamp: 0,
-                removed: record.removed,
+                emptied: record.emptied != Emptied::No,
+                answered: record.answered,
             }),
             Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
                 counter,
@@ -434,7 +440,8 @@ impl Field {
                 writer: record.writer,
                 pair: record.pair,
                 stamp: record.stamp,
-                removed: record.removed,
+                emptied: record.emptied != Emptied::No,
+                answered: record.answered,
             }),
         }
     }
@@ -481,9 +488,14 @@ impl Field {
         let removed = matches!(written, Value::Null);
         let empty = self.empty();
         let written = if removed { &empty } else { written };
+        let emptied = match (removed, *written == empty) {
+            (true, _) => Emptied::Removed,
+            (false, true) => Emptied::Written,
+            (false, false) => Emptied::No,
+        };
         // A write that changes nothing leaves the view at `written`, so only an empty one can
         // move the key.
-        let spare = (*written == empty).then(|| mutation.clone());
+        let spare = (emptied != Emptied::No).then(|| mutation.clone());
         let made = match self {
             Self::Text(chars) => chars.write(written, version, client, mutation)?,
             Self::Kinds(containers) => containers.write(written, version, client, mutation)?,
@@ -515,12 +527,12 @@ impl Field {
             match self {
                 Self::Text(chars) => {
                     if let Some(record) = chars.records.get_mut(&counter) {
-                        record.removed = removed;
+                        record.emptied = emptied;
                     }
                 }
                 Self::Kinds(containers) => {
                     if let Some(record) = containers.records.get_mut(&counter) {
-                        record.removed = removed;
+                        record.emptied = emptied;
                     }
                 }
             }
@@ -589,11 +601,14 @@ impl Field {
 
     fn record_removed(&self, counter: i64) -> Option<bool> {
         match self {
-            Self::Text(chars) => chars.records.get(&counter).map(|record| record.removed),
+            Self::Text(chars) => chars
+                .records
+                .get(&counter)
+                .map(|record| record.emptied == Emptied::Removed),
             Self::Kinds(containers) => containers
                 .records
                 .get(&counter)
-                .map(|record| record.removed),
+                .map(|record| record.emptied == Emptied::Removed),
         }
     }
 

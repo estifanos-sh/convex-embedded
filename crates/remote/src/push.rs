@@ -150,7 +150,7 @@ impl PushEnvelope {
                     argument: entry.argument,
                     minted: None,
                     stamp: 0,
-                    removed: false,
+                    emptied: false,
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -506,9 +506,9 @@ pub struct HeldEntry {
     pub grant: Option<(String, i64)>,
     pub minted: Option<(Vec<Addressed>, crate::held::Pair)>,
     pub stamp: u64,
-    /// Whether the record removed the field, which its replay's removal applies as authored
-    /// (docs/spec/fields/log.yaml, Removed).
-    pub removed: bool,
+    /// Whether the record wrote the kind's empty value, a removal among them, which its replay's
+    /// removal or write of that value applies as authored (docs/spec/fields/log.yaml, Removed).
+    pub emptied: bool,
 }
 
 /// One container's row of a minted record: the container's address and its row's bytes.
@@ -551,8 +551,8 @@ impl HeldEntry {
             keyed.push(("seed", Json::Owned(Value::String(format!("{seed:032x}")))));
         }
         entry.push(("pair", Json::Object(keyed)));
-        if self.removed {
-            entry.push(("removed", Json::Owned(Value::Boolean(true))));
+        if self.emptied {
+            entry.push(("emptied", Json::Owned(Value::Boolean(true))));
         }
         entry.push(("rowId", Json::Text(&self.row_id)));
         // docs/spec/sync/push.yaml, Sent: one row a container the record wrote, which a field of
