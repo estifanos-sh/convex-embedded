@@ -641,9 +641,17 @@ export function Home(): ReactElement {
 /** The canvas with no page open: the first space to create, or a page to pick. */
 function Start(): ReactElement {
   const shell = useShell();
-  const { results, status } = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 1 });
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.spaces.list,
+    {},
+    { initialNumItems: 32 },
+  );
+  useEffect(() => {
+    if (status === "CanLoadMore") loadMore(32);
+  }, [status, loadMore]);
   if (status === "LoadingFirstPage") return <Loading />;
-  if (results.length === 0) return <FirstSpace onMore={shell.newSpace} />;
+  if (results.length === 0)
+    return status === "Exhausted" ? <FirstSpace onMore={shell.newSpace} /> : <Loading />;
   return <Empty icon="page" title="Pick a page" body="Open a page from the sidebar." />;
 }
 

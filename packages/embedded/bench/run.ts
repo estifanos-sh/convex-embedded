@@ -487,10 +487,14 @@ const foreignVenue = async (
   env: Record<string, string>;
   close: () => Promise<void>;
 }> => {
-  const backend = await Backend.open(
-    `foreign-${process.pid}`,
-    workspace.bin("convex"),
-    workspace.package,
+  const backend = await stall.guard("foreign open", (signal) =>
+    Backend.open(
+      `foreign-${process.pid}`,
+      workspace.bin("convex"),
+      workspace.package,
+      undefined,
+      signal,
+    ),
   );
   let project: string | undefined;
   try {
@@ -590,16 +594,22 @@ const backendRace = async (
   const [backend, plain] =
     cloud ??
     ([
-      await stall.guard("backend open", () =>
-        Backend.open(`bench-${process.pid}`, workspace.bin("convex"), workspace.package),
+      await stall.guard("backend open", (signal) =>
+        Backend.open(
+          `bench-${process.pid}`,
+          workspace.bin("convex"),
+          workspace.package,
+          undefined,
+          signal,
+        ),
       ),
       undefined,
     ] as const);
   let project: string | undefined;
   let plainProject: string | undefined;
-  const foreign =
-    names.includes("foreign") && cloud === undefined ? await foreignVenue(stall) : undefined;
+  let foreign: Awaited<ReturnType<typeof foreignVenue>> | undefined;
   try {
+    if (names.includes("foreign") && cloud === undefined) foreign = await foreignVenue(stall);
     project = await stall.guard("deploy", (signal) => deploy(backend, signal));
     const deployed = project;
     await stall.guard("current", (signal) => current(backend.url, stall, signal));

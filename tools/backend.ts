@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs"
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const BINARIES = join(homedir(), ".cache/convex/binaries");
 // How long a backend may take to answer once started; only a hang guard.
@@ -62,12 +63,16 @@ export class Backend {
     };
   }
 
-  /** Start a backend named `name`; `cwd` is where the Convex CLI `convex` runs if it must fetch one. */
+  /**
+   * Start a backend named `name`; `cwd` is where the Convex CLI `convex` runs if it must fetch one.
+   * Aborting `signal` while it starts kills the child and removes its scratch directory.
+   */
   static async open(
     name: string,
     convex: string,
     cwd: string,
     ports?: readonly [number, number],
+    signal?: AbortSignal,
   ): Promise<Backend> {
     const binary = cached().at(-1) ?? (await Backend.download(convex, cwd));
     const secret = randomBytes(32).toString("hex");
@@ -110,7 +115,7 @@ export class Backend {
       );
     const backend = new Backend(`http://127.0.0.1:${cloud}`, key, scratch, start);
     try {
-      await backend.#ready();
+      await backend.#ready(signal);
     } catch (error) {
       await backend.close();
       throw error;
@@ -147,16 +152,17 @@ export class Backend {
     return found;
   }
 
-  async #ready(): Promise<void> {
+  async #ready(signal?: AbortSignal): Promise<void> {
     const deadline = performance.now() + STARTUP_MS;
     while (performance.now() < deadline) {
+      signal?.throwIfAborted();
       if (this.#process.exitCode !== null) {
         throw new Error(`convex-local-backend exited ${this.#process.exitCode}`);
       }
       try {
-        if ((await fetch(`${this.url}/version`)).ok) return;
+        if ((await fetch(`${this.url}/version`, { signal })).ok) return;
       } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await sleep(200, undefined, { signal });
     }
     throw new Error(`convex-local-backend: no answer on ${this.url}`);
   }
