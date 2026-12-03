@@ -772,7 +772,7 @@ impl Txn<'_> {
         }
         #[cfg(feature = "counters")]
         if refused && crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            return Err(StorageError::Owner(std::io::ErrorKind::WouldBlock.into()));
+            return Err(crate::keyspace::engine(lsm::Error::Withdrawn));
         }
         Ok(written)
     }

@@ -230,7 +230,6 @@ impl Minting {
                 .born
                 .get(&entry.table)
                 .is_some_and(|rows| rows.contains(&entry.row_id));
-            held.begin();
             let keyed = fields.minted(&entry.held, |holds| {
                 let minted = holds
                     .fields
@@ -242,9 +241,8 @@ impl Minting {
                 }
                 held.keys(&mut holds.fields, &entry.held, Some(envelope.counter), born)
                     .map_err(storage::StorageError::from)
-            });
-            held.end(keyed.is_ok());
-            if !keyed? {
+            })?;
+            if !keyed {
                 return Ok(false);
             }
         }
@@ -315,22 +313,20 @@ impl Minting {
                 entry.row_id = hosted;
             }
             let mut at = self.cursors.get(&entry.held).copied();
-            held.begin();
-            let minted = fields.minted(&entry.held, |holds| {
-                let (ops, pair, stamp, fence) = held
-                    .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
-                    .map_err(storage::StorageError::from)?;
-                let field = holds.fields.get(&entry.held);
-                let writer = field
-                    .and_then(|field| field.writer_of(entry.counter))
-                    .unwrap_or(held.writer);
-                let emptied = field
-                    .and_then(|field| field.record(entry.counter))
-                    .is_some_and(|record| record.emptied);
-                Ok((ops, pair, stamp, fence, (writer, emptied)))
-            });
-            held.end(minted.is_ok());
-            let (ops, pair, stamp, fence, (writer, emptied)) = minted?;
+            let (ops, pair, stamp, fence, (writer, emptied)) =
+                fields.minted(&entry.held, |holds| {
+                    let (ops, pair, stamp, fence) = held
+                        .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
+                        .map_err(storage::StorageError::from)?;
+                    let field = holds.fields.get(&entry.held);
+                    let writer = field
+                        .and_then(|field| field.writer_of(entry.counter))
+                        .unwrap_or(held.writer);
+                    let emptied = field
+                        .and_then(|field| field.record(entry.counter))
+                        .is_some_and(|record| record.emptied);
+                    Ok((ops, pair, stamp, fence, (writer, emptied)))
+                })?;
             self.fence |= fence;
             if let Some(at) = at {
                 self.cursors.insert(entry.held.clone(), at);
@@ -854,18 +850,12 @@ impl PushLane {
             Some(held) if held.writer == writer => held,
             Some(mut held) if held.succeeds(writer) => {
                 let names = held.names();
-                held.begin();
-                let rotated = session.store.write(|store| {
+                session.store.write(|store| {
                     store
                         .fields()
                         .held(&names, |holds| Ok(held.rotate(&mut holds.fields, writer)))?
                         .0
-                });
-                held.end(rotated.is_ok());
-                if let Err(error) = rotated {
-                    *slot = Some(held);
-                    return Err(error);
-                }
+                })?;
                 held
             }
             _ => Self::resumed(session, writer)?,
@@ -1048,8 +1038,7 @@ impl PushLane {
         }
         names.sort_unstable();
         names.dedup();
-        held.begin();
-        let taken = session.store.write(|store| {
+        session.store.write(|store| {
             Ok(store.fields().held(&names, |holds| {
                 let settled = held
                     .answer(&mut holds.fields, answer)
@@ -1057,9 +1046,7 @@ impl PushLane {
                 super::held::reject(holds, &settled);
                 Ok(settled)
             })?)
-        });
-        held.end(taken.is_ok());
-        taken
+        })
     }
 
     /// Takes each record answered retracted out of its field's view in the turn the release
@@ -1074,16 +1061,13 @@ impl PushLane {
         }
         Self::refiled(held, &mut self.watch, session)?;
         let names = held.retracted(through);
-        held.begin();
-        let taken = session.store.write(|store| {
+        session.store.write(|store| {
             Ok(store.fields().held(&names, |holds| {
                 held.retract(&mut holds.fields, through)
                     .map_err(storage::StorageError::from)?;
                 Ok(Vec::new())
             })?)
-        });
-        held.end(taken.is_ok());
-        taken
+        })
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait: a call that carried no held record was answered, which
@@ -1101,8 +1085,7 @@ impl PushLane {
             return Ok(Taken::default());
         }
         let heard = session.store.read(|store| Ok(store.fields().heard()?))?;
-        held.begin();
-        let taken = session.store.write(|store| {
+        session.store.write(|store| {
             Ok(store.fields().held(&deferring, |holds| {
                 let settled = held
                     .hear(&mut holds.fields, heard)
@@ -1110,9 +1093,7 @@ impl PushLane {
                 super::held::reject(holds, &settled);
                 Ok(settled)
             })?)
-        });
-        held.end(taken.is_ok());
-        taken
+        })
     }
 
     /// docs/spec/sync/reset.md, Denied: the records of the store's writers a reset cleared untold,
@@ -1168,16 +1149,13 @@ impl PushLane {
                     records.iter().map(|(name, ..)| name.clone()).collect();
                 fields.sort_unstable();
                 fields.dedup();
-                held.begin();
-                let denied = store.fields().held(&fields, |holds| {
+                store.fields().held(&fields, |holds| {
                     let settled = held
                         .denied(&mut holds.fields, &records)
                         .map_err(storage::StorageError::from)?;
                     super::held::reject(holds, &settled);
                     Ok(())
-                });
-                held.end(denied.is_ok());
-                denied?;
+                })?;
             }
             let logged: Vec<(Writer, String, u64, storage::Rejection)> = logged
                 .into_iter()
@@ -1223,8 +1201,8 @@ impl PushLane {
     }
 
     /// Settle what the call on the wire answered, in counter order. A settlement the store could
-    /// not write leaves its answer at the front for the next turn, so a record the deployment
-    /// answered is never sent again for want of a local write.
+    /// not write ends the driver, its push still queued, which the next driver sends again
+    /// (docs/spec/sync/push.yaml, Lost).
     #[expect(
         clippy::too_many_lines,
         reason = "each answer's outcome taken up in counter order, one effect at a time"
@@ -1287,9 +1265,6 @@ impl PushLane {
                             .store
                             .write(move |store| Ok(store.fields().reclock(wire, clock)?))
                         {
-                            call.answers
-                                .get_or_insert_with(VecDeque::new)
-                                .push_front(answer);
                             return self.failed(tick, error);
                         }
                         self.answered = self.answered.wrapping_add(1);
@@ -1306,17 +1281,18 @@ impl PushLane {
                     Effect::Forget => return Err(RemoteError::Epoch),
                     _ => continue,
                 };
+                let watch = &mut self.watch;
                 let mut verdicts = self
                     .held
-                    .as_ref()
+                    .as_mut()
                     .filter(|held| call.held && held.busy() && !sent.held.is_empty())
                     .map(|held| Verdicts {
                         held,
+                        watch,
                         ts: committed_at
                             .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0)),
                         pending: held_verdicts(sent, &answer, settled.err()),
-                        refiled: Vec::new(),
-                        verdicted: None,
+                        settled: Vec::new(),
                     });
                 let written = Settlement {
                     envelope: sent,
@@ -1331,30 +1307,14 @@ impl PushLane {
                         .as_mut()
                         .map(|verdicts| verdicts as &mut dyn storage::RemoteVerdicts),
                 );
-                let verdicts = verdicts.map(|verdicts| (verdicts.refiled, verdicts.verdicted));
+                let settled = verdicts.map_or_default(|verdicts| verdicts.settled);
                 match written {
                     Ok((written, answered)) => {
                         self.answered = self.answered.wrapping_add(1);
                         tick.merge(written);
-                        let settled = match (self.held.as_mut(), verdicts) {
-                            (Some(held), Some((refiled, Some(verdicted)))) => {
-                                self.watch.renamed(&refiled);
-                                held.renamed(refiled);
-                                match held.verdicted(verdicted) {
-                                    Ok(settled) => settled,
-                                    Err(error) => return self.failed(tick, error),
-                                }
-                            }
-                            _ => Vec::new(),
-                        };
                         told(&mut tick, (settled, answered));
                     }
-                    Err(error) => {
-                        call.answers
-                            .get_or_insert_with(VecDeque::new)
-                            .push_front(answer);
-                        return self.failed(tick, error);
-                    }
+                    Err(error) => return self.failed(tick, error),
                 }
             }
             first = false;
@@ -1554,12 +1514,10 @@ impl PushLane {
         Ok(true)
     }
 
-    /// A transient failure leaves the turn to go on; any other ends the driver, and what settled
-    /// before it is carried to the tick its host observes.
+    /// A failure ends the driver, and what settled before it is carried to the tick its host
+    /// observes; the next driver resumes the held state from the store
+    /// (docs/spec/storage/durability.md, Cached).
     fn failed(&mut self, tick: RemoteTick, error: RemoteError) -> RemoteResult<RemoteTick> {
-        if error.is_transient() {
-            return Ok(tick);
-        }
         self.carried.merge(tick);
         Err(error)
     }
@@ -2030,13 +1988,10 @@ impl PushLane {
                     )
                 })
         } else {
-            held.begin();
-            let flown = fields.held(&[], |holds| {
+            let (call, _) = fields.held(&[], |holds| {
                 held.fly(&mut holds.fields, &minting.entries, minting.fence)
                     .map_err(storage::StorageError::from)
-            });
-            held.end(flown.is_ok());
-            let (call, _) = flown?;
+            })?;
             Some((carried(&call), call.forget))
         };
         Ok(Next::Send { ready, cut, held })
@@ -2273,37 +2228,30 @@ fn past<'a>(
 
 /// docs/spec/fields/log.yaml, Prepared: the verdicts of one settled push's held records, answered
 /// at its call's commit `ts` over the store's held fields in the commit that settles the push,
-/// each field under the name the store refiled it by. The held state and the watch take them and
-/// the refilings up only once that commit holds, so a commit that fails moves neither.
+/// the held state and the watch taking up the store's refilings first. A commit that fails ends
+/// the driver, whose successor resumes the held state from the store
+/// (docs/spec/storage/durability.md, Cached).
 struct Verdicts<'h> {
-    held: &'h Held,
+    held: &'h mut Held,
+    watch: &'h mut super::held::Watch,
     ts: u64,
     pending: Vec<Verdict>,
-    refiled: Vec<(String, String)>,
-    verdicted: Option<crate::held::Verdicted>,
+    settled: Vec<Settled>,
 }
 
 impl storage::RemoteVerdicts for Verdicts<'_> {
     fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String> {
-        self.refiled = refiled;
-        self.held.answering(self.pending.len(), &self.refiled)
+        self.watch.renamed(&refiled);
+        self.held.renamed(refiled);
+        self.held.answering(self.pending.len())
     }
 
     fn answer(&mut self, holds: &mut storage::Holds) -> Result<Vec<String>, storage::StorageError> {
         let verdicts = std::mem::take(&mut self.pending);
-        let verdicted =
-            self.held
-                .verdicts(&mut holds.fields, (self.ts, &self.refiled), verdicts)?;
+        let verdicted = self.held.verdicts(&mut holds.fields, self.ts, verdicts)?;
         super::held::reject(holds, &verdicted.settled);
-        let shown = verdicted.shown.iter().cloned().collect();
-        self.verdicted = Some(verdicted);
-        #[cfg(feature = "counters")]
-        if crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            return Err(storage::StorageError::Owner(
-                std::io::ErrorKind::WouldBlock.into(),
-            ));
-        }
-        Ok(shown)
+        self.settled = verdicted.settled;
+        Ok(verdicted.shown.into_iter().collect())
     }
 }
 

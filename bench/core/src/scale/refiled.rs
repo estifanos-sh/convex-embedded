@@ -26,26 +26,21 @@
 //! once the unwritten split's push is answered, before its transition, the cut case killing it as
 //! that answer settles, before its call's end (`remote::CUT`), so the reopened store holds each of
 //! its records answered retracted exactly as a close leaves them (docs/spec/fields/log.yaml,
-//! Prepared), the failed case failing that answer's commit once (`remote::FAIL`), which settles it
-//! again as if it never ran, the refused case failing the refused split's answer's commit once its
-//! refused records' fields flushed and their `rejected` revisions were written (`storage::FAIL`),
-//! which settles it again keeping every revision the case that never fails keeps
-//! (docs/spec/storage/durability.md, Cached), the failed case also failing the commit of the first
-//! later transition that leaves a held field unnamed, carrying that field besides, its chunk read
-//! refused and its page answer naming another value (`remote::REFUSE`), whose rollback leaves the
-//! field's holding as it stood and whose page pairs and read answers the next transition takes up
-//! again (`remote::STUCK`), and the relaunched cases
+//! Prepared), the refused case failing the refused split's answer's commit as a withdrawn commit
+//! does once its refused records' fields flushed and their `rejected` revisions were written
+//! (`storage::FAIL`), which ends the driver: the core starts the next past its reconnect backoff
+//! over the same store, which settles the push again keeping every revision and holding every
+//! held record the case that never fails does, the store's memory having rolled back with it
+//! (docs/spec/storage/durability.md, Cached), and the relaunched cases
 //! before it is sent, its answer landing before the app subscribes again, then split again before
 //! it does: either way the record leaves its view only with its rows. A block still named, or a
 //! forwarded one never named, once the core and the deployment quiet waits on an event that never
-//! comes. Every case fails, once, the gate's read after the first committed transition that
-//! answered anything (`remote::TOLD`): what each committed transition settled, showed and kept
-//! reaches a tick all the same (`remote::TAKEN`, docs/spec/storage/durability.md, Cached).
+//! comes.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, ReplicationPhase};
 use value::{Minted, Object, Value};
 
 use super::device::{Driven, request};
@@ -126,9 +121,6 @@ struct Refiled {
     /// the device's write and half the deployment's answer: the write being split, the block and
     /// both stamps.
     torn: Vec<String>,
-    /// Whether the gate's read after the first committed transition that answered anything failed
-    /// transiently ([`remote::TOLD`]), each case's once.
-    told: bool,
     /// The revisions the store kept, and the held records its fields hold, once the core closed.
     kept: u64,
     records: u64,
@@ -244,14 +236,12 @@ enum Reopen {
     /// Killed as its push's answer settles, once its records settled and before the call's own
     /// end ([`remote::CUT`]): a store reopened from what that turn committed.
     Cut,
-    /// Never reopened, its push's answer settling first in a commit that fails transiently once
-    /// its held records' verdicts ran ([`remote::FAIL`]), rolled back and settled again.
-    Failed,
-    /// Never reopened, the refused split's answer settling first in a commit that fails
-    /// transiently once its refused records' fields flushed and their `rejected` revisions were
-    /// written ([`storage::FAIL`]), rolled back, the held fields with it, and settled again: its
-    /// store keeps every revision and holds every held record the case that never fails does
-    /// (docs/spec/storage/durability.md, Cached).
+    /// Never reopened, the refused split's answer settling first in a commit that fails as a
+    /// withdrawn commit does once its refused records' fields flushed and their `rejected`
+    /// revisions were written ([`storage::FAIL`]), rolled back, the held fields with it, ending the
+    /// driver: the next one settles it again over the same store, which keeps every revision and
+    /// holds every held record the case that never fails does (docs/spec/storage/durability.md,
+    /// Cached).
     Refused,
 }
 
@@ -303,7 +293,7 @@ fn eager(
             Answered::Quiet | Answered::Stepped => socket.step(driven)?,
         };
         tear(driven, write, torn);
-        if answered {
+        if answered || restarted(socket, driven, case)? {
             continue;
         }
         if !case.scheduled || !socket.freed(driven)? {
@@ -332,8 +322,7 @@ fn split(driven: &mut Driven, id: &str, gate: u32) -> Result<u32, String> {
 }
 
 /// Answers the core as `case` does until the call `call` settles, as the check awaits each split:
-/// one the deployment runs for the device settles only once its answer comes back. The failed
-/// case fails the commit of the unwritten split's answer once ([`remote::FAIL`]).
+/// one the deployment runs for the device settles only once its answer comes back.
 fn resolved(
     socket: &mut Socket,
     driven: &mut Driven,
@@ -341,10 +330,6 @@ fn resolved(
     case: &Case,
     torn: &mut Vec<String>,
 ) -> Result<Option<CoreAnswer>, String> {
-    if case.reopen == Reopen::Failed && write == "unwritten" {
-        remote::FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
-        remote::REFUSE.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     if case.reopen == Reopen::Refused && write == "refused" {
         storage::FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -358,7 +343,7 @@ fn resolved(
             Answered::Quiet | Answered::Stepped => socket.step(driven)?,
         };
         tear(driven, write, torn);
-        if answered {
+        if answered || restarted(socket, driven, case)? {
             continue;
         }
         if !case.scheduled || !socket.freed(driven)? {
@@ -367,14 +352,30 @@ fn resolved(
     }
 }
 
-/// Arms one transient failure of the gate's read after a committed transition that answered
-/// anything ([`remote::TOLD`]), counting what committed transitions answer afresh
-/// ([`remote::TAKEN`]).
-fn armed() {
-    for taken in &remote::TAKEN {
-        taken.store(0, std::sync::atomic::Ordering::Relaxed);
+/// The withdrawn commit [`storage::FAIL`] fails ends the driver, leaving replication starting
+/// with nothing asked: the core starts the next driver once its reconnect backoff passes, on a
+/// fresh socket. Whether it waited so.
+fn restarted(socket: &mut Socket, driven: &mut Driven, case: &Case) -> Result<bool, String> {
+    if case.reopen != Reopen::Refused || !driven.wire.is_empty() {
+        return Ok(false);
     }
-    remote::TOLD.store(true, std::sync::atomic::Ordering::Relaxed);
+    let starting = driven
+        .heard
+        .iter()
+        .flatten()
+        .rev()
+        .find_map(|effect| match effect {
+            CoreEffect::Status { status } => Some(status.phase == ReplicationPhase::Starting),
+            _ => None,
+        })
+        .unwrap_or(false);
+    if !starting {
+        return Ok(false);
+    }
+    socket.drop_queued();
+    driven.step += 60_000;
+    driven.drive(Vec::new())?;
+    Ok(!driven.wire.is_empty())
 }
 
 fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled, String> {
@@ -522,41 +523,9 @@ fn ended(
     out: &mut Refiled,
 ) -> Result<(), String> {
     tear(driven, "end", &mut out.torn);
-    if remote::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
-        out.failures
-            .push("no answer of a push carrying held records settled".to_owned());
-    }
     if storage::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
         out.failures
             .push("no held pass kept a refused record".to_owned());
-    }
-    let taken = remote::TAKEN
-        .each_ref()
-        .map(|taken| taken.swap(0, std::sync::atomic::Ordering::Relaxed));
-    if taken[0] != taken[1] {
-        out.failures.push(format!(
-            "committed transitions answered {} settled records, commits and kept revisions, ticks {}",
-            taken[0], taken[1]
-        ));
-    }
-    out.told = !remote::TOLD.swap(false, std::sync::atomic::Ordering::Relaxed);
-    if remote::REFUSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
-        out.failures
-            .push("no transition left a held field unnamed".to_owned());
-    }
-    for (stuck, moved) in remote::STUCK.iter().zip(["refusal flag", "page value"]) {
-        let stuck = stuck.swap(0, std::sync::atomic::Ordering::Relaxed);
-        if stuck > 0 {
-            out.failures.push(format!(
-                "{stuck} failed transitions left an unnamed field's {moved} moved"
-            ));
-        }
-    }
-    let untaken = remote::STUCK[2].swap(0, std::sync::atomic::Ordering::Relaxed);
-    if untaken > 0 {
-        out.failures.push(format!(
-            "{untaken} page pairs and read answers a failed transition took up were not taken up again"
-        ));
     }
     out.outline = shown(driven, 1).map_or_default(|value| ids(&value).len());
     out.page = match shown(driven, 2) {
@@ -768,7 +737,7 @@ fn deployed(socket: &mut Socket, paper: &str) -> Result<usize, String> {
 /// core is answered, whether an unheld block's split comes between, when the core reopens around
 /// the unwritten split, and whether a refiled block's split under its gate follows the first later
 /// split.
-const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 32] = [
+const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 31] = [
     (
         "inline",
         false,
@@ -1004,15 +973,6 @@ const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 32] = [
         false,
     ),
     (
-        "framed rewritten failed",
-        false,
-        false,
-        Answered::Framed,
-        false,
-        Reopen::Failed,
-        false,
-    ),
-    (
         "framed rewritten refused",
         false,
         false,
@@ -1080,7 +1040,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             reopen,
             refiled: split,
         };
-        armed();
         let refiled = refiled(pack, program, &dir, &case).and_then(|mut refiled| {
             (refiled.kept, refiled.records) = stored(pack, &dir.join(case.name))?;
             Ok(refiled)
@@ -1099,7 +1058,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "deployed": refiled.deployed,
                         "failures": refiled.failures,
                         "torn": refiled.torn,
-                        "told": refiled.told,
                         "kept": refiled.kept,
                         "records": refiled.records,
                     })

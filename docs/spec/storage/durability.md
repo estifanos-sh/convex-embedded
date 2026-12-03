@@ -77,18 +77,17 @@ own work and no other unit's.
 ## Cached
 
 What the store holds in memory of a transaction's work, its held fields among it (their records,
-views and landings, and the refilings, refusals and fallen rows the replication driver takes), and
-what the driver holds beside them, moves only with that transaction's commit: a transaction, or a
-savepoint of it, taken back takes back what it moved there. Each held field it touched is read again
-from the store as the rollback leaves it, at its next touch, and the driver's held state stands as
-the pass over those fields began, a mint's and a call's alike. The read answers and page pairs a
-transition takes up leave the driver's reads only with its commit: one that fails transiently leaves
-them to be taken up whole at the driver's next turn, as an answer whose commit failed is settled
-again. Only that commit's failure is taken back: what a committed transition settled, and the
-commits that showed the views it moved, reach the host with its turn whatever fails after it; the
-gate's read of the answers it took up, failing transiently, runs again at the next turn, and any
-other failure ends the driver with them carried to the tick its host observes. So a commit that fails leaves memory as the store holds it, and its work, run again, runs as
-if it never ran: a refused record is still held, and kept as a `rejected` revision when its refusal
+views and landings, and the refilings, refusals and fallen rows the replication driver takes),
+moves only with that transaction's commit: a transaction, or a savepoint of it, taken back takes
+back what it moved there, and each held field it touched is read again from the store as the
+rollback leaves it, at its next touch. The store outlives the driver: a commit of the driver's that
+fails ends it, and the next driver resumes its held state from the store as it holds it, so none
+reads what a rolled-back commit moved. No failure is retried in the driver: the lease is held
+through every turn (storage/owner.yaml, Suspended), so no store failure in a turn passes on its
+own. What a committed transition settled, and the commits that showed the views it moved, reach the
+host with its turn whatever fails after it, carried to the tick its host observes. So a commit that
+fails leaves memory as the store holds it, and its work, run again by the next driver, runs as if
+it never ran: a refused record is still held, and kept as a `rejected` revision when its refusal
 runs again, and no change a flush wrote is lost with the flush.
 
 ## Order

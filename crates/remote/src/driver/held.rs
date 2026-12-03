@@ -29,16 +29,6 @@ use crate::{
 /// it moved, and the `rejected` revisions it kept.
 pub(crate) type Taken = (Vec<Settled>, storage::Written);
 
-/// For the bench alone: the settled records, commits and kept revisions `taken` answers, added
-/// to [`crate::TAKEN`]`[at]`; how many.
-#[cfg(feature = "counters")]
-fn tally(taken: &Taken, at: usize) -> u64 {
-    let (settled, written) = taken;
-    let count = (settled.len() + written.committed.len() + written.kept.len()) as u64;
-    crate::TAKEN[at].fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-    count
-}
-
 /// Each refused or replaced record of `settled` is kept as a `rejected` revision of its row, in
 /// the transaction that answered it (docs/spec/fields/log.yaml, Settled;
 /// docs/spec/mutations/revisions.yaml, Archive).
@@ -208,32 +198,6 @@ pub(crate) struct Watch {
     sealed: BTreeSet<[u8; sequence::WRITER]>,
     /// How many transitions the held state took up, which the gates count.
     pub(crate) transitions: u64,
-    /// For the bench alone: the page pairs and read answers a transition whose commit failed took
-    /// up, which the next one is to take up again ([`crate::STUCK`]).
-    #[cfg(feature = "counters")]
-    retake: Option<(Vec<String>, Vec<Want>)>,
-}
-
-/// For the bench alone: a held field's refusal flag and the digest of the value its page answer
-/// last named, none where it is not held ([`Held::refusal`]).
-#[cfg(feature = "counters")]
-type Refusal = Option<(bool, Option<u128>)>;
-
-/// What taking a transition up moved of the reads' state before its commit, which that commit's
-/// failure takes back (docs/spec/storage/durability.md, Cached): the stamp taken up through and the
-/// queries opened with a result held as they stood, and each markers read's admission, seal and
-/// markers, and each chunk read's refusal, it changed, as it stood. A marker's number stays: the
-/// next transition numbers it alike.
-#[derive(Default)]
-struct Rewind {
-    seen: u64,
-    unread: BTreeSet<QueryId>,
-    admitted: Vec<([u8; sequence::WRITER], bool, Option<Admitted>)>,
-    sealed: Vec<([u8; sequence::WRITER], bool)>,
-    listed: Vec<([u8; sequence::WRITER], Option<Vec<u8>>)>,
-    refused: Vec<(String, bool)>,
-    #[cfg(feature = "counters")]
-    taken: (Vec<String>, Vec<Want>),
 }
 
 impl Watch {
@@ -280,9 +244,7 @@ impl Watch {
     /// Takes up every answer that moved since the last turn, and the pairs the page answers named,
     /// as one transition, then holds open what the state now names. Answers on `tick` the records
     /// that left pending, and the commits that showed the views the transition moved, before
-    /// anything after its commit can fail. A transition whose commit failed transiently is taken
-    /// up whole again at the next turn, as the answer of a call whose commit failed is settled
-    /// again; a committed one whose gate read failed transiently is told at the next turn
+    /// anything after its commit can fail: a failure ends the driver, the tick carried
     /// (docs/spec/storage/durability.md, Cached).
     pub(crate) fn turn(
         &mut self,
@@ -292,29 +254,10 @@ impl Watch {
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
-        match self.take(session, held, paged, ts) {
-            Ok(taken) => {
-                let taken = taken.unwrap_or_default();
-                #[cfg(feature = "counters")]
-                let failing = tally(&taken, 1) > 0
-                    && crate::TOLD.swap(false, std::sync::atomic::Ordering::Relaxed);
-                super::dispatch::told(tick, taken);
-                #[cfg(feature = "counters")]
-                let told = if failing {
-                    Err(storage::StorageError::Owner(std::io::ErrorKind::WouldBlock.into()).into())
-                } else {
-                    self.told(session, ts)
-                };
-                #[cfg(not(feature = "counters"))]
-                let told = self.told(session, ts);
-                match told {
-                    Err(error) if error.is_transient() => {}
-                    told => told?,
-                }
-            }
-            Err(error) if error.is_transient() => {}
-            Err(error) => return Err(error),
+        if let Some(taken) = self.take(session, held, paged, ts)? {
+            super::dispatch::told(tick, taken);
         }
+        self.told(session, ts)?;
         self.hold(session, held, paged)
     }
 
@@ -325,8 +268,8 @@ impl Watch {
         &mut self,
         session: &mut Session,
         held: &Held,
-        (answered, transition): (&mut BTreeMap<Want, SubscriberId>, &mut Transition),
-        rewind: &mut Rewind,
+        answered: &mut BTreeMap<Want, SubscriberId>,
+        transition: &mut Transition,
     ) -> RemoteResult<(bool, Option<Admitted>)> {
         let mut moved = false;
         let mut ahead = None;
@@ -345,16 +288,7 @@ impl Watch {
             } else {
                 self.sealed.remove(writer)
             };
-            if resealed {
-                rewind.sealed.push((*writer, !sealed));
-            }
-            let before = self.admitted.insert(*writer, admission);
-            if before != Some(admission) {
-                rewind
-                    .admitted
-                    .push((*writer, before.is_some(), before.flatten()));
-            }
-            if before != Some(admission) || resealed {
+            if self.admitted.insert(*writer, admission) != Some(admission) || resealed {
                 if Writer(*writer) == held.writer {
                     moved = true;
                     ahead = admission;
@@ -369,8 +303,7 @@ impl Watch {
                 );
             }
             if self.listed.get(writer).map(Vec::as_slice) != Some(list) {
-                let before = self.listed.insert(*writer, list.to_vec());
-                rewind.listed.push((*writer, before));
+                self.listed.insert(*writer, list.to_vec());
                 moved = true;
                 let ids = (&mut self.marks, &mut self.named);
                 transition
@@ -406,9 +339,8 @@ impl Watch {
             .collect()
     }
 
-    /// docs/spec/storage/durability.md, Cached: the answers and page pairs a transition takes up
-    /// leave the reads' state only with its commit; a commit that fails leaves them, and the
-    /// reads' admissions and refusals, as they stood, to be taken up again.
+    /// Takes up every answer that moved since the last transition, and the pairs the page answers
+    /// named, as one transition landed in one store pass; none where nothing moved.
     fn take(
         &mut self,
         session: &mut Session,
@@ -416,80 +348,43 @@ impl Watch {
         paged: &mut Paged,
         ts: u64,
     ) -> RemoteResult<Option<Taken>> {
-        let mut rewind = Rewind {
-            seen: self.seen,
-            unread: std::mem::take(&mut self.unread),
-            ..Rewind::default()
+        let Some((transition, ahead)) = self.transition(session, held, paged, ts)? else {
+            return Ok(None);
         };
-        let landed = match self.transition(session, held, paged, ts, &mut rewind) {
-            Ok(Some((transition, ahead))) => Self::land(session, held, transition, ahead).map(Some),
-            Ok(None) => Ok(None),
-            Err(error) => Err(error),
-        };
-        let taken = match landed {
-            Ok(taken) => taken,
-            Err(error) => {
-                #[cfg(feature = "counters")]
-                {
-                    self.retake = Some(rewind.taken.clone());
-                }
-                self.rewind(rewind);
-                return Err(error);
-            }
-        };
-        paged.pages.clear();
-        paged.values.clear();
-        if taken.is_some() {
-            self.transitions += 1;
-        }
-        #[cfg(feature = "counters")]
-        if let Some(taken) = &taken {
-            tally(taken, 0);
-        }
-        Ok(taken)
+        self.transitions += 1;
+        Self::land(session, held, transition, ahead).map(Some)
     }
 
     /// Every answer that moved since the last transition, and the pairs the page answers named, as
     /// one transition at `ts`, beside the own writer's admission where it moved; none where
-    /// nothing moved. What it moves of the reads' state is kept in `rewind`.
+    /// nothing moved.
     fn transition(
         &mut self,
         session: &mut Session,
         held: &Held,
-        paged: &Paged,
+        paged: &mut Paged,
         ts: u64,
-        rewind: &mut Rewind,
     ) -> RemoteResult<Option<(Transition, Option<Admitted>)>> {
         let mut transition = Transition {
             ts,
-            pages: paged
-                .pages
-                .iter()
-                .map(|(name, page)| (name.clone(), *page))
-                .collect(),
-            rows: paged
-                .values
-                .iter()
-                .map(|(name, (digest, value))| (name.clone(), *digest, value.clone()))
+            pages: std::mem::take(&mut paged.pages).into_iter().collect(),
+            rows: std::mem::take(&mut paged.values)
+                .into_iter()
+                .map(|(name, (digest, value))| (name, digest, value))
                 .collect(),
             ..Transition::default()
         };
-        #[cfg(feature = "counters")]
-        crate::SNAPSHOT[1].fetch_add(
-            (transition.pages.len() + transition.rows.len()) as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
         let results = session.base.latest_results();
         let latest = results.latest();
+        let unread = std::mem::take(&mut self.unread);
         let mut answered: BTreeMap<Want, SubscriberId> = results
             .since(self.seen)
-            .chain(rewind.unread.iter().copied())
+            .chain(unread)
             .flat_map(|query| self.queries.get(&query).into_iter().flatten())
             .filter_map(|want| Some((want.clone(), self.open.get(want)?.subscriber)))
             .collect();
         self.seen = latest;
-        let (markers_moved, ahead) =
-            self.admit(session, held, (&mut answered, &mut transition), rewind)?;
+        let (markers_moved, ahead) = self.admit(session, held, &mut answered, &mut transition)?;
         let mut moved = !transition.pages.is_empty() || markers_moved;
         for (want, subscriber) in &answered {
             let writer = match want {
@@ -511,18 +406,14 @@ impl Watch {
                 (Some(FunctionResult::Value(value)), _) => value,
                 (Some(_), Want::Chunks(name, ..)) => {
                     moved = true;
-                    if self.refused.insert(name.clone()) {
-                        rewind.refused.push((name.clone(), false));
-                    }
+                    self.refused.insert(name.clone());
                     transition.refused.push(name.clone());
                     continue;
                 }
                 _ => continue,
             };
-            if let Want::Chunks(name, ..) = want
-                && self.refused.remove(name)
-            {
-                rewind.refused.push((name.clone(), true));
+            if let Want::Chunks(name, ..) = want {
+                self.refused.remove(name);
             }
             let value = value.bytes();
             match want {
@@ -548,84 +439,11 @@ impl Watch {
         }
         transition.current = self.current(session, held, &answered);
         moved |= !transition.current.is_empty() && !transition.status.is_empty();
-        #[cfg(feature = "counters")]
-        self.retaken(&transition, &answered, rewind);
         Ok(moved.then_some((transition, ahead)))
     }
 
-    /// For the bench alone: what `transition` takes up, kept in `rewind`, and how many of the page
-    /// pairs and read answers the last failed transition took up it leaves untaken, counted
-    /// ([`crate::STUCK`]).
-    #[cfg(feature = "counters")]
-    fn retaken(
-        &mut self,
-        transition: &Transition,
-        answered: &BTreeMap<Want, SubscriberId>,
-        rewind: &mut Rewind,
-    ) {
-        let pages: Vec<String> = transition
-            .pages
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect();
-        if let Some((failed, wants)) = self.retake.take() {
-            let untaken = failed.iter().filter(|name| !pages.contains(name)).count()
-                + wants
-                    .iter()
-                    .filter(|want| !answered.contains_key(*want))
-                    .count();
-            crate::STUCK[2].fetch_add(untaken as u64, std::sync::atomic::Ordering::Relaxed);
-        }
-        rewind.taken = (pages, answered.keys().cloned().collect());
-    }
-
-    /// A transition's commit failed: the reads' state stands as it was before it was taken
-    /// ([`Rewind`]), each log replayed newest first, since one held name carries the chunk reads
-    /// of several writers and each may have moved its refusal.
-    fn rewind(&mut self, rewind: Rewind) {
-        let Rewind {
-            seen,
-            unread,
-            admitted,
-            sealed,
-            listed,
-            refused,
-            ..
-        } = rewind;
-        self.seen = seen;
-        self.unread.extend(unread);
-        for (writer, held, before) in admitted.into_iter().rev() {
-            if held {
-                self.admitted.insert(writer, before);
-            } else {
-                self.admitted.remove(&writer);
-            }
-        }
-        for (writer, was) in sealed.into_iter().rev() {
-            if was {
-                self.sealed.insert(writer);
-            } else {
-                self.sealed.remove(&writer);
-            }
-        }
-        for (writer, before) in listed.into_iter().rev() {
-            match before {
-                Some(before) => self.listed.insert(writer, before),
-                None => self.listed.remove(&writer),
-            };
-        }
-        for (name, was) in refused.into_iter().rev() {
-            if was {
-                self.refused.insert(name);
-            } else {
-                self.refused.remove(&name);
-            }
-        }
-    }
-
     /// `transition` taken up in one store pass over the held fields it may move, `ahead` the own
-    /// writer's admission where it moved; the held state stands as it was should the pass's
-    /// commit fail (docs/spec/storage/durability.md, Cached).
+    /// writer's admission where it moved.
     fn land(
         session: &Session,
         held: &mut Held,
@@ -635,83 +453,18 @@ impl Watch {
         let touched = held.moving(&transition);
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         let ahead = Self::ahead(held.heard, &transition, ahead.map(|own| (held.writer, own)));
-        #[cfg(feature = "counters")]
-        let mut probed = None;
-        held.begin();
-        let taken = session.store.write(|store| {
+        session.store.write(|store| {
             if let Some((ready, clock)) = ahead {
                 store.fields().ahead(ready, clock)?;
             }
             Ok(store.fields().held(&touched, |holds| {
-                #[cfg(feature = "counters")]
-                let transition = Self::refusing(held, &touched, holds, transition, &mut probed);
                 let settled = held
                     .transition(&mut holds.fields, transition)
                     .map_err(storage::StorageError::from)?;
-                #[cfg(feature = "counters")]
-                if probed.is_some() {
-                    return Err(storage::StorageError::Owner(
-                        std::io::ErrorKind::WouldBlock.into(),
-                    ));
-                }
                 reject(holds, &settled);
                 Ok(settled)
             })?)
-        });
-        held.end(taken.is_ok());
-        #[cfg(feature = "counters")]
-        Self::stuck(held, probed);
-        taken
-    }
-
-    /// For the bench alone ([`crate::REFUSE`]): `transition`, carrying besides a held field the
-    /// store holds that it names nowhere, that field's chunk read refused and its page answer
-    /// naming another value; its commit then fails, once that moved the held state. `probed`
-    /// keeps the field and its holding as it stood.
-    #[cfg(feature = "counters")]
-    fn refusing(
-        held: &Held,
-        touched: &[String],
-        holds: &storage::Holds,
-        mut transition: Transition,
-        probed: &mut Option<(String, Refusal)>,
-    ) -> Transition {
-        if !crate::REFUSE.load(std::sync::atomic::Ordering::Relaxed) {
-            return transition;
-        }
-        let Some(name) = held
-            .names()
-            .into_iter()
-            .find(|name| !touched.contains(name) && holds.fields.contains_key(name))
-        else {
-            return transition;
-        };
-        *probed = Some((name.clone(), held.refusal(&name)));
-        transition.refused.push(name.clone());
-        transition
-            .rows
-            .push((name, u128::MAX, ::value::Value::Null));
-        transition
-    }
-
-    /// For the bench alone: what the failed commit [`Self::refusing`] probed left moved of its
-    /// field's holding ([`crate::STUCK`]).
-    #[cfg(feature = "counters")]
-    fn stuck(held: &Held, probed: Option<(String, Refusal)>) {
-        use std::sync::atomic::Ordering::Relaxed;
-        let Some((name, before)) = probed else {
-            return;
-        };
-        crate::REFUSE.store(false, Relaxed);
-        let after = held.refusal(&name);
-        let flag = |probe: Refusal| probe.map(|(refused, _)| refused);
-        let row = |probe: Refusal| probe.map(|(_, row)| row);
-        if flag(after) != flag(before) {
-            crate::STUCK[0].fetch_add(1, Relaxed);
-        }
-        if row(after) != row(before) {
-            crate::STUCK[1].fetch_add(1, Relaxed);
-        }
+        })
     }
 
     /// docs/spec/sync/reclaim.yaml, Ahead: the greatest push the store's writer's markers read
