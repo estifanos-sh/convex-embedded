@@ -97,6 +97,14 @@ impl Replication {
         self.terminal.as_ref().or(self.mismatched.as_ref())
     }
 
+    /// The failure every hosted watch answers: the terminal one, never a fault of the driver's
+    /// own (docs/spec/queries/watches.yaml, Faulted).
+    fn refused(&self) -> Option<&Failure> {
+        self.terminal
+            .as_ref()
+            .filter(|failure| failure.code.as_deref() != Some("EMBEDDED_INVARIANT"))
+    }
+
     fn queued(&self) -> bool {
         self.pending.as_ref().is_none_or(|pending| {
             pending.inflight > 0
@@ -723,7 +731,7 @@ impl Core {
         }
         if reach {
             let reached = self.reaches();
-            self.watches.refuse(self.replication.terminal.as_ref());
+            self.watches.refuse(self.replication.refused());
             self.watches.link(link);
             self.replication.missed = self.missed();
             if reached != self.reaches() {

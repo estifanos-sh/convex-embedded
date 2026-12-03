@@ -11,6 +11,7 @@
 use std::path::Path;
 
 use remote::{Command, Input};
+use sequence::Writer;
 use sequence::chunk::router::Router;
 use storage::held::Field;
 use value::Writer as Bytes;
@@ -200,5 +201,121 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             )
         );
     }
+    let (carried, foreign) = rotated(dir)?;
+    let named = carried > 0 && foreign == 0;
+    held &= named;
+    println!(
+        "stranded: a rotation the held state took over from the store: {carried} pushes carried a \
+         held member, {foreign} of them naming a writer other than their replica's (want 0)"
+    );
+    println!(
+        "{}",
+        super::gate(
+            "Owners",
+            "held: a rotation taken over from the store, the held record queued",
+            "pushes whose held writer is not their replica's",
+            (1, 1),
+            (foreign, foreign),
+            "= 0, at least one held push",
+            named
+        )
+    );
     Ok(held)
+}
+
+/// docs/spec/sync/reclaim.yaml, Rotate, Owners: the store rotates while its held record is queued
+/// unsent, the driver's held state taking the fresh writer over only from the store, as a driver
+/// that ended between the rotation and its takeover finds it. Every push carrying a held member
+/// names the writer of the replica it pushes as, which the deployment checks; counted: the pushes
+/// that carried one, and those naming another writer.
+fn rotated(dir: &Path) -> Result<(usize, usize), String> {
+    let mut deployment = watching(dir, "stranded-rotated", 1, None)?;
+    let mut at = deployment.version.1.max(FIRST) + 1;
+    let quiet = deployment
+        .watching
+        .iter()
+        .map(|(query, id)| {
+            (
+                *query,
+                format!(r#"{{"pageId":"{id}","removed":[],"changes":[],"files":[]}}"#),
+            )
+        })
+        .collect::<Vec<_>>();
+    deployment.transition_to(deployment.version.0, &quiet, at);
+    deployment.drain()?;
+    typed(&deployment, 0)?;
+    deployment
+        .store
+        .replica()
+        .rotate()
+        .map_err(|error| error.to_string())?;
+    let sent = deployment.requests.len();
+    for round in 0..4 {
+        deployment.input(Input::Call {
+            call: 3 + round,
+            command: Command::Pull {
+                local_progress: true,
+            },
+        });
+        deployment.drain()?;
+        let field = storage::reference("notes", "r0", "body");
+        let answers = chunk_reads(&deployment)
+            .into_iter()
+            .filter(|(_, read, _)| *read == field)
+            .map(|(query, _, _)| {
+                Ok((
+                    query,
+                    started(&router(&deployment, &field)?, seed(&deployment, &field)?, 0),
+                ))
+            })
+            .chain(
+                deployment
+                    .held
+                    .iter()
+                    .filter(|(_, read)| read["kind"] == "markers")
+                    .map(|(query, _)| Ok((*query, admitted(0)))),
+            )
+            .collect::<Result<Vec<_>, String>>()?;
+        at += 1;
+        deployment.transition_to(deployment.version.0, &answers, at);
+        deployment.drain()?;
+        let ids = std::mem::take(&mut deployment.pushes);
+        let request = deployment.requests.last().cloned().unwrap_or_default();
+        let answers = request["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|record| {
+                format!(
+                    r#"{{"outcome":"none","readyThrough":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+                    record["c"].as_i64().unwrap_or(0)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        at += 1;
+        for id in ids {
+            deployment.feed(&format!(
+                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}"}}"#,
+                timestamp(at)
+            ));
+        }
+        deployment.drain()?;
+        if round == 0 {
+            typed(&deployment, 0)?;
+        }
+    }
+    let held: Vec<&serde_json::Value> = deployment.requests[sent..]
+        .iter()
+        .filter(|request| request["held"].is_object())
+        .collect();
+    let foreign = held
+        .iter()
+        .filter(|request| {
+            let replica = request["replicaId"].as_str().unwrap_or_default();
+            request["held"]["writer"].as_str()
+                != Some(value::Hex::encode(&Writer::replica(replica).0).as_str())
+        })
+        .count();
+    Ok((held.len(), foreign))
 }

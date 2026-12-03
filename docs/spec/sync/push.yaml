@@ -208,7 +208,9 @@ Untyped:
     `rejected` revision. A failure answering the stub, typed or not (Convex answers a mutation
     untyped only for a deterministic error, closing the socket on any other and on a limit a
     nested call crossed as it started (Closed)), or a call of no
-    record, blames none, and ends replication with its code (sync/replication.yaml, Terminal). The
+    record, blames none: the device authored a push the deployment cannot take as it stands, a
+    fault of the driver's own, which ends replication `EMBEDDED_INVARIANT` in the deployment's
+    words (sync/replication.yaml, Terminal), its records kept queued for the next start. The
     stub names the failure by the code and message its error carries, never the rest of its data. As
     a failure follows at most a halving or an answer's doubling, a failed call of k records, f of
     whose runs fail, so costs at most 2k + 2f + ⌈log2 k⌉ calls more and resends at most 6k + f

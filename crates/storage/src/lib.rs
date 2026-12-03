@@ -157,6 +157,7 @@ pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;
 pub use store::views::file::{CHUNK_ROOM, FileBody};
 pub use store::views::outbox::Replayed;
+pub use store::views::replica::Rotated;
 pub use store::walk;
 pub use store::{
     Builds, Built, Decided, Documents, EmbeddedStore, FieldAt, Given, HeldPlace, Holds,

@@ -28,6 +28,10 @@ pub enum RemoteError {
     Offline(String),
     #[error("Convex protocol error: {0}")]
     Protocol(String),
+    /// A fault of the driver's own: what it built broke its own rules, or the deployment refused
+    /// a push the device authored as no retry changes (docs/spec/sync/replication.yaml, Terminal).
+    #[error("remote driver fault: {0}")]
+    Fault(String),
     /// The deployment's state is of another epoch than the store replicated: a reset ran under it
     /// (docs/spec/sync/reset.md, Epoch). The core empties the store and opens it afresh.
     #[error("the deployment's embedded state was reset under this store")]
@@ -81,6 +85,13 @@ impl RemoteError {
         Self::Foreign(message)
     }
 
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(crate) const fn fault(message: String) -> Self {
+        Self::Fault(message)
+    }
+
     /// The data a refusal carried, for the failure the application reads it from.
     #[must_use]
     pub fn data(&self) -> Option<&value::Value> {
@@ -104,6 +115,7 @@ impl RemoteError {
             Self::Closed => "EMBEDDED_CLOSED",
             Self::Offline(_) => "EMBEDDED_OFFLINE",
             Self::Exited(exit) => exit.code,
+            Self::Fault(_) => "EMBEDDED_INVARIANT",
             _ => "EMBEDDED_REPLICATION",
         }
     }
@@ -170,7 +182,8 @@ impl Ending {
             | RemoteError::Command(_)
             | RemoteError::Foreign(_)
             | RemoteError::InvalidConfig(_)
-            | RemoteError::Protocol(_) => Self::Terminal,
+            | RemoteError::Protocol(_)
+            | RemoteError::Fault(_) => Self::Terminal,
         }
     }
 }

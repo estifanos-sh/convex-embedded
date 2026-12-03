@@ -3,6 +3,13 @@ use crate::store::StorageError;
 
 scoped! { Replica }
 
+/// A rotation (docs/spec/sync/reclaim.yaml, Rotate): the fresh id, and each held record it
+/// released to be minted again under the fresh writer's tie, by field and counter.
+pub struct Rotated {
+    pub id: [u8; 16],
+    pub released: Vec<(String, i64)>,
+}
+
 impl Replica<'_> {
     #[doc(hidden)]
     pub fn id(&self) -> Result<[u8; 16], StorageError> {
@@ -22,8 +29,10 @@ impl Replica<'_> {
     /// fresh id's writer, counted from 0 on the wire, and it holds no pin. A record its push
     /// answered stays the retired writer's (docs/spec/sync/reclaim.yaml, Rotate), which the
     /// replica names, sealed, while a field holds a row of it (docs/spec/sync/reclaim.yaml,
-    /// Sealed).
-    pub fn rotate(&self) -> Result<[u8; 16], StorageError> {
+    /// Sealed). The held fields its queued records write take the fresh writer over in the same
+    /// transaction; it answers the fresh id and each held record released, by field and counter,
+    /// to be minted again under the fresh writer's tie.
+    pub fn rotate(&self) -> Result<Rotated, StorageError> {
         self.store.lock().replica_rotate()
     }
 

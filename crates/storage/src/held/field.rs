@@ -202,6 +202,38 @@ impl Field {
         }
     }
 
+    /// docs/spec/sync/reclaim.yaml, Rotate: the store rotated to `fresh`, and every record no
+    /// answer reached moves to it, each minted one going back to its anchors to be minted again
+    /// under the fresh writer's tie: the counters released.
+    ///
+    /// # Errors
+    ///
+    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where no index is left to hold the retired writer
+    /// under.
+    pub fn rotate(&mut self, fresh: Writer) -> Result<Vec<i64>, StorageError> {
+        let minted: Vec<i64> = self
+            .recorded()
+            .filter(|record| record.phase == Phase::Minted && !record.answered)
+            .map(|record| record.counter)
+            .collect();
+        for counter in &minted {
+            self.release(*counter)?;
+        }
+        self.disown(fresh)?;
+        Ok(minted)
+    }
+
+    /// Whether the field holds a record of its current writer no answer reached and no call
+    /// carries.
+    #[must_use]
+    pub fn unanswered(&self) -> bool {
+        self.recorded().any(|record| {
+            record.phase != Phase::Sent
+                && !record.answered
+                && self.owners().of(record.counter).is_none()
+        })
+    }
+
     /// The writer this device writes under from now on, whose tie its keys take: another than
     /// the current one succeeds it, which retires with the records it wrote, none moved
     /// (docs/spec/sync/reclaim.yaml, Owners).

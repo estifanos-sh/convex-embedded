@@ -684,10 +684,6 @@ impl Verdicted {
 pub struct Held {
     pub writer: Writer,
     retired: Vec<Writer>,
-    /// The writer the store's own reclaim rotated to, which takes this state over at its rotation
-    /// (docs/spec/sync/reclaim.yaml, Rotate). Any other writer the store stands on is a clear's,
-    /// whose held state is the store's alone (docs/spec/sync/auth/partitions.yaml, Clear).
-    successor: Option<Writer>,
     fields: BTreeMap<String, Holding>,
     /// Every record not yet answered, in authoring order.
     order: BTreeMap<u64, (String, i64)>,
@@ -742,7 +738,6 @@ impl Held {
         Self {
             writer,
             retired: Vec::new(),
-            successor: None,
             fields: BTreeMap::new(),
             order: BTreeMap::new(),
             next: 0,
@@ -845,17 +840,6 @@ impl Held {
             self.hold(name);
         }
         self.gated = names;
-    }
-
-    /// The store rotated to `fresh` (docs/spec/sync/reclaim.yaml, Rotate).
-    pub const fn succeed(&mut self, fresh: Writer) {
-        self.successor = Some(fresh);
-    }
-
-    /// Whether `writer` is the one the store rotated to, which takes this state over.
-    #[must_use]
-    pub fn succeeds(&self, writer: Writer) -> bool {
-        self.successor == Some(writer)
     }
 
     /// Whether the driver holds the field.
@@ -2172,37 +2156,20 @@ impl Held {
         dirty.map(|dirty| dirty.into_iter().collect())
     }
 
-    /// Rotation (C8, sync/reclaim.yaml, Rotate): where nothing is on the wire, a fresh writer
-    /// pushes the rest, and every minted row the deployment never logged goes back to its
-    /// anchors (C6). The records already answered stay the retired writer's in each field
+    /// Rotation (C8, sync/reclaim.yaml, Rotate): the store moved every held field its queued
+    /// records write to the fresh writer in the rotation's own transaction, each minted row the
+    /// deployment never logged going back to its anchors (C6), `released`; the state takes the
+    /// writer over with it, so no call goes under the fresh writer while a field holds its record
+    /// under the retired one. The records already answered stay the retired writer's in each field
     /// (docs/spec/sync/reclaim.yaml, Owners), so the rotation waits on nothing.
-    pub fn rotate(&mut self, fields: &mut Fields, fresh: Writer) -> Out<bool> {
-        if self.flight.is_some() {
-            return Ok(false);
-        }
-        let mut released = Vec::new();
-        for name in self.fields.keys() {
-            let held = field(fields, name)?;
-            let minted: Vec<i64> = held
-                .recorded()
-                .filter(|record| record.phase == Phase::Minted && !record.answered)
-                .map(|record| record.counter)
-                .collect();
-            for counter in minted {
-                held.release(counter)?;
-                released.push((name.clone(), counter));
-            }
-            held.disown(fresh)?;
-        }
+    pub fn rotate(&mut self, fresh: Writer, released: Vec<(String, i64)>) {
         for (name, counter) in released {
             self.flip(&name, counter);
         }
         self.parts.clear();
         self.retired.push(self.writer);
         self.writer = fresh;
-        self.successor = None;
         self.dirty = None;
-        Ok(true)
     }
 }
 

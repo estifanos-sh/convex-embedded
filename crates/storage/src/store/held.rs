@@ -1165,9 +1165,57 @@ impl Txn<'_> {
         let own = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
         field.frame_as(principal(identity), own, 0);
         if let Some(own) = own {
-            field.write_as(own)?;
+            if self.held_rotated(&field, own)? {
+                field.rotate(own)?;
+            } else {
+                field.write_as(own)?;
+            }
         }
         Ok(Some(field))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: whether `field` still writes under a writer the
+    /// replica retired by a rotation, holding records of it no answer reached, as a store a
+    /// rotation committed before its held fields were taken over holds it: they move to `own` as
+    /// the rotation moves them. A writer a fresh open retired is sealed only once none of its
+    /// records is queued, so a sealed writer the field holds unanswered records of is a rotation's.
+    fn held_rotated(&self, field: &Field, own: sequence::Writer) -> Result<bool, StorageError> {
+        let Some(writer) = field.owners().writer.filter(|writer| *writer != own) else {
+            return Ok(false);
+        };
+        if !field.unanswered() {
+            return Ok(false);
+        }
+        Ok(self
+            .replica_record()?
+            .retired
+            .iter()
+            .any(|retired| retired.sealed && own_writer(&retired.id) == writer))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: the held fields `names` take the fresh writer over in
+    /// the rotation's transaction, so no record a queued push carries stands under the retired
+    /// writer once the replica names the fresh one: each field's released records, by name.
+    pub(crate) fn held_rotate(
+        &self,
+        names: &[String],
+        fresh: sequence::Writer,
+    ) -> Result<Vec<(String, i64)>, StorageError> {
+        let mut released = Vec::new();
+        self.held_with(names, &mut |holds| {
+            for name in names {
+                if let Some(field) = holds.fields.get_mut(name) {
+                    released.extend(
+                        field
+                            .rotate(fresh)?
+                            .into_iter()
+                            .map(|counter| (name.clone(), counter)),
+                    );
+                }
+            }
+            Ok(())
+        })?;
+        Ok(released)
     }
 
     /// Each of `rows`, the held records a frame of member `me` names, as the frame carries it:

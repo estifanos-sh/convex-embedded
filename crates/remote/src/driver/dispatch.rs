@@ -838,10 +838,10 @@ impl PushLane {
         }
     }
 
-    /// The replica's held state under `writer`, a writer the replica rotated to taking it over
-    /// (docs/spec/sync/reclaim.yaml, Rotate), and the most a call's held member measures. A
-    /// writer the lane did not rotate to stands on a cleared store: its held state is resumed
-    /// from the store.
+    /// The replica's held state under `writer`, and the most a call's held member measures. The
+    /// lane's own rotation took the state over as it rotated (docs/spec/sync/reclaim.yaml,
+    /// Rotate); any other writer stands on a cleared or rotated store: its held state is resumed
+    /// from the store, whose rotation moved its fields in its own transaction.
     fn held_of<'h>(
         slot: &'h mut Option<Held>,
         watch: &mut super::held::Watch,
@@ -853,16 +853,6 @@ impl PushLane {
         }
         let held = match slot.take() {
             Some(held) if held.writer == writer => held,
-            Some(mut held) if held.succeeds(writer) => {
-                let names = held.names();
-                session.store.write(|store| {
-                    store
-                        .fields()
-                        .held(&names, |holds| Ok(held.rotate(&mut holds.fields, writer)))?
-                        .0
-                })?;
-                held
-            }
             _ => Self::resumed(session, writer)?,
         };
         let bound = HeldCall::new(
@@ -962,11 +952,7 @@ impl PushLane {
             return Ok(tick);
         };
         let writer = Writer::replica(replica.as_str());
-        if self
-            .held
-            .as_ref()
-            .is_none_or(|held| held.writer != writer && !held.succeeds(writer))
-        {
+        if self.held.as_ref().is_none_or(|held| held.writer != writer) {
             self.held = Some(Self::resumed(session, writer)?);
             self.gone.clear();
             self.placed.extend(Self::placed_held(session)?);
@@ -1184,10 +1170,7 @@ impl PushLane {
     /// writer over ([`Self::held_of`]) before the answers held back land ([`Self::held_heard`]).
     fn rotated(&mut self, session: &Session) -> RemoteResult<Taken> {
         let writer = Writer::replica(session.replica()?.as_str());
-        let (held, _) = Self::held_of(&mut self.held, &mut self.watch, session, writer)?;
-        if held.writer != writer {
-            return Ok(Taken::default());
-        }
+        Self::held_of(&mut self.held, &mut self.watch, session, writer)?;
         self.held_heard(session)
     }
 
@@ -1447,7 +1430,7 @@ impl PushLane {
         }
         // docs/spec/sync/push.yaml, Untyped: a failure of a call of no record blames none.
         let Some(&entry) = call.went.front() else {
-            return Err(function_result_error(WIRE_ENDPOINT_PUSH, failed));
+            return Err(refused(failed));
         };
         let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Fail {
             alone: call.sent.len() == 1,
@@ -1468,7 +1451,7 @@ impl PushLane {
             match effect {
                 Effect::Stubbed => self.failure.state.refuse(&call.sent, reason.clone()),
                 Effect::Halve => self.failure.state.halve(&call.sent, false),
-                _ => return Err(function_result_error(WIRE_ENDPOINT_PUSH, failed)),
+                _ => return Err(refused(failed)),
             }
         }
         tick.push_error(line);
@@ -1554,24 +1537,27 @@ impl PushLane {
             }
             Ok(Some(store.replica().rotate()?))
         })?;
-        if rotated.is_some() {
-            session.store.read(|store| Ok(store.wal().fence_write()?))?;
+        let Some(storage::Rotated {
+            id: fresh,
+            released,
+        }) = rotated
+        else {
+            return Ok(false);
+        };
+        session.store.read(|store| Ok(store.wal().fence_write()?))?;
+        if let Some(held) = self.held.as_mut() {
+            held.rotate(Writer::replica(&value::Hex::encode(&fresh)), released);
         }
-        if let Some(fresh) = rotated {
-            if let Some(held) = self.held.as_mut() {
-                held.succeed(Writer::replica(&value::Hex::encode(&fresh)));
-            }
-            self.failure = Failure::default();
-            self.crossed = None;
-            self.window = None;
-            self.reclaimed = None;
-            self.acked = None;
-            self.answers = Answers::default();
-            self.remainder = false;
-            self.replica = None;
-            self.unasked = None;
-        }
-        Ok(rotated.is_some())
+        self.failure = Failure::default();
+        self.crossed = None;
+        self.window = None;
+        self.reclaimed = None;
+        self.acked = None;
+        self.answers = Answers::default();
+        self.remainder = false;
+        self.replica = None;
+        self.unasked = None;
+        Ok(true)
     }
 
     /// The store's replica, taken up by the lane's first batch and again by one after a rotation.
@@ -1694,9 +1680,6 @@ impl PushLane {
         let limit = self.limit(&failed, carries, retired);
         let batch = Writer::replica(replica.as_str());
         let (held, bound) = Self::held_of(&mut self.held, &mut self.watch, session, writer)?;
-        if held.writer != writer {
-            return Ok(tick);
-        }
         let frame = Batch {
             carried: false,
             epoch: &epoch,
@@ -1983,12 +1966,7 @@ impl PushLane {
                 .any(|ready| !ready.envelope.unfolded.is_empty())
                 .then(|| {
                     (
-                        HeldCall::new(
-                            value::Hex::encode(&held.writer.0),
-                            Vec::new(),
-                            false,
-                            Vec::new(),
-                        ),
+                        HeldCall::new(value::Hex::encode(&batch.0), Vec::new(), false, Vec::new()),
                         Vec::new(),
                     )
                 })
@@ -1997,6 +1975,11 @@ impl PushLane {
                 held.fly(&mut holds.fields, &minting.entries, minting.fence)
                     .map_err(storage::StorageError::from)
             })?;
+            // docs/spec/sync/reclaim.yaml, Owners: a call carries one writer's records, under the
+            // replica it pushes as.
+            if call.writer != batch {
+                return Err(foreign_writer());
+            }
             Some((carried(&call), call.forget))
         };
         Ok(Next::Send { ready, cut, held })
@@ -2318,6 +2301,28 @@ fn carried(call: &crate::held::Call) -> HeldCall {
             .iter()
             .map(|member| value::Hex::encode(&member.0))
             .collect(),
+    )
+}
+
+/// docs/spec/sync/push.yaml, Untyped: a push the deployment refused as it stands, however it
+/// went, is one the device authored wrongly: a fault of the driver's own, in the deployment's
+/// words.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn refused(failed: &FunctionResult) -> RemoteError {
+    match function_result_error(WIRE_ENDPOINT_PUSH, failed) {
+        RemoteError::Protocol(message) => RemoteError::fault(message),
+        error => error,
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn foreign_writer() -> RemoteError {
+    RemoteError::fault(
+        "a push's held records stand under another writer than its replica's".to_owned(),
     )
 }
 

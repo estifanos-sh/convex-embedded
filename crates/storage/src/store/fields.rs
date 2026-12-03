@@ -4159,17 +4159,26 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: a fresh writer, every queued record moved to it,
-    /// counted from zero, its rows renamed.
-    pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
+    /// counted from zero, its rows renamed. The held fields the queued records write, by their
+    /// names in the store's held fields, which the rotation's transaction moves too.
+    pub(crate) fn fields_rotate(&self, to: Writer) -> Result<BTreeSet<String>, StorageError> {
         self.store().custody.lock().clear();
         let identity = self.fields_identity();
         let mut replica = self.fields_replica()?;
+        let queue = self.fields_queued()?;
+        let mut held = BTreeSet::new();
         let Some(from) = replica.writer else {
+            for id in queue {
+                let push = self
+                    .queued_push_held(&id)?
+                    .ok_or_else(|| corrupt("a queued record's envelope"))?;
+                held.extend(push.held.into_iter().map(|row| row.field));
+            }
             replica.writer = Some(to);
             replica.clock = 1;
-            return self.fields_replica_write(&replica);
+            self.fields_replica_write(&replica)?;
+            return Ok(held);
         };
-        let queue = self.fields_queued()?;
         let mut renames = Renames::new(from, to);
         let mut settled: FxHashMap<FieldPlace, u64> = FxHashMap::default();
         let mut pushes = Vec::with_capacity(queue.len());
@@ -4177,6 +4186,7 @@ impl Txn<'_> {
             let push = self
                 .queued_push_held(&id)?
                 .ok_or_else(|| corrupt("a queued record's envelope"))?;
+            held.extend(push.held.iter().map(|row| row.field.clone()));
             renames.add(count(push.clock), count(push.minted), count(push.clock));
             renames.count(push.counter + 1, renames.counted() + 1);
             pushes.push((id, push));
@@ -4246,7 +4256,8 @@ impl Txn<'_> {
         (replica.base, replica.next) = (replica.base + moved.unwrap_or(replica.next), next);
         replica.reclaimed = None;
         replica.from = moved;
-        self.fields_replica_write(&replica)
+        self.fields_replica_write(&replica)?;
+        Ok(held)
     }
 
     /// A `clock` answer (docs/spec/mutations/admission.yaml, Clock): the records from `counter`

@@ -231,10 +231,10 @@ impl Txn<'_> {
     /// the replica's records going again under the fresh id's writer (`fields_rotate`); the id it
     /// leaves retires sealed, named while a field holds a row of it (docs/spec/sync/reclaim.yaml,
     /// Sealed).
-    pub(super) fn replica_rotate(&self) -> Result<[u8; 16], StorageError> {
+    pub(super) fn replica_rotate(&self) -> Result<super::views::replica::Rotated, StorageError> {
         let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
-        self.atomic(|| {
+        let released = self.atomic(|| {
             let replica = match self.read_replica_for_identity(&identity_key)? {
                 Some(mut left) => {
                     let fields = self.fields_replica()?;
@@ -257,10 +257,12 @@ impl Txn<'_> {
                 None => ReplicaRecord::new(id, id),
             };
             self.write_replica_for_identity(&identity_key, &replica)?;
-            self.fields_rotate(Writer::replica(&Hex::encode(&id)))
+            let fresh = Writer::replica(&Hex::encode(&id));
+            let held: Vec<String> = self.fields_rotate(fresh)?.into_iter().collect();
+            self.held_rotate(&held, fresh)
         })?;
         *self.store().replica_id.lock() = Some(id);
-        Ok(id)
+        Ok(super::views::replica::Rotated { id, released })
     }
 
     /// What a clear of `identity` keeps for its queue to settle under the replica it holds, none
