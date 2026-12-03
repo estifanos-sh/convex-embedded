@@ -54,7 +54,7 @@ export class BoundCost {
       const args = { parent: id };
       const touches = at < records ? undefined : new Touches();
       lineages.clear();
-      await lineages.find([args, []], []);
+      await lineages.find([args, []], "");
       await lineages.bind(args);
       touched += touches?.count ?? 0;
       touches?.close();

@@ -301,7 +301,7 @@ export function decodeSent(sent: SentRecord): Pushed {
     );
   const inserts = sent.i ?? "";
   for (const localId of Inserts.minted(inserts))
-    if (Minted.owner(localId) === undefined)
+    if (Minted.split(localId) < 0)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's insert names no minted id.");
   return {
     functionName: sent.n,

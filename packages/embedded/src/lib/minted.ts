@@ -1,7 +1,5 @@
 import { Hex } from "./digest";
 
-const encoder = new TextEncoder();
-
 /**
  * A document id the device mints, `<table>|<36 lowercase hex>` (`Minted` in `crates/value`): a
  * table name that is not empty and holds no `|`, then the sixteen bytes its first 32 digits spell,
@@ -30,7 +28,7 @@ export class Minted {
     if (text.indexOf("|") !== split) return -1;
     const bits = new Uint8Array(16);
     Minted.pack(text, split, bits, 0);
-    const check = Minted.check(text.slice(0, split), bits);
+    const check = Minted.check(text, split, bits);
     return Minted.byte(text, split + 33) === (check & 0xff) &&
       Minted.byte(text, split + 35) === check >>> 8
       ? split
@@ -45,7 +43,7 @@ export class Minted {
 
   /** The text of the id of `table` whose sixteen bytes are `bits`. */
   static text(this: void, table: string, bits: Uint8Array): string {
-    const check = Minted.check(table, bits);
+    const check = Minted.check(table, table.length, bits);
     return `${table}|${Hex.encode(bits)}${Hex.encode(Uint8Array.of(check & 0xff, check >>> 8))}`;
   }
 
@@ -60,15 +58,46 @@ export class Minted {
     return table.length > 0 && !table.includes("|");
   }
 
-  /** Fletcher-16 of `table`'s UTF-8 then `bits`: the low sum in the low byte. */
-  private static check(this: void, table: string, bits: Uint8Array): number {
+  /**
+   * Fletcher-16 of the UTF-8 of `text`'s first `end` units, its table, then `bits`: the low sum in
+   * the low byte. The UTF-8 is summed as it is spelled, as `TextEncoder` spells it (a lone surrogate
+   * as U+FFFD), so every id a replay checks costs no copy of its table.
+   */
+  private static check(this: void, text: string, end: number, bits: Uint8Array): number {
     let low = 0;
     let high = 0;
     const add = (byte: number): void => {
       low = (low + byte) & 0xff;
       high = (high + low) & 0xff;
     };
-    for (const byte of encoder.encode(table)) add(byte);
+    for (let index = 0; index < end; index++) {
+      let code = text.charCodeAt(index);
+      if (code < 0x80) {
+        add(code);
+        continue;
+      }
+      if (code < 0x800) {
+        add(0xc0 | (code >>> 6));
+        add(0x80 | (code & 0x3f));
+        continue;
+      }
+      if (code >= 0xd800 && code <= 0xdfff) {
+        const next = index + 1 < end ? text.charCodeAt(index + 1) : 0;
+        if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+          code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          index++;
+          add(0xf0 | (code >>> 18));
+          add(0x80 | ((code >>> 12) & 0x3f));
+          add(0x80 | ((code >>> 6) & 0x3f));
+          add(0x80 | (code & 0x3f));
+          continue;
+        }
+        code = 0xfffd;
+      }
+      add(0xe0 | (code >>> 12));
+      add(0x80 | ((code >>> 6) & 0x3f));
+      add(0x80 | (code & 0x3f));
+    }
     for (const byte of bits) add(byte);
     return low | (high << 8);
   }

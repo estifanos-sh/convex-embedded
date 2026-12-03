@@ -2,6 +2,7 @@ import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "conv
 import type { GenericId } from "convex/values";
 
 import { Pointer } from "../lib/pointer";
+import { LIMITS } from "../lib/limits";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import { TableNumber } from "../lib/table";
@@ -9,6 +10,7 @@ import type { IdReference } from "../schema/id";
 import type { Cut } from "../component/sequenced/cut";
 import { Lineage as Minting, type Named, type Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
+import { Inserts } from "./inserts";
 import { Numbers } from "./numbers";
 import { Value } from "../client/value";
 import type {
@@ -57,6 +59,9 @@ export class Lineages {
   readonly #numbers = new Map<string, number | undefined>();
   readonly #tables = new Map<number, string>();
   readonly #expected: { table: string; id: string }[] = [];
+  /** {@link Calls}: the ids the running record inserts, which no lookup finds before its replay,
+   * kept as its envelope joins them and read as a set only once a lookup asks. */
+  #inserting: { readonly text: string; ids?: ReadonlySet<string> } | undefined;
 
   constructor(
     private readonly ctx: Ctx,
@@ -282,14 +287,8 @@ export class Lineages {
   }
 
   /** {@link Shared}, {@link Calls} */
-  async find(
-    values: unknown,
-    inserting: readonly { table: string; localId?: string | undefined }[],
-  ): Promise<void> {
-    for (const { table, localId } of inserting) {
-      if (localId !== undefined && !this.#found.has(`${table}\u0000${localId}`))
-        this.#find(`${table}\u0000${localId}`, null);
-    }
+  async find(values: unknown, inserting: string): Promise<void> {
+    this.#inserting = inserting.length === 0 ? undefined : { text: inserting };
     await this.#look([...this.#mints(values).values()]);
   }
 
@@ -309,12 +308,12 @@ export class Lineages {
   }
 
   /** How many minted ids {@link find} of `values` would look up. */
-  asked(values: unknown, inserting: readonly { localId?: string | undefined }[]): number {
+  asked(values: unknown, inserting: string): number {
     const unfound = [...this.#mints(values).values()].filter(
       ({ table, lineage }) => !this.#found.has(`${table}\u0000${lineage}`),
     );
     if (unfound.length === 0) return 0;
-    const own = new Set(inserting.map(({ localId }) => localId));
+    const own = new Set(Inserts.minted(inserting));
     return unfound.filter(({ lineage }) => !own.has(lineage)).length;
   }
 
@@ -420,6 +419,9 @@ export class Lineages {
     };
     for (const id of ids) {
       const owner = Minted.owner(id);
+      // Longer than any hosted id and minted by no device (a record's joined inserts): no pair
+      // names it, and keying every table by it would hash it whole once a table.
+      if (owner === undefined && id.length > LIMITS.longestId) continue;
       const hosted = this.#minted.get(id);
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
       for (const table of this.installation.walks.keys()) {
@@ -504,6 +506,7 @@ export class Lineages {
 
   /** Forgets each id no lookup found, which a later insert may name; a found pair never moves. */
   clear(): void {
+    this.#inserting = undefined;
     for (const key of this.#unfound) this.#found.delete(key);
     for (const key of this.#unlineaged) this.#lineaged.delete(key);
     this.#unfound.clear();
@@ -513,13 +516,13 @@ export class Lineages {
   #find(key: string, id: string | null): void {
     this.#found.set(key, id);
     if (id === null) this.#unfound.add(key);
-    else this.#unfound.delete(key);
+    else if (this.#unfound.size > 0) this.#unfound.delete(key);
   }
 
   #lineage(key: string, lineage: string | null): void {
     this.#lineaged.set(key, lineage);
     if (lineage === null) this.#unlineaged.add(key);
-    else this.#unlineaged.delete(key);
+    else if (this.#unlineaged.size > 0) this.#unlineaged.delete(key);
   }
 
   /** {@link Behind}: the hosted spelling of minted `id`, a row of `table` the deployment does not hold. */
@@ -565,7 +568,10 @@ export class Lineages {
     const pending = [
       ...new Map(
         rows
-          .filter(({ table, lineage }) => !this.#found.has(`${table}\u0000${lineage}`))
+          .filter(
+            ({ table, lineage }) =>
+              !this.#found.has(`${table}\u0000${lineage}`) && !this.#inserts(lineage),
+          )
           .map((row) => [`${row.table}\u0000${row.lineage}`, row]),
       ).values(),
     ];
@@ -580,6 +586,14 @@ export class Lineages {
       });
     }
     return this.#found;
+  }
+
+  /** Whether the running record inserts the row minted `lineage`, whose table the id names. */
+  #inserts(lineage: string): boolean {
+    const inserting = this.#inserting;
+    if (inserting === undefined) return false;
+    inserting.ids ??= new Set(Inserts.minted(inserting.text));
+    return inserting.ids.has(lineage);
   }
 
   #references(table: string, field: string, value: unknown) {

@@ -277,7 +277,7 @@ export class Plan {
     if (pushed.failed !== undefined) return "failed";
     if (pushed.files.length > 0) return "files";
     if (lineages.stray(pushed.fields) !== undefined) return "stray";
-    if (lineages.asked([pushed.args, pushed.fields.map(({ rowId }) => rowId)], []) !== 0)
+    if (lineages.asked([pushed.args, pushed.fields.map(({ rowId }) => rowId)], "") !== 0)
       return "asked";
     return undefined;
   }
