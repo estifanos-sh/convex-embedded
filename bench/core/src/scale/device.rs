@@ -110,8 +110,8 @@ pub(super) struct Driven {
     /// The publications the core released, each with the subscribers it named, kept only for a
     /// gate that reads them.
     pub(super) published: Option<Vec<Publication>>,
-    /// The token reads, closes, ticks, moves and traces the core answered with, kept only for a
-    /// gate that reads them.
+    /// The token reads, closes, ticks, moves, statuses, ends and traces the core answered with,
+    /// kept only for a gate that reads them.
     pub(super) heard: Option<Vec<CoreEffect>>,
     /// The slot reads and browses the core answered with, kept only for a gate that reads them.
     pub(super) peered: Option<Vec<CoreEffect>>,
@@ -372,6 +372,7 @@ impl Driven {
                     | CoreEffect::Tick { .. }
                     | CoreEffect::Moved { .. }
                     | CoreEffect::Status { .. }
+                    | CoreEffect::Ended { .. }
                     | CoreEffect::Trace { .. }) => {
                         if let Some(heard) = heard.as_mut() {
                             heard.push(effect);

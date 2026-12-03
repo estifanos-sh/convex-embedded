@@ -12,6 +12,7 @@ import type { Breaks, Speaks } from "./tamper";
 import { Threaded, type Crossed, type Instruments, type Withholding } from "./threaded";
 import type { Closing, Held } from "../../../../docs/spec/sync/pages.yaml";
 import type { Terminal } from "../../../../docs/spec/sync/replication.yaml";
+import type { Carried } from "../../../../docs/spec/sync/reset.md";
 
 /** What a product check's device drives: its store on a host, replicating while online. */
 export interface ReplicaPort {
@@ -133,8 +134,28 @@ export class Replica implements ReplicaPort {
    */
   #ended: string | undefined;
 
+  /** The failure the core's last `replication.ended` span reported, kept whatever the state reads. */
+  #reported: string | undefined;
+
   /** The waits a report of replication's end wakes. */
   readonly #ending: (() => void)[] = [];
+
+  /**
+   * Resolves with the failure replication ended by once the core reports its end
+   * (`replication.ended`): a driver's fault, or a reopen of the store that failed, which ends the
+   * store under every call after ({@link Carried}).
+   */
+  ended(): Promise<string> {
+    return new Promise((resolve) => {
+      const wake = () => {
+        if (this.#reported === undefined) return;
+        this.#ending.splice(this.#ending.indexOf(wake), 1);
+        resolve(this.#reported);
+      };
+      this.#ending.push(wake);
+      wake();
+    });
+  }
 
   /** Resolves once the client's next span ends: a tick of its core, which the store acts in. */
   ticked(): Promise<void> {
@@ -146,6 +167,7 @@ export class Replica implements ReplicaPort {
     for (const resolve of this.#ticked.splice(0)) resolve();
     if (span.name === "replication.ended") {
       this.#ended = span.error ?? "replication ended";
+      this.#reported = this.#ended;
       for (const wake of this.#ending.slice()) wake();
     }
     this.latest.set(span.name, span.attributes);

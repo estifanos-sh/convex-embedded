@@ -80,6 +80,9 @@
 //!   writer only held texts hold (`denied.rs`).
 //! - `foreign <pack> <socket> [dir]`: a store meeting another epoch of the deployment's state,
 //!   reopened with no `closed` status, its unsent write settled on the new state (`foreign.rs`).
+//! - `epochs <pack> <socket> [dir]`: a device whose reopen for another epoch cannot empty its store
+//!   learns the epoch from its identity read on the reconnect, written or not, and every call after
+//!   answers `EMBEDDED_STORE_ENDED` (`epochs.rs`, the live `epochs` check's `failed` stage).
 //! - `standing <pack> <socket> [dir]`: a device open across a reset an import began under it, its
 //!   write made during the reset settled however late its refusal arrives (`standing.rs`).
 //! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
@@ -115,6 +118,7 @@ mod dormant;
 pub(crate) mod edited;
 mod ended;
 mod entered;
+mod epochs;
 mod failover;
 mod fielded;
 mod first;
@@ -241,6 +245,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("foreign") => foreign::run(&args[1..]),
         Some("standing") => standing::run(&args[1..]),
         Some("denied") => denied::run(&args[1..]),
+        Some("epochs") => epochs::run(&args[1..]),
         Some("forwarded") => forwarded::run(&args[1..]),
         Some("collected") => collected::run(&args[1..]),
         Some("seeded") => seeded::run(&args[1..]),
@@ -262,7 +267,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | overrun | first | foreign | denied | standing | forwarded | collected | seeded | spread | refiled | unread | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | overrun | first | foreign | denied | epochs | standing | forwarded | collected | seeded | spread | refiled | unread | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

@@ -16,7 +16,14 @@ import type { Setting } from "./search";
 import type { Mismatch } from "../../../docs/spec/queries/watches.yaml";
 import type { Waiting } from "../../../docs/spec/sync/replication.yaml";
 import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
-import type { Carried, Current, Epoch, Pushed, Unreached } from "../../../docs/spec/sync/reset.md";
+import type {
+  Carried,
+  Current,
+  Epoch,
+  Identity,
+  Pushed,
+  Unreached,
+} from "../../../docs/spec/sync/reset.md";
 
 const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
 const issue = makeFunctionReference<"query">("local/linear:get");
@@ -42,7 +49,8 @@ type Kinds = { run: string; text: string };
  * 1. `rotated`: a device holding a device-only row and a replicated row opens again with two held
  *    watches (one paginated) and meets an identity answer naming another wire contract and an
  *    epoch it never read, as a deployment rolled to another build answers (`tamper.ts`,
- *    `rotated`; a running session reads its identity once, so the store opens again): replication reads
+ *    `rotated`; the identity read answers again only once the deployment's answer moves, which the
+ *    tamper does not, so the store opens again, {@link Identity}): replication reads
  *    `error` `EMBEDDED_PROTOCOL_MISMATCH`, each watch answers the store, never that error
  *    ({@link Waiting}), and the store keeps both rows; disarmed, the device goes online and idle
  *    with them.
@@ -60,14 +68,15 @@ type Kinds = { run: string; text: string };
  *    action, a mutation of the deployment's unanswered at its barrier behind the device's write
  *    ({@link Barrier}): the close answers, and the mutation answers a refusal ({@link Carried});
  *    no device is reached when the stamp moves, so a hosted write begins the reset
- *    ({@link Unreached}). A running session reads its identity once, so a replicated write made
- *    offline is what learns the moved epoch: its push is refused, and the identity read again
- *    names the epoch; the close goes once the device has taken it in. The write is made before
- *    the mutation: a push made after it waits for its answer, which the tamper never lets come.
+ *    ({@link Unreached}). The identity read stays subscribed, so its answer on the reconnect
+ *    names the moved epoch ({@link Identity}); the close goes once the device has taken it in.
+ *    The write is made before the mutation: a push made after it waits for its answer, which the
+ *    tamper never lets come.
  * 5. `failed`: a device whose write the deployment holds, so the state the stamp moves off is not
- *    empty ({@link Current}), cannot empty its store on the reopen (its directory read-only):
- *    every call made after answers `EMBEDDED_STORE_ENDED` rather than waiting for a reopen that
- *    will not come.
+ *    empty ({@link Current}), cannot empty its store on the reopen (its directory read-only): the
+ *    identity read's answer on the reconnect names the moved epoch ({@link Identity}), whether or
+ *    not a push of the device's is refused before it, and once replication reports its end every
+ *    call answers `EMBEDDED_STORE_ENDED` rather than waiting for a reopen that will not come.
  */
 export class EpochsCheck {
   constructor(private readonly setting: Setting) {}
@@ -77,12 +86,14 @@ export class EpochsCheck {
     let stage = "open";
     let stalled: () => Promise<string> = () => Promise.resolve("");
     const guard = setTimeout(() => {
-      void stalled().then((said) => {
-        console.error(
-          `epochs: stalled past its guard at ${stage}, after ${JSON.stringify(failures)}${said}`,
-        );
-        process.exit(1);
-      });
+      void stalled()
+        .catch((error: unknown) => `; its report threw ${String(error)}`)
+        .then((said) => {
+          console.error(
+            `epochs: stalled past its guard at ${stage}, after ${JSON.stringify(failures)}${said}`,
+          );
+          process.exit(1);
+        });
     }, guardMs);
     const failures: string[] = [];
     const run = crypto.randomUUID().slice(0, 8);
@@ -290,15 +301,9 @@ export class EpochsCheck {
 
     stage = "failed";
     const directory = join(stores, `epochs-${run}-failed`);
-    let refusedPush: () => void = () => undefined;
-    const pushRefused = new Promise<void>((resolve) => (refusedPush = resolve));
-    const f = new Replica(join(directory, "f.db"), url, {
-      taps: {
-        received: (message) => {
-          if (message.includes('"MutationResponse"') && message.includes(MISMATCH)) refusedPush();
-        },
-      },
-    });
+    const f = new Replica(join(directory, "f.db"), url);
+    stalled = async () =>
+      `; the component stands ${JSON.stringify(await hosted.query(standing, {}).catch(String))}, f ${JSON.stringify(f.state())}`;
     await f.open(true);
     const failedRun = `${run}:failed`;
     await f.mutation(seed, { run: failedRun, n: -1, text: "held" });
@@ -311,6 +316,7 @@ export class EpochsCheck {
     // A directory the store cannot remove its files from fails the reopen's emptying.
     await chmod(directory, 0o555);
     await f.online(true);
+    const ending = f.ended();
     const answers: string[] = [];
     let ended = 0;
     for (let n = 0; ended < 2 && n < 200; n += 1) {
@@ -320,12 +326,7 @@ export class EpochsCheck {
       );
       answers.push(answer);
       if (answer === ENDED) ended += 1;
-      // The first write's push is what learns the moved epoch: the deployment refuses it, and the
-      // identity read that follows ends the session for the reopen.
-      if (n === 0) {
-        await pushRefused;
-        await f.replication((state) => state.status !== "online");
-      }
+      if (n === 0) await ending;
     }
     await chmod(directory, 0o755);
     const failed = { calls: answers.length, ended, answers: [...new Set(answers)] };
