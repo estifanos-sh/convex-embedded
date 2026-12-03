@@ -501,6 +501,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     contracts: {
+      denied: FunctionReference<
+        "query",
+        "internal",
+        { writer: string },
+        Array<{ code: string; counter: number; field: string }>,
+        Name
+      >;
       epoch: FunctionReference<
         "query",
         "internal",
