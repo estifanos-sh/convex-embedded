@@ -287,6 +287,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           field: string;
           kind: any;
           name: string;
+          remint?: string;
           rest: number;
           rowId: string;
           seen?: number;
@@ -310,7 +311,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   version: { counter: number; nonce: string };
                 }
               | { flipped: number; kind: "collected"; more: boolean };
-          },
+          }
+        | { reminting: number },
         Name
       >;
       hostedView: FunctionReference<
@@ -525,7 +527,27 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "current" | "resetting" | "stalled" | "stale" | "unsealed",
         Name
       >;
-      reset: FunctionReference<"mutation", "internal", {}, null, Name>;
+      reminted: FunctionReference<
+        "mutation",
+        "internal",
+        { after: number; slice: number; table?: string },
+        null,
+        Name
+      >;
+      reminting: FunctionReference<
+        "query",
+        "internal",
+        { slice: number },
+        null | { after: number; index: number; table: string },
+        Name
+      >;
+      reset: FunctionReference<
+        "mutation",
+        "internal",
+        { remint?: string },
+        null,
+        Name
+      >;
     };
     directory: {
       read: FunctionReference<
@@ -754,6 +776,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           bump: Array<{ rowId: string; table: string }>;
+          remint?: string;
           writes: Array<{
             digest: string;
             field: string;
@@ -777,59 +800,61 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             written?: any;
           }>;
         },
-        null | {
-          logged: Array<{
-            cuts: Array<
-              | {
-                  after: string;
-                  before: string;
-                  kind: "text";
-                  marks?: Array<{
-                    from: number;
+        | null
+        | "reminting"
+        | {
+            logged: Array<{
+              cuts: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string | number>;
+                    removed: number;
+                    rich: boolean;
+                    unit: number;
+                  }
+                | {
                     key: string;
-                    to: number;
-                    value: any;
-                  }>;
-                  offset: number;
-                  path: Array<string | number>;
-                  removed: number;
-                  rich: boolean;
-                  unit: number;
-                }
-              | {
-                  key: string;
-                  kind: "key";
-                  path: Array<string | number>;
-                  value?: any;
-                }
-              | {
-                  kind: "member";
-                  member: any;
-                  path: Array<string | number>;
-                  present: boolean;
-                }
-              | { kind: "value"; path: Array<string | number>; value?: any }
-              | {
-                  at: number;
-                  kind: "splice";
-                  path: Array<string | number>;
-                  placed: Array<any>;
-                  removed: number;
-                }
-              | {
-                  field: any;
-                  kind: "presence";
-                  path: Array<string | number>;
-                  present: boolean;
-                }
-            >;
-            digest: string;
-            field: string;
-            log: string;
-          }>;
-          named: Array<{ id: string; lineage: string; table: string }>;
-          woken: Array<string>;
-        },
+                    kind: "key";
+                    path: Array<string | number>;
+                    value?: any;
+                  }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string | number>; value?: any }
+                | {
+                    at: number;
+                    kind: "splice";
+                    path: Array<string | number>;
+                    placed: Array<any>;
+                    removed: number;
+                  }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+              >;
+              digest: string;
+              field: string;
+              log: string;
+            }>;
+            named: Array<{ id: string; lineage: string; table: string }>;
+            woken: Array<string>;
+          },
         Name
       >;
       lineages: FunctionReference<

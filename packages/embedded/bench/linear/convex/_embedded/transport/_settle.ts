@@ -14,5 +14,5 @@ const settled = new Settle({
   contexts,
 });
 
-export const { run, fold, rows, driving } = settled;
+export const { run, fold, rows, driving, remint } = settled;
 export const { settle, deciding, checking, further } = settled.folds;
