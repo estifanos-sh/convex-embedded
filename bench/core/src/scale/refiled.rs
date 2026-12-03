@@ -2,21 +2,26 @@
 //! (`packages/embedded/bench/stored.ts`) over the real kernel and driver and the bench
 //! application's deployment in process (`heavy.rs`, `packages/embedded/bench/oracle/socket.ts`).
 //! A device watching a paper's outline, its page of blocks and the paper itself splits a block
-//! the deployment's replay refuses, one it leaves unwritten, and `AFTER` more, each after the last
-//! one's block refiled or left, the deployment's scheduled jobs run inline or after each answer: every block a split created leaves the outline by the id the
-//! device minted once its push is answered, and the outline and the page end holding the
-//! deployment's blocks (docs/spec/fields/lineage.yaml, Respelled; docs/spec/storage/ids.md,
-//! Settled). As the check splits again the moment the outline drops the last block, the eager
-//! cases run the next split then, the core's other frames still unanswered, answered one at a
-//! time or together (`Socket::batched`); the early cases hand each mutation's transition before
-//! its response, as Convex's sync worker does when a query its commit invalidated reran first. A
-//! block still named once the core and the deployment quiet waits on an event that never comes.
+//! the deployment's replay refuses, one it leaves unwritten, one the deployment appended that the
+//! device holds no row of, which the deployment runs for it (docs/spec/mutations/online.yaml,
+//! Unheld), and `AFTER` more, each after the last one's block refiled, left or landed, the
+//! deployment's scheduled jobs run inline or after each answer: every block a split created on
+//! the device leaves the outline by the id the device minted once its push is answered
+//! (docs/spec/fields/lineage.yaml, Respelled; docs/spec/storage/ids.md, Settled), the forwarded
+//! split's block is named by the deployment's id, which resolves the call once the device reads
+//! it (docs/spec/sync/hosted.yaml, Resolved), and the outline and the page end holding the
+//! deployment's blocks. As the check splits again the moment the outline shows the last split
+//! settled, the eager cases run the next split then, the core's other frames still unanswered,
+//! answered one at a time or together (`Socket::batched`); the early cases hand each mutation's
+//! transition before its response, as Convex's sync worker does when a query its commit
+//! invalidated reran first. A block still named, or a forwarded one never named, once the core
+//! and the deployment quiet waits on an event that never comes.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreEffect, CoreInput};
-use value::{Object, Value};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use value::{Minted, Object, Value};
 
 use super::device::{Driven, request};
 use super::heavy::Socket;
@@ -53,10 +58,14 @@ fn shown(driven: &Driven, watch: u32) -> Option<Value> {
 #[derive(Default)]
 struct Refiled {
     /// Each split whose block the outline still named by the id the device minted once its push
-    /// was answered: its write and the outline.
+    /// was answered, or did not name by the deployment's id once its forward was: its write and the
+    /// outline.
     unrefiled: Vec<(String, Vec<String>)>,
     /// Each split the device's own run threw, as a client's promise rejects.
     thrown: Vec<(String, String)>,
+    /// Each split the deployment ran for the device, answering its own id
+    /// (docs/spec/mutations/online.yaml, Deployment).
+    forwarded: Vec<String>,
     outline: usize,
     page: usize,
     deployed: usize,
@@ -67,9 +76,10 @@ impl Refiled {
     fn pass(&self) -> bool {
         self.unrefiled.is_empty()
             && self.failures.is_empty()
+            && self.forwarded == ["forwarded"]
             && [self.outline, self.page, self.deployed]
                 .iter()
-                .all(|blocks| *blocks == AFTER as usize + 1)
+                .all(|blocks| *blocks == AFTER as usize + 3)
     }
 }
 
@@ -162,9 +172,17 @@ struct Case {
     answered: Answered,
 }
 
-/// Answers the core as `case` does until its outline names `created` no more, as the check's next
-/// split runs once it does, a held scheduler's jobs run only once nothing else is asked: whether it
-/// named `created` still once the core and the deployment quieted.
+/// Whether the outline shows the split that answered `created` settled: a block the device minted
+/// gone from it, and one the deployment ran the split for named in it, its fold following the
+/// call's answer (docs/spec/sync/hosted.yaml, Resolved; docs/spec/fields/sequencer.yaml, Lag).
+fn landed(driven: &Driven, created: &str) -> bool {
+    let named = shown(driven, 1).is_some_and(|value| ids(&value).iter().any(|id| id == created));
+    named == Minted::decode(created).is_none()
+}
+
+/// Answers the core as `case` does until its outline shows the split that answered `created`
+/// settled (`landed`), as the check's next split runs once it does, a held scheduler's jobs run
+/// only once nothing else is asked: whether it did not once the core and the deployment quieted.
 fn eager(
     socket: &mut Socket,
     driven: &mut Driven,
@@ -172,8 +190,7 @@ fn eager(
     case: &Case,
 ) -> Result<bool, String> {
     loop {
-        let outline = shown(driven, 1).map_or_default(|value| ids(&value));
-        if !outline.iter().any(|id| id == created) {
+        if landed(driven, created) {
             return Ok(false);
         }
         let answered = match case.answered {
@@ -185,6 +202,50 @@ fn eager(
         }
         if !case.scheduled || !socket.freed(driven)? {
             return Ok(true);
+        }
+    }
+}
+
+/// Calls `papers:split` of the block `id` under the control row `gate`: the call.
+fn split(driven: &mut Driven, id: &str, gate: u32) -> Result<u32, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "papers:split",
+            &object(&[
+                ("id", Value::String(id.to_owned())),
+                ("at", Value::Float64(1.0)),
+                ("base", Value::String("ab".to_owned())),
+                ("gate", Value::Float64(f64::from(gate))),
+            ]),
+        ),
+    }])?;
+    Ok(call)
+}
+
+/// Answers the core as `case` does until the call `call` settles, as the check awaits each split:
+/// one the deployment runs for the device settles only once its answer comes back.
+fn resolved(
+    socket: &mut Socket,
+    driven: &mut Driven,
+    call: u32,
+    case: &Case,
+) -> Result<Option<CoreAnswer>, String> {
+    loop {
+        if let Some(answer) = driven.settled(call) {
+            return Ok(Some(answer));
+        }
+        let answered = match case.answered {
+            Answered::Batched => socket.batched(driven)?,
+            Answered::Quiet | Answered::Stepped => socket.step(driven)?,
+        };
+        if answered {
+            continue;
+        }
+        if !case.scheduled || !socket.freed(driven)? {
+            return Ok(driven.settled(call));
         }
     }
 }
@@ -206,40 +267,43 @@ fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled
         }
         let mut out = Refiled::default();
         let mut last = first;
-        let writes = [("refused", 0), ("unwritten", 1)]
+        let writes = [("refused", 0), ("unwritten", 1), ("forwarded", 2)]
             .into_iter()
             .chain(std::iter::repeat_n(("after", 2), AFTER as usize));
         for (write, gate) in writes {
-            let created = driven.call(
-                CallKind::Mutation,
-                "papers:split",
-                &object(&[
-                    ("id", Value::String(last.clone())),
-                    ("at", Value::Float64(1.0)),
-                    ("base", Value::String("ab".to_owned())),
-                    ("gate", Value::Float64(f64::from(gate))),
-                ]),
-            );
+            if write == "forwarded" {
+                last = unheld(&mut socket, &paper)?;
+            }
+            let call = split(&mut driven, &last, gate)?;
             if !eagerly {
                 socket.answer(&mut driven)?;
                 if scheduled {
                     socket.release(&mut driven)?;
                 }
             }
-            let created = match created {
-                Ok(Some(Value::String(created))) => created,
-                Ok(_) => continue,
-                Err(error) => {
-                    out.thrown.push((write.to_owned(), error));
+            let created = match resolved(&mut socket, &mut driven, call, case)? {
+                Some(CoreAnswer::Returned { value }) => match Value::decode(&value) {
+                    Ok(Value::String(created)) => created,
+                    _ => continue,
+                },
+                Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                    out.thrown.push((write.to_owned(), failure.message));
+                    continue;
+                }
+                _ => {
+                    out.thrown.push((write.to_owned(), "unsettled".to_owned()));
                     continue;
                 }
             };
-            let named = if eagerly {
+            if Minted::decode(&created).is_none() {
+                out.forwarded.push(write.to_owned());
+            }
+            let unsettled = if eagerly {
                 eager(&mut socket, &mut driven, &created, case)?
             } else {
-                shown(&driven, 1).is_some_and(|value| ids(&value).contains(&created))
+                !landed(&driven, &created)
             };
-            if named {
+            if unsettled {
                 let outline = shown(&driven, 1).map_or_default(|value| ids(&value));
                 out.unrefiled.push((write.to_owned(), outline));
             }
@@ -277,6 +341,25 @@ fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled
     socket.close();
     drop(driven);
     ran
+}
+
+/// A block the deployment appends to the paper's body, which the device holds no row of until a
+/// page delivers it: a split of it runs nothing on the device, and the deployment decides it
+/// (docs/spec/mutations/online.yaml, Unheld).
+fn unheld(socket: &mut Socket, paper: &str) -> Result<String, String> {
+    let seeded = socket.write(
+        "papers:seed",
+        &serde_json::json!({ "paper": paper, "texts": ["ab"] }),
+    )?;
+    let block = seeded[0]
+        .as_str()
+        .ok_or_else(|| format!("papers:seed answered {seeded}"))?
+        .to_owned();
+    socket.write(
+        "papers:order",
+        &serde_json::json!({ "paper": paper, "ids": [block] }),
+    )?;
+    Ok(block)
 }
 
 fn deployed(socket: &mut Socket, paper: &str) -> Result<usize, String> {
@@ -332,6 +415,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "case": case.name,
                         "unrefiled": refiled.unrefiled,
                         "thrown": refiled.thrown,
+                        "forwarded": refiled.forwarded,
                         "outline": refiled.outline,
                         "page": refiled.page,
                         "deployed": refiled.deployed,
@@ -354,7 +438,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "every block a split created leaves a held outline by its minted id once its push is answered, and the outline and page end holding the deployment's blocks",
+            "gate": "every block a split created on the device leaves a held outline by its minted id once its push is answered, a forwarded split's block is named by the deployment's id, and the outline and page end holding the deployment's blocks",
             "red": red,
             "pass": pass,
         })

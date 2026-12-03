@@ -64,7 +64,8 @@
 //! - `spread <pack> <socket> [dir]`: the `spread` check's first device, a child placed offline
 //!   by a device action beside keystrokes, over the same deployment (`spread.rs`).
 //! - `refiled <pack> <socket> [dir]`: the `stored` check's held page stage, splits refused, left
-//!   unwritten and applied, each block leaving the outline by its minted id (`refiled.rs`).
+//!   unwritten, forwarded and applied, each block the device minted leaving the outline by that id
+//!   and the forwarded one named by the deployment's (`refiled.rs`).
 //! - `unread <pack> <socket> [dir]`: an offline write on a held field no write had started, which
 //!   another client then starts, over the same deployment (`unread.rs`).
 //! - `removed <pack> <socket> [dir]`: a held text another client removes after the device's write

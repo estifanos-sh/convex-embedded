@@ -23,6 +23,7 @@ import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml
 import type { Bind, One } from "../../../docs/spec/files/upload.yaml";
 import type { Downloads, Missing, Refused } from "../../../docs/spec/files/hosted.yaml";
 import type { Holds } from "../../../docs/spec/queries/watches.yaml";
+import type { Resolved } from "../../../docs/spec/sync/hosted.yaml";
 
 /**
  * Local commits, each a pull, that a device whose downloads keep failing makes once it settles:
@@ -149,7 +150,10 @@ type Folder = {
  * as a screen showing its title does ({@link Unreturned}), and its page and outline makes a split
  * the deployment's replay refuses, one it leaves unwritten, and
  * `AFTER` more, each once the last one's block refiled or left, so it lands while the watches hold
- * their answers: each resolves, and both answer the deployment's blocks ({@link Holds}).
+ * their answers: each resolves, and both answer the deployment's blocks ({@link Holds}). A split
+ * the deployment runs for the device (a run that threw there, or one naming a row it does not
+ * hold) answers the deployment's own id: that block never refiles, and the next split waits for the
+ * outline to name it, its fold following the call's answer ({@link Resolved}).
  * In step 11 a device whose every transfer is refused at connect, uploads and downloads alike, as an
  * Android emulator's loopback refuses a backend's URL naming its host, holds a row naming a file the
  * deployment stored and places its own file by a device-only action calling `attachments:attach`
@@ -754,13 +758,15 @@ export class StoredCheck {
       outlineMoved();
       if (pageShows()) pageMatched();
     });
-    const refiled = (block: string) =>
-      new Promise<void>((resolve) => {
+    const refiled = (block: string) => {
+      const minted = Minted.owner(block) !== undefined;
+      return new Promise<void>((resolve) => {
         outlineMoved = () => {
-          if (shownOutline?.includes(block) === false) resolve();
+          if (shownOutline !== undefined && shownOutline.includes(block) !== minted) resolve();
         };
         outlineMoved();
       });
+    };
     const matched = () =>
       new Promise<void>((resolve) => {
         pageMatched = resolve;
@@ -776,7 +782,7 @@ export class StoredCheck {
     let created: string | undefined;
     const timed = async (write: string, gate: number) => {
       if (created !== undefined)
-        await bounded("the last split's block to refile", refiled(created));
+        await bounded("the last split's block to refile or land", refiled(created));
       const from = performance.now();
       await bounded(
         `the ${write} split to resolve`,
