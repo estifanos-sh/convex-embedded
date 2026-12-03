@@ -197,11 +197,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               };
               entry?: { counter: number; nonce: string };
               field: string;
-              framed?: { absent?: true; base: number; row: string };
+              framed?: {
+                absent?: true;
+                base: number;
+                row: string;
+                stored: number;
+              };
               job?: string;
               kind: any;
               left?: string;
               level?: number;
+              logged: number;
               name: string;
               named?: {
                 index: number;
@@ -224,6 +230,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>
           >;
           keep: { bytes: number; documents: number };
+          marks: {
+            deployed?: number;
+            forget: Array<Array<string>>;
+            held?: number;
+            rows: Array<
+              Array<{
+                adoption?: {
+                  digest: string;
+                  index: number;
+                  value: any;
+                  writer: string;
+                };
+                field: string;
+                last: number;
+                level?: number;
+                rowId: string;
+                stood?: number;
+              }>
+            >;
+            trusted?: { logged: null | number; stamp: string };
+            verdicts: Array<
+              Array<{
+                bare?: Array<
+                  Array<{ digest: string; field: string; own?: number }>
+                >;
+                counter: number;
+                held?: {
+                  code?: string;
+                  corrections?: Array<
+                    Array<{ at: number; correction: ArrayBuffer }>
+                  >;
+                  each: string;
+                };
+              }>
+            >;
+            writer: string;
+          };
         },
         Array<
           Array<{
@@ -329,6 +372,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deployed?: number;
           forget: Array<Array<string>>;
           held?: number;
+          marked?: true;
           rows: Array<
             Array<{
               adoption?: {
