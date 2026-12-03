@@ -155,7 +155,7 @@ impl Containers {
         let answered = self
             .records
             .values()
-            .filter(|record| record.phase == Phase::Sent)
+            .filter(|record| record.phase == Phase::Sent || record.answered)
             .map(|record| record.counter)
             .max();
         let own = self.own.take();

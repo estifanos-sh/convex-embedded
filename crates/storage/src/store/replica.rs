@@ -190,9 +190,10 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Sealed: a sealed writer leaves `replica` once no field holds a
-    /// row of it, which the store's own rows of it are while any is owed, unlanded or deferred;
-    /// whether any left. One walk of the rows no field has answered, at a seal's answer and an
-    /// open, and none while no writer is sealed.
+    /// row or record of it: a log's row of it owed, unlanded or deferred, or a held field's
+    /// pending record; whether any left. One walk of each, the rows no log has answered and the
+    /// held fields' pending records, at a seal's answer and an open, and none while no writer is
+    /// sealed.
     fn replica_left(
         &self,
         identity: &str,
@@ -207,9 +208,18 @@ impl Txn<'_> {
         if sealed.is_empty() {
             return Ok(false);
         }
-        let holding = self
-            .driver
-            .keys(&mut |keys| keys.field_pending_writers(identity, &sealed))?;
+        let holding = self.driver.keys(&mut |keys| {
+            let mut holding = keys.field_pending_writers(identity, &sealed)?;
+            let rest: Vec<Writer> = sealed
+                .iter()
+                .filter(|writer| !holding.contains(writer))
+                .copied()
+                .collect();
+            if !rest.is_empty() {
+                holding.extend(keys.held_writers(identity, &rest)?);
+            }
+            Ok(holding)
+        })?;
         let before = replica.retired.len();
         replica.retired.retain(|retired| {
             !retired.sealed || holding.contains(&Writer::replica(&Hex::encode(&retired.id)))

@@ -423,7 +423,7 @@ impl Chars {
         let sent = self
             .records
             .values()
-            .filter(|record| record.phase == Phase::Sent)
+            .filter(|record| record.phase == Phase::Sent || record.answered)
             .map(|record| record.counter)
             .max();
         if self.owners.writer != Some(fresh)

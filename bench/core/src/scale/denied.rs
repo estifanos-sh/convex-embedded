@@ -24,7 +24,12 @@
 //! store's writer and the store, closed clean, copied, its other copy then pushing a write to a
 //! third note at the counter the store's own write to it takes next, so the store's push is
 //! answered `taken` and it rotates before the reset, idle, the writes standing under the writer it
-//! retired (sync/reclaim.yaml, Rotate). Judged: the store keeps one `rejected` revision for
+//! retired (sync/reclaim.yaml, Rotate); `retaken`, `taken` with the held texts' writes alone and
+//! the core closed and reopened between the rotation and the reset, so no row of a log holds the
+//! retired writer and only the held texts' records keep it (sync/reclaim.yaml, Sealed);
+//! `resealed`, the held texts' writes alone, the core ended with no close once they are answered,
+//! and the reopened store online, its call naming the retired writer answered, before the reset
+//! (sync/reclaim.yaml, Fresh, Sealed). Judged: the store keeps one `rejected` revision for
 //! each write the reset cleared untold and none more (principles.NoLoss, principles.Typed), and no
 //! push stays queued.
 
@@ -42,6 +47,8 @@ const REVISIONS: &str = "__e_revisions";
 /// The device's writes the reset clears untold: a wedged held text, a wedged rich text, a flipped
 /// held text.
 const WRITES: u64 = 3;
+/// The device's writes to its held texts alone, the wedged and the flipped.
+const HELD: u64 = 2;
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -50,6 +57,8 @@ enum Case {
     Crashed,
     Rotated,
     Taken,
+    Retaken,
+    Resealed,
 }
 
 impl Case {
@@ -60,6 +69,7 @@ impl Case {
         match self {
             Self::Online | Self::Reopened | Self::Crashed | Self::Taken => WRITES,
             Self::Rotated => 1,
+            Self::Retaken | Self::Resealed => HELD,
         }
     }
 
@@ -70,6 +80,8 @@ impl Case {
             Self::Crashed => "crashed",
             Self::Rotated => "rotated",
             Self::Taken => "taken",
+            Self::Retaken => "retaken",
+            Self::Resealed => "resealed",
         }
     }
 }
@@ -133,8 +145,8 @@ fn typed(socket: &mut Socket) -> Result<(String, String), String> {
 fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, String> {
     match case {
         Case::Rotated => return rotated(pack, program, dir),
-        Case::Taken => return taken(pack, program, dir),
-        Case::Online | Case::Reopened | Case::Crashed => {}
+        Case::Taken | Case::Retaken => return taken(pack, program, dir, case),
+        Case::Online | Case::Reopened | Case::Crashed | Case::Resealed => {}
     }
     let path = dir.join(case.name());
     let (mut driven, root) = Driven::prepared(pack, None, &path, true, &|_| Ok(()))?;
@@ -148,7 +160,20 @@ fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, S
             &mut socket,
             &[&wedged, &flipped].map(String::as_str),
         )?;
-        wrote(&mut driven, &mut socket, &wedged, &flipped)?;
+        let rich = !matches!(case, Case::Resealed);
+        pushed(
+            &mut driven,
+            &mut socket,
+            (wedged.as_str(), flipped.as_str()),
+            rich,
+        )?;
+        if matches!(case, Case::Resealed) {
+            driven = relaunched(driven, case, &path, &root)?;
+            online(&mut driven, &mut socket)?;
+            driven.drive(vec![CoreInput::Network { online: false }])?;
+            socket.answer(&mut driven)?;
+        }
+        reset(&mut socket, &wedged, &flipped)?;
         if matches!(case, Case::Reopened | Case::Crashed) {
             driven = relaunched(driven, case, &path, &root)?;
         }
@@ -182,37 +207,39 @@ fn wrote(
     wedged: &str,
     flipped: &str,
 ) -> Result<(), String> {
-    pushed(driven, socket, wedged, flipped)?;
+    pushed(driven, socket, (wedged, flipped), true)?;
     reset(socket, wedged, flipped)
 }
 
-/// The device's three writes, offline, pushed with the deployment's scheduler held and answered
-/// before it goes offline again.
+/// The device's writes, offline, pushed with the deployment's scheduler held and answered before
+/// it goes offline again: the held texts', and with `rich` the rich text's.
 fn pushed(
     driven: &mut Driven,
     socket: &mut Socket,
-    wedged: &str,
-    flipped: &str,
+    (wedged, flipped): (&str, &str),
+    rich: bool,
 ) -> Result<(), String> {
     driven.call(
         CallKind::Mutation,
         "notes:retitle",
         &object(&[id(wedged), ("title", Value::String("wedged".to_owned()))]),
     )?;
-    driven.call(
-        CallKind::Mutation,
-        "notes:write",
-        &object(&[
-            id(wedged),
-            (
-                "body",
-                object(&[
-                    ("text", Value::String("wedged".to_owned())),
-                    ("marks", Value::Array(Vec::new())),
-                ]),
-            ),
-        ]),
-    )?;
+    if rich {
+        driven.call(
+            CallKind::Mutation,
+            "notes:write",
+            &object(&[
+                id(wedged),
+                (
+                    "body",
+                    object(&[
+                        ("text", Value::String("wedged".to_owned())),
+                        ("marks", Value::Array(Vec::new())),
+                    ]),
+                ),
+            ]),
+        )?;
+    }
     driven.call(
         CallKind::Mutation,
         "notes:retitle",
@@ -382,10 +409,11 @@ fn rotated(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
 /// The `taken` case: the three writes answered under the store's writer, then the store closed
 /// clean and copied; the first copy, reopened, pushes a write to a third note at the next counter,
 /// which the second's own write to it then takes, so the second's push is answered `taken` and it
-/// rotates; the reset then begins and ends while it idles.
-fn taken(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
-    let path = dir.join(Case::Taken.name());
-    let copy = dir.join("taken-copy");
+/// rotates; the reset then begins and ends while it idles. In `retaken`, the held texts' writes
+/// alone, and the core closed and reopened after the rotation.
+fn taken(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, String> {
+    let path = dir.join(case.name());
+    let copy = dir.join(format!("{}-copy", case.name()));
     std::fs::remove_dir_all(&copy).ok();
     let (mut driven, root) = Driven::prepared(pack, None, &path, true, &|_| Ok(()))?;
     start(&mut driven, &root)?;
@@ -399,7 +427,13 @@ fn taken(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
             &mut socket,
             &[&wedged, &flipped, &spare].map(String::as_str),
         )?;
-        pushed(&mut driven, &mut socket, &wedged, &flipped)?;
+        let rich = matches!(case, Case::Taken);
+        pushed(
+            &mut driven,
+            &mut socket,
+            (wedged.as_str(), flipped.as_str()),
+            rich,
+        )?;
         let step = closed(driven)?;
         copied(&path, &copy)?;
         let db = |at: &Path| at.join("device.db").to_string_lossy().into_owned();
@@ -421,6 +455,11 @@ fn taken(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
         socket.answer(&mut driven)?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
+        if matches!(case, Case::Retaken) {
+            let step = closed(driven)?;
+            driven = Driven::after(&db(&copy), true, 10, step + 1)?;
+            start(&mut driven, &root)?;
+        }
         reset(&mut socket, &wedged, &flipped)?;
         online(&mut driven, &mut socket)?;
         Ok(driven)
@@ -492,6 +531,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Case::Crashed,
         Case::Rotated,
         Case::Taken,
+        Case::Retaken,
+        Case::Resealed,
     ]
     .into_iter()
     .filter(|case| only.is_none_or(|only| only == case.name()))
@@ -522,7 +563,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "the device's answered writes a reset cleared untold, a wedged held text, a wedged rich text and a flip it never read, are each kept rejected and nothing more, learned idle online, across a reopen before the identity answer, across a crash that retired their writer, across a rotation while the identity read stood, and across a rotation that retired their writer",
+            "gate": "the device's answered writes a reset cleared untold, a wedged held text, a wedged rich text and a flip it never read, are each kept rejected and nothing more, learned idle online, across a reopen before the identity answer, across a crash that retired their writer, across a rotation while the identity read stood, across a rotation that retired their writer, and across a reopen that found a retired writer only held texts hold",
             "red": red,
             "pass": red.is_empty(),
         })

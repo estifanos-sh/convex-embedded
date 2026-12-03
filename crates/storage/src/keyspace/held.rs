@@ -8,13 +8,15 @@
 //! - records: `[FieldHeldRecords]…[place][counter]` → a pending record as its row holds it, by its
 //!   dot: place 0 this device's own, `1 + m` session member `m`'s.
 
+use sequence::Writer;
+
 use super::Keys;
 use super::documents::read_id;
 use super::fields::{FieldPlace, Place};
 use super::names::Kind;
 use super::table::Table;
 use crate::error::StorageError;
-use crate::held::{Doc, Dot, Flush, Place as Author, Stored};
+use crate::held::{Doc, Dot, Draft, Flush, Kept, Place as Author, Stored, Writing};
 
 impl Keys<'_> {
     fn held_doc_key(
@@ -141,6 +143,70 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    /// Those of `writers` some held field of `identity` holds an own pending record of, answered
+    /// or not, each once, by the writer the record was minted under (docs/spec/sync/reclaim.yaml,
+    /// Owners): a walk of the identity's pending records, ended once every one of `writers` was
+    /// seen.
+    pub(crate) fn held_writers(
+        &self,
+        identity: &str,
+        writers: &[Writer],
+    ) -> Result<Vec<Writer>, StorageError> {
+        let mut places: Vec<Vec<u8>> = Vec::new();
+        self.range(
+            self.scoped(Table::FieldHeldRecords, identity)?,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let rest = fields.rest();
+                let table = self.named(Kind::Table, fields.ordinal()?)?;
+                read_id(&mut fields, &table)?;
+                fields.ordinal()?;
+                let place = rest
+                    .len()
+                    .checked_sub(fields.rest().len())
+                    .and_then(|at| rest.get(..at))
+                    .unwrap_or_default();
+                if fields.ordinal()? == 0 && places.last().map(Vec::as_slice) != Some(place) {
+                    places.push(place.to_vec());
+                }
+                Ok(true)
+            },
+        )?;
+        let mut holding = Vec::new();
+        for place in places {
+            let head = self.scoped(Table::FieldHeld, identity)?.fixed(&place);
+            let Some(head) = self.read(head)? else {
+                continue;
+            };
+            let containers = Writing::decode(&head)?.containers;
+            let own = self
+                .scoped(Table::FieldHeldRecords, identity)?
+                .fixed(&place)
+                .ordinal(0);
+            self.range(own, None, lsm::Order::Asc, usize::MAX, &mut |_, bytes| {
+                let writer = if containers {
+                    Draft::decode(bytes).map(|record| record.writer)
+                } else {
+                    Kept::decode(bytes).map(|record| record.writer)
+                }
+                .map_err(|refusal| unread("a held record", &refusal))?;
+                if let Some(writer) = writer
+                    && writers.contains(&writer)
+                    && !holding.contains(&writer)
+                {
+                    holding.push(writer);
+                }
+                Ok(holding.len() < writers.len())
+            })?;
+            if holding.len() == writers.len() {
+                break;
+            }
+        }
+        Ok(holding)
+    }
+
     /// Takes the held field out of the store.
     pub(crate) fn held_clear(&mut self, place: Place<'_>) -> Result<(), StorageError> {
         let key = self.place(Table::FieldHeld, place)?;
@@ -162,5 +228,16 @@ fn unheld(what: &'static str) -> StorageError {
         expected: what,
         index: 0,
         got: "no such entry".to_owned(),
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unread(what: &'static str, refusal: &value::Refusal) -> StorageError {
+    StorageError::Decode {
+        expected: what,
+        index: 0,
+        got: refusal.to_string(),
     }
 }

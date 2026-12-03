@@ -2012,7 +2012,7 @@ impl Held {
             let held = field(fields, name)?;
             let minted: Vec<i64> = held
                 .recorded()
-                .filter(|record| record.phase == Phase::Minted)
+                .filter(|record| record.phase == Phase::Minted && !record.answered)
                 .map(|record| record.counter)
                 .collect();
             for counter in minted {
