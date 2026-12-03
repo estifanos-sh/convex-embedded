@@ -169,17 +169,29 @@ impl Driven {
     }
 
     /// The core installs `root`, handed `with` in the same exchange, and starts.
-    fn started(mut self, root: String, with: Vec<CoreInput<'static>>) -> Result<Self, String> {
-        let options = remote_options(&root)?;
+    fn started(self, root: String, with: Vec<CoreInput<'static>>) -> Result<Self, String> {
+        self.begun(root, with, true)
+    }
+
+    /// The core installs `root`, handed `with` in the same exchange, and starts replicating when
+    /// `online`; offline it runs on its store alone, as a host given no deployment does.
+    fn begun(
+        mut self,
+        root: String,
+        with: Vec<CoreInput<'static>>,
+        online: bool,
+    ) -> Result<Self, String> {
         if let Some(failure) = self.install(root.clone(), None, with)? {
             return Err(format!("install: {}", failure.message));
         }
+        let mut inputs = vec![CoreInput::Jobs { local: true }];
+        if online {
+            let options = remote_options(&root)?;
+            let call = self.next_call();
+            inputs.push(CoreInput::Start { call, options });
+        }
         self.root = Some(root);
-        let call = self.next_call();
-        self.drive(vec![
-            CoreInput::Jobs { local: true },
-            CoreInput::Start { call, options },
-        ])?;
+        self.drive(inputs)?;
         Ok(self)
     }
 
@@ -192,6 +204,38 @@ impl Driven {
             .map_err(|error| error.to_string())?;
         *self = Self::after(&self.db, self.plays, 8, self.step + 2)?.started(root, Vec::new())?;
         Ok(())
+    }
+
+    /// As [`Self::reopen`], the fresh core drawing on an entropy no other open drew, and
+    /// replicating only when `online`.
+    pub(super) fn relaunch(&mut self, online: bool) -> Result<(), String> {
+        let root = self.root.clone().ok_or("a core that installed no root")?;
+        self.core
+            .close(now(self.step + 1))
+            .map_err(|error| error.to_string())?;
+        let fresh = Self::drawing(&self.db, self.plays, entropy(), self.step + 2)?;
+        *self = fresh.begun(root, Vec::new(), online)?;
+        Ok(())
+    }
+
+    /// A core over `pack` at `path` keeping its sockets, its store laid out and its core opened on
+    /// entropies no other open drew: a device of its own beside others on one deployment, online.
+    pub(super) fn apart(pack: &str, path: &Path) -> Result<Self, String> {
+        std::fs::remove_dir_all(path).ok();
+        std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
+        let placed = placing(pack, None, &path.join("pack"))?;
+        let db = path.join("device.db").to_string_lossy().into_owned();
+        {
+            let schema = schema(&placed)?;
+            let store =
+                storage::EmbeddedStore::open(&db, "", SIGNED_OUT, entropy(), crate::KEY, now(1))
+                    .map_err(|error| error.to_string())?;
+            store
+                .migration()
+                .prepare(&schema)
+                .map_err(|error| error.to_string())?;
+        }
+        Self::drawing(&db, true, entropy(), 1)?.started(placed.root, Vec::new())
     }
 
     /// A core over `pack` placed at `path`, its manifest read from `manifest` when one is named,
@@ -259,7 +303,12 @@ impl Driven {
     }
 
     pub(super) fn after(db: &str, plays: bool, seed: u8, step: u32) -> Result<Self, String> {
-        let core = Core::open(db, "", SIGNED_OUT, [seed; 32], crate::KEY, now(step))
+        Self::drawing(db, plays, [seed; 32], step)
+    }
+
+    /// A core over the store at `db` opened at `step`, drawing on `seed`.
+    fn drawing(db: &str, plays: bool, seed: [u8; 32], step: u32) -> Result<Self, String> {
+        let core = Core::open(db, "", SIGNED_OUT, seed, crate::KEY, now(step))
             .map_err(|error| error.to_string())?;
         Ok(Self {
             core,

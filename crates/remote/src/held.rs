@@ -2287,9 +2287,7 @@ fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
             let (Value::String(text), None) = (&value, &chars.raw) else {
                 return Ok(());
             };
-            let (router, chunks, maps) = Chars::first(text, &storage::held::BOUND)?;
-            lay_text(chars, own, router, &chunks, maps)?;
-            chars.origin = Some(digest);
+            seed_text(chars, own, text, digest)?;
         }
         Field::Kinds(containers) => containers.rebirth(&value, name, (own, bare))?,
     }
@@ -2377,10 +2375,7 @@ fn bare(
             let (Value::String(text), None) = (&left, &chars.raw) else {
                 return Ok((settled, Vec::new()));
             };
-            let (router, chunks, maps) = Chars::first(text, &storage::held::BOUND)?;
-            chars.realign(&router, &chunks)?;
-            lay_text(chars, own, router, &chunks, maps)?;
-            chars.origin = Some(digest);
+            seed_text(chars, own, text, digest)?;
             Vec::new()
         }
         Field::Kinds(containers) => containers.reborn(&left, name, (own, bare))?,
@@ -2570,6 +2565,19 @@ fn land_text(
         field.realign(&root.router, &chunks)?;
     }
     lay_text(field, own, root.router, &chunks, maps)
+}
+
+/// docs/spec/fields/log.yaml, Born: a text's head becomes the seed of `text`, the row's value of
+/// digest `digest`, the deployment's first state. Its head holds keys no incarnation of that
+/// seed's router ranks (its own folded records' and its old seed's), which [`lay_text`] walks
+/// past, so it aligns them onto the seed first ([`Chars::realign`]): each char the alignment
+/// keeps takes the seed's key, and a folded record's char is never shown beside its seed's.
+fn seed_text(field: &mut Chars, own: Option<u32>, text: &str, digest: u128) -> Out<()> {
+    let (router, chunks, maps) = Chars::first(text, &storage::held::BOUND)?;
+    field.realign(&router, &chunks)?;
+    lay_text(field, own, router, &chunks, maps)?;
+    field.origin = Some(digest);
+    Ok(())
 }
 
 /// A text's head moved to `chunks` under `router`, the maps `maps` joined: each answered chunk

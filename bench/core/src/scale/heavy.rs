@@ -53,6 +53,10 @@ pub(super) struct Socket {
     queued: std::collections::VecDeque<CoreInput<'static>>,
     /// Whether the last frame [`Self::framed`] handed was a mutation's response.
     responded: bool,
+    /// The deployment's session every line speaks for, one a device core, and the socket each
+    /// other session's core last connected.
+    session: u32,
+    seated: BTreeMap<u32, u32>,
 }
 
 impl Socket {
@@ -79,11 +83,24 @@ impl Socket {
             early: false,
             queued: std::collections::VecDeque::new(),
             responded: false,
+            session: 0,
+            seated: BTreeMap::new(),
         })
     }
 
+    /// Speaks for session `session` from here on, a device core of its own beside the others on
+    /// the one deployment: each is handed only its own session's transitions.
+    pub(super) fn seat(&mut self, session: u32) {
+        self.seated.insert(self.session, self.current);
+        self.session = session;
+        self.current = self.seated.get(&session).copied().unwrap_or(u32::MAX);
+    }
+
     fn line(&mut self, line: &str) -> Result<serde_json::Value, String> {
-        writeln!(self.input, "{line}").map_err(|error| error.to_string())?;
+        let mut asked: serde_json::Value =
+            serde_json::from_str(line).map_err(|error| error.to_string())?;
+        asked["session"] = self.session.into();
+        writeln!(self.input, "{asked}").map_err(|error| error.to_string())?;
         let mut answer = String::new();
         self.output
             .read_line(&mut answer)

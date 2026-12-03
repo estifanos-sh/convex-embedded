@@ -2,7 +2,7 @@
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
  * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
- * `papers`, `parts`, `settled`, `spreads` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push` and
+ * `papers`, `parts`, `settled`, `spreads`, `structured` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push` and
  * `embedded:pull`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
@@ -11,6 +11,9 @@
  * run in a mutation of its own and a transition to its commit, each holding every subscribed query
  * whose value it moved.
  *
+ * Each line may name the device core it speaks for (`"session": n`, 0 when absent): every core
+ * holds a session of its own on the one deployment, its query set and version apart, and is handed
+ * only its own session's transitions, another core's commits reaching it by `moved`.
  * One JSON line in on stdin a frame the core sent (`{"frame": text}`), a mutation another client
  * sends over a session of its own (`{"other": text}`), the scheduler held (`{"hold": true}`: each
  * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
@@ -75,6 +78,7 @@ import * as parts from "../linear/convex/parts";
 import * as raw from "../linear/convex/raw";
 import * as reads from "../linear/convex/reads";
 import * as spreads from "../linear/convex/spreads";
+import * as structured from "../linear/convex/structured";
 import * as watch from "../linear/convex/watch";
 import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
@@ -87,6 +91,7 @@ import * as papersTransport from "../linear/convex/_embedded/transport/papers";
 import * as partsTransport from "../linear/convex/_embedded/transport/parts";
 import * as readsTransport from "../linear/convex/_embedded/transport/reads";
 import * as spreadsTransport from "../linear/convex/_embedded/transport/spreads";
+import * as structuredTransport from "../linear/convex/_embedded/transport/structured";
 import * as watchTransport from "../linear/convex/_embedded/transport/watch";
 import * as settledTransport from "../linear/convex/_embedded/transport/settled";
 import * as parented from "../linear/convex/settled";
@@ -101,6 +106,13 @@ import { type Read, Versions } from "./store";
 
 /** The most scheduled job runs one mutation's settle takes, each answered with a transition. */
 const JOBS = 4_000;
+
+/** One sync session: its query set, the version it stands at, and its subscribed queries. */
+interface Session {
+  readonly queries: Map<number, Subscribed>;
+  set: number;
+  ts: number;
+}
 
 interface Subscribed {
   readonly udfPath: string;
@@ -120,9 +132,8 @@ const counted = (frame: Record<string, unknown>, name: string): number => {
 class Socket {
   readonly #store: Versions;
   readonly #registry: Registry;
-  readonly #queries = new Map<number, Subscribed>();
-  #set = 0;
-  #ts = 0;
+  readonly #sessions = new Map<number, Session>();
+  #session: Session = this.#seated(0);
   /** convex-backend `errors/src/lib.rs` `close_frame`: a system error closes with 1011. */
   static readonly INTERNAL = 1011;
   /** The close the last frame was answered with, instead of frames: a mutation whose
@@ -184,6 +195,7 @@ class Socket {
       ["parts", parts, partsTransport],
       ["settled", parented, settledTransport],
       ["spreads", spreads, spreadsTransport],
+      ["structured", structured, structuredTransport],
       ["watch", watch, watchTransport],
     ] as const) {
       for (const [name, registration] of Object.entries(app))
@@ -209,11 +221,23 @@ class Socket {
     return { querySet: set, identity: 0, ts: Socket.#stamp(ts) };
   }
 
+  /** The core's session every later line speaks for: `n` names a device core of its own, so two
+   * devices share the one deployment, each handed only its own session's transitions. */
+  seat(n: number): void {
+    this.#session = this.#seated(n);
+  }
+
+  #seated(n: number): Session {
+    const held = this.#sessions.get(n) ?? { queries: new Map(), set: 0, ts: 0 };
+    this.#sessions.set(n, held);
+    return held;
+  }
+
   /** A new connection: Convex starts its session at the initial version, every count zero. */
   connect(): string[] {
-    this.#queries.clear();
-    this.#set = 0;
-    this.#ts = 0;
+    this.#session.queries.clear();
+    this.#session.set = 0;
+    this.#session.ts = 0;
     return [];
   }
 
@@ -261,7 +285,7 @@ class Socket {
     for (const change of Array.isArray(changes) ? changes : []) {
       const queryId = counted(Object(change), "queryId");
       if (Reflect.get(Object(change), "type") === "Remove") {
-        this.#queries.delete(queryId);
+        this.#session.queries.delete(queryId);
         modifications.push({ type: "QueryRemoved", queryId });
         continue;
       }
@@ -270,23 +294,23 @@ class Socket {
         udfPath: String(Reflect.get(Object(change), "udfPath")),
         args: jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
       };
-      this.#queries.set(queryId, query);
+      this.#session.queries.set(queryId, query);
       modifications.push({ queryId, ...(await this.#run(query)) });
     }
     const added = new Set(modifications.map((change) => Reflect.get(Object(change), "queryId")));
-    for (const [queryId, query] of this.#queries) {
+    for (const [queryId, query] of this.#session.queries) {
       if (added.has(queryId)) continue;
       const was = query.value;
       const ran = await this.#run(query);
       if (query.value !== was) modifications.push({ queryId, ...ran });
     }
-    this.#set = next;
-    const start = this.#ts;
-    this.#ts = Math.max(this.#store.now, this.#ts);
+    this.#session.set = next;
+    const start = this.#session.ts;
+    this.#session.ts = Math.max(this.#store.now, this.#session.ts);
     const text = JSON.stringify({
       type: "Transition",
       startVersion: this.#version(base, start),
-      endVersion: this.#version(next, this.#ts),
+      endVersion: this.#version(next, this.#session.ts),
       modifications,
     });
     return [text];
@@ -443,18 +467,18 @@ class Socket {
 
   /** A transition to the newest commit, holding each subscribed query whose value it moved. */
   async #transition(): Promise<string> {
-    const start = this.#ts;
-    this.#ts = Math.max(this.#store.now, this.#ts);
+    const start = this.#session.ts;
+    this.#session.ts = Math.max(this.#store.now, this.#session.ts);
     const modifications: JSONValue[] = [];
-    for (const [queryId, query] of this.#queries) {
+    for (const [queryId, query] of this.#session.queries) {
       const was = query.value;
       const ran = await this.#run(query);
       if (query.value !== was) modifications.push({ queryId, ...ran });
     }
     return JSON.stringify({
       type: "Transition",
-      startVersion: this.#version(this.#set, start),
-      endVersion: this.#version(this.#set, this.#ts),
+      startVersion: this.#version(this.#session.set, start),
+      endVersion: this.#version(this.#session.set, this.#session.ts),
       modifications,
     });
   }
@@ -575,6 +599,8 @@ Object.assign(console, { log: said, info: said, warn: said, error: said });
 for await (const line of createInterface({ input: process.stdin })) {
   if (line === "") continue;
   const asked: unknown = JSON.parse(line);
+  const seated: unknown = Reflect.get(Object(asked), "session");
+  socket.seat(typeof seated === "number" ? seated : 0);
   const frame: unknown = Reflect.get(Object(asked), "frame");
   const other: unknown = Reflect.get(Object(asked), "other");
   const failing: unknown = Reflect.get(Object(asked), "fail");
