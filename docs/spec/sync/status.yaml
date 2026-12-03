@@ -58,6 +58,15 @@ Hosts:
     client alone.
   from: [Facts, Inflight, principles.Events]
 
+Paused:
+  rule: >-
+    A replication tick's pending says what the session waits on to sign in: `token` while a token
+    it asked of the provider holding it is unanswered, for its next connection or for an identity
+    read (sync/auth/claims.yaml, Frozen); `identity` while the deployment has yet to answer whom its
+    token names (sync/auth/switch.yaml, Paused); none otherwise. The `remote.tick` span carries it as
+    `queued.paused`. It is reported, never waited on or decided by.
+  from: [Derived, sync/auth/switch.Paused, principles.Events]
+
 Protocol:
   rule: >-
     The status says whether the deployment is of another wire contract (`mismatched`, held by

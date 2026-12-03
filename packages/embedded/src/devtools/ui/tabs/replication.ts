@@ -7,6 +7,7 @@ import {
   alerts,
   count,
   retainedRevisions,
+  text,
   tick,
   troubled,
   type RetainedRevision,
@@ -97,6 +98,7 @@ export class ReplicationTab implements Tab {
     const selected = events.find((span) => span.id === this.selected);
     const ticks = all.filter(tick);
     const { status } = this.client[handle].connection.get().replication;
+    const paused = text(ticks[0]?.attributes, "queued.paused");
     this.toolbar.replaceChildren(
       segmented(
         FILTERS,
@@ -113,6 +115,7 @@ export class ReplicationTab implements Tab {
         "span",
         { className: "ce-status" },
         badge(status, connectionTone(status)),
+        paused === "" ? null : badge(`waiting to sign in: ${paused}`, "pending"),
         ` ${ticks.length} tick${ticks.length === 1 ? "" : "s"} retained`,
       ),
     );
@@ -202,6 +205,7 @@ export class ReplicationTab implements Tab {
           const ticked = tick(span);
           const retained = retainedRevisions(span).length;
           const cell = (value: number) => (ticked ? String(value) : "");
+          const paused = text(a, "queued.paused");
           return el(
             "tr",
             {
@@ -228,9 +232,9 @@ export class ReplicationTab implements Tab {
             }),
             el("td", { text: cell(count(a, "rows_applied")) }),
             el("td", {
-              className: count(a, "queued.mutations") > 0 ? "ce-cell-warn" : "",
+              className: count(a, "queued.mutations") > 0 || paused !== "" ? "ce-cell-warn" : "",
               text: ticked
-                ? `${count(a, "queued.mutations")}/${count(a, "queued.inflight")}/${count(a, "queued.uploads")}`
+                ? `${count(a, "queued.mutations")}/${count(a, "queued.inflight")}/${count(a, "queued.uploads")}${paused === "" ? "" : ` · ${paused}`}`
                 : "",
             }),
             el("td", {

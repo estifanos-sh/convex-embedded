@@ -43,6 +43,7 @@ function attributes(tick: RemoteTick): Attributes {
     "queued.settlements": tick.pending?.settlements,
     "queued.uploads": tick.pending?.uploads,
     "queued.scope": tick.pending?.scope,
+    "queued.paused": tick.pending?.paused ?? undefined,
   };
 }
 

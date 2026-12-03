@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand, TickEvent};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Paused, Stand, TickEvent};
 use storage::EmbeddedStore;
 use value::{Object, Value};
 
@@ -157,6 +157,10 @@ struct Deployment {
     connects: u64,
     /// Whether a mutation of the deployment's own is answered, committed at the next transition.
     answering: bool,
+    /// The provider whose page froze: the token reads asked of it are never answered.
+    frozen: Option<u32>,
+    /// The provider of every token read the core asked, in order.
+    asks: Vec<u32>,
 }
 
 impl Deployment {
@@ -193,6 +197,8 @@ impl Deployment {
             failed: 0,
             connects: 0,
             answering: false,
+            frozen: None,
+            asks: Vec::new(),
         }
     }
 
@@ -427,7 +433,14 @@ impl Deployment {
             let mut replies = Vec::new();
             let heard = driven.heard.get_or_insert_with(Vec::new);
             for effect in heard.iter() {
-                if let (CoreEffect::Auth { op, .. }, true) = (effect, self.fault == Fault::Tokens) {
+                let CoreEffect::Auth { op, provider, .. } = effect else {
+                    continue;
+                };
+                self.asks.push(*provider);
+                if self.frozen == Some(*provider) {
+                    continue;
+                }
+                if self.fault == Fault::Tokens {
                     replies.push(CoreInput::Token {
                         op: *op,
                         token: None,
@@ -436,7 +449,7 @@ impl Deployment {
                             message: "the provider failed".to_owned(),
                         }),
                     });
-                } else if let CoreEffect::Auth { op, .. } = effect {
+                } else {
                     let token = if self.tokens.is_empty() {
                         self.token.clone()
                     } else {
@@ -594,6 +607,152 @@ fn start(driven: &mut Driven, root: &str) -> Result<Vec<CoreInput<'static>>, Str
             options: super::device::remote_options(root)?,
         },
     ])
+}
+
+/// A page that holds the session and never answers a token read, and what follows its leave, as
+/// a frozen page's suspend tells its leader (docs/spec/sync/auth/claims.yaml, Frozen).
+struct Handed {
+    /// Token reads asked of the frozen page before it left.
+    stuck: u64,
+    /// Sockets connected before it left.
+    early: u64,
+    /// Token reads asked of the live page in the turns its leave ran.
+    reasked: u64,
+    connects: u64,
+    /// The deployment was authenticated as the live page's user.
+    named: bool,
+    /// What each tick said the session waited on to sign in, a repeat dropped.
+    paused: Vec<Option<Paused>>,
+}
+
+fn attached(driven: &mut Driven, worker: &str) -> Result<u32, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Attach {
+        call,
+        worker: worker.to_owned(),
+        client: worker.to_owned(),
+        hosted: true,
+        carries: true,
+        held: false,
+        reset: false,
+        carried: Vec::new(),
+    }])?;
+    match driven.settled(call) {
+        Some(CoreAnswer::Attached { provider, .. }) => Ok(provider),
+        _ => Err(format!("{worker} attached to no provider")),
+    }
+}
+
+/// E9: two pages replicate, the latest to set its source holding the session; it froze before
+/// answering any token read. Then it leaves. Without `freeze`, the live page alone: the control.
+fn handed(pack: &str, path: &Path, freeze: bool) -> Result<Handed, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
+    if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    driven.heard = Some(Vec::new());
+    let live = attached(&mut driven, "live")?;
+    let mut deployment = Deployment::new(User::A);
+    let mut inputs = vec![source(&mut driven, live)];
+    if freeze {
+        let frozen = attached(&mut driven, "frozen")?;
+        deployment.frozen = Some(frozen);
+        inputs.push(source(&mut driven, frozen));
+    }
+    inputs.extend(start(&mut driven, &root)?);
+    inputs.push(window(1, live));
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let stuck = deployment
+        .asks
+        .iter()
+        .filter(|asked| Some(**asked) == deployment.frozen)
+        .count() as u64;
+    let early = deployment.connects;
+    if freeze {
+        driven.drive(vec![CoreInput::Gone {
+            worker: "frozen".to_owned(),
+        }])?;
+    }
+    let reasked = driven
+        .heard
+        .iter()
+        .flatten()
+        .filter(|effect| matches!(effect, CoreEffect::Auth { provider, .. } if *provider == live))
+        .count() as u64;
+    deployment.settle(&mut driven)?;
+    let mut paused = Vec::new();
+    for effect in driven.heard.iter().flatten() {
+        if let CoreEffect::Tick { tick } = effect
+            && let Some(pending) = &tick.pending
+            && paused.last() != Some(&pending.paused)
+        {
+            paused.push(pending.paused);
+        }
+    }
+    Ok(Handed {
+        paused,
+        stuck,
+        early: if freeze { early } else { 0 },
+        reasked,
+        connects: deployment.connects,
+        named: deployment.user == User::A,
+    })
+}
+
+fn frozen(pack: &str, dir: &Path) -> Result<bool, String> {
+    let frozen = handed(pack, &dir.join("frozen"), true)?;
+    let control = handed(pack, &dir.join("control"), false)?;
+    let held = frozen.stuck > 0
+        && frozen.early == 0
+        && frozen.reasked > 0
+        && frozen.connects == control.connects
+        && frozen.named
+        && frozen.paused.contains(&Some(Paused::Token))
+        && frozen.paused.last() == Some(&None);
+    println!(
+        "{}",
+        super::gate(
+            "E9",
+            "a frozen holder's token read, its page left: asked again of the live page",
+            "token reads asked of the live page in the turns the leave ran",
+            (1, 1),
+            (frozen.reasked, frozen.reasked),
+            &format!(
+                "> 0, {} reads stuck on the frozen page and {} sockets before it left (> 0, = 0), {} sockets after (= {}, the live page alone), the deployment named the live page's user: {}, paused per tick {:?} (token, then none)",
+                frozen.stuck,
+                frozen.early,
+                frozen.connects,
+                control.connects,
+                frozen.named,
+                frozen.paused
+            ),
+            held
+        )
+    );
+    Ok(held)
+}
+
+/// `holder <pack> [dir]`: E9 alone.
+pub(crate) fn holder(args: &[String]) -> ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench-core scale holder <pack> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("holder-harness"),
+        std::path::PathBuf::from,
+    );
+    let gated = frozen(pack, &dir);
+    std::fs::remove_dir_all(&dir).ok();
+    match gated {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("holder: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// What the partition of `a` holds.
@@ -1377,7 +1536,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         )
     );
     pass &= held;
-    pass &= flown(pack, &dir.join("flight"))?;
+    pass &= flown(pack, &dir.join("flight"))? & frozen(pack, dir)?;
     pass &= refuted(pack, &dir.join("crossed"))? & rotated(pack, &dir.join("rotated"))?;
     let rounds = established(pack, &dir.join("rounds"))?.rounds;
     pass &= super::one(

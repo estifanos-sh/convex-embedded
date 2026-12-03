@@ -473,6 +473,13 @@ impl Operations {
                 .any(|(_, waiter)| matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp))
     }
 
+    /// Whether the token an identity read authenticates with is asked and unanswered.
+    pub(crate) fn asking(&self) -> bool {
+        self.host
+            .values()
+            .any(|host| matches!(host, Host::Identity { .. }))
+    }
+
     /// Whether an identity read that answers the host is outstanding.
     pub(crate) fn identifying(&self) -> bool {
         self.host

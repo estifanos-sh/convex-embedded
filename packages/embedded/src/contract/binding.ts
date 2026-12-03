@@ -331,8 +331,12 @@ export const BINDING_DECLARATION = {
         scope: "u32",
         settlements: "u32",
         uploads: "u32",
+        paused: "Paused?",
       },
     },
+    // What the session waits on to sign in (docs/spec/sync/status.yaml, Paused): a token it asked
+    // of its holder, or the deployment's answer of whom that token names.
+    Paused: { values: ["token", "identity"] },
     LogFunction: { values: ["query", "mutation", "action"] },
     // The console output of one deployment answer, under the function it is printed for.
     Logged: { fields: { function: "LogFunction", path: "str", lines: "str[]" } },

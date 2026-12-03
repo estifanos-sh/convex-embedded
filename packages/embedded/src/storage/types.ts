@@ -21,6 +21,7 @@ import type { Answered as Settled } from "../../../../docs/spec/mutations/settle
 import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Answered } from "../../../../docs/spec/sync/auth/partitions.yaml";
+import type { Paused } from "../../../../docs/spec/sync/status.yaml";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -508,6 +509,12 @@ export interface RemotePending {
   scope: number;
   settlements: number;
   uploads: number;
+  /**
+   * What the session waits on to sign in ({@link Paused}): `token` while a token it asked of the
+   * page holding it is unanswered, `identity` while the deployment has yet to answer whom that
+   * token names, `null` otherwise.
+   */
+  paused: "token" | "identity" | null;
 }
 
 export interface RemoteQueryRefusal {

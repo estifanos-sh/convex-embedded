@@ -25,7 +25,7 @@ use std::sync::Arc;
 use storage::EmbeddedStore;
 
 use crate::{
-    ConvexArgs, RemoteError, RemoteExit, RemoteMutationCause, RemotePending, RemoteResult,
+    ConvexArgs, Paused, RemoteError, RemoteExit, RemoteMutationCause, RemotePending, RemoteResult,
     RemoteTick,
     config::RemoteConfig,
     store::Store,
@@ -1900,7 +1900,19 @@ impl RemoteDriver {
             owed: self.owed.owes(&self.session)?,
             wedged: self.owed.wedged(&self.session),
             uploads: durable.uploads,
+            paused: self.paused(),
         })
+    }
+
+    /// docs/spec/sync/status.yaml, Paused
+    fn paused(&self) -> Option<Paused> {
+        if matches!(self.session.link, session::Link::Token { .. }) || self.session.ops.asking() {
+            Some(Paused::Token)
+        } else if self.authenticating {
+            Some(Paused::Identity)
+        } else {
+            None
+        }
     }
 
     /// Finishes the turn's tick: what settled is released, and its pending and store counts are

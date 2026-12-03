@@ -3,7 +3,7 @@ import { useConvexConnectionState } from "convex/react";
 import { memo, useSyncExternalStore, type ReactElement } from "react";
 
 import { Icon } from "./icon";
-import { peers } from "./lib/client";
+import { paused, peers } from "./lib/client";
 import { useProtocol } from "./lib/protocol";
 
 /** Where the device stands with the deployment, as the pill says it. */
@@ -12,7 +12,7 @@ type Link = "synced" | "syncing" | "offline" | "connecting" | "outdated";
 /**
  * The sync status: the deployment link from Convex's `ConnectionState`, the writes still to send,
  * and the devices this one is linked to directly (`Session.state()`), as a glyph and a word whose
- * popover says the rest. A peer's edit looks like any edit.
+ * popover says the rest, a wait to sign in among it. A peer's edit looks like any edit.
  */
 export function Pill(): ReactElement {
   const connection = useConvexConnectionState();
@@ -28,8 +28,9 @@ export function Pill(): ReactElement {
       : connection.hasEverConnected || connection.connectionRetries > 0
         ? "offline"
         : "connecting";
+  const waiting = useSyncExternalStore(paused.subscribe, () => paused.state) !== null;
   const links = session.kind === "open" ? session.links : 0;
-  return <Shown link={link} unsent={unsent} links={links} />;
+  return <Shown link={link} unsent={unsent} links={links} waiting={waiting} />;
 }
 
 const LABEL: Record<Link, string> = {
@@ -52,8 +53,9 @@ const Shown = memo(function Shown(props: {
   link: Link;
   unsent: number;
   links: number;
+  waiting: boolean;
 }): ReactElement {
-  const { link, unsent, links } = props;
+  const { link, unsent, links, waiting } = props;
   const linked = links === 1 ? "Linked to 1 device" : `Linked to ${links} devices`;
   const label = links > 0 ? `${LABEL[link]} · ${linked}` : LABEL[link];
   const footnote =
@@ -84,6 +86,7 @@ const Shown = memo(function Shown(props: {
               {LABEL[link]}
             </p>
             {footnote === null ? null : <p className="footnote">{footnote}</p>}
+            {waiting ? <p className="footnote">Waiting to sign in</p> : null}
             <p className="pillPopupRow">
               <Icon name="devices" size={18} />
               {links > 0 ? linked : "No other device linked"}

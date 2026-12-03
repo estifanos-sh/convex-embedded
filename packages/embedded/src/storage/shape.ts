@@ -213,9 +213,10 @@ function settlement(value: Call.Settlement): RemoteMutationSettlement {
 }
 
 export function decodeTick(tick: Call.Tick): RemoteTick {
-  const { events, ...rest } = tick;
+  const { events, pending, ...rest } = tick;
   return {
     ...rest,
+    ...(pending === undefined ? {} : { pending: { ...pending, paused: pending.paused ?? null } }),
     events: events.map((event) =>
       event.kind === "settlement"
         ? { kind: "settlement", settlement: settlement(event.settlement) }

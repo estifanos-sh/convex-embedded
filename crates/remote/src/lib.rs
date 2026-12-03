@@ -40,8 +40,8 @@ pub use error::{Ending, RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;
 pub use sync::AuthenticationToken;
 pub use tick::{
-    ChangedRow, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
-    RemotePending, RemoteTick, TickEvent, Wedged,
+    ChangedRow, Paused, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome,
+    RemoteMutationSettlement, RemotePending, RemoteTick, TickEvent, Wedged,
 };
 
 /// For the bench alone: the next answer of a call carrying held records ends the driver once its

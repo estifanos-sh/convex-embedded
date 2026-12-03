@@ -27,3 +27,14 @@ None:
     A session no provider holds runs under none while the store holds an identity, so a leader never
     authenticates as its own page.
   from: [Holder, principles.Authorization]
+
+Frozen:
+  rule: >-
+    A page that freezes or is hidden into the back-forward cache (`freeze`, `pagehide`) leaves its
+    store's leader (runtime/tabs.yaml, Leave), so its provider no longer claims the session: the
+    holder is judged again among the pages left, and a token the session asked of the page that
+    left, for its next connection or an identity read, is let go and asked of the new holder in the
+    turn the leave runs, as Convex's client asks each page's own `fetchToken`, never waited for.
+    With no page left that holds a claim, a session under a provider ends (None). On `resume` or
+    `pageshow` the page attaches again carrying its source, and claims as Fresh ranks it.
+  from: [Holder, Fresh, runtime/tabs.Leave, principles.Events]

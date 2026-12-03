@@ -14,6 +14,17 @@ pub struct RemotePending {
     /// docs/spec/fields/log.yaml, Wedged
     pub wedged: Option<Box<Wedged>>,
     pub uploads: usize,
+    /// docs/spec/sync/status.yaml, Paused
+    pub paused: Option<Paused>,
+}
+
+/// What the session waits on to sign in (docs/spec/sync/status.yaml, Paused).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paused {
+    /// A token it asked of its holder: for its next connection, or for an identity read.
+    Token,
+    /// The deployment's answer of whom its token names (docs/spec/sync/auth/switch.yaml, Paused).
+    Identity,
 }
 
 impl RemotePending {

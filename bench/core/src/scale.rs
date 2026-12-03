@@ -20,6 +20,8 @@
 //!   identity answers, from the core's own start, a refused token and a kept one, and the
 //!   deployment's own mutations it sends under a mismatch and after a failed token fetch, in call order
 //!   (`entered.rs`, the `device` feature).
+//! - `holder <pack> [dir]`: `entered`'s E9 alone: a page holding the session that never answers a
+//!   token read, then leaves as a frozen page's suspend tells its leader.
 //! - `cleared [dir]`: a clear of a partition whose push is on the wire, its answer lost, then
 //!   another identity's session or a reopen: the replicas the push goes under and the rotation
 //!   once it is answered (`cleared.rs`, the `device` feature).
@@ -281,6 +283,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("cleared") => cleared::run(&args[1..]),
         Some("masked") => masked::run(&args[1..]),
         Some("entered") => entered::run(&args[1..]),
+        Some("holder") => entered::holder(&args[1..]),
         Some("fielded") => fielded::run(),
         Some("held") => held::run(),
         Some("inserted") => inserted::run(),
@@ -289,7 +292,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | overrun | first | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | found | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | overrun | first | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | found | watched | stand | cleared | masked | entered | holder | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

@@ -237,6 +237,7 @@ signs the demo's users in):
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
 import { Held } from "./held";
+import { Paused } from "./paused";
 import { Peers } from "./peers";
 import { Router } from "./route";
 import { Session } from "./session";
