@@ -128,7 +128,8 @@ interface Sent {
     | "link"
     | "relink"
     | "skim"
-    | "put";
+    | "put"
+    | "blind";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -334,6 +335,16 @@ export interface Unwritten {
   readonly answers: readonly string[];
   readonly runs: number;
   readonly body: string;
+}
+
+/** What the `skipped` shape found ({@link Replay.skipped}): the tables the push's transaction read
+ * that a hosted write of the field its record leaves as found, committed past the push's snapshot,
+ * wrote, and the tables that write wrote. */
+export interface Skipped {
+  readonly failure?: Failure;
+  readonly answer: string;
+  readonly met: readonly string[];
+  readonly wrote: readonly string[];
 }
 
 /** What the `holds` shape spent ({@link Replay.holds}): each push's answers (or the error that
@@ -1356,6 +1367,77 @@ export class Replay {
       } catch (error) {
         if (error instanceof Stop)
           return { failure: error.failure, answers, runs: runs(), body: body() };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A record naming its row through its text whose handler patches, blind, the row's `props` to the
+   * value they hold, which the record does not name (docs/spec/fields/hosted.yaml, Unnamed); another
+   * client's hosted write of `props` commits past the push's snapshot and before its commit. Plain
+   * Convex's patch reads the row, so its transaction conflicts with that write and its retry leaves
+   * the handler's value: the push's transaction reads what that write wrote.
+   */
+  async skipped(): Promise<Skipped> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      let answer = "none";
+      let met: string[] = [];
+      let wrote: string[] = [];
+      const tables = (each: readonly { table: string }[]): string[] => [
+        ...new Set(each.map(({ table }) => table)),
+      ];
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (model) => {
+              model.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const props = { a: "x" };
+          await this.#registry.mutation("notes:edit", { key, field: "props", value: props });
+          const row = this.#model.get(key);
+          if (row !== undefined) this.#model.set(key, { ...row, props });
+          this.#settled = false;
+          await this.#settle();
+          const id = this.#ids.get(key);
+          if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+          const viewed = await this.#view(key, "body", new Map(), new Map());
+          const body = `${Values.text(await viewed.field.render())}!`;
+          this.#counter += 1;
+          const held = [await this.#held(viewed, "body", body, this.#counter)];
+          const blind = this.#sent(
+            "blind",
+            { id, value: body, props },
+            this.#counter,
+            key,
+            false,
+            held,
+            undefined,
+            () => undefined,
+          );
+          const at = this.#store.now;
+          await this.#push([blind]);
+          answer = this.#answers.get(blind.counter) ?? "none";
+          const { reads } = this.#store.footprint;
+          this.#store.drop(at);
+          await this.#registry.mutation("notes:edit", { key, field: "props", value: { a: "y" } });
+          const { writes } = this.#store.footprint;
+          wrote = tables(writes);
+          met = tables(this.#store.overlap(reads, writes));
+          if (met.length === 0)
+            this.#fail(
+              "lost",
+              `the push of a record leaving props as found read nothing a hosted write of props past its snapshot wrote (${wrote.join(", ")}), so it commits over that write where plain Convex's patch conflicts and leaves the handler's value`,
+            );
+        });
+        return { answer, met, wrote };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, answer, met, wrote };
         throw error;
       }
     });

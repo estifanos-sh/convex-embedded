@@ -757,6 +757,18 @@ const unwritten = async (): Promise<boolean> => {
   return held;
 };
 
+/** `found`: a record leaving a held field it does not name as found, its push meeting a hosted
+ * write of that field past its snapshot ({@link Replay.skipped}). */
+const asFound = async (): Promise<boolean> => {
+  const replay = new Replay(1);
+  const ran = await replay.skipped();
+  process.stdout.write(
+    `found: answered ${ran.answer}, the hosted write wrote ${ran.wrote.join(", ")}, the push read ${ran.met.length === 0 ? "none of it" : ran.met.join(", ")}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+  );
+  if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  return ran.failure === undefined;
+};
+
 /** `planted [device] [blocks]`: a tree a hosted run inserts, its parents named by index, read
  * back by `_id` and written under by a device ({@link Replay.planted}); `device`, the device
  * inserting it; `blocks`, a list the field log holds, read back by `_id`. */
@@ -838,6 +850,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "reset") return (await reset()) ? 0 : 1;
   if (args[0] === "wedge") return (await wedge()) ? 0 : 1;
   if (args[0] === "unwritten") return (await unwritten()) ? 0 : 1;
+  if (args[0] === "found") return (await asFound()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
       args.includes("device") ? "device" : "hosted",
@@ -983,6 +996,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const rotated = await reset();
   const wedged = await wedge();
   const unwrote = await unwritten();
+  const skip = await asFound();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
@@ -997,6 +1011,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     rotated &&
     wedged &&
     unwrote &&
+    skip &&
     grown
     ? 0
     : 1;

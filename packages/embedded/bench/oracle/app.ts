@@ -106,6 +106,7 @@ const NAMES = [
   "relink",
   "skim",
   "put",
+  "blind",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -345,6 +346,13 @@ const notes = {
         .unique();
       if (row === null) throw new ConvexError("oracle: no note");
       await ctx.db.patch("notes", row._id, { body: typed(row.body, pos, text) });
+      return null;
+    },
+  }),
+  blind: replicated.mutation({
+    args: { id: v.id("notes"), value: v.string(), props: v.any() },
+    handler: async (ctx, { id, value, props }) => {
+      await ctx.db.patch("notes", id, { body: value, props });
       return null;
     },
   }),

@@ -427,9 +427,9 @@ export class Replays {
       const { table, rowId, field, ref, kind, value, inserted } = entry;
       if (HeldKind.decode(kind) === undefined || holding.has(ref)) continue;
       const stood = capture.stood(table, rowId)?.get(field);
-      if (stood !== undefined && Values.equal(value ?? null, stood)) continue;
+      if (stood !== undefined && Values.equal(value, stood)) continue;
       const found = inserted ? null : await capture.base(table, rowId);
-      if (found !== null && Values.equal(value ?? null, fieldValue(found, field) ?? null)) continue;
+      if (found !== null && Values.equal(value, fieldValue(found, field))) continue;
       unheld.push(entry);
     }
     const starts = entries.filter(
