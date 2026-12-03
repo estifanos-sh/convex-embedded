@@ -20,6 +20,8 @@ import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
 import { Replay } from "./replay";
 import { type Failure, System } from "./system";
+import { errorMessage } from "../../src/lib/error";
+import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import type { Kind } from "../../src/sequence/schema";
 
@@ -347,6 +349,18 @@ const carry = async (): Promise<boolean> => {
       : stand === "born" || stand === "replaced"
         ? [1, 10, 100, 1000, LIMITS.arrayItems + 1, 10_000, 15_000]
         : [1, 10, 100, 1000, 10_000]) {
+      const crossed = await new Carry(1, 1, rows).wide(stand).catch((error: unknown) => {
+        const text = errorMessage(error);
+        if (text !== Limit.text("databaseQueries")) throw error;
+        return text;
+      });
+      if (typeof crossed === "string") {
+        held = false;
+        process.stdout.write(
+          `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): CROSSED in its call: ${crossed}\n`,
+        );
+        continue;
+      }
       const {
         check,
         view,
@@ -362,7 +376,7 @@ const carry = async (): Promise<boolean> => {
         moved,
         past,
         receipt,
-      } = await new Carry(1, 1, rows).wide(stand);
+      } = crossed;
       const all = Object.values(written).reduce((sum, n) => sum + n, 0);
       held &&=
         past.size === 0 &&

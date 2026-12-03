@@ -1,13 +1,21 @@
-import { type GenericDocument, makeFunctionReference, type Scheduler } from "convex/server";
+import {
+  type GenericDataModel,
+  type GenericDocument,
+  type GenericMutationCtx,
+  makeFunctionReference,
+  type Scheduler,
+} from "convex/server";
 import type { GenericId, Value } from "convex/values";
 
 import type { Version } from "../component/chunked/version";
+import { LIMITS } from "../lib/limits";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import type { Job, Wake } from "./folds";
 import { Transport } from "./transport";
 import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
+import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 const MODULE = `${Transport.MODULE}/_settle`;
 
@@ -23,6 +31,34 @@ export class Settles {
     { rows: { table: string; id: string }[]; standing?: true },
     { rows: (GenericDocument | null)[]; at: bigint }
   >(`${MODULE}:rows`);
+
+  /** {@link Uncharged}: {@link ROWS} of every one of `rows`, read on as each stale read's meter ran
+   * out, on the oldest snapshot any answered. No read is handed more rows than a meter holds. */
+  static async read(
+    this: void,
+    ctx: Pick<GenericMutationCtx<GenericDataModel>, "runQuery">,
+    rows: readonly { table: string; id: string }[],
+    standing?: true,
+  ): Promise<{ rows: (GenericDocument | null)[]; at: bigint }> {
+    const page = async (from: number) =>
+      await ctx.runQuery(
+        Settles.ROWS,
+        {
+          rows: rows.slice(from, from + LIMITS.indexRanges),
+          ...(standing === undefined ? {} : { standing }),
+        },
+        { useStaleSnapshot: true },
+      );
+    const first = await page(0);
+    const read = [...first.rows];
+    let { at } = first;
+    while (read.length < rows.length) {
+      const next = await page(read.length);
+      read.push(...next.rows);
+      if (next.at < at) at = next.at;
+    }
+    return { rows: read, at };
+  }
 
   constructor(private readonly scheduler: Scheduler) {}
 

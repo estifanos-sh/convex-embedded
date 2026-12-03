@@ -9,6 +9,7 @@ import { ConvexError, type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { EmbeddedInvariantError, hostedError } from "../lib/error";
+import type { Usage } from "../lib/limit";
 import { type Id, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./server";
 import { Adoptions } from "./chunked/adoptions";
 import { Answers, type Chunks } from "./chunked/answer";
@@ -29,6 +30,7 @@ import { Paged, pagedValidator } from "../server/paged";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
+import { Meter } from "./meter";
 import { Stamp } from "./stamp";
 import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
 import type {
@@ -42,6 +44,7 @@ import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -201,7 +204,8 @@ export const check = query({
 
 /** A call's `S` for each field it carries, on the caller's (stale) snapshot, in one read: each
  * field's documents as `check` reads them, the fields of a row read together, the writer's read
- * once ({@link Behind}), and the state's stamp they were read under. */
+ * once ({@link Behind}), and the state's stamp they were read under; past the first, a field only
+ * while the room left holds one more as costly as the costliest before it ({@link Uncharged}). */
 export const view = query({
   get args() {
     return {
@@ -231,14 +235,18 @@ export const view = query({
     const check = new Check(
       new ConvexReads(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId]))),
     );
+    const written = await check.writer(writer);
+    const stamp = await new Stamp(ctx.db).version();
+    const meter = new Meter(ctx);
     const snaps: Snap[] = [];
-    for (const asked of fields)
+    let costliest: Partial<Usage> = {};
+    for (const asked of fields) {
+      const metrics = await meter.metrics();
+      if (snaps.length > 0 && Meter.short(metrics, costliest) !== undefined) break;
       snaps.push(await check.field({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
-    return {
-      snaps: Paged.encode(snaps),
-      writer: await check.writer(writer),
-      stamp: await new Stamp(ctx.db).version(),
-    };
+      costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
+    }
+    return { snaps: Paged.encode(snaps), writer: written, stamp };
   },
 });
 

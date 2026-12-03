@@ -306,10 +306,9 @@ export class Bases {
       ...this.rows,
       ...[...this.#held].flatMap(([at, row]) => (this.#fields.has(at) ? [] : [row])),
     ].filter(({ table, rowId }) => this.stale(table, rowId));
-    const { rows: read, at } = await this.ctx.runQuery(
-      Settles.ROWS,
-      { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })) },
-      { useStaleSnapshot: true },
+    const { rows: read, at } = await Settles.read(
+      this.ctx,
+      rows.map(({ table, rowId }) => ({ table, id: rowId })),
     );
     if (at !== this.ctx.meta.getSnapshotTs()) return new Map();
     return new Map(rows.map(({ table, rowId }, at) => [key(table, rowId), read[at] ?? null]));

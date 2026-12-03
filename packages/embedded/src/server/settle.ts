@@ -120,10 +120,10 @@ export class Settle {
     rows: readonly { table: string; rowId: string }[],
   ): Promise<boolean[]> {
     if (rows.length === 0) return [];
-    const { rows: read, at } = await ctx.runQuery(
-      Settles.ROWS,
-      { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })), standing: true },
-      { useStaleSnapshot: true },
+    const { rows: read, at } = await Settles.read(
+      ctx,
+      rows.map(({ table, rowId }) => ({ table, id: rowId })),
+      true,
     );
     const current = at === ctx.meta.getSnapshotTs();
     return rows.map((_, at) => !current || (read[at] !== null && read[at] !== undefined));

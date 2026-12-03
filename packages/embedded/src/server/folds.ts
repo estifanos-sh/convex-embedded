@@ -36,6 +36,7 @@ import { type Version, digest, versionValidator } from "../component/chunked/ver
 import type { Doc } from "../component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { errorMessage, hostedError } from "../lib/error";
+import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
@@ -55,7 +56,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
 
@@ -188,7 +189,8 @@ export class Folds {
   >(`${MODULE}:deciding`);
 
   /** The push's `S` for each field of its call, with each row's value and entry, on one snapshot
-   * and in one component read ({@link Snapshot}). */
+   * and in one component read ({@link Snapshot}): of the fields first asked, those its meter holds,
+   * each row read leaving the view a range for every field asked ({@link Uncharged}). */
   readonly checking: RegisteredQuery<
     "internal",
     ObjectType<ReturnType<typeof checkArgs>>,
@@ -240,7 +242,13 @@ export class Folds {
           unstarted?: boolean;
         }[] = [];
         const read = new Map<string, GenericDocument | null>();
+        const room =
+          (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining -
+          LIMITS.callIndexRanges;
         for (const { field, table, rowId, name, ops, unstarted, digest: given } of fields) {
+          const key = `${table}\u0000${rowId}`;
+          const get = given === undefined && !read.has(key) ? 1 : 0;
+          if (asked.length > 0 && read.size + get + asked.length + 1 > room) break;
           const kind = kindOf({ table, name });
           if (given !== undefined) {
             rows.push(undefined);
@@ -254,7 +262,6 @@ export class Folds {
             });
             continue;
           }
-          const key = `${table}\u0000${rowId}`;
           const row = read.has(key) ? (read.get(key) ?? null) : await rowOf(ctx, table, rowId);
           read.set(key, row);
           const value = valueOf(row, name, kind);
@@ -301,9 +308,7 @@ export class Folds {
           );
         }
         return {
-          fields: Paged.encode(
-            rows.map((row, at) => ({ ...row, snap: snaps[at] ?? Folds.#unviewed() })),
-          ),
+          fields: Paged.encode(snaps.map((snap, at) => ({ ...rows[at], snap }))),
           writer: written,
           at: ctx.meta.getSnapshotTs(),
           stamp,
@@ -317,16 +322,20 @@ export class Folds {
           standing: v.optional(v.literal(true)),
         };
       },
-      handler: async (ctx: Query, { rows, standing }) => ({
-        rows: await Promise.all(
-          rows.map(async ({ table, id }) => {
-            const held = ctx.db.normalizeId(table, id);
-            const row = held === null ? null : await ctx.db.get(table, held);
-            return row === null || standing !== true ? row : { _id: row._id };
-          }),
-        ),
-        at: ctx.meta.getSnapshotTs(),
-      }),
+      handler: async (ctx: Query, { rows, standing }) => {
+        const { databaseQueries, documentsRead } = await ctx.meta.getTransactionMetrics();
+        const room = Math.max(1, Math.min(databaseQueries.remaining, documentsRead.remaining));
+        return {
+          rows: await Promise.all(
+            rows.slice(0, room).map(async ({ table, id }) => {
+              const held = ctx.db.normalizeId(table, id);
+              const row = held === null ? null : await ctx.db.get(table, held);
+              return row === null || standing !== true ? row : { _id: row._id };
+            }),
+          ),
+          at: ctx.meta.getSnapshotTs(),
+        };
+      },
     });
     this.further = internalQueryGeneric({
       get args() {
@@ -431,7 +440,8 @@ export class Folds {
 
   /** {@link Snapshot}: the push's check of `asking`, on its stale snapshot where `stale`; of the
    * `S` alone where `rows` hands each field's row as the stale snapshot read it, the
-   * transaction's own, so the check reads no row in the transaction ({@link Replay}). */
+   * transaction's own, so the check reads no row in the transaction ({@link Replay}). Each read
+   * answers the fields its meter held, the next reading on from there ({@link Uncharged}). */
   static async check(
     this: void,
     ctx: Pick<Mutation, "runQuery">,
@@ -439,21 +449,35 @@ export class Folds {
     stale = false,
     rows?: readonly Stored[],
   ): Promise<Checked> {
-    const args = {
-      ...asking,
-      fields: Paged.encode(
-        asking.fields.map((field, at) => {
-          const row = rows?.[at];
-          return row === undefined ? field : { ...field, digest: row.digest };
-        }),
-      ),
+    const page = async (from: number) => {
+      const args = {
+        ...asking,
+        fields: Paged.encode(
+          asking.fields.slice(from, from + LIMITS.indexRanges).map((field, at) => {
+            const row = rows?.[from + at];
+            return row === undefined ? field : { ...field, digest: row.digest };
+          }),
+        ),
+      };
+      const { fields, ...checked } = await (stale
+        ? ctx.runQuery(Folds.CHECK, args, { useStaleSnapshot: true })
+        : ctx.runQuery(Folds.CHECK, args));
+      return { ...checked, fields: Paged.decode(fields) };
     };
-    const { fields, ...checked } = await (stale
-      ? ctx.runQuery(Folds.CHECK, args, { useStaleSnapshot: true })
-      : ctx.runQuery(Folds.CHECK, args));
+    let checked = await page(0);
+    const fields = [...checked.fields];
+    while (fields.length < asking.fields.length) {
+      const next = await page(fields.length);
+      if (next.fields.length === 0)
+        throw hostedError("EMBEDDED_INVARIANT", "a call's check answered no field");
+      fields.push(...next.fields);
+      if (next.at < checked.at) checked = next;
+    }
     return {
-      ...checked,
-      fields: Paged.decode(fields).map(({ value, digest: hashed, entry, bytes, snap }, at) => {
+      writer: checked.writer,
+      at: checked.at,
+      stamp: checked.stamp,
+      fields: fields.map(({ value, digest: hashed, entry, bytes, snap }, at) => {
         const row = rows?.[at];
         if (row !== undefined) return { ...row, snap };
         if (value === undefined || hashed === undefined || bytes === undefined)
@@ -476,10 +500,9 @@ export class Folds {
         places.map(({ table, rowId }) => [`${table}\u0000${rowId}`, { table, id: rowId }]),
       ).entries(),
     ];
-    const { rows, at } = await ctx.runQuery(
-      Settles.ROWS,
-      { rows: keys.map(([, row]) => row) },
-      { useStaleSnapshot: true },
+    const { rows, at } = await Settles.read(
+      ctx,
+      keys.map(([, row]) => row),
     );
     if (at !== ctx.meta.getSnapshotTs()) return undefined;
     const read = new Map(keys.map(([key], k) => [key, rows[k] ?? null]));
@@ -496,10 +519,6 @@ export class Folds {
         bytes: row === null ? 0 : DocumentSize.value(row),
       };
     });
-  }
-
-  static #unviewed(this: void): never {
-    throw hostedError("EMBEDDED_INVARIANT", "a call's view answered fewer fields");
   }
 
   /** The bytes of `row` beside its value of `name` once {@link Folds.#shown} writes it: every

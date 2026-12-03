@@ -123,10 +123,9 @@ export class Plan {
         ),
       ).values(),
     ];
-    const { rows: read, at: snapshot } = await this.guarded.runQuery(
-      Settles.ROWS,
-      { rows: named.map(({ table, rowId }) => ({ table, id: rowId })) },
-      { useStaleSnapshot: true },
+    const { rows: read, at: snapshot } = await Settles.read(
+      this.guarded,
+      named.map(({ table, rowId }) => ({ table, id: rowId })),
     );
     if (snapshot !== this.ctx.meta.getSnapshotTs()) {
       this.#scan.barren(from + run.length);
