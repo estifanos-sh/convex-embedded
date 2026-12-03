@@ -6,7 +6,9 @@
 //! core keeps its outbox, empties the store and opens it afresh, its unsent write replayed on B.
 //! Judged from every status the core reported from the reconnect on: none reads `closed`, since the
 //! reopen stops nothing the host started (docs/spec/sync/status.yaml, States), and the last reads
-//! `online` with nothing queued, the offline write settled on B.
+//! `online` with nothing queued, the offline write settled on B, and some status reads `offline`
+//! after one read `online`, which only the reopen does. A store the host stopped replication on,
+//! its instance then ended, reads `closed` across the reopen and nothing else.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -27,7 +29,14 @@ struct Foreign {
 
 impl Foreign {
     fn pass(&self) -> bool {
-        self.idle && self.pushed > 0 && !self.phases.contains(&"closed")
+        self.idle
+            && self.pushed > 0
+            && !self.phases.contains(&"closed")
+            && self
+                .phases
+                .iter()
+                .skip_while(|phase| **phase != "online")
+                .any(|phase| *phase == "offline")
     }
 }
 
@@ -88,6 +97,28 @@ fn foreign(pack: &str, program: &str, dir: &Path) -> Result<Foreign, String> {
     ran
 }
 
+/// The phases the core reported once the host stopped replication and the instance ended under it.
+fn stopped(pack: &str, dir: &Path) -> Result<Vec<&'static str>, String> {
+    let mut driven = Driven::opened(pack, &dir.join("stopped"), true, &|_| Ok(()))?;
+    let call = driven.next_call();
+    driven.heard = Some(Vec::new());
+    driven.drive(vec![CoreInput::Stop { call }])?;
+    driven.core.crash();
+    driven.drive(Vec::new())?;
+    driven.step += 60_000;
+    driven.drive(Vec::new())?;
+    Ok(driven
+        .heard
+        .take()
+        .into_iter()
+        .flatten()
+        .filter_map(|effect| match effect {
+            CoreEffect::Status { status } => Some(phase(status.phase)),
+            _ => None,
+        })
+        .collect())
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale foreign <pack> <socket.mjs> [dir]");
@@ -98,19 +129,25 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let foreign = foreign(pack, program, &dir);
+    let stopped = stopped(pack, &dir);
     std::fs::remove_dir_all(&dir).ok();
-    let (pass, line) = match &foreign {
-        Ok(foreign) => (
-            foreign.pass(),
-            serde_json::json!({
-                "gate": "a store meeting another epoch reopens without reporting replication closed, and settles its unsent write on the new state",
-                "phases": foreign.phases,
-                "idle": foreign.idle,
-                "pushed": foreign.pushed,
-                "pass": foreign.pass(),
-            }),
-        ),
-        Err(error) => (
+    let (pass, line) = match (&foreign, &stopped) {
+        (Ok(foreign), Ok(stopped)) => {
+            let closed =
+                stopped.last() == Some(&"closed") && stopped.iter().all(|phase| *phase == "closed");
+            (
+                foreign.pass() && closed,
+                serde_json::json!({
+                    "gate": "a store meeting another epoch reopens without reporting replication closed, and settles its unsent write on the new state",
+                    "phases": foreign.phases,
+                    "idle": foreign.idle,
+                    "pushed": foreign.pushed,
+                    "stopped": stopped,
+                    "pass": foreign.pass() && closed,
+                }),
+            )
+        }
+        (Err(error), _) | (_, Err(error)) => (
             false,
             serde_json::json!({ "gate": "foreign", "error": error, "pass": false }),
         ),

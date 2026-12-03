@@ -16,7 +16,7 @@ use remote::{
     Ending, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement,
     RemotePending, TickEvent,
 };
-use storage::Queued;
+use storage::{EmbeddedStore, Queued};
 use value::{Entropy, Time};
 
 use crate::client::{Client, NOBODY, Negotiation, Owner, Read, Report, exited};
@@ -114,6 +114,16 @@ impl Replication {
     fn fail(&mut self, failure: Failure) {
         self.fault = Some(failure);
         self.failures = self.failures.saturating_add(1);
+    }
+}
+
+fn queued(store: &EmbeddedStore, failure: &mut Option<Failure>) -> Queued {
+    match store.remote().pending().queued() {
+        Ok(queued) => queued,
+        Err(error) => {
+            failure.get_or_insert_with(|| error.into());
+            Queued::default()
+        }
     }
 }
 
@@ -622,13 +632,7 @@ impl Core {
         };
         // A write the device committed is in flight, as Convex counts a mutation, until the
         // deployment settles it, whether or not a session runs to carry it.
-        let queued = match self.store.remote().pending().queued() {
-            Ok(queued) => queued,
-            Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
-                Queued::default()
-            }
-        };
+        let queued = queued(&self.store, &mut self.failure);
         // A mutation of the deployment's waiting for a session is in flight, as Convex counts one
         // its socket has not yet opened for.
         let inflight = queued
@@ -647,10 +651,12 @@ impl Core {
         let online = self.operations().online();
         let retries = self.operations().retries();
         let attached = replication.attach == Attach::Attached;
-        let closed = replication.options.is_none() || !self.is_open();
+        let reopen =
+            replication.options.is_some() && !self.is_open() && self.reopening && !self.closed;
+        let closed = (replication.options.is_none() || !self.is_open()) && !reopen;
         let unreached = self.unreached(attached);
         // docs/spec/sync/status.yaml, States
-        let (phase, failure) = if closed && self.reopening && !self.closed {
+        let (phase, failure) = if reopen {
             (ReplicationPhase::Offline, None)
         } else if closed {
             (ReplicationPhase::Closed, None)
@@ -673,7 +679,9 @@ impl Core {
             (ReplicationPhase::Starting, None)
         };
         // docs/spec/queries/watches.yaml, Connected
-        let link = if closed
+        let link = if reopen {
+            Link::Offline
+        } else if closed
             || replication.ended().is_some()
             || replication.held().is_some()
             || replication.fault.is_some()
