@@ -2249,11 +2249,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     receipts: {
-      through: FunctionReference<
+      below: FunctionReference<
         "query",
         "internal",
-        { writer: ArrayBuffer },
-        number,
+        { through: number; writer: ArrayBuffer },
+        boolean,
         Name
       >;
     };
