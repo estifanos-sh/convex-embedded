@@ -111,6 +111,16 @@ pub(crate) struct Sealer {
     pub(crate) online: bool,
     /// Whether the device key's slot is still to answer, so a store's keys may yet load.
     pub(crate) keying: bool,
+    /// Whether the session's identity read answered the partition the store stands in, so the
+    /// store names the user it holds, or no user, as the deployment accepts it.
+    identified: bool,
+    /// The partition the keys were last stood in, which a move of the store leaves until the turn's
+    /// next stand asks its slot.
+    stood: Option<String>,
+    /// Why the keys of the partition the store stands in could not load, answered by `keys.state`
+    /// in place of a wait until a load succeeds or the store moves (docs/spec/sync/keys.yaml,
+    /// Unlocked).
+    failed: Option<(&'static str, Failure)>,
     /// A keyring answer moved: what it lets this device append leaves in the turn this one owes.
     keyed: bool,
     /// Keys were loaded since the driver was last told what they read, so it hands them the
@@ -203,6 +213,20 @@ fn keyless() -> Failure {
     )
 }
 
+const INVARIANT: &str = "EMBEDDED_INVARIANT";
+
+/// Keys a store's logs and the slot's seed could not be loaded from: the seed is no device key, an
+/// assumption the slot's own check holds (docs/spec/errors/codes.yaml, Invariant).
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unloaded(error: &seal::SealError) -> Failure {
+    Failure::coded(
+        INVARIANT,
+        format!("the device's keys did not load: {error}"),
+    )
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -287,6 +311,11 @@ impl Sealer {
             self.keys = None;
         }
         let partition = store.identity().key();
+        if self.stood.as_ref() != Some(&partition) {
+            self.failed = None;
+            self.restated = true;
+            self.stood = Some(partition.clone());
+        }
         if self
             .keys
             .as_ref()
@@ -306,11 +335,14 @@ impl Sealer {
     /// (docs/engineering/size.yaml, Compiles).
     #[inline(never)]
     fn load(&mut self, store: &Arc<EmbeddedStore>, partition: String, seed: &seal::Seed) -> bool {
-        let Ok(Some(user)) = principal(store) else {
-            return false;
+        let user = match principal(store) {
+            Ok(Some(user)) => user,
+            Ok(None) => return false,
+            Err(error) => return self.fail(error.code(), error.into()),
         };
-        let Ok(mut held) = store.keyrings().held(&partition) else {
-            return false;
+        let mut held = match store.keyrings().held(&partition) {
+            Ok(held) => held,
+            Err(error) => return self.fail(error.code(), error.into()),
         };
         for member in std::mem::take(&mut held.members) {
             self.members
@@ -318,7 +350,13 @@ impl Sealer {
                 .or_insert((member.audience, member.user));
         }
         held.deleted.extend(self.deletes.iter().cloned());
-        self.keys = Keys::load(partition, user, seed, held).ok();
+        match Keys::load(partition, user, seed, held) {
+            Ok(keys) => self.keys = Some(keys),
+            Err(error) => return self.fail(INVARIANT, unloaded(&error)),
+        }
+        if self.failed.take().is_some() {
+            self.restated = true;
+        }
         if let Some(keys) = self.keys.as_mut() {
             keys.label(&self.label);
             keys.sealers.clone_from(&self.sealers);
@@ -333,6 +371,20 @@ impl Sealer {
         self.queued(store);
         self.reloaded |= self.keys.is_some();
         self.keys.is_some()
+    }
+
+    /// The keys could not load for `failure`, which `keys.state` answers from now on: a failure
+    /// that moved is the event that runs its reads again.
+    fn fail(&mut self, code: &'static str, failure: Failure) -> bool {
+        if self
+            .failed
+            .as_ref()
+            .is_none_or(|(_, held)| *held != failure)
+        {
+            self.failed = Some((code, failure));
+            self.restated = true;
+        }
+        false
     }
 
     /// docs/spec/sync/keys.yaml, Added: the memberships each push this device queued and the
@@ -422,12 +474,17 @@ impl Sealer {
                 continue;
             }
             let asking = self.online;
-            let keys = self.keys.as_mut().ok_or_else(|| Unsealed {
-                failure: Box::new(pending(
-                    "this device holds no key of the signed-in user's account",
-                )),
-                loading: asking || self.keying,
-            })?;
+            let Some(keys) = self.keys.as_mut() else {
+                return Err(match self.unloaded() {
+                    Ok(()) => Unsealed {
+                        failure: Box::new(pending(
+                            "this device holds no key of the signed-in user's account",
+                        )),
+                        loading: true,
+                    },
+                    Err(failure) => failure.into(),
+                });
+            };
             let envelope = keys
                 .seal(
                     entropy,
@@ -1006,7 +1063,7 @@ impl Sealer {
         }
         match self.keys.as_ref() {
             Some(keys) => Self::read(keys.status(self.answerable())),
-            None => Self::read(Read::<Status>::of(None, self.loadable())),
+            None => self.unloaded().map(|()| None),
         }
     }
 
@@ -1016,10 +1073,9 @@ impl Sealer {
             return Err(keyless());
         }
         let answerable = self.answerable();
-        let loadable = self.loadable();
         match self.keys.as_mut() {
             Some(keys) => Self::read(keys.devices(answerable)),
-            None => Self::read(Read::<Vec<Listed>>::of(None, loadable)),
+            None => self.unloaded().map(|()| None),
         }
     }
 
@@ -1073,27 +1129,39 @@ impl Sealer {
         self.online || self.keying
     }
 
-    /// Whether keys that stand unloaded may still load: their slot is still to answer, or, online,
-    /// the identity read is still to name the store's user. Unloaded keys hold no read, so once
-    /// the store names its user and the slot has answered, nothing the deployment sends loads them
+    /// What unloaded keys answer: the failure that kept them from loading; loading while they may
+    /// still load, their slot still to answer, the store moved since the keys last stood, or,
+    /// online, the session's identity read still to answer the partition the store stands in; and
+    /// refused `EMBEDDED_PENDING` past all three, signed out or offline. Unloaded keys hold no
+    /// read, so nothing the deployment sends after its identity answer loads them
     /// (docs/spec/sync/keys.yaml, Unlocked).
-    fn loadable(&self) -> bool {
-        self.keying
-            || (self.online
-                && !self
-                    .store
-                    .as_deref()
-                    .is_some_and(|store| principal(store).is_ok_and(|user| user.is_some())))
+    fn unloaded(&self) -> Result<(), Failure> {
+        if let Some((_, failure)) = &self.failed {
+            return Err(failure.clone());
+        }
+        let moved = self.store.as_deref().is_some_and(|store| {
+            !self
+                .stood
+                .as_deref()
+                .is_some_and(|stood| store.identity().named(stood))
+        });
+        if self.keying || moved || (self.online && !self.identified) {
+            return Ok(());
+        }
+        Err(pending(
+            "the device's keys, which only the deployment answers",
+        ))
     }
 
-    /// The deployment's reachability or the slot's answer moved, which what `_embedded/keys`
-    /// reads depends on.
-    pub(crate) fn reached(&mut self, online: bool, keying: bool) {
-        if self.online != online || self.keying != keying {
+    /// The deployment's reachability, the slot's answer or the session's identity answer moved,
+    /// which what `_embedded/keys` reads depends on.
+    pub(crate) fn reached(&mut self, online: bool, keying: bool, identified: bool) {
+        if self.online != online || self.keying != keying || self.identified != identified {
             self.restated = true;
         }
         self.online = online;
         self.keying = keying;
+        self.identified = identified;
     }
 
     /// docs/spec/sync/keys.yaml, Unlock: the act `text` names, started or continued.
@@ -1116,13 +1184,13 @@ impl Sealer {
             return Moved::Refused("EMBEDDED_DEFINITION", keyless().message);
         }
         let Some(keys) = self.keys.as_mut() else {
-            return if self.online || self.keying {
-                Moved::Waits
-            } else {
-                Moved::Refused(
+            return match (self.unloaded(), &self.failed) {
+                (Ok(()), _) => Moved::Waits,
+                (Err(failure), Some((code, _))) => Moved::Refused(code, failure.message),
+                (Err(_), None) => Moved::Refused(
                     "EMBEDDED_PENDING",
                     "this device holds no keys of its account yet".to_owned(),
-                )
+                ),
             };
         };
         let before = keys.appends_signed();

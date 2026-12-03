@@ -149,6 +149,7 @@ mod held;
 mod host;
 mod inserted;
 mod keeps;
+mod keysload;
 mod masked;
 mod members;
 mod mixed;
@@ -245,6 +246,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("bounded") => bounded::run(&args[1..]),
         Some("taken") => taken::run(&args[1..]),
         Some("slid") => slid::run(&args[1..]),
+        Some("keysload") => keysload::run(&args[1..]),
         Some("members") => members::run(&args[1..]),
         Some("owned") => owned::run(&args[1..]),
         Some("heavy") => heavy::run(&args[1..]),
@@ -292,7 +294,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | overrun | first | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | found | watched | stand | cleared | masked | entered | holder | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | keysload | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | roomless | ended | closed | overrun | first | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | found | watched | stand | cleared | masked | entered | holder | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

@@ -489,8 +489,15 @@ Unlocked:
     `locked`, with the fingerprint of the account its user's log roots and the request it shows
     for that root (Texts, Approved), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
     refused `EMBEDDED_PENDING` once neither can, a device that holds no keys of its account being
-    offline, and keys its store could not load being past both once the store names its user and
-    the slot answered, for unloaded keys hold no read the deployment answers. `keys.devices` is the verified log's devices, each its key in hex, its label
+    offline. Keys that stand unloaded hold no read the deployment answers, so they load only while
+    their slot is still to answer, the store moved partition since they last stood, or, online, the
+    session's identity read is still to answer the partition the store stands in; once it answered,
+    a device signed out, whose identity names no user, refuses `EMBEDDED_PENDING`, as one whose
+    store names its user and whose slot answered does. Keys whose store or seed failed to load
+    answer that failure, typed: its store's code (errors/codes.yaml, Storage) or, for a seed that
+    is no device key, `EMBEDDED_INVARIANT`, never loading or `EMBEDDED_PENDING`, until a load
+    succeeds or the store moves; `keys.unlock` and `keys.remove` are refused with it, and wait
+    only while the state loads. `keys.devices` is the verified log's devices, each its key in hex, its label
     (Labeled) and whether it is this one, answered as the state is. A read is held as any device
     read is and runs again when a keyring answer, a slot answer, an append this device signed, an
     act's end or the deployment's reachability moves what it reads, and a call that waits on

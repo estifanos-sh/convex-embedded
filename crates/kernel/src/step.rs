@@ -206,17 +206,23 @@ impl Core {
     pub(super) fn stand_keys(&mut self) {
         let seed = self.slot.seed(&self.store);
         let loaded = self.outbox.sealer.stand(&self.store, seed);
-        let keying = self.slot.answering(&self.store);
-        let online = matches!(self.client, ClientState::Active(_));
-        // A slot that answered, a load that failed or a session that ended is the event that
-        // refuses what waited on a key instead of loading it.
-        let ended =
-            (self.outbox.sealer.keying && !keying) || (self.outbox.sealer.online && !online);
-        self.outbox.sealer.reached(online, keying);
-        if loaded || ended {
+        if loaded || self.reach_keys() {
             self.outbox.unsealed();
             self.calls.landed();
         }
+    }
+
+    /// Hands the keys what decides whether unloaded ones may still load: the session, the slot's
+    /// answer and the session's identity answer. Answers whether one ended, the event that
+    /// refuses what waited on a key instead of loading it.
+    fn reach_keys(&mut self) -> bool {
+        let keying = self.slot.answering(&self.store);
+        let online = matches!(self.client, ClientState::Active(_));
+        let identified = online && self.replication.attached();
+        let ended =
+            (self.outbox.sealer.keying && !keying) || (self.outbox.sealer.online && !online);
+        self.outbox.sealer.reached(online, keying, identified);
+        ended
     }
 
     /// What the recovery slot is asked this turn, asked, and what it holds handed to the keys; a
@@ -266,6 +272,12 @@ impl Core {
         self.coordinate();
         if self.phase == Phase::Open {
             self.slot.stand(&self.store, &mut self.outbox);
+            // The turn's session may have attached or ended, and its slot been asked, since the
+            // keys last stood: what they answer reads that now, not at the next turn's input.
+            if self.reach_keys() {
+                self.outbox.unsealed();
+                self.calls.landed();
+            }
             if self.recovery() {
                 step = Step::Busy;
             }

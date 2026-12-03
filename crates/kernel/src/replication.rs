@@ -67,6 +67,11 @@ enum Attach {
 }
 
 impl Replication {
+    /// Whether the session's identity read answered the partition the store stands in.
+    pub(crate) fn attached(&self) -> bool {
+        self.attach == Attach::Attached
+    }
+
     /// The wire contract and schema the started replication speaks, which a session's links speak
     /// too (docs/spec/sync/peers.yaml, Gated).
     pub(crate) fn runtime(&self) -> Option<(&str, &str)> {
