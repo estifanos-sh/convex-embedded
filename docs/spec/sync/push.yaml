@@ -283,5 +283,20 @@ Forward:
     sent at its barrier (mutations/online.yaml, Barrier) and answered as a hosted mutation is, under
     its request id: the deployment runs it as the
     application's own call (fields/hosted.yaml, Write), its value held to the function's return
-    validator, its failure the call's, and answers its value.
-  from: [Batch, principles.Authorization, principles.Convex, mutations/online.Barrier]
+    validator, its failure the call's, and answers its value. A run crossing one of Convex's limits
+    in its handler is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` as the call's answer, sent
+    once, and the pushes behind its barrier go on. A close naming one of Convex's limits that is
+    the call's as it would be a push's (Closed: the first mutation handed to that socket still
+    unanswered, no action beside it) refuses it so too, never sent again: its run crosses the limit
+    again on every socket, and the device committed nothing of it to keep (mutations/online.yaml,
+    Deployment). A close laid on no forward sends it again, as Convex's client sends its own.
+  from:
+    [
+      Batch,
+      Closed,
+      principles.Authorization,
+      principles.Convex,
+      principles.NoLoss,
+      principles.Typed,
+      mutations/online.Barrier,
+    ]

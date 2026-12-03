@@ -1095,6 +1095,7 @@ impl RemoteDriver {
     ) -> RemoteResult<()> {
         let offline = !self.session.ops.reconnect.online();
         self.rows.connecting(&mut self.session)?;
+        self.hosted.lost(&mut self.session);
         self.pushes.reopened(&mut self.session);
         match self.session.connected(socket, result) {
             Some(true) => self.reconnected(offline, tick),
@@ -1182,6 +1183,9 @@ impl RemoteDriver {
                 match sent {
                     Ok((path, args)) => {
                         Hosted::mutation(&mut self.session, call, path, args, request, receipt)?;
+                        if forward {
+                            self.hosted.forwarded(call);
+                        }
                     }
                     Err(error) => self.answer(call, Err(error)),
                 }

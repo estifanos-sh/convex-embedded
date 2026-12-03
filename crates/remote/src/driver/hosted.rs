@@ -6,13 +6,15 @@
 //! committed at (docs/spec/sync/hosted.yaml, Resolved), so the queries it changed answer first.
 //! The session is the core's one, so a mutation a driver ended before its answer goes again on the
 //! next under the same request id, and the deployment runs it once (convex-backend
-//! `crates/model/src/session_requests`).
+//! `crates/model/src/session_requests`). A forward is the one mutation a close naming a limit is
+//! laid on rather than sent again (docs/spec/sync/push.yaml, Forward).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::sync::{
-    FunctionResult, QueryId, SessionRequestSeqNumber, SubscriberId, SyncClient, Timestamp, UdfPath,
+    ConvexError, FunctionResult, QueryId, SessionRequestSeqNumber, SubscriberId, SyncClient,
+    Timestamp, UdfPath,
 };
 use crate::{ConvexArgs, RemoteResult};
 
@@ -33,6 +35,8 @@ pub(crate) struct Hosted {
     /// Mutations the deployment committed, with their answers, until the device reads their
     /// timestamps: Convex's `Completed` requests.
     landing: Vec<(u64, Timestamp, FunctionResult)>,
+    /// The calls sent as forwards, until answered (docs/spec/sync/push.yaml, Forward).
+    forwards: BTreeSet<u64>,
 }
 
 impl Hosted {
@@ -117,6 +121,36 @@ impl Hosted {
         session.need()
     }
 
+    /// The host's mutation `call` goes as a forward.
+    pub(crate) fn forwarded(&mut self, call: u64) {
+        self.forwards.insert(call);
+    }
+
+    /// docs/spec/sync/push.yaml, Forward: a close naming one of Convex's limits laid on a forward,
+    /// the first mutation the socket was handed still unanswered with no action unanswered beside
+    /// it, refuses the forward `limitExceeded` rather than send it again: the run crosses the limit
+    /// again on every socket. A close laid on any other call is left to its lane.
+    pub(crate) fn lost(&mut self, session: &mut Session) {
+        let Some((_, request)) = session.lost else {
+            return;
+        };
+        let Some(Waiter::Mutation { call }) = session.ops.waiting(request) else {
+            return;
+        };
+        if !self.forwards.remove(&call) {
+            return;
+        }
+        let Some((limit, _)) = session.lost.take() else {
+            return;
+        };
+        session.base.forget(request);
+        session.ops.answered(request);
+        session.effects.push(Effect::Answer {
+            call,
+            answer: Ok(Answered::Mutation(ActionEnd::Answered(exceeded(&limit)))),
+        });
+    }
+
     /// The deployment answered the mutation `call`: a failure at once, a commit once the device
     /// reads its timestamp (`land`).
     pub(crate) fn answered(
@@ -126,6 +160,7 @@ impl Hosted {
         result: FunctionResult,
         ts: Option<Timestamp>,
     ) {
+        self.forwards.remove(&call);
         match ts {
             Some(ts) if matches!(result, FunctionResult::Value(_)) => {
                 self.landing.push((call, ts, result));
@@ -190,6 +225,7 @@ impl Hosted {
     /// The driver ends: a mutation committed is answered with its result, and one unanswered
     /// with its number, for the host to send again under it.
     pub(crate) fn ended(&mut self, session: &mut Session) {
+        self.forwards.clear();
         for (call, _, result) in std::mem::take(&mut self.landing) {
             session.effects.push(Effect::Answer {
                 call,
@@ -204,4 +240,25 @@ impl Hosted {
             });
         }
     }
+}
+
+/// The refusal of a forward whose socket closed naming `limit`, as the deployment refuses a run that
+/// crosses one: `EMBEDDED_INADMISSIBLE` `limitExceeded` (docs/spec/errors/codes.yaml).
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn exceeded(limit: &str) -> FunctionResult {
+    let message =
+        format!("{limit}: the deployment closed the socket as the call crossed a Convex limit");
+    let mut data = value::Object::new();
+    data.insert(
+        "code",
+        value::Value::String("EMBEDDED_INADMISSIBLE".to_owned()),
+    );
+    data.insert("refusal", value::Value::String("limitExceeded".to_owned()));
+    data.insert("message", value::Value::String(message.clone()));
+    FunctionResult::ConvexError(ConvexError {
+        message,
+        data: value::Value::Object(data),
+    })
 }
