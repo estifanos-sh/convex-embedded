@@ -2740,6 +2740,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
         if name == "list" {
             unlands(red);
             reseeds(red);
+            retracts(red);
         }
         if name == "set" {
             splits(red);
@@ -2767,6 +2768,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     crowded(red);
     unlands(red);
     reseeds(red);
+    retracts(red);
     isolate(
         red,
         &["text", "rich", "list", "tree", "map", "set", "count"],
@@ -3136,5 +3138,163 @@ fn reseeds(red: &mut Vec<String>) {
                 if tree { "tree" } else { "list of objects" }
             ));
         }
+    }
+}
+
+/// docs/spec/fields/log.yaml, Prepared and Unlanded: a list the device seeded from its row `[1]`
+/// while the field stands unstarted, two records written on it, `[1, 2]` and then `[1, 2, 3]`, the
+/// second's insert placed after the first's item, and one push carrying both. The deployment
+/// answers the first retracted and runs the second at head, its row `[1, 2]`, the field still
+/// bare; a transition names that row, and the release of the first record's rows follows with no
+/// transition after it. Red unless the second folds, the first stays shown until the release and
+/// leaves at it, and the view then shows the deployment's row (Principle 4).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one field's push, answer, transition and release in the order they land"
+)]
+fn retracted_bare() -> Out<Value> {
+    const NAME: &str = "items";
+    let kind = Kind::List(Box::new(Kind::Value));
+    let list = |items: &[i64]| {
+        value::Value::Array(items.iter().copied().map(value::Value::Int64).collect())
+    };
+    let own = writer(3);
+    let mut fields = Fields::new();
+    let mut device = Held::new(own);
+    let mut seeded = Field::seed(&kind, Some(&list(&[1])), NAME).map_err(held)?;
+    seeded.write_as(own).map_err(held)?;
+    let seed = Page {
+        row: None,
+        digest: storage::held::digest(&list(&[1])),
+    };
+    fields.insert(NAME.to_owned(), seeded);
+    device.hold(NAME);
+    device
+        .transition(
+            &mut fields,
+            Transition {
+                ts: 1,
+                pages: vec![(NAME.to_owned(), seed)],
+                chunks: vec![(
+                    NAME.to_owned(),
+                    Chunks::Unstarted {
+                        page: seed,
+                        own: None,
+                    },
+                )],
+                ..Transition::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let mut counters = Vec::new();
+    for items in [&[1, 2][..], &[1, 2, 3][..]] {
+        let field = fields.get_mut(NAME).ok_or("a list")?;
+        let version = field.sequence();
+        counters.push(
+            field
+                .write(&list(items), version, (0, Mutation::default()), &mut || {
+                    Ok(true)
+                })
+                .map_err(held)?
+                .ok_or("a record")?,
+        );
+    }
+    for counter in &counters {
+        device.author(NAME, *counter, 0);
+    }
+    let call = device
+        .send(&mut fields)
+        .map_err(|e| e.to_string())?
+        .ok_or("a call")?;
+    let carried = call.records.len();
+    let row = list(&[1, 2]);
+    let ran = Page {
+        row: None,
+        digest: storage::held::digest(&row),
+    };
+    let read = |fields: &mut Fields| -> Out<Vec<i64>> {
+        Ok(items(
+            &fields.get_mut(NAME).ok_or("a list")?.read().map_err(held)?,
+        ))
+    };
+    let answered = device.answer(
+        &mut fields,
+        Answer::Ran {
+            ts: 2,
+            verdicts: vec![Verdict::Retracted, Verdict::Applied],
+            chunks: vec![(
+                NAME.to_owned(),
+                Chunks::Unstarted {
+                    page: ran,
+                    own: None,
+                },
+            )],
+        },
+    );
+    let settled = match answered {
+        Ok(settled) => settled,
+        Err(failed) => {
+            return Ok(json!({
+                "held": "retracted bare", "carried": carried, "failed": failed.to_string(),
+            }));
+        }
+    };
+    let folded: Vec<i64> = settled
+        .iter()
+        .filter_map(|settled| match settled {
+            Settled::Folded { counter, .. } => Some(*counter),
+            Settled::Refused { .. } | Settled::Replaced { .. } => None,
+        })
+        .collect();
+    let answered = read(&mut fields)?;
+    device
+        .transition(
+            &mut fields,
+            Transition {
+                ts: 3,
+                pages: vec![(NAME.to_owned(), ran)],
+                rows: vec![(NAME.to_owned(), ran.digest, row.clone())],
+                ..Transition::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let transitioned = read(&mut fields)?;
+    device.retract(&mut fields, 3).map_err(|e| e.to_string())?;
+    let released = read(&mut fields)?;
+    Ok(json!({
+        "held": "retracted bare",
+        "carried": carried,
+        "second": counters.get(1),
+        "folded": folded,
+        "answered": answered,
+        "transitioned": transitioned,
+        "released": released,
+        "row": items(&row),
+        "pending": fields.get(NAME).is_some_and(Field::pending),
+    }))
+}
+
+/// [`retracted_bare`]: red when the push fails, carries not both records, folds other than the
+/// second, drops the first from the view before its release, or leaves the view apart from the
+/// deployment's row once released.
+fn retracts(red: &mut Vec<String>) {
+    let line = retracted_bare()
+        .unwrap_or_else(|failed| json!({ "held": "retracted bare", "failed": failed }));
+    println!("{line}");
+    let clean = line.get("failed").is_none()
+        && line.get("carried") == Some(&json!(2))
+        && line
+            .get("folded")
+            .zip(line.get("second"))
+            .is_some_and(|(folded, second)| *folded == json!([second]))
+        && line.get("answered") == Some(&json!([1, 2, 3]))
+        && line.get("transitioned") == Some(&json!([1, 2, 3]))
+        && line.get("released") == Some(&json!([1, 2]))
+        && line.get("pending") == Some(&json!(false));
+    if !clean {
+        red.push(
+            "kinds list retracted bare: a released record leaves the view apart from the row"
+                .to_owned(),
+        );
     }
 }

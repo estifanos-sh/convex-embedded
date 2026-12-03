@@ -1159,7 +1159,9 @@ impl Held {
 
     /// Takes each record answered retracted whose commit the release through `through` releases
     /// the rows of out of its field's view, in that release's turn; a field the store holds no
-    /// more has no view to leave.
+    /// more has no view to leave. A bare field it leaves holding no record takes the row's value
+    /// as its head in that turn ([`rebirth`]), for no transition need touch the field again
+    /// (docs/spec/fields/log.yaml, Unlanded).
     pub fn retract(&mut self, fields: &mut Fields, through: u64) -> Out<()> {
         let (due, kept) = std::mem::take(&mut self.retracting)
             .into_iter()
@@ -1171,6 +1173,9 @@ impl Held {
             }
             if let Some(held) = fields.get_mut(&name) {
                 held.refuse(counter)?;
+                if let Some(holding) = self.fields.get_mut(&name) {
+                    rebirth(holding, held, &name)?;
+                }
             }
             mark(&mut self.dirty, &name);
         }
