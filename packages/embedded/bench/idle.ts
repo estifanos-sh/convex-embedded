@@ -154,6 +154,9 @@ export class IdleCheck {
         early.stalled += 1;
         continue;
       }
+      // The taps cross a port of their own, which `frames` flushes: the watch's answer may reach
+      // this thread before the read its turn sent.
+      await device.frames();
       if (tally.count === before) early.unsent += 1;
       if ((device.state() as Session).session.hasInflightRequests) early.inflight += 1;
     }

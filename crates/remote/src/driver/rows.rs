@@ -707,6 +707,9 @@ pub(crate) struct RowsLane {
     /// docs/spec/fields/feeds.yaml, Tail: held pages whose follows moved while their watch was on
     /// the wire unanswered, watched again once that watch's answer is taken up or it is let go of.
     refollow: BTreeSet<Arc<str>>,
+    /// docs/spec/sync/status.yaml, Scope: held pages holding other rows than their watch names,
+    /// that watch on the wire unanswered, subscribed again once it answers.
+    stale: BTreeSet<Arc<str>>,
     /// docs/spec/sync/pages.yaml, Closing: each lingering page's fields still unanswered or owed,
     /// by reference.
     lingering: BTreeMap<Arc<str>, BTreeSet<String>>,
@@ -1084,6 +1087,7 @@ impl RowsLane {
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
         self.dormant.remove(page_id);
+        self.stale.remove(page_id);
         self.dropping.remove(page_id);
         self.lingering.remove(page_id);
         self.unsettled.remove(page_id);
@@ -1896,11 +1900,10 @@ impl RowsLane {
     }
 
     /// The lane's work the deployment has yet to see through: a page request on the wire, each
-    /// page to re-run, queued or held by the pass, and, until the results reach
-    /// the newest push's commit, the transition after it, as Convex's client counts a mutation in
-    /// flight until a transition reaches its commit. A
-    /// scope entry with no page, or with a page the deployment has not answered, counts in
-    /// `pending`.
+    /// page to re-run, queued or held by the pass, each page its unanswered watch names stale,
+    /// and, until the results reach the newest push's commit, the transition after it, as Convex's
+    /// client counts a mutation in flight until a transition reaches its commit. A scope entry
+    /// with no page, or with a page the deployment has not answered, counts in `pending`.
     #[must_use]
     pub(crate) fn owing(&self, session: &Session) -> usize {
         usize::from(self.asking.is_some())
@@ -1908,6 +1911,7 @@ impl RowsLane {
             + self.backlog.len()
             + self.pass.owed()
             + self.resetting.len()
+            + self.stale.len()
             + usize::from(self.pushed > Some(session.base.version().ts))
     }
 
@@ -1941,6 +1945,7 @@ impl RowsLane {
         }
         self.handing.clear();
         self.refollow.clear();
+        self.stale.clear();
         for failing in std::mem::take(&mut self.failing).into_values() {
             session.base.unsubscribe(failing.subscriber);
         }
@@ -3064,7 +3069,9 @@ impl RowsLane {
                     .is_none()
             });
             if unanswered && (hands || (rewatches && self.refollows(&page_id))) {
-                if !hands {
+                if hands {
+                    self.stale.insert(Arc::clone(&page_id));
+                } else {
                     self.refollow.insert(Arc::clone(&page_id));
                 }
                 self.unwatched.remove(&page_id);
@@ -3395,6 +3402,7 @@ impl RowsLane {
     /// Lets go of `page_id`'s watch, the page no longer current until another answers it.
     fn unwatch(&mut self, session: &mut Session, page_id: &Arc<str>) -> Option<Box<PageWatch>> {
         self.refollow.remove(page_id);
+        self.stale.remove(page_id);
         let watch = self.watches.remove(page_id)?;
         session.base.unsubscribe(watch.subscriber_id);
         self.watching
@@ -3743,7 +3751,16 @@ impl RowsLane {
         if self.unheld.contains(page_id) || self.unwatched.contains(page_id) {
             return Ok(());
         }
-        let printed = self.unwatch(session, page_id).map(|watch| watch.printed);
+        let hands = self.hands(page_id);
+        let printed = match self.unwatch(session, page_id) {
+            Some(mut watch) if hands => {
+                let printed = std::mem::take(&mut watch.printed);
+                self.handing
+                    .insert(watch.subscriber_id.query(), (Arc::clone(page_id), watch));
+                Some(printed)
+            }
+            watch => watch.map(|watch| watch.printed),
+        };
         self.watch(
             session,
             Arc::clone(page_id),
