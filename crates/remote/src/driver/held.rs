@@ -14,7 +14,7 @@ use value::{Domain, Hasher, Hex, Reader};
 
 use super::session::Session;
 use crate::{
-    RemoteError, RemoteResult,
+    RemoteError, RemoteResult, RemoteTick,
     codec::Object,
     fields::Spans,
     held::{
@@ -28,6 +28,16 @@ use crate::{
 /// What a transition settled, and what its transaction wrote: the commits that showed the views
 /// it moved, and the `rejected` revisions it kept.
 pub(crate) type Taken = (Vec<Settled>, storage::Written);
+
+/// For the bench alone: the settled records, commits and kept revisions `taken` answers, added
+/// to [`crate::TAKEN`]`[at]`; how many.
+#[cfg(feature = "counters")]
+fn tally(taken: &Taken, at: usize) -> u64 {
+    let (settled, written) = taken;
+    let count = (settled.len() + written.committed.len() + written.kept.len()) as u64;
+    crate::TAKEN[at].fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    count
+}
 
 /// Each refused or replaced record of `settled` is kept as a `rejected` revision of its row, in
 /// the transaction that answered it (docs/spec/fields/log.yaml, Settled;
@@ -268,22 +278,44 @@ impl Watch {
     }
 
     /// Takes up every answer that moved since the last turn, and the pairs the page answers named,
-    /// as one transition, then holds open what the state now names. Answers the records that left
-    /// pending, and the commits that showed the views the transition moved. A transition whose
-    /// commit failed transiently is taken up whole again at the next turn, as the answer of a call
-    /// whose commit failed is settled again (docs/spec/storage/durability.md, Cached).
+    /// as one transition, then holds open what the state now names. Answers on `tick` the records
+    /// that left pending, and the commits that showed the views the transition moved, before
+    /// anything after its commit can fail. A transition whose commit failed transiently is taken
+    /// up whole again at the next turn, as the answer of a call whose commit failed is settled
+    /// again; a committed one whose gate read failed transiently is told at the next turn
+    /// (docs/spec/storage/durability.md, Cached).
     pub(crate) fn turn(
         &mut self,
         session: &mut Session,
         held: &mut Held,
         paged: &mut Paged,
-    ) -> RemoteResult<Taken> {
-        let taken = match self.take(session, held, paged) {
-            Err(error) if error.is_transient() => Taken::default(),
-            taken => taken?,
-        };
-        self.hold(session, held, paged)?;
-        Ok(taken)
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
+        match self.take(session, held, paged, ts) {
+            Ok(taken) => {
+                let taken = taken.unwrap_or_default();
+                #[cfg(feature = "counters")]
+                let failing = tally(&taken, 1) > 0
+                    && crate::TOLD.swap(false, std::sync::atomic::Ordering::Relaxed);
+                super::dispatch::told(tick, taken);
+                #[cfg(feature = "counters")]
+                let told = if failing {
+                    Err(storage::StorageError::Owner(std::io::ErrorKind::WouldBlock.into()).into())
+                } else {
+                    self.told(session, ts)
+                };
+                #[cfg(not(feature = "counters"))]
+                let told = self.told(session, ts);
+                match told {
+                    Err(error) if error.is_transient() => {}
+                    told => told?,
+                }
+            }
+            Err(error) if error.is_transient() => {}
+            Err(error) => return Err(error),
+        }
+        self.hold(session, held, paged)
     }
 
     /// The markers answers of `answered`: each writer's admission cached, a status answer with a
@@ -382,8 +414,8 @@ impl Watch {
         session: &mut Session,
         held: &mut Held,
         paged: &mut Paged,
-    ) -> RemoteResult<Taken> {
-        let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
+        ts: u64,
+    ) -> RemoteResult<Option<Taken>> {
         let mut rewind = Rewind {
             seen: self.seen,
             unread: std::mem::take(&mut self.unread),
@@ -410,8 +442,11 @@ impl Watch {
         if taken.is_some() {
             self.transitions += 1;
         }
-        self.told(session, ts)?;
-        Ok(taken.unwrap_or_default())
+        #[cfg(feature = "counters")]
+        if let Some(taken) = &taken {
+            tally(taken, 0);
+        }
+        Ok(taken)
     }
 
     /// Every answer that moved since the last transition, and the pairs the page answers named, as
@@ -545,7 +580,8 @@ impl Watch {
     }
 
     /// A transition's commit failed: the reads' state stands as it was before it was taken
-    /// ([`Rewind`]).
+    /// ([`Rewind`]), each log replayed newest first, since one held name carries the chunk reads
+    /// of several writers and each may have moved its refusal.
     fn rewind(&mut self, rewind: Rewind) {
         let Rewind {
             seen,
@@ -558,27 +594,27 @@ impl Watch {
         } = rewind;
         self.seen = seen;
         self.unread.extend(unread);
-        for (writer, held, before) in admitted {
+        for (writer, held, before) in admitted.into_iter().rev() {
             if held {
                 self.admitted.insert(writer, before);
             } else {
                 self.admitted.remove(&writer);
             }
         }
-        for (writer, was) in sealed {
+        for (writer, was) in sealed.into_iter().rev() {
             if was {
                 self.sealed.insert(writer);
             } else {
                 self.sealed.remove(&writer);
             }
         }
-        for (writer, before) in listed {
+        for (writer, before) in listed.into_iter().rev() {
             match before {
                 Some(before) => self.listed.insert(writer, before),
                 None => self.listed.remove(&writer),
             };
         }
-        for (name, was) in refused {
+        for (name, was) in refused.into_iter().rev() {
             if was {
                 self.refused.insert(name);
             } else {

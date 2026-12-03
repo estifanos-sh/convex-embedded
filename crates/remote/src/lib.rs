@@ -56,6 +56,21 @@ pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 #[cfg(feature = "counters")]
 pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// For the bench alone: the store read that tells the gate which chunk reads the query set
+/// answered fails as a transient store failure does, once, after the next transition that took
+/// something up and answered anything committed (docs/spec/storage/durability.md, Cached).
+#[cfg(feature = "counters")]
+pub static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the bench alone: the records committed transitions settled, the commits that showed the
+/// views they moved and the `rejected` revisions they kept, and of those the ones a tick answered,
+/// which are to be equal (docs/spec/storage/durability.md, Cached).
+#[cfg(feature = "counters")]
+pub static TAKEN: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
 /// For the bench alone: the next transition that leaves a held field unnamed carries that field
 /// besides, its chunk read refused and its page answer naming another value, and fails its commit
 /// once those moved the held state, rolling it back; the transition then lands as it came.

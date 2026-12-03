@@ -38,7 +38,9 @@
 //! before it is sent, its answer landing before the app subscribes again, then split again before
 //! it does: either way the record leaves its view only with its rows. A block still named, or a
 //! forwarded one never named, once the core and the deployment quiet waits on an event that never
-//! comes.
+//! comes. Every case fails, once, the gate's read after the first committed transition that
+//! answered anything (`remote::TOLD`): what each committed transition settled, showed and kept
+//! reaches a tick all the same (`remote::TAKEN`, docs/spec/storage/durability.md, Cached).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -124,6 +126,9 @@ struct Refiled {
     /// the device's write and half the deployment's answer: the write being split, the block and
     /// both stamps.
     torn: Vec<String>,
+    /// Whether the gate's read after the first committed transition that answered anything failed
+    /// transiently ([`remote::TOLD`]), each case's once.
+    told: bool,
     /// The revisions the store kept, and the held records its fields hold, once the core closed.
     kept: u64,
     records: u64,
@@ -362,6 +367,16 @@ fn resolved(
     }
 }
 
+/// Arms one transient failure of the gate's read after a committed transition that answered
+/// anything ([`remote::TOLD`]), counting what committed transitions answer afresh
+/// ([`remote::TAKEN`]).
+fn armed() {
+    for taken in &remote::TAKEN {
+        taken.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    remote::TOLD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled, String> {
     let scheduled = case.scheduled;
     let eagerly = case.answered != Answered::Quiet;
@@ -515,6 +530,16 @@ fn ended(
         out.failures
             .push("no held pass kept a refused record".to_owned());
     }
+    let taken = remote::TAKEN
+        .each_ref()
+        .map(|taken| taken.swap(0, std::sync::atomic::Ordering::Relaxed));
+    if taken[0] != taken[1] {
+        out.failures.push(format!(
+            "committed transitions answered {} settled records, commits and kept revisions, ticks {}",
+            taken[0], taken[1]
+        ));
+    }
+    out.told = !remote::TOLD.swap(false, std::sync::atomic::Ordering::Relaxed);
     if remote::REFUSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
         out.failures
             .push("no transition left a held field unnamed".to_owned());
@@ -1055,6 +1080,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             reopen,
             refiled: split,
         };
+        armed();
         let refiled = refiled(pack, program, &dir, &case).and_then(|mut refiled| {
             (refiled.kept, refiled.records) = stored(pack, &dir.join(case.name))?;
             Ok(refiled)
@@ -1073,6 +1099,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "deployed": refiled.deployed,
                         "failures": refiled.failures,
                         "torn": refiled.torn,
+                        "told": refiled.told,
                         "kept": refiled.kept,
                         "records": refiled.records,
                     })

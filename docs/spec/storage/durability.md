@@ -84,7 +84,10 @@ from the store as the rollback leaves it, at its next touch, and the driver's he
 the pass over those fields began, a mint's and a call's alike. The read answers and page pairs a
 transition takes up leave the driver's reads only with its commit: one that fails transiently leaves
 them to be taken up whole at the driver's next turn, as an answer whose commit failed is settled
-again. So a commit that fails leaves memory as the store holds it, and its work, run again, runs as
+again. Only that commit's failure is taken back: what a committed transition settled, and the
+commits that showed the views it moved, reach the host with its turn whatever fails after it; the
+gate's read of the answers it took up, failing transiently, runs again at the next turn, and any
+other failure ends the driver with them carried to the tick its host observes. So a commit that fails leaves memory as the store holds it, and its work, run again, runs as
 if it never ran: a refused record is still held, and kept as a `rejected` revision when its refusal
 runs again, and no change a flush wrote is lost with the flush.
 

@@ -984,9 +984,12 @@ impl PushLane {
             held.placed(std::mem::take(&mut self.placed));
         }
         let transitions = self.watch.transitions;
-        told(&mut tick, self.watch.turn(session, held, paged)?);
+        let turned = self.watch.turn(session, held, paged, &mut tick);
         self.keyed |= self.watch.transitions != transitions && held.waited();
-        Ok(tick)
+        match turned {
+            Ok(()) => Ok(tick),
+            Err(error) => self.failed(tick, error),
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Released: the records placement filed, which the held state
