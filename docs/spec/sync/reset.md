@@ -12,8 +12,10 @@ every unsent write.
 
 ## Detected
 
-Under a stamp naming another contract or none, every device's call reading or writing that state is
-refused (Refused), so no device reads the older state and no record lands on state the reset clears.
+Under a stamp naming another contract or none, or naming this one and no epoch, which no stamp
+writes and an operator's import of the row does (Epoch), every device's call reading or writing that
+state is refused (Refused), so no device reads the older state and no record lands on state the reset
+clears.
 
 ## Current
 
@@ -149,7 +151,8 @@ rendered in them (fields/log.yaml, Rendered).
 ## Kept
 
 It keeps each row's lineage, the revisions, the deployment's secret, the `contracts` row, whose epoch
-its end moves (Epoch) and which keeps the application's step (Minted), each field's kept clock (Ids), the writes it denied (Denied) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
+its end moves (Epoch) and which keeps the application's step (Minted), the index the latest reset
+minted under (Ids), each field's kept clock (Ids), the writes it denied (Denied) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
 it reads, and the field's next read at a push or a settle compiles a row from the empty value to it
 (fields/log.yaml, Adopted).
 
@@ -159,8 +162,9 @@ Each row's `_id` stands, but a list item's or tree node's `_id` is minted again 
 ends (owner, 2026-10-28). The last slice leaves the state cleared, having read, of each field's
 control it deleted, the size of its dictionary, past every index an `_id` the field held since the
 reset before names; the reset mints under the greater of the greatest and one past the index the
-reset before it minted under, which the `contracts` row keeps (`minted`) and no reset clears, so
-the index only grows, and the application's rows are then minted again (Minted): each item of a
+reset before it minted under, which a row of its own keeps (`minted`) and no reset clears, apart
+from the `contracts` row an operator's import of the stamp replaces whole, so the index only grows,
+an import between two resets or not, and the application's rows are then minted again (Minted): each item of a
 row's list or tree held as chunks that names an `_id` takes the deployment's writer at that index,
 its counter the next of the field's from 0 in the row's order, and each tree node naming its parent
 by `_id` names the parent's new one. Every field's dictionary then gives the writers it indexes,
@@ -169,10 +173,11 @@ state stays the pure function of its value Born names. So no item takes an `_id`
 reset, and the field's first start after it, keeping each `_id` the row names and indexing its
 writers past them and past the index (fields/merge.yaml, Born), mints none read before it either,
 its row emptied before the reset or not (`lean/Embedded/ResetIds.lean`, `remint_fresh`,
-`after_fresh`, `resets_fresh`; kept, an `_id` read before stood and a writer the restarted
+`after_fresh`, `resets_fresh`, `imported_fresh`; kept, an `_id` read before stood and a writer the restarted
 dictionary indexed met a retracted item's, `kept_applies`, `kept_reused`; under the greatest
 dictionary alone, a reset after one whose fields held fewer writers minted the index of a reset
-before it again, `restarted_reused`). A field the sequenced log holds names its items by writer and clock, and its first
+before it again, `restarted_reused`; kept on the stamp, a reset after an import of it, reading no
+field's state, minted an index an era before it held, `imported_reused`). A field the sequenced log holds names its items by writer and clock, and its first
 start compiles the empty value to its row's (fields/log.yaml, Adopted), which holds no `_id` that
 start does not mint: so its row's items are left naming none, a tree node naming its parent by its
 index among the nodes, as an insert's write names them (fields/merge.yaml, Assigned), and the
@@ -225,7 +230,7 @@ log read once more beside each field's control (Folded), and the rows of each ta
 or tree whose items name `_id`s, each read once and written where it names one (Minted), the rows
 of a creation time a step stopped in read once more by the next, and one write of a field's kept
 clock (Ids) beside the root it deletes. A hosted write while a reset runs reads its slice and job
-besides, and a dictionary giving a writer its index reads the `contracts` row once (Ids).
+besides, and a dictionary giving a writer its index reads the `minted` row once (Ids).
 
 ## Job
 

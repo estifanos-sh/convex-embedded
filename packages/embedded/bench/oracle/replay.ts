@@ -1932,15 +1932,53 @@ export class Replay {
   }
 
   /**
-   * A reset begun by an operator's import of the stamp after an earlier reset ended, with no
-   * slice of its own (docs/spec/sync/reset.md, Job, Slices): the hosted write reviving it starts
-   * its clearing, never the step minting the rows where the reset before stopped (Minted, Hosted).
+   * An operator's imports of the stamp after a reset ended, each replacing the `contracts` row
+   * (docs/spec/sync/reset.md, Epoch, Ids, Job): one naming this contract and no epoch, which
+   * begins a reset as a stamp of another contract does (Detected), and one naming a reset begun,
+   * with no slice of its own, which the hosted write reviving it starts at its clearing, never
+   * at the step minting the rows where the reset before stopped (Minted, Hosted). The index the
+   * resets mint under, kept apart from the stamp, still grows: no item `_id` a reset gives is one
+   * an era before it gave, and a device's write naming an `_id` the reset before the imports
+   * minted is refused `EMBEDDED_INVALID_ARGUMENT` (`lean/Embedded/ResetIds.lean`,
+   * `imported_fresh`, `imported_reused`).
    */
   async imported(): Promise<Resets> {
     return await this.#quiet(async () => {
       const key = this.#key();
       let first = "none";
-      const said = (): string => `the revived reset's first job: ${first}`;
+      let stale = "none";
+      const eras: string[][] = [];
+      const reused: string[] = [];
+      let sliced = -1;
+      const slices = (): number =>
+        this.#store.docs("_scheduled_functions").filter((job) => job.name === "steps:reset").length;
+      const items = (): Value =>
+        Registry.value(this.#store.docs(App.TABLE).find((each) => each.key === key)?.items ?? null);
+      const named = (): string[] =>
+        Values.items(items()).flatMap((item) => {
+          const id = Values.get(item, "_id");
+          return typeof id === "string" ? [id] : [];
+        });
+      const era = (): boolean => {
+        if (slices() === sliced) return false;
+        sliced = slices();
+        const gave = named();
+        for (const id of eras.flatMap((before) => before.filter((each) => gave.includes(each))))
+          reused.push(`era ${eras.length}: ${id}`);
+        eras.push(gave);
+        this.#say(`era ${eras.length - 1}: ${JSON.stringify(items())}`);
+        return true;
+      };
+      const imported = async (resetting: boolean): Promise<void> => {
+        await this.#store.write(async (ctx) => {
+          const row = await ctx.db.query("contracts").first();
+          if (row === null) this.#fail("threw", "no call stamped the state");
+          await ctx.db.delete("contracts", row._id);
+          await ctx.db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID, resetting });
+        });
+      };
+      const said = (): string =>
+        `the revived reset's first job: ${first}, eras ${JSON.stringify(eras)}, the write naming an _id minted before the imports: ${stale}`;
       try {
         await this.#guard(async () => {
           await this.#registry.mutation("notes:born", {
@@ -1954,19 +1992,47 @@ export class Replay {
           this.#model.set(key, { ...EMPTY, key, items: [{ k: "a" }, { k: "b" }] });
           await this.#typed(key, "x");
           await this.#settle();
+          this.#ended();
+          era();
           await this.#rotate();
           await this.#typed(key, "xx");
           await this.#settle();
           this.#ended();
+          era();
+          const read = eras[1]?.[0];
+          if (read === undefined) this.#fail("threw", "the reset before the imports gave no _id");
+          await imported(false);
           await this.#typed(key, "xxx");
           await this.#settle();
-          await this.#store.write(async (ctx) => {
-            const row = await ctx.db.query("contracts").first();
-            if (row === null) this.#fail("threw", "no call stamped the state");
-            await ctx.db.delete("contracts", row._id);
-            await ctx.db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
-          });
+          this.#ended();
+          era();
+          await this.#rotate();
           await this.#typed(key, "xxxx");
+          await this.#settle();
+          this.#ended();
+          era();
+          const viewed = await this.#view(key, "items", new Map(), new Map());
+          const offline = [{ _id: read, k: "z" }, ...Values.items(items()).slice(1)];
+          try {
+            await this.#held(viewed, "items", offline, 0);
+            stale = "applied";
+          } catch (error) {
+            stale = error instanceof EmbeddedInvalidArgumentError ? error.code : message(error);
+          }
+          this.#say(`the device's write naming ${read}, minted before the imports: ${stale}`);
+          await this.#typed(key, "xxxxx");
+          await this.#settle();
+          await imported(false);
+          await this.#typed(key, "xxxxxx");
+          await this.#settle();
+          this.#ended();
+          if (!era())
+            this.#fail(
+              "lost",
+              "an import of a stamp naming this contract and no epoch over the state began no reset",
+            );
+          await imported(true);
+          await this.#typed(key, "xxxxxxx");
           const job = this.#store
             .docs("_scheduled_functions")
             .find((each) => each._id === this.#store.docs("slices")[0]?.job);
@@ -1978,6 +2044,17 @@ export class Replay {
             );
           await this.#settle();
           this.#ended();
+          era();
+          if (reused.length > 0)
+            this.#fail(
+              "read",
+              `a reset gave _ids an era before it gave: ${reused.join(", ")}; the write naming ${read}: ${stale}`,
+            );
+          if (stale !== "EMBEDDED_INVALID_ARGUMENT")
+            this.#fail(
+              "refused",
+              `the device's write naming ${read}, minted before the imports, ${stale === "applied" ? "applied" : `met ${stale}`}`,
+            );
         });
         return { said: said() };
       } catch (error) {

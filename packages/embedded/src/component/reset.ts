@@ -106,8 +106,10 @@ export class Reset {
         }
       }
     }
-    const minted = Math.max(index, row.minted === undefined ? 0 : row.minted + 1);
-    await ctx.db.patch("contracts", row._id, { minted });
+    const last = await ctx.db.query("minted").first();
+    const minted = Math.max(index, last === null ? 0 : last.index + 1);
+    if (last === null) await ctx.db.insert("minted", { index: minted });
+    else await ctx.db.patch("minted", last._id, { index: minted });
     await Stamp.start(ctx, {
       table: "",
       after: 0,

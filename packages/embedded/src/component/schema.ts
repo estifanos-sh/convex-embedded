@@ -258,11 +258,15 @@ export default defineSchema({
     /** The application's mutation minting its rows again once a reset cleared the state, as a
      * function handle (docs/spec/sync/reset.md, Minted). */
     remint: v.optional(v.string()),
-    /** The dictionary index the latest reset minted the rows' items again under, which every later
-     * reset mints past and every field's dictionary indexes its writers past
-     * (docs/spec/sync/reset.md, Ids). */
-    minted: v.optional(v.number()),
   }),
+
+  /**
+   * The dictionary index the latest reset minted the rows' items again under, one document, which
+   * every later reset mints past and every field's dictionary indexes its writers past
+   * (docs/spec/sync/reset.md, Ids): apart from the `contracts` row, which an operator's import of
+   * the stamp replaces whole, and cleared by no reset.
+   */
+  minted: defineTable({ index: v.number() }),
 
   /**
    * The answered writes of one log row (`row`, its id) a reset cleared unfolded, its field wedged:

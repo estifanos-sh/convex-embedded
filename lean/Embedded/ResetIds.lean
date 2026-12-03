@@ -24,6 +24,11 @@ the row's value; Born then starts the field from that value keeping every id it 
   field's dictionary, and every dictionary after one indexes its writers past it, so no id any era
   held is one a later reset or writer gives (`resets_fresh`, `eras_apart`); under the dictionary's
   size alone, resets reading 5, 2 and 5 writers mint index 5 twice (`restarted_reused`).
+- An operator's import of the stamp between two resets replaces the `contracts` row, so the index a
+  reset minted under, kept on that row, is gone, and the next reset reading an empty dictionary
+  mints an index an earlier era held (`imported_reused`); kept on a row of its own, which an import
+  of the stamp never names, the resets across the import mint as though none came between
+  (`imported_apart`), so no id an era before it held is given after it (`imported_fresh`).
 -/
 
 namespace Embedded.ResetIds
@@ -152,7 +157,7 @@ theorem unnamed_refused {w c : Nat} {H : List Id} (hb : ∀ i ∈ H, i.slot = w 
 
 Each reset mints under `next`: past every index the field's dictionary gave since the reset before
 (`held`, its size), and past the index that reset minted under, which the deployment keeps and no
-reset clears (`contracts.minted`). Every dictionary after a reset indexes its writers past the index
+reset clears (`minted`). Every dictionary after a reset indexes its writers past the index
 it minted under, so every id a field holds until the next reset names that index or one past it
 (`After`). -/
 
@@ -219,5 +224,54 @@ mint item 0 under index 5 twice, which `next` mints under 5, 6 and 7. -/
 theorem restarted_reused :
     ([5, 2, 5] : List Nat)[0]? = ([5, 2, 5] : List Nat)[2]? ∧ mints none [5, 2, 5] = [5, 6, 7] := by
   decide
+
+/-! ## An import between resets
+
+An operator's import of the stamp replaces the `contracts` row whole, so what that row kept is
+gone. The index the resets mint past is kept `apart` from it, on a row of its own the import never
+names, or on the stamp itself, where the reset after the import reads none. -/
+
+/-- The index the resets in `hs` leave for the next to mint past, `m` the one before them. -/
+def last : Option Nat → List Nat → Option Nat
+  | m, [] => m
+  | m, h :: hs => last (some (next m h)) hs
+
+theorem mints_append (m : Option Nat) (a b : List Nat) :
+    mints m (a ++ b) = mints m a ++ mints (last m a) b := by
+  induction a generalizing m with
+  | nil => simp [mints, last]
+  | cons h t ih => simp [mints, last, ih]
+
+/-- The indexes the resets in `a`, then an import of the stamp, then the resets in `b` mint
+under, the index kept `apart` from the stamp or on it. -/
+def imported (apart : Bool) (m : Option Nat) (a b : List Nat) : List Nat :=
+  mints m a ++ mints (if apart then last m a else none) b
+
+/-- Kept apart, the resets across the import mint as though no import came between. -/
+theorem imported_apart (m : Option Nat) (a b : List Nat) :
+    imported true m a b = mints m (a ++ b) := by
+  simp [imported, mints_append]
+
+/-- Kept apart, no id a field held before a reset is one any reset after it mints, an import of
+the stamp between them or not. -/
+theorem imported_fresh {held : Nat} {H : List Id} (hb : Below held H) (m : Option Nat)
+    (hs b : List Nat) (q : Nat) (hq : q ∈ imported true m (held :: hs) b) (i : Id)
+    (hi : q ≤ i.slot) : i ∉ H := by
+  rw [imported_apart] at hq
+  exact resets_fresh hb m (hs ++ b) q (by simpa using hq) i hi
+
+/-- Kept on the stamp, a reset reading 5 writers, an import, and a reset reading none, every
+field's state cleared by the one before, mint index 0 after 5: the era before the first reset,
+`Below 5`, held it, so the second reset gives an id read before the first (`stale_refused` no
+longer holds of it). -/
+theorem imported_reused :
+    imported false none [5] [0] = [5, 0] ∧ Below 5 [(⟨0, 0⟩ : Id)] ∧
+      (⟨0, 0⟩ : Id) ∈ liveIds (start (remint 0 [((⟨0, 0⟩ : Id), (0 : Nat))])) := by
+  refine ⟨by decide, ?_, ?_⟩
+  · intro i hi
+    simp at hi
+    subst hi
+    decide
+  · simp [liveIds, start, remint]
 
 end Embedded.ResetIds

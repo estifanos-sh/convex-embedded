@@ -138,8 +138,8 @@ export class ConvexStore extends ConvexReads implements Store {
   }
 
   async floor(): Promise<number> {
-    const minted = (await this.writer.db.query("contracts").first())?.minted;
-    return minted === undefined ? 0 : minted + 1;
+    const minted = await this.writer.db.query("minted").first();
+    return minted === null ? 0 : minted.index + 1;
   }
 
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {

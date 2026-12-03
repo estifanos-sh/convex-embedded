@@ -12,6 +12,7 @@ import { Secret } from "./sequenced/secret";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Adopted,
+  Detected,
   Epoch,
   Folded,
   Hosted,
@@ -100,8 +101,14 @@ export class Stamp {
   async read(): Promise<Standing> {
     const row = await Stamp.row(this.db);
     if (row?.resetting === true) return "resetting";
-    if (row?.wire === CURRENT_WIRE_CONTRACT_ID) return "current";
+    if (Stamp.#current(row)) return "current";
     return (await Stamp.empty(this.db)) ? "current" : "stale";
+  }
+
+  /** {@link Detected}: a stamp naming this contract and the epoch it began; one naming none, an
+   * operator's import of a row no stamp wrote, is of no state of this contract ({@link Epoch}). */
+  static #current(this: void, row: Doc<"contracts"> | null): boolean {
+    return row?.wire === CURRENT_WIRE_CONTRACT_ID && row.epoch !== undefined;
   }
 
   /** The stamp and the latest epoch as one value: two reads answer it alike only when no reset or
@@ -138,7 +145,7 @@ export class Stamp {
    */
   static async admit(this: void, ctx: MutationCtx, read?: Doc<"contracts"> | null): Promise<void> {
     const row = read === undefined ? await Stamp.row(ctx.db) : read;
-    if (row?.resetting !== true && row?.wire === CURRENT_WIRE_CONTRACT_ID) return;
+    if (row?.resetting !== true && Stamp.#current(row)) return;
     if (row?.resetting === true || !(await Stamp.empty(ctx.db))) throw stateRefused();
     await Stamp.#stamp(ctx, false);
   }
@@ -151,7 +158,7 @@ export class Stamp {
       await Stamp.#hand(ctx, remint);
       return false;
     }
-    if (row?.wire === CURRENT_WIRE_CONTRACT_ID) return true;
+    if (Stamp.#current(row)) return true;
     await Stamp.begin(ctx, remint);
     return (await new Stamp(ctx.db).read()) === "current";
   }
