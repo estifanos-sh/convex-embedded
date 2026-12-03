@@ -1431,6 +1431,7 @@ impl Held {
                             if verdict == Verdict::Replaced {
                                 settled.extend(replaced(fields, name, *counter)?);
                             }
+                            field(fields, name)?.answered(*counter);
                             let holding = self.holding(name)?;
                             let landed = holding.landed.is_some_and(|(asked, landed, status)| {
                                 asked == writer && ts <= landed && folds(status.as_ref(), *counter)

@@ -370,6 +370,273 @@ fn removed(pack: &str, program: &str, dir: &Path) -> Result<Shown, String> {
     ran
 }
 
+const UNSET: &str = "removed-unset";
+
+/// `value` as Convex's JSON spells it, each item's `_id` left out, as the live check compares.
+fn plain(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null | Value::CommitTs | Value::Bytes(_) => serde_json::Value::Null,
+        Value::Int64(number) => serde_json::json!(number),
+        Value::Float64(number) => {
+            serde_json::from_str(&number.to_string()).unwrap_or(serde_json::Value::Null)
+        }
+        Value::Boolean(flag) => serde_json::json!(flag),
+        Value::String(text) => serde_json::json!(text),
+        Value::Array(items) => items.iter().map(plain).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(key, _)| *key != "_id")
+            .map(|(key, item)| (key.to_owned(), plain(item)))
+            .collect(),
+    }
+}
+
+fn unnamed(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(items) => items.iter().map(unnamed).collect(),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .filter(|(key, _)| *key != "_id")
+            .map(|(key, item)| (key.clone(), unnamed(item)))
+            .collect(),
+        other => other.clone(),
+    }
+}
+
+/// What the device's watch `watch` shows of `field`: its value as JSON, `absent` with no key.
+fn watched(driven: &Driven, watch: u32, field: &str) -> Result<String, String> {
+    let row = shown_at(driven, watch)?;
+    Ok(match row {
+        Some(Value::Object(fields)) => fields
+            .get(field)
+            .map_or_else(|| "absent".to_owned(), |value| plain(value).to_string()),
+        other => format!("no row: {other:?}"),
+    })
+}
+
+fn shown_at(driven: &Driven, watch: u32) -> Result<Option<Value>, String> {
+    driven
+        .shown(watch)
+        .map(|bytes| Value::decode(bytes).map_err(|_| "an undecodable answer".to_owned()))
+        .transpose()
+}
+
+/// What the deployment's row `id` holds of `field`, read over a connection of its own.
+fn deployed_row(socket: &mut Socket, id: &str, field: &str) -> Result<String, String> {
+    let frame = serde_json::json!({
+        "type": "ModifyQuerySet",
+        "baseVersion": 0,
+        "newVersion": 1,
+        "modifications": [{ "type": "Add", "queryId": 0, "udfPath": "borns:row", "args": [{ "id": id }] }],
+    });
+    let answered = socket.read(&frame.to_string())?;
+    let transition: serde_json::Value = answered
+        .first()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .ok_or("the deployment answered no transition")?;
+    let row = &transition["modifications"][0]["value"];
+    Ok(row
+        .get(field)
+        .map_or_else(|| "absent".to_owned(), |value| unnamed(value).to_string()))
+}
+
+/// One stage of a device's offline write of a held field the deployment then replays: what the
+/// device's watch showed once its push was answered, what the deployment's row held then, and
+/// what the stage wants of both.
+struct Unset {
+    stage: String,
+    online: String,
+    deployed: String,
+    want: String,
+}
+
+impl Unset {
+    fn pass(&self) -> bool {
+        self.online == self.want && self.deployed == self.want
+    }
+}
+
+/// The live check's stages a device's push replays (`packages/embedded/bench/removed.ts`;
+/// docs/spec/fields/log.yaml, Removed), over a row another client inserted: the device removes a
+/// held field offline (`borns:unset`, by patch and by replace) and its push removes it on the
+/// deployment; it removes it again offline beside another client's write of it, which stands; and
+/// its run of `borns:clear` empties or removes the text where the deployment's run does the other,
+/// the deployment's run deciding.
+fn unset(pack: &str, program: &str, dir: &Path) -> Result<Vec<Unset>, String> {
+    let driven = Driven::opened(pack, &dir.join("unset"), true, &|_| Ok(()))?;
+    let mut run = Unsets {
+        driven,
+        socket: Socket::open(program)?,
+        watch: 0,
+        stages: Vec::new(),
+    };
+    let ran = run.all();
+    run.socket.close();
+    ran.map(|()| run.stages)
+}
+
+/// The device and the other client of [`unset`]'s stages, the watches it opened and what each
+/// stage saw.
+struct Unsets {
+    driven: Driven,
+    socket: Socket,
+    watch: u32,
+    stages: Vec<Unset>,
+}
+
+impl Unsets {
+    fn all(&mut self) -> Result<(), String> {
+        self.socket.answer(&mut self.driven)?;
+        for (field, last, next, beside) in [
+            (
+                "text",
+                serde_json::json!("written"),
+                serde_json::json!("written and pushed"),
+                serde_json::json!(" and pushed"),
+            ),
+            (
+                "doc",
+                serde_json::json!({ "items": [{ "n": 0 }, { "n": 1 }] }),
+                serde_json::json!({ "items": [{ "n": 0 }, { "n": 1 }, { "n": 2 }] }),
+                serde_json::json!({ "items": [{ "n": 0 }, { "n": 1 }, { "n": 2 }] }),
+            ),
+            (
+                "count",
+                serde_json::json!(5),
+                serde_json::json!(6),
+                serde_json::json!(1),
+            ),
+        ] {
+            for how in ["patch", "replace"] {
+                self.removal(field, how, (&last, &next, &beside))?;
+            }
+        }
+        for (held, decided, want) in [("empty", "remove", "absent"), ("remove", "empty", "\"\"")] {
+            self.clear(held, decided, want)?;
+        }
+        Ok(())
+    }
+
+    fn removal(
+        &mut self,
+        field: &str,
+        how: &str,
+        (last, next, beside): (&serde_json::Value, &serde_json::Value, &serde_json::Value),
+    ) -> Result<(), String> {
+        let (id, watch) = self.watching(&serde_json::json!({
+            "run": format!("{UNSET}-{how}-{field}"), "how": "alone", "field": field, "last": last,
+        }))?;
+        self.cycle()?;
+        let unset = [
+            ("id", string(&id)),
+            ("field", string(field)),
+            ("how", string(how)),
+        ];
+        self.offline()?;
+        self.call("borns:unset", &unset)?;
+        self.settled(format!("{how} {field}"), (&id, watch, field), "absent")?;
+        self.put(&id, field, last)?;
+        self.cycle()?;
+        self.offline()?;
+        self.call("borns:unset", &unset)?;
+        self.put(&id, field, next)?;
+        self.settled(
+            format!("{how} {field}, beside another client's write"),
+            (&id, watch, field),
+            &beside.to_string(),
+        )
+    }
+
+    fn clear(&mut self, held: &str, decided: &str, want: &str) -> Result<(), String> {
+        let (id, watch) = self.watching(&serde_json::json!({
+            "run": format!("{UNSET}-{held}"), "how": "alone", "field": "text", "last": "written",
+        }))?;
+        self.put(&id, "tag", &serde_json::json!(held))?;
+        self.cycle()?;
+        self.offline()?;
+        self.call("borns:clear", &[("id", string(&id))])?;
+        self.put(&id, "tag", &serde_json::json!(decided))?;
+        self.settled(
+            format!("the device's run {held}s, the deployment's {decided}s"),
+            (&id, watch, "text"),
+            want,
+        )
+    }
+
+    /// Two offline and online turns, the push answered in the first and its rows landed by the
+    /// second, then what the device's watch and the deployment's row hold.
+    fn settled(
+        &mut self,
+        stage: String,
+        (id, watch, field): (&str, u32, &str),
+        want: &str,
+    ) -> Result<(), String> {
+        self.cycle()?;
+        self.cycle()?;
+        self.stages.push(Unset {
+            stage,
+            online: watched(&self.driven, watch, field)?,
+            deployed: deployed_row(&mut self.socket, id, field)?,
+            want: want.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn offline(&mut self) -> Result<(), String> {
+        self.driven
+            .drive(vec![CoreInput::Network { online: false }])?;
+        self.socket.answer(&mut self.driven).map(drop)
+    }
+
+    fn cycle(&mut self) -> Result<(), String> {
+        self.offline()?;
+        self.driven
+            .drive(vec![CoreInput::Network { online: true }])?;
+        self.socket.answer(&mut self.driven).map(drop)
+    }
+
+    fn put(&mut self, id: &str, field: &str, value: &serde_json::Value) -> Result<(), String> {
+        self.socket
+            .write(
+                "borns:put",
+                &serde_json::json!({ "id": id, "field": field, "value": value }),
+            )
+            .map(drop)
+    }
+
+    fn call(&mut self, name: &str, args: &[(&str, Value)]) -> Result<(), String> {
+        self.driven
+            .call(CallKind::Mutation, name, &object(args))
+            .map(drop)
+    }
+
+    /// Another client inserts `row`, and the device watches it hosted.
+    fn watching(&mut self, row: &serde_json::Value) -> Result<(String, u32), String> {
+        let id = self.socket.write("borns:insert", row)?;
+        let id = id
+            .as_str()
+            .ok_or_else(|| format!("the insert answered {id}"))?
+            .to_owned();
+        self.watch += 1;
+        self.driven.drive(vec![CoreInput::Watch {
+            watch: self.watch,
+            provider: 0,
+            request: request(
+                CallKind::Query,
+                "borns:row",
+                &object(&[("id", Value::String(id.clone()))]),
+            ),
+            hosted: true,
+        }])?;
+        self.socket.answer(&mut self.driven)?;
+        Ok((id, self.watch))
+    }
+}
+
+fn string(text: &str) -> Value {
+    Value::String(text.to_owned())
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale removed <pack> <socket.mjs> [dir]");
@@ -381,6 +648,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     );
     let ran = removed(pack, program, &dir);
     let held = kept(pack, program, &dir);
+    let unsets = unset(pack, program, &dir);
     std::fs::remove_dir_all(&dir).ok();
     let (pass, line) = match &ran {
         Ok(shown) => (
@@ -418,7 +686,31 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         ),
     };
     println!("gate {line}");
-    if pass && kept {
+    let unsetting = match &unsets {
+        Ok(stages) => {
+            for stage in stages {
+                println!(
+                    "gate {}",
+                    serde_json::json!({
+                        "gate": format!("a device's offline removal of a held field, replayed: {}", stage.stage),
+                        "online": stage.online,
+                        "deployed": stage.deployed,
+                        "want": stage.want,
+                        "pass": stage.pass(),
+                    })
+                );
+            }
+            stages.iter().all(Unset::pass)
+        }
+        Err(error) => {
+            println!(
+                "gate {}",
+                serde_json::json!({ "gate": "removed unset", "error": error, "pass": false })
+            );
+            false
+        }
+    };
+    if pass && kept && unsetting {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

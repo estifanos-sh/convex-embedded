@@ -385,6 +385,9 @@ pub struct Draft {
     pub hidden: bool,
     /// Whether its call removed the field (docs/spec/fields/log.yaml, Removed).
     pub removed: bool,
+    /// The deployment ran it, whose run wrote the row's key in its own transaction, so the row's
+    /// key decides from then (docs/spec/fields/log.yaml, Removed).
+    pub answered: bool,
 }
 
 /// A pending record's place in the fold: by stamp, then author, then its writer's tie, then
@@ -1623,6 +1626,7 @@ impl Draft {
             chain: [0; CHAIN],
             hidden: false,
             removed: false,
+            answered: false,
         }
     }
 

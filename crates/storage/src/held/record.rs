@@ -204,6 +204,9 @@ pub struct Record {
     pub phase: Phase,
     /// Whether its call removed the field (docs/spec/fields/log.yaml, Removed).
     pub removed: bool,
+    /// The deployment ran it, whose run wrote the row's key in its own transaction, so the row's
+    /// key decides from then (docs/spec/fields/log.yaml, Removed).
+    pub answered: bool,
     pub pushed: Option<Box<Pushed>>,
 }
 
@@ -218,6 +221,7 @@ impl Record {
             deletes: Vec::new(),
             phase: Phase::Local,
             removed: false,
+            answered: false,
             pushed: (mutation != Mutation::default()).then(|| {
                 Box::new(Pushed {
                     mutation,

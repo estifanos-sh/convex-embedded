@@ -530,25 +530,27 @@ export class Replays {
     };
     const heads: Wrote[] = [];
     for (const head of replay.heads ?? []) {
-      const { table, rowId, name, digest: expected, unminted, moved } = head;
-      const left = (await capture.ledger.left(table, rowId, name))?.value;
+      const { table, rowId, name, digest: expected, unminted, moved, removed } = head;
+      const place = { table, rowId, name };
+      const held = (await capture.ledger.left(table, rowId, name))?.value;
+      const left = held === null && removed !== true ? this.#empty(table, name) : held;
       const wrote: Wrote =
-        left === undefined || left === null
-          ? {
-              table,
-              rowId,
-              name,
-              unwritten: true as const,
-              ...(capture.lifted(table, rowId, name) ? { seated: true as const } : {}),
-              ...(moved === true ? { kept: true as const } : {}),
-            }
-          : Replays.#wrote(
-              { table, rowId, name },
-              left,
-              capture.digest(table, rowId, name, left),
-              expected,
-              unminted,
-            );
+        left === null
+          ? place
+          : left === undefined
+            ? {
+                ...place,
+                unwritten: true as const,
+                ...(capture.lifted(table, rowId, name) ? { seated: true as const } : {}),
+                ...(moved === true ? { kept: true as const } : {}),
+              }
+            : Replays.#wrote(
+                place,
+                left,
+                capture.digest(table, rowId, name, left),
+                expected,
+                unminted,
+              );
       heads.push(wrote);
       const ref = Lineage.ref(table, rowId, name);
       const exact = left !== undefined && left !== null && Replays.#exact(wrote);
@@ -755,6 +757,15 @@ export class Replays {
     return (
       wrote.written === undefined && wrote.unminted === undefined && wrote.unwritten === undefined
     );
+  }
+
+  /** {@link Removed}: the kind's empty value, which a handler's removal of a held field writes
+   * over what it read, where the record it replays did not remove the field itself. */
+  #empty(table: string, name: string): Value {
+    const kind = HeldKind.decode(this.mutation.installation.kinds.get(table)?.get(name));
+    const empty = kind === undefined ? undefined : Schema.empty(kind);
+    if (empty === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
+    return empty;
   }
 
   /** {@link Carried}: what the handler left of a held field it wrote, judged by `render(S + ops)`'s

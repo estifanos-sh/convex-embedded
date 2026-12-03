@@ -99,6 +99,8 @@ export const heldFieldValidator = () =>
     upTo: v.optional(v.int64()),
     /** The stamp its frame went with, none for a record no session framed. */
     stamp: v.optional(v.number()),
+    /** Its call removed the field (fields/log.yaml, Removed). */
+    removed: v.optional(v.literal(true)),
   });
 export type HeldField = Infer<ReturnType<typeof heldFieldValidator>>;
 
@@ -123,6 +125,9 @@ export const headValidator = () =>
     /** The digest of what the field's row holds, where the call knows it: a seat of it whose row
      * held this before it the run leaves for the call's hold to store over ({@link SeatedLaw}). */
     row: v.optional(v.string()),
+    /** The record removed the field, so a handler's removal of it is its write (fields/log.yaml,
+     * Removed). */
+    removed: v.optional(v.literal(true)),
   });
 
 /** A held field a record does not name, as the head on the push's snapshot and the call's records

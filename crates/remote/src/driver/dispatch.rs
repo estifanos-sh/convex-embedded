@@ -313,17 +313,20 @@ impl Minting {
                 entry.row_id = hosted;
             }
             let mut at = self.cursors.get(&entry.held).copied();
-            let (ops, pair, stamp, fence, writer) = fields.minted(&entry.held, |holds| {
-                let (ops, pair, stamp, fence) = held
-                    .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
-                    .map_err(storage::StorageError::from)?;
-                let writer = holds
-                    .fields
-                    .get(&entry.held)
-                    .and_then(|field| field.writer_of(entry.counter))
-                    .unwrap_or(held.writer);
-                Ok((ops, pair, stamp, fence, writer))
-            })?;
+            let (ops, pair, stamp, fence, (writer, removed)) =
+                fields.minted(&entry.held, |holds| {
+                    let (ops, pair, stamp, fence) = held
+                        .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
+                        .map_err(storage::StorageError::from)?;
+                    let field = holds.fields.get(&entry.held);
+                    let writer = field
+                        .and_then(|field| field.writer_of(entry.counter))
+                        .unwrap_or(held.writer);
+                    let removed = field
+                        .and_then(|field| field.record(entry.counter))
+                        .is_some_and(|record| record.removed);
+                    Ok((ops, pair, stamp, fence, (writer, removed)))
+                })?;
             self.fence |= fence;
             if let Some(at) = at {
                 self.cursors.insert(entry.held.clone(), at);
@@ -338,6 +341,7 @@ impl Minting {
             }
             entry.minted = Some((rows, pair));
             entry.stamp = stamp;
+            entry.removed = removed;
             entries.push((entry.held.clone(), entry.counter));
         }
         Ok(entries)

@@ -58,6 +58,7 @@ import type {
   Inserted,
   Prepared as Carried,
   Reads,
+  Removed,
   Unlanded,
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
@@ -85,7 +86,8 @@ export interface Prepared {
   readonly read?: Value;
   /** The argument the handler takes as its declared whole value, `expected`. */
   readonly argument?: string;
-  /** `render(S + ops)`, the write that applies the record as authored: only as `argument`. */
+  /** `render(S + ops)`, the write that applies the record as authored: only as `argument`, or
+   * what a record that removed the field left. */
   readonly expected?: Value;
   /** `expected`'s digest, by which the record's judge compares what the handler wrote. */
   readonly digest: string;
@@ -104,6 +106,8 @@ export interface Prepared {
   readonly born?: true;
   /** The digest of what the field's row holds, where the call knows it ({@link SeatedLaw}). */
   readonly row?: string;
+  /** The record removed the field, its handler's removal `expected` itself ({@link Removed}). */
+  readonly removed?: true;
 }
 
 /** A record prepared, or refused: the call answers the refusal ({@link Heads.reject}) or, for a
@@ -924,6 +928,7 @@ export class Heads {
           : holding.physical === undefined
             ? {}
             : { row: holding.physical }),
+        ...(held.removed === true ? { expected, removed: true as const } : {}),
       };
       pending.push([
         holding,

@@ -28,6 +28,8 @@ pub struct Recorded<'a> {
     pub writer: Option<Writer>,
     pub pair: Pair,
     pub stamp: u64,
+    /// Whether its call removed the field (docs/spec/fields/log.yaml, Removed).
+    pub removed: bool,
 }
 
 impl Field {
@@ -278,7 +280,8 @@ impl Field {
     }
 
     /// docs/spec/fields/log.yaml, Removed: whether the view holds the row's key, as the latest of
-    /// its own pending records states it; none while none is pending, when the row's key decides.
+    /// its own pending records states it; none while none is pending or the deployment ran the
+    /// latest, when the row's key decides.
     #[must_use]
     pub fn keyed(&self) -> Option<bool> {
         match self {
@@ -286,12 +289,31 @@ impl Field {
                 .records
                 .values()
                 .next_back()
+                .filter(|record| !record.answered)
                 .map(|record| !record.removed),
             Self::Kinds(containers) => containers
                 .records
                 .values()
                 .next_back()
+                .filter(|record| !record.answered)
                 .map(|record| !record.removed),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Removed: the deployment ran the record `counter`, its run
+    /// writing the row's key.
+    pub fn answered(&mut self, counter: i64) {
+        match self {
+            Self::Text(chars) => {
+                if let Some(record) = chars.records.get_mut(&counter) {
+                    record.answered = true;
+                }
+            }
+            Self::Kinds(containers) => {
+                if let Some(record) = containers.records.get_mut(&counter) {
+                    record.answered = true;
+                }
+            }
         }
     }
 
@@ -321,7 +343,8 @@ impl Field {
     }
 
     /// docs/spec/fields/base.yaml, Device: the field as a read of its row shows it, `row` the
-    /// value the row holds: the view while it holds a pending record, and with none, once a
+    /// value the row holds: the view while it holds a pending record, `null` for the kind's empty
+    /// value where the deployment ran its latest and the row holds no key, and with none, once a
     /// started answer laid its head, the head's render where `row` is that value, its list and
     /// tree items with or without the `_id`s the head names them by, as the deployment's read
     /// renders it. None on a seed no started answer laid, where the row holds another value,
@@ -329,7 +352,9 @@ impl Field {
     /// stands.
     pub fn shows(&mut self, row: Option<&Value>) -> Result<Option<Value>, StorageError> {
         if self.pending() {
-            return self.read().map(Some);
+            let view = self.read()?;
+            let unkeyed = row.is_none() && self.keyed().is_none() && view == self.empty();
+            return Ok(Some(if unkeyed { Value::Null } else { view }));
         }
         let (Some(row), Self::Kinds(_), None) = (row, &*self, self.origin()) else {
             return Ok(None);
@@ -374,6 +399,7 @@ impl Field {
                 writer: record.writer(),
                 pair: record.pair(),
                 stamp: 0,
+                removed: record.removed,
             })),
             Self::Kinds(containers) => {
                 Box::new(containers.records.values().map(|record| Recorded {
@@ -383,6 +409,7 @@ impl Field {
                     writer: record.writer,
                     pair: record.pair,
                     stamp: record.stamp,
+                    removed: record.removed,
                 }))
             }
         }
@@ -398,6 +425,7 @@ impl Field {
                 writer: record.writer(),
                 pair: record.pair(),
                 stamp: 0,
+                removed: record.removed,
             }),
             Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
                 counter,
@@ -406,6 +434,7 @@ impl Field {
                 writer: record.writer,
                 pair: record.pair,
                 stamp: record.stamp,
+                removed: record.removed,
             }),
         }
     }
