@@ -271,9 +271,7 @@ export class Run {
   #owing(logged = false): Partial<Usage> {
     const logging = this.replayed?.logging;
     if (logging === undefined) return {};
-    const unread = this.#holds.filter(
-      ({ table, rowId }) => !this.capture.ledger.wrote(table, rowId),
-    ).length;
+    const unread = this.#holds.filter(({ rowId }) => !this.capture.ledger.wrote(rowId)).length;
     return Meter.plus(logged ? {} : logging, {
       databaseQueries: unread * LIMITS.heldRowIndexRanges,
     });

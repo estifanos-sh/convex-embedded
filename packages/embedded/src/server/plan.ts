@@ -77,6 +77,8 @@ export class Plan {
     const key = ({ table, rowId }: { table: string; rowId: string }): string =>
       `${table}\u0000${rowId}`;
     const inserted = new Set<string>();
+    /** The last record's inserts, which only a later record of the run reads ({@link RunsLaw}). */
+    let behind: readonly string[] = [];
     const scanned = await this.#scan.take(
       from,
       request.records.length,
@@ -84,6 +86,8 @@ export class Plan {
         if (room - Plan.#RUN < 2) return { stop: "room" };
         const pushed = request.records[at];
         if (pushed === undefined) return { stop: "none" };
+        for (const id of behind) inserted.add(id);
+        behind = [];
         const unrun =
           Transport.module(pushed.functionName) !== module
             ? "module"
@@ -103,7 +107,7 @@ export class Plan {
         if (fields.some((row) => this.written.has(key(row)))) return { stop: "written" };
         if (fields.some((row) => this.#missing.has(key(row)))) return { stop: "missing" };
         const inserting = Inserts.minted(pushed.inserts);
-        for (const id of inserting) inserted.add(id);
+        behind = inserting;
         return { entry: { at, fields, inserting } };
       },
     );

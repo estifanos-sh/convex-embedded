@@ -76,7 +76,7 @@ export class Digests {
    * Row `rowId` of `table` as the run left it, `null` once deleted: the device's own where its
    * digest names it, by its place with the collaborative values it holds, or kept in
    * {@link places} where it holds none; else whole, a row the run inserted without the creation
-   * time its device holds it by. A place names one row of the answer: once a row takes it, a later
+   * time its device holds it by, whether or not `row` holds its `_id`. A place names one row of the answer: once a row takes it, a later
    * row with that digest goes whole.
    */
   change(
@@ -94,7 +94,7 @@ export class Digests {
       if (row === null) return { table, rowId };
       if (!inserted) return { table, rowId, fields: row };
       const { _creationTime: _created, ...made } = row;
-      return { table, rowId, fields: made };
+      return { table, rowId, fields: { ...made, _id: rowId } };
     }
     this.#at.delete(key);
     if (row === null) {

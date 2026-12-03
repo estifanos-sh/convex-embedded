@@ -31,9 +31,14 @@ export class Writer {
   private at = 0;
   /** Whether {@link stored} is writing, so a page's arrays and objects go as their records. */
   #runs = false;
-  /** What {@link value} writes each string and field name it holds as, while it writes. */
+  /** What {@link value} writes each string and field name it holds as, while it writes: hosted
+   * ids alone, so text of any other length is never looked up. */
   #spelled: ReadonlyMap<string, string> | undefined;
   #hosted = 0;
+  /** The last fields {@link keys} found out of order and none respelled, and their order, which
+   * the next object of the same fields in the same order (a run's inserts of one literal) takes
+   * again. */
+  #sorted: { readonly from: readonly string[]; readonly to: readonly string[] } | undefined;
 
   constructor(
     capacity = 64,
@@ -296,8 +301,8 @@ export class Writer {
    * A Convex value in the one encoding `crates/value` reads: an absent value or field is left
    * out, every NaN is written as one, a string a device mints as an id is written as its table
    * and sixteen bytes (`Minted`), and an object's fields go in ascending UTF-8 order. Each string
-   * and field name `spelling` holds is written as the text it maps to, its fields in that text's
-   * order.
+   * and field name `spelling` holds, a hosted id, is written as the text it maps to, its fields in
+   * that text's order.
    */
   value(value: unknown, spelling?: ReadonlyMap<string, string>): void {
     this.#spelled = spelling;
@@ -319,7 +324,7 @@ export class Writer {
       this.byte(Tag.OBJECT);
       this.count(keys.length);
       for (const key of keys) {
-        this.field(spelling?.get(key) ?? key);
+        this.field(this.#spell(key));
         this.nested(Reflect.get(row, key), 1);
       }
     } finally {
@@ -409,7 +414,7 @@ export class Writer {
         this.byte(value ? Tag.TRUE : Tag.FALSE);
         return;
       case "string": {
-        const text = this.#spelled?.get(value) ?? value;
+        const text = this.#spell(value);
         const split = Minted.split(text);
         if (split < 0) {
           this.byte(Tag.STRING);
@@ -513,9 +518,10 @@ export class Writer {
 
   /** The object's present fields in the order an object writes their names, a {@link body}'s
    * system fields and `omitted` left out. */
-  private keys(value: object, omitted?: readonly string[]): string[] {
+  private keys(value: object, omitted?: readonly string[]): readonly string[] {
     const keys: string[] = [];
     let ordered = true;
+    let respelled = false;
     let last = "";
     for (const key of Object.keys(value)) {
       if (Reflect.get(value, key) === undefined) continue;
@@ -524,7 +530,8 @@ export class Writer {
         (key === "_id" || key === "_creationTime" || omitted.includes(key))
       )
         continue;
-      const name = this.#spelled?.get(key) ?? key;
+      const name = this.#spell(key);
+      if (name !== key) respelled = true;
       // A stored object holds its fields in ascending order already, so most need no sort.
       if (ordered && keys.length > 0 && last > name) ordered = false;
       last = name;
@@ -532,10 +539,27 @@ export class Writer {
     }
     // Field names are ASCII (`field`), whose code unit order is UTF-8 byte order.
     if (ordered) return keys;
+    if (respelled) return keys.sort((a, b) => compare(this.#spell(a), this.#spell(b)));
+    const sorted = this.#sorted;
+    if (sorted !== undefined && Writer.#same(sorted.from, keys)) return sorted.to;
+    const to = [...keys].sort();
+    this.#sorted = { from: keys, to };
+    return to;
+  }
+
+  static #same(this: void, a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let at = 0; at < a.length; at++) if (a[at] !== b[at]) return false;
+    return true;
+  }
+
+  #spell(text: string): string {
     const spelled = this.#spelled;
-    if (spelled === undefined) keys.sort();
-    else keys.sort((a, b) => compare(spelled.get(a) ?? a, spelled.get(b) ?? b));
-    return keys;
+    return spelled === undefined ||
+      text.length < LIMITS.shortestId ||
+      text.length > LIMITS.longestId
+      ? text
+      : (spelled.get(text) ?? text);
   }
 
   private object(value: object, depth: number): void {
@@ -543,7 +567,7 @@ export class Writer {
     this.byte(Tag.OBJECT);
     this.count(keys.length);
     for (const key of keys) {
-      this.field(this.#spelled?.get(key) ?? key);
+      this.field(this.#spell(key));
       this.nested(Reflect.get(value, key), depth + 1);
     }
   }

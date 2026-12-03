@@ -229,7 +229,7 @@ export class RevisionCapture {
     revId?: string,
   ): Promise<Checkpoint | undefined> {
     if (this.replay === null) return undefined;
-    const place = operation === "restore" ? undefined : this.capture.ledger.place(table, rowId);
+    const place = operation === "restore" ? undefined : this.capture.ledger.place(rowId);
     const checkpoint = await this.replay.take(
       new Pending({
         operation,

@@ -14,25 +14,34 @@ export class Minted {
 
   /**
    * Where the table of the id `text` spells ends, or -1 for text of any other shape or whose check
-   * fails. Only text whose last 37 units are a `|` and lowercase hex digits is read further than
-   * two units.
+   * fails. Only text whose only `|` stands 37 units from its end is read further.
    */
   static split(this: void, text: string): number {
     const length = text.length;
     const split = length - Minted.SUFFIX;
-    if (split <= 0 || text.charCodeAt(split) !== 0x7c) return -1;
-    for (let index = split + 1; index < length; index++) {
-      const code = text.charCodeAt(index);
-      if (code < 0x30 || (code > 0x39 && code < 0x61) || code > 0x66) return -1;
+    if (split <= 0 || text.charCodeAt(split) !== 0x7c || text.indexOf("|") !== split) return -1;
+    let check = Minted.sum(text, split);
+    for (let index = 0; index < 16; index++) {
+      const byte = Minted.digits(text, split + 1 + index * 2);
+      if (byte < 0) return -1;
+      check = Minted.add(check, byte);
     }
-    if (text.indexOf("|") !== split) return -1;
-    const bits = new Uint8Array(16);
-    Minted.pack(text, split, bits, 0);
-    const check = Minted.check(text, split, bits);
-    return Minted.byte(text, split + 33) === (check & 0xff) &&
-      Minted.byte(text, split + 35) === check >>> 8
+    return Minted.digits(text, split + 33) === (check & 0xff) &&
+      Minted.digits(text, split + 35) === check >>> 8
       ? split
       : -1;
+  }
+
+  /** The byte the two lowercase hex digits at `at` spell, or -1 where either is none. */
+  private static digits(this: void, text: string, at: number): number {
+    const high = Minted.digit(text.charCodeAt(at));
+    const low = Minted.digit(text.charCodeAt(at + 1));
+    return high < 0 || low < 0 ? -1 : (high << 4) | low;
+  }
+
+  private static digit(this: void, code: number): number {
+    if (code >= 0x30 && code <= 0x39) return code - 0x30;
+    return code >= 0x61 && code <= 0x66 ? code - 0x57 : -1;
   }
 
   /** Writes the sixteen bytes the digits of `text` past `split` spell into `out` at `at`. */
@@ -60,25 +69,30 @@ export class Minted {
 
   /**
    * Fletcher-16 of the UTF-8 of `text`'s first `end` units, its table, then `bits`: the low sum in
-   * the low byte. The UTF-8 is summed as it is spelled, as `TextEncoder` spells it (a lone surrogate
-   * as U+FFFD), so every id a replay checks costs no copy of its table.
+   * the low byte.
    */
   private static check(this: void, text: string, end: number, bits: Uint8Array): number {
-    let low = 0;
-    let high = 0;
-    const add = (byte: number): void => {
-      low = (low + byte) & 0xff;
-      high = (high + low) & 0xff;
-    };
+    let check = Minted.sum(text, end);
+    for (const byte of bits) check = Minted.add(check, byte);
+    return check;
+  }
+
+  /**
+   * Fletcher-16 of the UTF-8 of `text`'s first `end` units, summed as it is spelled, as
+   * `TextEncoder` spells it (a lone surrogate as U+FFFD), so every id a replay checks costs no copy
+   * of its table.
+   */
+  private static sum(this: void, text: string, end: number): number {
+    let check = 0;
     for (let index = 0; index < end; index++) {
       let code = text.charCodeAt(index);
       if (code < 0x80) {
-        add(code);
+        check = Minted.add(check, code);
         continue;
       }
       if (code < 0x800) {
-        add(0xc0 | (code >>> 6));
-        add(0x80 | (code & 0x3f));
+        check = Minted.add(check, 0xc0 | (code >>> 6));
+        check = Minted.add(check, 0x80 | (code & 0x3f));
         continue;
       }
       if (code >= 0xd800 && code <= 0xdfff) {
@@ -86,20 +100,25 @@ export class Minted {
         if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
           code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
           index++;
-          add(0xf0 | (code >>> 18));
-          add(0x80 | ((code >>> 12) & 0x3f));
-          add(0x80 | ((code >>> 6) & 0x3f));
-          add(0x80 | (code & 0x3f));
+          check = Minted.add(check, 0xf0 | (code >>> 18));
+          check = Minted.add(check, 0x80 | ((code >>> 12) & 0x3f));
+          check = Minted.add(check, 0x80 | ((code >>> 6) & 0x3f));
+          check = Minted.add(check, 0x80 | (code & 0x3f));
           continue;
         }
         code = 0xfffd;
       }
-      add(0xe0 | (code >>> 12));
-      add(0x80 | ((code >>> 6) & 0x3f));
-      add(0x80 | (code & 0x3f));
+      check = Minted.add(check, 0xe0 | (code >>> 12));
+      check = Minted.add(check, 0x80 | ((code >>> 6) & 0x3f));
+      check = Minted.add(check, 0x80 | (code & 0x3f));
     }
-    for (const byte of bits) add(byte);
-    return low | (high << 8);
+    return check;
+  }
+
+  /** `check`, its low sum in the low byte, with `byte` added. */
+  private static add(this: void, check: number, byte: number): number {
+    const low = ((check & 0xff) + byte) & 0xff;
+    return low | ((((check >>> 8) + low) & 0xff) << 8);
   }
 
   private static byte(this: void, text: string, at: number): number {

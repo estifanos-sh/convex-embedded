@@ -396,17 +396,17 @@ export class Replays {
     run.uploads.finish();
     const capture = run.capture;
     const inserts = Inserts.match(Inserts.decode(pushed.inserts), capture.ledger.inserts());
-    // The rows the device's inserts took go by `effects.inserts` alone (Inserts.taken).
+    // The rows the device's inserts took, by hosted id, go by `effects.inserts` alone (Inserts.taken).
     const took = new Set<string>();
     const minted = new Map<string, string>();
     const placed = new Map<string, number>();
-    for (const { ordinal, table, id, localId } of inserts.taken) {
-      took.add(memberKey(table, id));
+    for (const { ordinal, id, localId } of inserts.taken) {
+      took.add(id);
       if (localId === undefined) continue;
       minted.set(id, localId);
       placed.set(id, ordinal);
-      capture.lineages.inserted(table, id, localId);
     }
+    capture.lineages.took(inserts.taken);
     let hosted: ReadonlyMap<string, string> | undefined;
     const author = new Writes(capture, this.mutation.installation);
     const names = (table: string, rowId: string): string => {
@@ -609,7 +609,7 @@ export class Replays {
         rows,
         ...(same.length === 0 ? {} : { same }),
         written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
-          (rendering || plain) && !took.has(memberKey(table, id)) ? [{ table, rowId: id }] : [],
+          (rendering || plain) && !took.has(id) ? [{ table, rowId: id }] : [],
         ),
         named: capture.lineages.learned(replay.named, took),
         numbers: capture.lineages.numbers,

@@ -5,6 +5,14 @@ import { Lineage } from "./lineage";
 import { Taken } from "./taken";
 import type { Filed } from "../../../../../docs/spec/fields/lineage.yaml";
 
+/** The rows a record files in one `mints` page. */
+interface Page {
+  table: string;
+  prefix: string;
+  page: number;
+  entries: { counter: number; rowId: string }[];
+}
+
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
 /**
@@ -40,31 +48,31 @@ export class Insertions extends Lineage {
     counter: number,
     owner: string,
   ): Promise<void> {
-    const pages = new Map<
-      string,
-      { table: string; prefix: string; page: number; entries: { counter: number; rowId: string }[] }
-    >();
+    const pages = new Map<string, Page>();
     const randoms = new Set<string>();
     const ids = Taken.decode(taken);
     const rows: { table: string; id: string; ordinal: number; lineage: string }[] = [];
+    // A record's ids run on under one prefix, page after page: each is keyed once, not once an id.
+    let random: string | undefined;
+    let last: Page | undefined;
     for (const [ordinal, lineage] of (minted.length === 0 ? [] : minted.split(",")).entries()) {
       const id = ids[ordinal];
       if (id === undefined || id === null || lineage.length === 0) continue;
       const parts = Insertions.minted(lineage);
       if (parts === undefined)
         throw claimRefused(`A replay's insert claims ${lineage}, no id minted for it.`);
-      rows.push({ table: parts.table, id, ordinal, lineage });
-      randoms.add(parts.random);
+      if (filed.has(parts.table)) rows.push({ table: parts.table, id, ordinal, lineage });
+      if (parts.random !== random) {
+        random = parts.random;
+        randoms.add(random);
+      }
       const page = Math.floor(parts.counter / LIMITS.mintPage);
-      const key = `${parts.table}\u0000${parts.prefix}\u0000${page}`;
-      const held = pages.get(key) ?? {
-        table: parts.table,
-        prefix: parts.prefix,
-        page,
-        entries: [],
-      };
-      held.entries.push({ counter: parts.counter, rowId: id });
-      pages.set(key, held);
+      if (last?.page !== page || last.prefix !== parts.prefix) {
+        const key = `${parts.table}\u0000${parts.prefix}\u0000${page}`;
+        last = pages.get(key) ?? { table: parts.table, prefix: parts.prefix, page, entries: [] };
+        pages.set(key, last);
+      }
+      last.entries.push({ counter: parts.counter, rowId: id });
     }
     await Promise.all([...randoms].map(async (random) => await this.#mint(random, owner)));
     await Promise.all(
@@ -86,8 +94,7 @@ export class Insertions extends Lineage {
       }),
     );
     for (const { table, id, ordinal, lineage } of rows)
-      if (filed.has(table))
-        await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
+      await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
   }
 
   async #mint(random: string, owner: string): Promise<void> {

@@ -136,7 +136,8 @@ export class Capture implements HostedWriter {
   readonly #rows = new Map<string, GenericDocument | null>();
   /**
    * Each row this capture inserted while its insert is the last write to it, as the insert wrote
-   * it, `_creationTime` aside, which its settlement answers it by without reading it ({@link Answered}).
+   * it (a field it held `undefined` stores none), its system fields aside, which its settlement answers it by without reading it
+   * ({@link Answered}), by its hosted id, which names no row of another table.
    */
   readonly #inserted = new Map<string, GenericDocument>();
   /** The rows `#rows` holds as the snapshot read them, outside the transaction's read set. */
@@ -259,9 +260,9 @@ export class Capture implements HostedWriter {
         const held = fieldValue(value, field);
         if (held !== undefined) assignField(value, field, await this.#named(table, field, held));
       }
-    const stored = bounded(value, (shortest) => this.idLength(table, shortest));
+    bounded(value, (shortest) => this.idLength(table, shortest));
     const id = await this.turn.after(() => this.writer().insert(table, value));
-    this.#inserted.set(memberKey(table, id), { ...stored, _id: id });
+    this.#inserted.set(id, value);
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
@@ -322,7 +323,7 @@ export class Capture implements HostedWriter {
   #wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
     const key = memberKey(table, id);
     this.#snapshot.delete(key);
-    this.#inserted.delete(key);
+    this.#inserted.delete(id);
     if (row === undefined) this.#rows.delete(key);
     else this.#rows.set(key, row);
   }
@@ -503,7 +504,7 @@ export class Capture implements HostedWriter {
       for (const { field, value } of fields)
         fieldsOf(rows, table, id).set(
           field,
-          value === null || value === undefined || !this.ledger.inserted(table, id)
+          value === null || value === undefined || !this.ledger.inserted(id)
             ? (value ?? undefined)
             : await this.#named(table, field, value),
         );
@@ -736,7 +737,7 @@ export class Capture implements HostedWriter {
       !need.tables.has(table) ||
       need.rows.has(key) ||
       this.#stands?.rows.has(key) === true ||
-      this.ledger.place(table, rowId) !== undefined
+      this.ledger.place(rowId) !== undefined
     )
       return;
     this.#missed.set(key, { table, rowId });
@@ -781,7 +782,7 @@ export class Capture implements HostedWriter {
   /** {@link Deferred} */
   transacted(table: string, rowId: string): boolean {
     const key = memberKey(table, rowId);
-    return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(table, rowId);
+    return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(rowId);
   }
 
   fenced(): { table: string; rowId: string }[] {
@@ -1103,7 +1104,7 @@ export class Capture implements HostedWriter {
       for (const { table, rowId } of rows) {
         this.#rows.delete(memberKey(table, rowId));
         this.#snapshot.delete(memberKey(table, rowId));
-        this.#inserted.delete(memberKey(table, rowId));
+        this.#inserted.delete(rowId);
       }
   }
 
@@ -1115,11 +1116,13 @@ export class Capture implements HostedWriter {
   async changes(digests: Digests): Promise<Change[]> {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
-      const key = memberKey(table, id);
-      const known = this.#inserted.get(key) ?? (await this.known(table, id));
+      const known = this.#inserted.get(id) ?? (await this.known(table, id));
       const current = known === null ? null : this.#unstood(table, id, known);
       if (
-        current === null ? inserted : !inserted && (this.#read.has(key) || !this.#replaced.has(key))
+        current === null
+          ? inserted
+          : !inserted &&
+            (this.#read.has(memberKey(table, id)) || !this.#replaced.has(memberKey(table, id)))
       )
         continue;
       const change = digests.change(this.installation, table, id, current, inserted);

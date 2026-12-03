@@ -110,7 +110,7 @@ export class Stands {
 
   /** {@link Seated}: the run's seats of the row's fields. */
   seats(table: string, rowId: string): ReadonlyMap<string, Seat> | undefined {
-    return this.#seats.get(memberKey(table, rowId))?.fields;
+    return this.#seats.size === 0 ? undefined : this.#seats.get(memberKey(table, rowId))?.fields;
   }
 
   /** {@link Seated}: the run seated `value` in the field, which held `before` before its first seat. */

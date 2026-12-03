@@ -40,11 +40,16 @@ export class Lineages {
   /**
    * Hosted id to lineage id for the rows this replay inserted, which no insertion row names yet,
    * and for each id it handed for a minted one no replay inserted ({@link Behind}): a write naming
-   * it stores the device's bytes.
+   * it stores the device's bytes, keyed by the hosted id alone, which names a row of one table; and
+   * its reverse, each minted lineage id to the hosted id of the row it names. Read through
+   * `#inserted` and `#minted`, which first take in {@link #took}.
    */
-  readonly #inserted = new Map<string, string>();
-  /** The reverse of `#inserted`: each minted lineage id to the hosted id of the row it names. */
-  readonly #minted = new Map<string, string>();
+  readonly #held = {
+    inserted: new Map<string, { readonly table: string; readonly lineage: string }>(),
+    minted: new Map<string, string>(),
+  };
+  /** The rows a replay's inserts took (`Inserts.match`), which no lookup has asked for yet. */
+  #took: readonly { table: string; id: string; localId?: string }[] = [];
   /**
    * Hosted id to lineage id for every row a read of a collaborative value named by a lineage id: a
    * write of that value back names the same rows, so reordering them looks nothing up again. A
@@ -68,10 +73,41 @@ export class Lineages {
     private readonly installation: Installation,
   ) {}
 
+  get #inserted(): ReadonlyMap<string, { readonly table: string; readonly lineage: string }> {
+    this.#take();
+    return this.#held.inserted;
+  }
+
+  get #minted(): ReadonlyMap<string, string> {
+    this.#take();
+    return this.#held.minted;
+  }
+
+  #take(): void {
+    if (this.#took.length === 0) return;
+    const took = this.#took;
+    this.#took = [];
+    for (const { table, id, localId } of took)
+      if (localId !== undefined) this.inserted(table, id, localId);
+  }
+
   /** Names a row this replay inserted by the id its replica minted for it. */
   inserted(table: string, hosted: string, lineage: string): void {
-    this.#inserted.set(`${table}\u0000${hosted}`, lineage);
-    this.#minted.set(lineage, hosted);
+    this.#take();
+    this.#held.inserted.set(hosted, { table, lineage });
+    this.#held.minted.set(lineage, hosted);
+  }
+
+  /** Names each row a replay's inserts took, its device minted an id for, by that id. */
+  took(rows: readonly { table: string; id: string; localId?: string }[]): void {
+    this.#take();
+    this.#took = rows;
+  }
+
+  /** The lineage of row `id` of `table` this replay inserted, or handed for a minted id. */
+  #insertion(table: string, id: string): string | undefined {
+    const held = this.#inserted.get(id);
+    return held?.table === table ? held.lineage : undefined;
   }
 
   /**
@@ -125,7 +161,7 @@ export class Lineages {
     );
     const named = ({ table: owner, id }: { table: string; id: string }) => {
       const key = `${owner}\u0000${id}`;
-      return this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
+      return this.#insertion(owner, id) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
     };
     const moves = references.some((reference) => named(reference) !== reference.id);
     return {
@@ -168,7 +204,7 @@ export class Lineages {
         references
           .filter(
             ({ table: owner, id }) =>
-              !this.#inserted.has(`${owner}\u0000${id}`) &&
+              this.#insertion(owner, id) === undefined &&
               !this.#read.has(`${owner}\u0000${id}`) &&
               !this.#lineaged.has(`${owner}\u0000${id}`),
           )
@@ -244,7 +280,7 @@ export class Lineages {
     });
     return ({ table: owner, id }) => {
       const key = `${owner}\u0000${id}`;
-      return this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
+      return this.#insertion(owner, id) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
     };
   }
 
@@ -322,7 +358,7 @@ export class Lineages {
     return unfound.filter(({ lineage }) => !own.has(lineage)).length;
   }
 
-  /** {@link Shared} */
+  /** {@link Shared}: but the rows of `taken`, by hosted id. */
   known(taken: ReadonlySet<string> = new Set()): Named[] {
     const out = new Map<string, Named>();
     const add = (key: string, lineage: string | null | undefined): void => {
@@ -330,7 +366,10 @@ export class Lineages {
       if (table === undefined || id === undefined || typeof lineage !== "string") return;
       out.set(key, { table, id, lineage });
     };
-    for (const [key, lineage] of this.#inserted) if (!taken.has(key)) add(key, lineage);
+    for (const [id, { table, lineage }] of this.#held.inserted)
+      if (!taken.has(id)) add(`${table}\u0000${id}`, lineage);
+    for (const { table, id, localId } of this.#took)
+      if (!taken.has(id)) add(`${table}\u0000${id}`, localId);
     for (const held of [this.#read, this.#lineaged])
       for (const [key, lineage] of held) add(key, lineage);
     for (const [key, id] of this.#found) {
@@ -431,7 +470,8 @@ export class Lineages {
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
       for (const table of this.installation.walks.keys()) {
         const key = `${table}\u0000${id}`;
-        const lineage = this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key);
+        const lineage =
+          this.#insertion(table, id) ?? this.#read.get(key) ?? this.#lineaged.get(key);
         if (lineage !== undefined) minted(table, id, lineage ?? id);
         const found = this.#found.get(key);
         if (typeof found === "string") minted(table, found, id);
@@ -442,7 +482,8 @@ export class Lineages {
 
   /**
    * {@link Shared}: the pairs known that `handed` did not give, with each hosted id a lookup found
-   * names itself, which holds while the record runs and {@link clear} forgets after it.
+   * names itself, which holds while the record runs and {@link clear} forgets after it, but the
+   * rows of `taken`, by hosted id.
    */
   learned(handed: readonly Named[], taken: ReadonlySet<string> = new Set()): Named[] {
     const given = new Set(
