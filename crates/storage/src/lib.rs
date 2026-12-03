@@ -74,6 +74,13 @@ pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [
 /// its batch's rows, which the bench reads.
 #[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The held views a pass rendered into their rows, and their values' encoded bytes, which the
+/// bench reads.
+#[cfg(feature = "counters")]
+pub static HELD_SHOWN: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();

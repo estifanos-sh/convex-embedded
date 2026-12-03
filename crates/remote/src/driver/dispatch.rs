@@ -1277,7 +1277,7 @@ impl PushLane {
                 };
                 let mut verdicts = self
                     .held
-                    .as_mut()
+                    .as_ref()
                     .filter(|held| call.held && held.busy() && !sent.held.is_empty())
                     .map(|held| Verdicts {
                         held,
@@ -1285,7 +1285,7 @@ impl PushLane {
                             .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0)),
                         pending: held_verdicts(sent, &answer, settled.err()),
                         refiled: Vec::new(),
-                        settled: Vec::new(),
+                        verdicted: None,
                     });
                 let written = Settlement {
                     envelope: sent,
@@ -1300,18 +1300,23 @@ impl PushLane {
                         .as_mut()
                         .map(|verdicts| verdicts as &mut dyn storage::RemoteVerdicts),
                 );
-                let verdicts = verdicts.map(|verdicts| (verdicts.refiled, verdicts.settled));
-                if let Some((refiled, _)) = &verdicts {
-                    self.watch.renamed(refiled);
-                }
+                let verdicts = verdicts.map(|verdicts| (verdicts.refiled, verdicts.verdicted));
                 match written {
                     Ok((written, answered)) => {
                         self.answered = self.answered.wrapping_add(1);
                         tick.merge(written);
-                        told(
-                            &mut tick,
-                            (verdicts.map_or_default(|(_, settled)| settled), answered),
-                        );
+                        let settled = match (self.held.as_mut(), verdicts) {
+                            (Some(held), Some((refiled, Some(verdicted)))) => {
+                                self.watch.renamed(&refiled);
+                                held.renamed(refiled);
+                                match held.verdicted(verdicted) {
+                                    Ok(settled) => settled,
+                                    Err(error) => return self.failed(tick, error),
+                                }
+                            }
+                            _ => Vec::new(),
+                        };
+                        told(&mut tick, (settled, answered));
                     }
                     Err(error) => {
                         call.answers
@@ -2233,28 +2238,38 @@ fn past<'a>(
 }
 
 /// docs/spec/fields/log.yaml, Prepared: the verdicts of one settled push's held records, answered
-/// at its call's commit `ts` in the commit that settles the push, the held state taking up first
-/// each field the store refiled; what they settled, and what refiled.
+/// at its call's commit `ts` over the store's held fields in the commit that settles the push,
+/// each field under the name the store refiled it by. The held state and the watch take them and
+/// the refilings up only once that commit holds, so a commit that fails moves neither.
 struct Verdicts<'h> {
-    held: &'h mut Held,
+    held: &'h Held,
     ts: u64,
     pending: Vec<Verdict>,
     refiled: Vec<(String, String)>,
-    settled: Vec<Settled>,
+    verdicted: Option<crate::held::Verdicted>,
 }
 
 impl storage::RemoteVerdicts for Verdicts<'_> {
     fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String> {
-        self.held.renamed(refiled.clone());
         self.refiled = refiled;
-        self.held.answering(self.pending.len())
+        self.held.answering(self.pending.len(), &self.refiled)
     }
 
-    fn answer(&mut self, holds: &mut storage::Holds) -> Result<(), storage::StorageError> {
+    fn answer(&mut self, holds: &mut storage::Holds) -> Result<Vec<String>, storage::StorageError> {
         let verdicts = std::mem::take(&mut self.pending);
-        self.settled = self.held.verdicts(&mut holds.fields, self.ts, verdicts)?;
-        super::held::reject(holds, &self.settled);
-        Ok(())
+        let verdicted =
+            self.held
+                .verdicts(&mut holds.fields, (self.ts, &self.refiled), verdicts)?;
+        super::held::reject(holds, &verdicted.settled);
+        let shown = verdicted.shown.iter().cloned().collect();
+        self.verdicted = Some(verdicted);
+        #[cfg(feature = "counters")]
+        if crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err(storage::StorageError::Owner(
+                std::io::ErrorKind::WouldBlock.into(),
+            ));
+        }
+        Ok(shown)
     }
 }
 

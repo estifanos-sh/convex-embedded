@@ -1555,7 +1555,11 @@ Prepared:
     outbox (storage/durability.md, Atomicity): a store that no longer queues the push, which a
     reopen reads as its records answered (Removed), holds each record retracted, refused or
     answered as its verdict says, and a kill between commits leaves none answered other than as
-    the deployment ran it. A record that reads a held field it does not name
+    the deployment ran it. The device's held state takes a verdict up only once that commit holds,
+    so a commit that fails leaves the push queued and its records unanswered, to settle again as if
+    it never ran. That commit renders only the views its verdicts moved, a refused record's, which
+    leaves it there; every other view the call moved renders once, at its answer, so a call of many
+    pushes to one field renders the field once, not once a push (principles.Cost). A record that reads a held field it does not name
     of a row it names (its held fields' and its fields' rows, the rows it writes) reads the same `S`
     a record naming it would, the head on the push's snapshot as the call's records before it left
     it, the first record included, under the same rule: the row is the settle's render and holds

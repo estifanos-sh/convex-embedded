@@ -50,5 +50,11 @@ pub use tick::{
 #[cfg(feature = "counters")]
 pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// For the bench alone: the next commit settling a push and its held records' verdicts fails as a
+/// transient store failure does once the verdicts ran over the store's held fields, rolling the
+/// commit back; the answer is settled again on the driver's next turn.
+#[cfg(feature = "counters")]
+pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) type ConvexArgs = ::value::Object;
 pub type RemoteResult<T> = Result<T, RemoteError>;

@@ -492,6 +492,10 @@ fn argument<'a>(
         .map(|(arg, _)| arg.as_str())
 }
 
+/// The held fields whose views a pass's work moved, where it knows them; none where any field it
+/// names may have moved.
+type Shown = Option<Vec<String>>;
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -508,14 +512,37 @@ impl Txn<'_> {
         names: &[String],
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
     ) -> Result<Written, StorageError> {
+        self.held_pass(names, &mut |holds| {
+            work(holds)?;
+            Ok(None)
+        })
+    }
+
+    /// [`Self::held_with`], `work` answering the fields whose views it moved where it knows them,
+    /// which alone render: any other it names keeps its moved bit for the next pass.
+    #[inline(never)]
+    fn held_pass(
+        &self,
+        names: &[String],
+        work: &mut dyn FnMut(&mut Holds) -> Result<Shown, StorageError>,
+    ) -> Result<Written, StorageError> {
         let mut holds = self.holds()?;
         let before = holds.states(names);
         holds.rejected.clear();
-        work(&mut holds)?;
+        let shown = work(&mut holds)?;
         self.held_landed(&mut holds, &before)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         self.held_flush(&mut holds, names)?;
-        let moved = holds.moved(&before)?;
+        let moved = match shown {
+            Some(shown) => holds.moved(
+                &before
+                    .iter()
+                    .filter(|(name, _)| shown.contains(name))
+                    .map(|(name, sequence)| (name.clone(), *sequence))
+                    .collect(),
+            )?,
+            None => holds.moved(&before)?,
+        };
         let rejected = std::mem::take(&mut holds.rejected);
         let places: Vec<Option<HeldPlace>> = rejected
             .iter()
@@ -546,6 +573,12 @@ impl Txn<'_> {
         {
             if keyed.is_none() && self.held_unkeyed(&place)? {
                 continue;
+            }
+            #[cfg(feature = "counters")]
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                crate::HELD_SHOWN[0].fetch_add(1, Relaxed);
+                crate::HELD_SHOWN[1].fetch_add(view.encode().len() as u64, Relaxed);
             }
             let runtime = self.store().runtime(&place.table)?;
             let Some(Some(write)) = self.doc_patched(
@@ -801,14 +834,24 @@ impl Txn<'_> {
 
     /// docs/spec/fields/log.yaml, Prepared: `verdicts` answered in the transaction under way, the
     /// one settling the push that carried their records, each held field it refiled taken up by
-    /// them first.
+    /// them first, as `taken`, which go back to the store's own if the transaction rolls back
+    /// ([`Self::held_unrenamed`]): its rollback leaves the held fields refiled in memory.
     pub(crate) fn held_verdicts(
         &self,
         verdicts: &mut dyn crate::types::RemoteVerdicts,
+        taken: &mut Vec<(String, String)>,
     ) -> Result<Written, StorageError> {
-        let refiled = std::mem::take(&mut self.store().held.lock().renamed);
-        let names = verdicts.names(refiled);
-        self.held_with(&names, &mut |holds| verdicts.answer(holds))
+        *taken = std::mem::take(&mut self.store().held.lock().renamed);
+        let names = verdicts.names(taken.clone());
+        self.held_pass(&names, &mut |holds| verdicts.answer(holds).map(Some))
+    }
+
+    /// The refilings `taken` a transaction that rolled back took up, the store's again, before
+    /// any it holds since.
+    pub(crate) fn held_unrenamed(&self, taken: Vec<(String, String)>) {
+        let mut held = self.store().held.lock();
+        let since = std::mem::replace(&mut held.renamed, taken);
+        held.renamed.extend(since);
     }
 
     /// docs/spec/fields/merge.yaml, Assigned: each unsent record a respelling refused since this

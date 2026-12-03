@@ -672,8 +672,9 @@ pub trait RemoteVerdicts {
     /// `refiled`, each held field the store refiled under its row's hosted id since the driver
     /// last took them, as `(minted, hosted)`, which the driver takes up here.
     fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String>;
-    /// Answers the verdicts over the held fields.
-    fn answer(&mut self, holds: &mut crate::store::Holds) -> Result<(), StorageError>;
+    /// Answers the verdicts over the held fields: those whose view they moved, which the commit
+    /// shows; any other's view stays as it stands for the next pass that names it.
+    fn answer(&mut self, holds: &mut crate::store::Holds) -> Result<Vec<String>, StorageError>;
 }
 
 /// The entries a turn takes up, in order, each reached by its place.

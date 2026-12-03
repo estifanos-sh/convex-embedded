@@ -26,7 +26,8 @@
 //! once the unwritten split's push is answered, before its transition, the cut case killing it as
 //! that answer settles, before its call's end (`remote::CUT`), so the reopened store holds each of
 //! its records answered retracted exactly as a close leaves them (docs/spec/fields/log.yaml,
-//! Prepared), and the relaunched cases
+//! Prepared), the failed case failing that answer's commit once (`remote::FAIL`), which settles it
+//! again as if it never ran, and the relaunched cases
 //! before it is sent, its answer landing before the app subscribes again, then split again before
 //! it does: either way the record leaves its view only with its rows. A block still named, or a
 //! forwarded one never named, once the core and the deployment quiet waits on an event that never
@@ -228,6 +229,9 @@ enum Reopen {
     /// Killed as its push's answer settles, once its records settled and before the call's own
     /// end ([`remote::CUT`]): a store reopened from what that turn committed.
     Cut,
+    /// Never reopened, its push's answer settling first in a commit that fails transiently once
+    /// its held records' verdicts ran ([`remote::FAIL`]), rolled back and settled again.
+    Failed,
 }
 
 /// A run of the stage: the deployment's scheduler held until a release or not, each mutation's
@@ -307,7 +311,8 @@ fn split(driven: &mut Driven, id: &str, gate: u32) -> Result<u32, String> {
 }
 
 /// Answers the core as `case` does until the call `call` settles, as the check awaits each split:
-/// one the deployment runs for the device settles only once its answer comes back.
+/// one the deployment runs for the device settles only once its answer comes back. The failed
+/// case fails the commit of the unwritten split's answer once ([`remote::FAIL`]).
 fn resolved(
     socket: &mut Socket,
     driven: &mut Driven,
@@ -315,6 +320,9 @@ fn resolved(
     case: &Case,
     torn: &mut Vec<String>,
 ) -> Result<Option<CoreAnswer>, String> {
+    if case.reopen == Reopen::Failed && write == "unwritten" {
+        remote::FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     loop {
         if let Some(answer) = driven.settled(call) {
             return Ok(Some(answer));
@@ -446,6 +454,10 @@ fn ended(
     out: &mut Refiled,
 ) -> Result<(), String> {
     tear(driven, "end", &mut out.torn);
+    if remote::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        out.failures
+            .push("no answer of a push carrying held records settled".to_owned());
+    }
     out.outline = shown(driven, 1).map_or_default(|value| ids(&value).len());
     out.page = match shown(driven, 2) {
         Some(Value::Object(page)) => match page.get("page") {
@@ -656,7 +668,7 @@ fn deployed(socket: &mut Socket, paper: &str) -> Result<usize, String> {
 /// core is answered, whether an unheld block's split comes between, when the core reopens around
 /// the unwritten split, and whether a refiled block's split under its gate follows the first later
 /// split.
-const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 30] = [
+const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 31] = [
     (
         "inline",
         false,
@@ -889,6 +901,15 @@ const CASES: [(&str, bool, bool, Answered, bool, Reopen, bool); 30] = [
         Answered::Framed,
         false,
         Reopen::Cut,
+        false,
+    ),
+    (
+        "framed rewritten failed",
+        false,
+        false,
+        Answered::Framed,
+        false,
+        Reopen::Failed,
         false,
     ),
     (
