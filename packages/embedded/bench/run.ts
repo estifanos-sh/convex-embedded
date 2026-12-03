@@ -27,6 +27,7 @@ import { NearbyCheck } from "./runner/nearby.ts";
 import { type Cost, type Domain, decodeDomain, Oracle, type Port } from "./runner/oracle.ts";
 import { gaps, revisions, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
+import { Stall } from "./runner/stall.ts";
 import { Tap } from "./runner/tap.ts";
 import { Workspace, type Step } from "./runner/workspace.ts";
 
@@ -370,7 +371,7 @@ const vitest = (project: string, env: NodeJS.ProcessEnv): Promise<number> =>
  * device's `reset` begins it ({@link Begin}), and waited for until the stamp reads current, a
  * stalled slice rescheduled.
  */
-const current = async (url: string): Promise<void> => {
+const current = async (url: string, stall: Stall): Promise<void> => {
   const live = new ConvexClient(url);
   const reset = makeFunctionReference<"mutation">("sequencer:reset");
   try {
@@ -380,6 +381,7 @@ const current = async (url: string): Promise<void> => {
         makeFunctionReference<"query">("sequencer:standing"),
         {},
         (standing) => {
+          stall.see(String(standing));
           if (standing === "current" || standing === "unsealed") {
             stop();
             done();
@@ -587,15 +589,19 @@ const backendRace = async (
   const foreign =
     names.includes("foreign") && cloud === undefined ? await foreignVenue() : undefined;
   try {
-    project = await deploy(backend);
-    await current(backend.url);
+    const stall = new Stall(Number(process.env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000));
+    project = await stall.guard("deploy", deploy(backend));
+    await stall.guard("current", current(backend.url, stall));
     if (relay !== undefined)
-      await workspace.must(
-        workspace.bin("convex"),
-        ["env", "set", "CONVEX_EMBEDDED_RELAYS", relay.tap.url],
-        { cwd: project, env: workspace.environment(backend.env) },
+      await stall.guard(
+        "env set",
+        workspace.must(
+          workspace.bin("convex"),
+          ["env", "set", "CONVEX_EMBEDDED_RELAYS", relay.tap.url],
+          { cwd: project, env: workspace.environment(backend.env) },
+        ),
       );
-    if (plain !== undefined) plainProject = await deploy(plain);
+    if (plain !== undefined) plainProject = await stall.guard("plain deploy", deploy(plain));
     const empty = join(project, "empty.zip");
     writeFileSync(empty, EMPTY_ZIP);
     // Without `--history` the CLI drops its first poll's entries, a check's mark among them.
