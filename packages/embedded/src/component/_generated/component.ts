@@ -293,6 +293,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           written: any;
         },
         | "unchanged"
+        | "resetting"
         | string
         | {
             folded:
