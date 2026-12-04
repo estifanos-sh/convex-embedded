@@ -31,6 +31,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | number,
         Name
       >;
+      backlog: FunctionReference<
+        "query",
+        "internal",
+        { rowId: string; table: string },
+        { rows: number; seq: number; ts: bigint },
+        Name
+      >;
       bodies: FunctionReference<
         "query",
         "internal",
@@ -169,6 +176,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 value: any;
                 writer: string;
               };
+              cuts?: Array<number>;
               entry?: { counter: number; nonce: string };
               field: string;
               framed?: {
@@ -240,6 +248,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
             writer: string;
           };
+          through?: number;
+          trial?: true;
         },
         Array<
           Array<{
@@ -384,6 +394,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           ready?: number;
           sealed?: true;
         },
+        Name
+      >;
+      passed: FunctionReference<
+        "query",
+        "internal",
+        { rowId: string; seq: number; table: string; ts: bigint },
+        "through" | "wedged" | null,
         Name
       >;
       status: FunctionReference<
@@ -592,9 +609,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "out-of-order"
               | "clock"
               | "unbound"
-              | "taken";
+              | "taken"
+              | "held";
             readyThrough: number;
             stamp?: number;
+            wait?: {
+              backlog: number;
+              rowId: string;
+              seq: number;
+              table: string;
+              ts: bigint;
+            };
           }>;
           bound: boolean;
         },
@@ -1162,7 +1187,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "out-of-order"
               | "clock"
               | "unbound"
-              | "taken";
+              | "taken"
+              | "held";
             readyThrough: number;
             rendered: Array<{
               cuts: Array<
@@ -1255,6 +1281,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 shown: ArrayBuffer;
               };
             }>;
+            wait?: {
+              backlog: number;
+              rowId: string;
+              seq: number;
+              table: string;
+              ts: bigint;
+            };
           }>;
           spent?: Record<string, number>;
         },
@@ -1361,9 +1394,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "out-of-order"
             | "clock"
             | "unbound"
-            | "taken";
+            | "taken"
+            | "held";
           readyThrough: number;
           stamp?: number;
+          wait?: {
+            backlog: number;
+            rowId: string;
+            seq: number;
+            table: string;
+            ts: bigint;
+          };
         },
         Name
       >;
@@ -1452,9 +1493,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "out-of-order"
             | "clock"
             | "unbound"
-            | "taken";
+            | "taken"
+            | "held";
           readyThrough: number;
           stamp?: number;
+          wait?: {
+            backlog: number;
+            rowId: string;
+            seq: number;
+            table: string;
+            ts: bigint;
+          };
         }>,
         Name
       >;
