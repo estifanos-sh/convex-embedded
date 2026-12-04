@@ -1086,6 +1086,10 @@ impl Txn<'_> {
             Some(handed) => self.fields_since(place, writer, handed)?,
             None => FxHashMap::default(),
         };
+        let document = match rendered {
+            Some(_) if since.is_empty() => self.fields_document(place)?,
+            _ => None,
+        };
         self.fields_fold(place, kind, &mut |fold| {
             let head = fold.frontier();
             let shows = rendered.unwrap_or(&head);
@@ -1107,14 +1111,18 @@ impl Txn<'_> {
             };
             frontier.raise(*writer, own);
             let based = !since.is_empty();
-            let ops = fold
-                .write(
+            let ops = match &document {
+                Some(document) => {
+                    fold.write_shown((&frontier, document), (writer, dot), (writer, clock), value)
+                }
+                None => fold.write(
                     (based || rendered.is_some()).then_some(&frontier),
                     (writer, dot),
                     (writer, clock),
                     value,
-                )
-                .map_err(engine)?;
+                ),
+            }
+            .map_err(engine)?;
             let row = Row {
                 writer: *writer,
                 counter: dot,
@@ -1124,6 +1132,19 @@ impl Txn<'_> {
             };
             Ok((row, based))
         })
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered: the field's value as its document shows it, under
+    /// the ids its fold names, or none where the document holds none.
+    fn fields_document(&self, place: &FieldPlace) -> Result<Option<Value>, StorageError> {
+        let Some(doc) = self.doc_before(&place.0, &place.1)? else {
+            return Ok(None);
+        };
+        let Some(value) = at_path(&doc, &place.2).cloned() else {
+            return Ok(None);
+        };
+        let runtime = self.store().runtime(&place.0)?;
+        self.lineage(&runtime, &place.2, value).map(Some)
     }
 
     /// The work the field's fold has counted since it was built.

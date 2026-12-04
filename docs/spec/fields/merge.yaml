@@ -300,9 +300,10 @@ Positioned:
     An author at a frontier that excludes rows reads through a lens its writer keeps between rows:
     per container, only where the view parts from the fold, every fold of a row keeping it current
     and a new frontier moving it by the rows that enter or leave, so consecutive rows cost what
-    their frontiers differ by. An author whose frontier names every row held reads the fold, and a
-    lens never changes what an author resolves: its ops are those of the fold of exactly the rows
-    its frontier names (Filter).
+    their frontiers differ by. The diff that makes its ops reads the same lens, moved to its
+    frontier first, never a view built over every row the frontier excludes. An author whose
+    frontier names every row held reads the fold, and a lens never changes what an author
+    resolves: its ops are those of the fold of exactly the rows its frontier names (Filter).
   from: [Filter, principles.Cost]
 
 Floor:

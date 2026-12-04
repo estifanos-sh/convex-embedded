@@ -1,7 +1,7 @@
 //! What a held record waits on, and the wakes that answer it.
 
 use super::super::row::{Frontier, Op, Row};
-use super::super::rows::{Dot, NOBODY, PENDING, Seen};
+use super::super::rows::{Dot, NOBODY, NONE, PENDING, Seen};
 use crate::error::Error;
 use crate::id::{SAFE, Writer};
 use crate::op::{Edit, Path};
@@ -356,6 +356,23 @@ impl Fold {
             return (Seen::all(), None);
         }
         let slot = self.rows.metas[at as usize].writer;
+        let lens = self.moved(frontier, slot);
+        self.lenses[lens].seen.own = self.rows.dot(at);
+        (self.rows.knows(frontier, at), Some(lens))
+    }
+
+    /// docs/spec/fields/merge.yaml, Positioned: `writer`'s lens at `frontier`, none where the
+    /// frontier names every row held.
+    pub(super) fn focus(&mut self, frontier: Option<&Frontier>, writer: &Writer) -> Option<usize> {
+        let frontier = frontier?;
+        if self.rows.names_all(frontier, NONE) {
+            return None;
+        }
+        let slot = self.rows.slot(writer);
+        Some(self.moved(frontier, slot))
+    }
+
+    fn moved(&mut self, frontier: &Frontier, slot: u32) -> usize {
         let lens = self
             .lenses
             .iter()
@@ -373,8 +390,7 @@ impl Fold {
             &mut leaving,
         );
         self.absorb(lens, &entering, &leaving);
-        self.lenses[lens].seen.own = self.rows.dot(at);
-        (self.rows.knows(frontier, at), Some(lens))
+        lens
     }
 
     pub(super) fn unposition(&mut self, lens: Option<usize>, at: u32) {

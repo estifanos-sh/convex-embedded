@@ -1280,6 +1280,11 @@ impl List {
         }
     }
 
+    /// docs/spec/fields/merge.yaml, Positioned: the places lens `lens` holds apart from the fold.
+    pub(super) fn places(&self, lens: usize) -> Option<&Overlay> {
+        self.stances.get(lens).map(|stance| &stance.places)
+    }
+
     pub(super) fn overlay(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Overlay {
         let mut overlay = Overlay::default();
         if seen.whole() {

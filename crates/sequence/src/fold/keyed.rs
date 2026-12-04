@@ -317,9 +317,9 @@ impl Count {
     )]
     pub(super) fn value(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> f64 {
         let mut sum = self.total;
-        if !seen.whole() && seen.low != NONE {
+        if !seen.whole() {
             for (row, index, diff) in self.entries.iter().rev() {
-                if rows.order((*row, *index), (seen.low, 0)) == Ordering::Less {
+                if seen.low != NONE && rows.order((*row, *index), (seen.low, 0)) == Ordering::Less {
                     break;
                 }
                 work.corrected += 1;

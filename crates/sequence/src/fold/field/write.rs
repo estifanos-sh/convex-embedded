@@ -1,7 +1,7 @@
 //! A record's write, settlement and replacement in the fold.
 
 use super::super::row::{Frontier, Op, Row};
-use super::super::rows::{Dot, NONE, PENDING};
+use super::super::rows::{Dot, NONE, PENDING, Seen};
 use super::super::view::View;
 use crate::diff::Diff;
 use crate::error::Error;
@@ -22,7 +22,19 @@ impl Fold {
         mint: (&Writer, u64),
         written: &Value,
     ) -> Result<Vec<Op>, Error> {
-        self.rewrite(frontier, dot, mint, 0, written)
+        self.diffed((frontier, None), dot, (mint, 0), written)
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered: `write` at `frontier`, of a field whose document
+    /// shows `shown` there, the base its keyed values and unchanged containers are read off.
+    pub fn write_shown(
+        &mut self,
+        (frontier, shown): (&Frontier, &Value),
+        dot: (&Writer, u64),
+        mint: (&Writer, u64),
+        written: &Value,
+    ) -> Result<Vec<Op>, Error> {
+        self.diffed((Some(frontier), Some(shown)), dot, (mint, 0), written)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: `write` of a value its row rendered on the local fold,
@@ -35,17 +47,44 @@ impl Fold {
         minted: u64,
         written: &Value,
     ) -> Result<Vec<Op>, Error> {
+        self.diffed((frontier, None), dot, (mint, minted), written)
+    }
+
+    /// docs/spec/fields/merge.yaml, Positioned: the diff reads the view through the writer's lens,
+    /// moved to `frontier` first, so a write costs what its frontier moved by and never the rows
+    /// the frontier excludes.
+    fn diffed(
+        &mut self,
+        (frontier, shown): (Option<&Frontier>, Option<&Value>),
+        dot: (&Writer, u64),
+        (mint, minted): ((&Writer, u64), u64),
+        written: &Value,
+    ) -> Result<Vec<Op>, Error> {
         if frontier.is_some_and(|frontier| self.rows.below(frontier, Some(dot.0))) {
             return Err(Self::beneath_floor());
         }
-        let seen = self.rows.seen(frontier, NONE);
+        let lens = self.focus(frontier, dot.0);
+        let whole = Seen::all();
+        let Self {
+            kind,
+            rows,
+            held,
+            containers,
+            lenses,
+            work,
+            ..
+        } = self;
+        let (seen, shown) = match lens {
+            Some(lens) => (&lenses[lens].seen, shown),
+            None => (&whole, None),
+        };
         let mut edits = Diff::named(
             &View::new(
-                &self.kind,
-                (&self.rows, &holding(&self.rows, &self.held)),
-                &self.containers,
-                &seen,
-                &mut self.work,
+                kind,
+                (rows, &holding(rows, held)),
+                containers,
+                (seen, lens, shown),
+                work,
             ),
             written,
             *mint.0,

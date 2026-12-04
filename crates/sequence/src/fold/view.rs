@@ -3,6 +3,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::chunk::Chosen;
+use rustc_hash::FxHashMap;
 use value::{Object, Value};
 
 use crate::diff::{Base, Prose};
@@ -12,6 +13,7 @@ use crate::leaf::{Leaf, Set};
 use crate::marks::Rendered;
 use crate::op::{Path, Step};
 use crate::schema::Kind;
+use crate::values::Values;
 
 use super::Work;
 use super::field::Container;
@@ -64,16 +66,22 @@ impl Prose for Shown<'_> {
     fn pieces(&self, _: u64, _: u64, _: &mut dyn FnMut(Id, u32)) {}
 }
 
-/// docs/spec/fields/merge.yaml, Filter
+/// docs/spec/fields/merge.yaml, Filter, Positioned: the fold at a frontier, read through its
+/// writer's lens where the frontier excludes rows, so a list's places are the lens's and no read
+/// walks the rows it excludes. Where the document's value at that frontier is given
+/// (docs/spec/fields/log.yaml, Unrendered), a keyed value is read off it and a container it
+/// shows as written is the same, so the backlog a keyed container holds is never walked.
 pub(super) struct View<'a> {
     kind: &'a Kind,
     rows: &'a Rows,
     holds: &'a Holds<'a>,
     containers: &'a BTreeMap<Path, Container>,
     seen: &'a Seen,
+    lens: Option<usize>,
+    shown: Option<&'a Value>,
     work: RefCell<&'a mut Work>,
     texts: BTreeMap<&'a [Step], OnceCell<Shown<'a>>>,
-    overlays: BTreeMap<&'a [Step], OnceCell<Overlay>>,
+    items: RefCell<BTreeMap<Path, FxHashMap<String, &'a Value>>>,
 }
 
 impl<'a> View<'a> {
@@ -81,19 +89,13 @@ impl<'a> View<'a> {
         kind: &'a Kind,
         (rows, holds): (&'a Rows, &'a Holds<'a>),
         containers: &'a BTreeMap<Path, Container>,
-        seen: &'a Seen,
+        (seen, lens, shown): (&'a Seen, Option<usize>, Option<&'a Value>),
         work: &'a mut Work,
     ) -> Self {
-        let (mut texts, mut overlays) = (BTreeMap::new(), BTreeMap::new());
+        let mut texts = BTreeMap::new();
         for (path, container) in containers {
-            match container {
-                Container::Text(_) => {
-                    texts.insert(path.as_slice(), OnceCell::new());
-                }
-                Container::List(_) => {
-                    overlays.insert(path.as_slice(), OnceCell::new());
-                }
-                _ => {}
+            if let Container::Text(_) = container {
+                texts.insert(path.as_slice(), OnceCell::new());
             }
         }
         Self {
@@ -102,14 +104,42 @@ impl<'a> View<'a> {
             holds,
             containers,
             seen,
+            lens,
+            shown,
             work: RefCell::new(work),
             texts,
-            overlays,
+            items: RefCell::new(BTreeMap::new()),
         }
     }
 
     fn renders(&self, path: &[Step], kind: Option<&Kind>, work: &mut Work) -> bool {
         Container::renders(self.containers, (self.rows, self.seen), path, kind, work)
+    }
+
+    /// The document's value at `path`, none where it shows none or no document value is given.
+    /// A list's items are found by their `_id`, each list indexed once.
+    fn plain(&self, path: &[Step]) -> Option<&'a Value> {
+        let mut at = self.shown?;
+        for (depth, step) in path.iter().enumerate() {
+            let next = match step {
+                Step::Key(key) => Values::get(at, key),
+                Step::Item(id) => {
+                    let mut items = self.items.borrow_mut();
+                    let index = items.entry(path[..depth].to_vec()).or_insert_with(|| {
+                        Values::items(at)
+                            .iter()
+                            .filter_map(|item| match Values::get(item, "_id") {
+                                Some(Value::String(named)) => Some((named.clone(), item)),
+                                _ => None,
+                            })
+                            .collect()
+                    });
+                    index.get(&id.text()).copied()
+                }
+            };
+            at = next?;
+        }
+        Some(at)
     }
 }
 
@@ -148,6 +178,14 @@ impl Base for View<'_> {
     }
 
     fn count(&self, path: &[Step]) -> f64 {
+        if self.shown.is_some() {
+            return match self.plain(path) {
+                Some(Value::Float64(count)) => *count,
+                #[expect(clippy::cast_precision_loss, reason = "a count below 2^53")]
+                Some(Value::Int64(count)) => *count as f64,
+                _ => 0.0,
+            };
+        }
         match self.containers.get(path) {
             Some(Container::Count(count)) => {
                 count.value(self.rows, self.seen, &mut self.work.borrow_mut())
@@ -157,6 +195,12 @@ impl Base for View<'_> {
     }
 
     fn cell(&self, path: &[Step]) -> Option<&Value> {
+        if self.shown.is_some() {
+            return match self.containers.get(path) {
+                Some(Container::Cell(_)) => self.plain(path),
+                _ => None,
+            };
+        }
         match self.containers.get(path) {
             Some(Container::Cell(register)) => {
                 register.value(self.rows, self.seen, &mut self.work.borrow_mut())
@@ -169,6 +213,16 @@ impl Base for View<'_> {
         let Some(Container::Set(set)) = self.containers.get(path) else {
             return Ok(Vec::new());
         };
+        if self.shown.is_some() {
+            let members = self.plain(path).map_or(&[][..], Values::items);
+            let mut leaves = Vec::with_capacity(members.len());
+            for member in members {
+                leaves.push(Set::added(member, 0)?);
+            }
+            leaves.sort_by(|a, b| a.key().cmp(b.key()));
+            leaves.dedup_by(|a, b| a.key() == b.key());
+            return Ok(leaves);
+        }
         let members = set.members(self.rows, self.seen, &mut self.work.borrow_mut());
         let mut leaves = Vec::with_capacity(members.len());
         for member in &members {
@@ -179,25 +233,53 @@ impl Base for View<'_> {
 
     fn map(&self, path: &[Step]) -> Cow<'_, Object> {
         let mut plain = Object::new();
-        if let Some(Container::Map(map)) = self.containers.get(path) {
+        let Some(Container::Map(map)) = self.containers.get(path) else {
+            return Cow::Owned(plain);
+        };
+        if self.shown.is_none() {
             map.plain(
                 self.rows,
                 self.seen,
                 &mut self.work.borrow_mut(),
                 &mut plain,
             );
+            return Cow::Owned(plain);
+        }
+        // A declared key's register holds only its presence, which the document renders as
+        // the nested value: that one is read off the fold, every plain key off the document.
+        let kind = Kind::at(self.kind, path);
+        let declared = |key: &str| kind.is_some_and(|kind| kind.field(key).is_some());
+        let node = path
+            .split_last()
+            .and_then(|(_, up)| Kind::at(self.kind, up))
+            .is_some_and(|up| matches!(up, Kind::Tree(_)));
+        if let Some(Value::Object(fields)) = self.plain(path) {
+            for (key, value) in fields.iter() {
+                if key != "_id" && !(node && key == "parent") && !declared(key) {
+                    plain.insert(key, value.clone());
+                }
+            }
+        }
+        let mut work = self.work.borrow_mut();
+        for (key, register) in &map.0 {
+            if declared(key)
+                && let Some(value) = register.value(self.rows, self.seen, &mut work)
+            {
+                plain.insert(key.as_str(), value.clone());
+            }
         }
         Cow::Owned(plain)
     }
 
     fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id)) {
-        let (Some(Container::List(list)), Some(cell)) =
-            (self.containers.get(path), self.overlays.get(path))
-        else {
+        let Some(Container::List(list)) = self.containers.get(path) else {
             return;
         };
-        let overlay =
-            cell.get_or_init(|| list.overlay(self.rows, self.seen, &mut self.work.borrow_mut()));
+        let empty = Overlay::default();
+        let overlay = self
+            .lens
+            .and_then(|lens| list.places(lens))
+            .unwrap_or(&empty);
         list.rendered(
             self.rows,
             self.seen,
@@ -226,8 +308,9 @@ impl Base for View<'_> {
         });
     }
 
-    fn same(&self, _: &[Step], _: &Value) -> bool {
-        false
+    fn same(&self, path: &[Step], written: &Value) -> bool {
+        self.plain(path)
+            .is_some_and(|shown| Values::same(shown, written))
     }
 
     fn unreached(&self, path: &[Step]) -> bool {
