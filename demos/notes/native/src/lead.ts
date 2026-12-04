@@ -140,11 +140,16 @@ export class Lead {
     input.setSelection(focusing.start, focusing.end);
   }
 
-  /** The caret at the offsets `start` to `end` of the head's text. */
+  /**
+   * The caret at the offsets `start` to `end` of the head's text, laid at once and again as the
+   * field reports focus and commits the next text it shows: a merge's text can reach the native
+   * field after this call, and a field taking focus moves its caret.
+   */
   focus(start: number, end = start): void {
     const shift = this.title.draft.length + 1;
     const caret = { start: start + shift, end: end + shift };
     this.#caret = caret.start;
+    this.#placing = caret;
     if (this.#input === null) {
       this.#focusing = caret;
       return;
@@ -155,6 +160,8 @@ export class Lead {
 
   focused(focused: boolean): void {
     this.#focused = focused;
+    if (focused) this.place();
+    else this.#placing = undefined;
   }
 
   select(start: number): void {
@@ -165,7 +172,7 @@ export class Lead {
   place(): void {
     const placing = this.#placing;
     if (placing === undefined) return;
-    this.#placing = undefined;
+    if (this.#focused) this.#placing = undefined;
     this.#input?.setSelection(placing.start, placing.end);
   }
 
@@ -354,7 +361,7 @@ export class Lead {
     const was = this.lines.get();
     if (was.title === title && same(was.line, line)) return;
     const text = line === undefined ? title : `${title}\n${line.text}`;
-    if (this.#focused && text !== this.#shown) {
+    if (this.#placing !== undefined || (this.#focused && text !== this.#shown)) {
       const caret = mapped(text, this.#shown, this.#caret);
       this.#caret = caret;
       this.#placing = { start: caret, end: caret };

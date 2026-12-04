@@ -21,9 +21,11 @@ import type { Space } from "../../lib/workspace";
  * `burst:<page>:<text>` types `text` at the end of the page's last block of
  * text, a key a frame, waiting for no write; `open:<page>` opens the page; `enter:<page>:<text>`
  * opens it, presses Enter at the end of its title and types `text` on the line that opens there, a
- * key a frame, all in the one field ({@link Lead}). Steps are joined by `,`, the
- * text percent-encoded; a page step waits for the workspace to hold the page. An iOS simulator, which
- * opens no link without a tap, passes the steps as the launch argument `-drill <steps>`.
+ * key a frame, all in the one field ({@link Lead}); `merge:<page>:<at>` presses Enter at `at` in the
+ * line under the title and Backspace at the start of the block that splits off. Steps are joined by
+ * `,`, the text percent-encoded; a page step waits for the workspace to hold the page. An iOS
+ * simulator, which opens no link without a tap, passes the steps as the launch argument
+ * `-drill <steps>`.
  */
 export class Drill {
   /** The spaces the workspace holds, as its sidebar last read them; empty while signed out. */
@@ -82,6 +84,7 @@ export class Drill {
       const block = last(body);
       if (block !== undefined) await keys(body, () => block, text);
     } else if (verb === "enter") await entered(body.lead, text);
+    else if (verb === "merge") await merged(body, Number(text));
   }
 }
 
@@ -116,6 +119,21 @@ async function entered(lead: Lead, text: string): Promise<void> {
     lead.change(shown.slice(0, at) + key + shown.slice(at));
     await new Promise<number>((resolve) => requestAnimationFrame(resolve));
   }
+}
+
+/**
+ * Enter at the offset `at` of the head's line under the title, then Backspace at the start of the
+ * block it split off, which joins it back onto the head's line, through the calls the keys make.
+ */
+async function merged(body: Body, at: number): Promise<void> {
+  const { lead } = body;
+  const caret = lead.lines.get().title.length + 1 + at;
+  const shown = lead.text;
+  lead.select(caret);
+  lead.change(`${shown.slice(0, caret)}\n${shown.slice(caret)}`);
+  await until(body.focused, (id) => id !== null && !lead.holds(id));
+  const block = body.focusedBlock();
+  if (block !== undefined) body.backspace(block);
 }
 
 /** Resolves once `signal` holds a value `done` accepts. */
