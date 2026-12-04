@@ -20,7 +20,13 @@ import { Adoptions, type Logging as Adoption } from "./adoptions";
 import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
-import type { Adopted, Applied, Behind, Holding } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Applied,
+  Behind,
+  Cursor,
+  Holding,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export interface Logging {
@@ -32,6 +38,9 @@ export interface Logging {
     readonly records: ArrayBuffer;
     /** The counter of the row's last record. */
     readonly last: number;
+    /** Its key in its transaction: the counter of the call's first record it holds plus one, beside
+     * a hosted row a record of the call logged ({@link Cursor}). */
+    readonly seq: number;
     readonly wake: string;
     readonly pair?: Pair;
     readonly seed?: string;
@@ -134,14 +143,10 @@ export class Log {
   /** Each of `rows` inserted, one document a row, as {@link Log.document} spells it. */
   async insert(writer: string, rows: Logging["rows"]): Promise<Id<"chunkRows">[]> {
     const ids: Id<"chunkRows">[] = [];
-    const seqs = new Map<string, number>();
-    for (const row of rows) {
-      const seq = seqs.get(row.field) ?? 0;
-      seqs.set(row.field, seq + 1);
+    for (const row of rows)
       ids.push(
-        await this.store.insert("chunkRows", Log.document(writer, row, seq, this.store.commit)),
+        await this.store.insert("chunkRows", Log.document(writer, row, row.seq, this.store.commit)),
       );
-    }
     return ids;
   }
 
@@ -180,10 +185,14 @@ export class Log {
 
   /** {@link Replay}: the bytes Convex counts {@link insert}'s write of `row` at, its id and its
    * wake's at the longest an id spells, before the call schedules the wake it names. */
-  static bytes(this: void, writer: string, row: Omit<Logging["rows"][number], "wake">): number {
+  static bytes(
+    this: void,
+    writer: string,
+    row: Omit<Logging["rows"][number], "wake" | "seq">,
+  ): number {
     const wake = "0".repeat(LIMITS.longestId);
     return DocumentSize.measure(
-      Log.document(writer, { ...row, wake }, 0, commitTsPlaceholder),
+      Log.document(writer, { ...row, wake, seq: 0 }, 0, commitTsPlaceholder),
       LIMITS.longestId,
     );
   }

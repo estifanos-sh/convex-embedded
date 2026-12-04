@@ -7,7 +7,12 @@ Cursor:
     commit timestamp of the row's transaction and `seq` an insert number within it, unique per field
     for any writers sharing the transaction: a record's rows take the batch's count up from its
     first, a hosted row `MIN_SAFE_INTEGER + counter`, below any record's and rising with its counter,
-    so each writer's rows stand in counter order.
+    so each writer's rows stand in counter order. A held field's chunk rows key by a record's place
+    in its push, its counter plus one, which rises with the push's order (sync/push.yaml, Serial): a
+    call's chunk row takes its first record's, and a hosted chunk row a record's run logs in the push
+    (Hosted) takes that record's, the call's chunk rows of the field split at it, so the fold takes
+    the records before it, it, and the records after it in the push's order; a hosted chunk row
+    outside a push keys at its hosted counter, its transaction's only rows of the field.
   from: [principles.Deterministic]
 
 Slice:

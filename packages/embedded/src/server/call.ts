@@ -164,6 +164,8 @@ export class Call {
   readonly #logged = { fields: new Set<string>(), rows: new Set<string>() };
   /** {@link Resent}: each field a resent record's call held bare, as its receipt answers it. */
   readonly #bare = new Map<string, Landed>();
+  /** The places of the hosted rows the call's records' runs logged, by field ({@link Places}). */
+  readonly #hosting = new Map<string, number[]>();
   #identity: string | undefined;
   #heads: Heads | undefined;
   /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -887,6 +889,7 @@ export class Call {
         (place) => this.#written.has(Call.#at(this.#hosted(place))),
         this.#identity,
         this.#born.size > 0 ? this.#births : {},
+        this.#hosting,
       )) ?? []),
     ];
     if (this.#born.size > 0) {
@@ -1172,10 +1175,14 @@ export class Call {
       numbers: _numbers,
       unmetered: _unmetered,
       contexts: _contexts,
+      hosted,
       admission,
       ...replied
     } = replayed;
     this.#admission = admission;
+    for (const { field, logged } of hosted ?? [])
+      if (logged === true)
+        this.#hosting.set(field, [...(this.#hosting.get(field) ?? []), pushed.counter + 1]);
     const named =
       pushed.fields.length === 0 ? [] : Call.#refs(await this.#lineages.bindFields(pushed.fields));
     for (const row of wrote) this.#written.set(`${row.table}\u0000${row.rowId}`, row);

@@ -14,6 +14,7 @@ import type { Value } from "convex/values";
 import type {
   Adopted,
   Behind,
+  Cursor,
   Hosted as HostedLaw,
 } from "../../../../../docs/spec/fields/log.yaml";
 import { Author } from "../../sequence/chunk/key";
@@ -51,6 +52,8 @@ export interface Hosted {
  * its seed that state's; on a started one, naming the control version its view stood on where
  * that view adopted ({@link Adopted}). */
 export interface Unlogged {
+  /** Its key in its transaction ({@link Cursor}): the hosted counter, or in a push the counter of
+   * the record whose run wrote it plus one, so it keys among the call's rows. */
   readonly seq: number;
   readonly row: Owned;
   readonly stood?: number;
@@ -142,9 +145,10 @@ export class Hosting {
       await opened.finish(opened.control.version.counter + 1);
     let rows = 0;
     for (const row of await reads.own(field, writer)) {
-      if (row.seq >= seen || (stored === undefined && row.seed !== seed)) continue;
+      const decoded = Records.decode(row.records, row.writer);
+      if (decoded.last >= seen || (stored === undefined && row.seed !== seed)) continue;
       rows += 1;
-      for (const record of Records.decode(row.records, row.writer).records) {
+      for (const record of decoded.records) {
         const ops = Records.folded(record);
         await opened.need(ops, own);
         await opened.apply(ops, own, await opened.judge(ops, own));

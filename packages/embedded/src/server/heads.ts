@@ -55,7 +55,9 @@ import type {
   Applied,
   Behind,
   Born,
+  Cursor,
   Holding,
+  Hosted as HostedLaw,
   Inserted,
   Prepared as Carried,
   Reads,
@@ -63,7 +65,7 @@ import type {
   Unlanded,
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
+import type { Cut, Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Resent } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
@@ -213,6 +215,10 @@ const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 /** A row of the call's log. */
 type Line = Logging["rows"][number];
+
+/** The places of the hosted rows a call's records' runs logged, by field, each its record's counter
+ * plus one ({@link Cursor}). */
+type Places = ReadonlyMap<string, readonly number[]>;
 
 /** What a field's judge takes its run to have left: what it wrote, the value a correction takes it
  * to, and whether that value names the rows the call found by their hosted ids ({@link Respelled}). */
@@ -544,9 +550,13 @@ export class Heads {
     value: (place: Place) => Promise<Value | undefined>,
   ): Promise<Held> {
     const place = { field: held.field, table: held.table, rowId: held.rowId, name: held.name };
-    const checked = (await this.#view()).get(held.field);
-    if (checked === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unviewed");
+    const viewed = await this.#view();
     const written = await value(place);
+    const checked =
+      written !== undefined && !this.#born(place)
+        ? await this.#recheck(place, viewed, written)
+        : viewed.get(held.field);
+    if (checked === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unviewed");
     const at = written ?? checked.value;
     const hashed = written === undefined ? checked.digest : digest(written);
     const asked = {
@@ -578,6 +588,53 @@ export class Heads {
       ahead: 0,
       moved: true,
     };
+  }
+
+  /** `field` let go where the call holds none of its records, only records prepared ahead that did
+   * not run, and an earlier record of the call wrote its row past what `S` stands on: that record's
+   * hosted write ({@link HostedLaw}) is below every later record of the call ({@link Cut}), so the
+   * first of them opens the field again on what the write left. */
+  async #outrun(field: string, value: (place: Place) => Promise<Value | undefined>): Promise<void> {
+    const holding = this.#fields.get(field);
+    if (
+      holding === undefined ||
+      holding.logged.length > 0 ||
+      holding.pending.length !== holding.ahead
+    )
+      return;
+    const now = await value(holding.place);
+    if (now === undefined || digest(now) === digest(holding.checked.value)) return;
+    this.#fields.delete(field);
+    this.#named.delete(holding);
+    this.#dirty.delete(holding);
+  }
+
+  /** The field as the call's transaction holds it, where an earlier record of the call wrote its row
+   * past what the call's check read: a hosted write in the push folds the field in the transaction
+   * ({@link HostedLaw}), so the check's `S` stands before that fold, and a record after it stands on
+   * the fold's state ({@link Cut}), never adopting the call's own write as an outside one. */
+  async #recheck(
+    place: Place,
+    viewed: Map<string, Viewed>,
+    written: Value,
+  ): Promise<Viewed | undefined> {
+    const checked = viewed.get(place.field);
+    if (checked === undefined || digest(written) === checked.digest) return checked;
+    const again = await Folds.check(this.ctx, {
+      writer: this.call.writer,
+      whole: this.call.whole,
+      fields: [{ ...place, ops: this.#ops.get(place.field) ?? [] }],
+    });
+    const field = again?.fields[0];
+    if (again === undefined || field === undefined)
+      throw inadmissible("limitExceeded", Limit.text("databaseQueries"));
+    const now = {
+      ...field,
+      snap: Snapshot.join(field.snap, again.writer),
+      current: again.at === this.ctx.meta.getSnapshotTs(),
+    };
+    viewed.set(place.field, now);
+    return now;
   }
 
   /** `S` again from the call's snapshot with the records the call logged so far, then those of
@@ -920,6 +977,7 @@ export class Heads {
     hosted: (id: string) => string | undefined,
   ): Promise<Preparing> {
     const spelling = new Spelling(hosted);
+    for (const held of record.held ?? []) await this.#outrun(held.field, value);
     const again =
       record.held === undefined || record.held.length === 0 ? undefined : this.#stands(record);
     const prep: Prep =
@@ -1411,50 +1469,62 @@ export class Heads {
     holds: (place: Place) => boolean,
     identity?: string,
     after: Partial<Usage> = {},
+    hosted: Places = new Map(),
   ): Promise<Landed[]> {
-    const logged: { holding: Held; last: number; row: Omit<Line, "wake"> }[] = [];
+    const logged: {
+      holding: Held;
+      last: number;
+      row: Omit<Line, "wake">;
+      rows: Omit<Line, "wake">[];
+    }[] = [];
     let deployed: number | undefined;
     for (const holding of this.#fields.values()) {
       await this.#restore(holding);
       const last = holding.logged[holding.logged.length - 1];
-      if (last === undefined) continue;
+      const first = holding.logged[0];
+      if (last === undefined || first === undefined) continue;
       deployed = Math.max(deployed ?? 0, holding.head.counter);
       const kept =
         holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
       const { field } = holding.head;
       const fresh = holding.started ? field.fresh : undefined;
       const level = field.chain.length;
+      const row = {
+        field: holding.place.field,
+        rowId: holding.place.rowId,
+        records: stored(new Records(holding.logged).encode(this.call.writer)),
+        last: last.counter,
+        seq: first.record + 1,
+        ...(identity === undefined ? {} : { principal: identity }),
+        ...(holding.pair === undefined ? {} : { pair: holding.pair }),
+        ...(holding.started ? {} : { seed: Heads.#digest(holding, holding.checked.value) }),
+        ...(kept === undefined ? {} : { kept }),
+        ...(holding.started && field.adopting
+          ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
+          : {}),
+        ...(fresh === undefined
+          ? {}
+          : {
+              adoption: {
+                index: fresh.index,
+                writer: fresh.writer.hex,
+                digest: fresh.digest,
+                value: fresh.value,
+              },
+            }),
+      };
       logged.push({
         holding,
         last: last.counter,
-        row: {
-          field: holding.place.field,
-          rowId: holding.place.rowId,
-          records: stored(new Records(holding.logged).encode(this.call.writer)),
-          last: last.counter,
-          ...(identity === undefined ? {} : { principal: identity }),
-          ...(holding.pair === undefined ? {} : { pair: holding.pair }),
-          ...(holding.started ? {} : { seed: Heads.#digest(holding, holding.checked.value) }),
-          ...(kept === undefined ? {} : { kept }),
-          ...(holding.started && field.adopting
-            ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
-            : {}),
-          ...(fresh === undefined
-            ? {}
-            : {
-                adoption: {
-                  index: fresh.index,
-                  writer: fresh.writer.hex,
-                  digest: fresh.digest,
-                  value: fresh.value,
-                },
-              }),
-        },
+        row,
+        rows: this.#split(row, holding.logged, hosted.get(row.field) ?? []),
       });
     }
     const handed = new Set(
-      logged.flatMap(({ holding }) =>
-        holds(holding.place) && !this.#bare(holding.place, holds) ? [holding] : [],
+      logged.flatMap(({ holding, rows }) =>
+        holds(holding.place) && !this.#bare(holding.place, holds) && rows.length === 1
+          ? [holding]
+          : [],
       ),
     );
     for (const holding of this.#fields.values())
@@ -1544,10 +1614,13 @@ export class Heads {
       },
       {
         bytes: unhanded.reduce(
-          (bytes, { row }) => bytes + Log.bytes(writer, row),
+          (bytes, { rows }) => rows.reduce((sum, row) => sum + Log.bytes(writer, row), bytes),
           after.bytesWritten ?? 0,
         ),
-        documents: unhanded.length + (after.documentsWritten ?? 0),
+        documents: unhanded.reduce(
+          (documents, { rows }) => documents + rows.length,
+          after.documentsWritten ?? 0,
+        ),
       },
     );
     const held = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
@@ -1572,9 +1645,9 @@ export class Heads {
       woken.set(key, wake);
     }
     const wake = await new Settles(this.ctx.scheduler).rows([...woken.values()]);
-    const rows = left.map(({ row }) => {
+    const rows = left.flatMap(({ rows: split }) => {
       if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
-      return { ...row, wake };
+      return split.map((row) => ({ ...row, wake }));
     });
     let through: number | undefined;
     for (const { holding, last } of logged)
@@ -1598,6 +1671,47 @@ export class Heads {
         throw (await new Meter(this.ctx).refuse(error)) ?? error;
       });
     return landed;
+  }
+
+  /** `row` as the log writes it: one row, or, where a hosted row a record of the call logged on
+   * the field keys between its records, one row a run of them between those hosted rows, each
+   * keyed at its first record, so the field's fold takes every row of the call in its place
+   * ({@link Cursor}). The adoption the view derived goes with the first, the state it kept with
+   * the last. */
+  #split(
+    row: Omit<Line, "wake">,
+    records: Held["logged"],
+    cuts: readonly number[],
+  ): Omit<Line, "wake">[] {
+    const parts: Held["logged"][number][][] = [];
+    let cut: number | undefined;
+    let below = 0;
+    for (const record of records) {
+      const seq = record.record + 1;
+      while ((cuts[below] ?? Number.POSITIVE_INFINITY) < seq) below += 1;
+      if (cut === below) parts[parts.length - 1]?.push(record);
+      else parts.push([record]);
+      cut = below;
+    }
+    if (parts.length <= 1) return [row];
+    const { kept, stood, level, adoption, ...rest } = row;
+    return parts.flatMap((part, at) => {
+      const first = part[0];
+      const last = part[part.length - 1];
+      if (first === undefined || last === undefined) return [];
+      return [
+        {
+          ...rest,
+          records: stored(new Records(part).encode(this.call.writer)),
+          last: last.counter,
+          seq: first.record + 1,
+          ...(at === 0 && stood !== undefined ? { stood } : {}),
+          ...(at === 0 && level !== undefined ? { level } : {}),
+          ...(at === 0 && adoption !== undefined ? { adoption } : {}),
+          ...(at === parts.length - 1 && kept !== undefined ? { kept } : {}),
+        },
+      ];
+    });
   }
 
   /** What each record's receipt keeps of the call: its held verdicts, and each field the call

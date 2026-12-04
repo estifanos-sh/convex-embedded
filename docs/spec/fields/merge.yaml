@@ -121,10 +121,15 @@ Cut:
     Cursor); the deployment's rendered set read through one bound a row is a meet; a device's view
     is its landed set with its own records, as authored, on top (`lean/Embedded/Snapshot.lean`,
     `closed_one`, `cut_closed`, `landed_cut`, `rendered_cut`, `pending_cut`, `rendered_closed`,
-    `rendered_one`, `answered_one`; torn otherwise, `split_torn`, `hosted_counters`). Drafted
-    red-first (2026-12-04): the oracle's `torn` shape holds it and is red until the build lanes
-    land one bound a row, a row's settle and hold, the chunk rows' cut key and the own record
-    pending; each completes this rule's text with the mechanism it lands.
+    `rendered_one`, `answered_one`; torn otherwise, `split_torn`, `hosted_counters`). In a push, a
+    record's run writing a held field it does not name writes it through the hosted path (fields/log.yaml,
+    Hosted), below every later record of the call: the run ends before the first later record
+    holding the field, and the call opens the field again in its transaction, on what that write
+    left, never adopting it as an outside write nor starting the field a second time; a chunk row
+    keys at its record's place in the push (fields/log.yaml, Cursor). Drafted red-first
+    (2026-12-04): the oracle's `torn` shape holds it; the build lanes still to land one bound a row,
+    a row's settle and hold and the own record pending each complete this rule's text with the
+    mechanism it lands.
   from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
   checked: [torn]
 

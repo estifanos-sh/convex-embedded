@@ -141,7 +141,7 @@ export class Mutation {
       );
       const handles =
         writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
-      const renders = await this.hold(ctx, run.capture, writes, handles);
+      const { renders } = await this.hold(ctx, run.capture, writes, handles);
       if (logged.length > 0 || bump.length > 0)
         Meter.held(
           await ctx.meta.getTransactionMetrics(),
@@ -203,9 +203,11 @@ export class Mutation {
     capture: Capture,
     writes: readonly Entry[],
     handles?: Handles,
-  ): Promise<Render[]> {
+    seq?: number,
+  ): Promise<{ readonly renders: Render[]; readonly logged: string[] }> {
     const { component } = this.installation;
     const renders: Render[] = [];
+    const logged: string[] = [];
     const entries = new Map<string, { table: string; rowId: string; value: object }>();
     const wakes = new Map<string, Wake>();
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
@@ -226,6 +228,7 @@ export class Mutation {
         ...(entry === undefined ? {} : { entry }),
         written,
         ...(seen === undefined ? {} : { seen }),
+        ...(seq === undefined ? {} : { seq }),
         ...(handles === undefined ? {} : { handles }),
       });
       const key = `${table}\u0000${rowId}`;
@@ -255,6 +258,7 @@ export class Mutation {
         held.value = { ...held.value, [field]: folded.version };
         entries.set(key, held);
       } else if (hosted !== "unchanged") {
+        logged.push(ref);
         const wake = wakes.get(key) ?? { table, rowId, fields: [] };
         wake.fields.push({ field: ref, name: field });
         wakes.set(key, wake);
@@ -263,7 +267,7 @@ export class Mutation {
     for (const { table, rowId, value } of entries.values())
       renders.push({ table, rowId, field: EMBEDDED, value });
     await new Settles(ctx.scheduler).rows([...wakes.values()]);
-    return renders;
+    return { renders, logged };
   }
 
   refusal(value: unknown, ids: HostedIds): string | undefined {

@@ -420,6 +420,7 @@ export class System {
             rowId: PLACE.rowId,
             records: buffer(new Records([{ counter: 1, ops: [] }]).encode(STARTER)),
             last: 1,
+            seq: 1,
             wake: "w",
           },
         ],

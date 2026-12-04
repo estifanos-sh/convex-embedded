@@ -424,6 +424,8 @@ export class Replays {
     );
     const entries = await author.entries();
     const unheld: typeof entries = [];
+    /** The fields of `unheld` whose hosted rows were logged at the record's place. */
+    const hosting = new Set<string>();
     const kept: typeof entries = [];
     for (const entry of entries) {
       const { table, rowId, field, ref, kind, value, inserted } = entry;
@@ -617,6 +619,14 @@ export class Replays {
         numbers: capture.lineages.numbers,
         unmetered: run.unmetered,
         contexts: opened.count,
+        ...(unheld.length === 0
+          ? {}
+          : {
+              hosted: unheld.map(({ ref }) => ({
+                field: ref,
+                ...(hosting.has(ref) ? { logged: true as const } : {}),
+              })),
+            }),
       };
     };
     await run.owe(false, rendering);
@@ -636,7 +646,15 @@ export class Replays {
     if (rendering) {
       const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
       writes.push(...(await this.#begun(capture, starts, logged.rendered)));
-      await capture.render(await this.mutation.hold(ctx, capture, unheld));
+      const hold = await this.mutation.hold(
+        ctx,
+        capture,
+        unheld,
+        undefined,
+        replay.pushed.counter + 1,
+      );
+      for (const ref of hold.logged) hosting.add(ref);
+      await capture.render(hold.renders);
       capture.leave(replay.heads ?? []);
       await capture.unseat();
       seats = capture.seats;

@@ -41,9 +41,9 @@ import type {
   Runs as RunsLaw,
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
+import type { Cut, Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Deferred, Fence, Walk } from "../../../../docs/spec/fields/log.yaml";
+import type { Deferred, Fence, Hosted, Walk } from "../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -353,14 +353,21 @@ export class Runs {
           answered.bytes +=
             DocumentSize.value(replayed.rows) + DocumentSize.value(replayed.same ?? []);
         } else {
-          count(replayed);
-          answers.push(replayed);
+          const { hosted = [], ...answer } = replayed;
+          const logged = hosted.filter(({ logged: row }) => row === true);
+          const sent = logged.length === 0 ? answer : { ...answer, hosted: logged };
+          count(sent);
+          answers.push(sent);
           hand(replayed.tails);
           for (const ref of refs)
             if (Runs.#shown(replayed.tails, ref, record.seq)) rendered.add(ref);
             else unshown.add(ref);
           if (Runs.#restored(records.slice(at + 1), refs)) {
             ended = { at: at + 1, why: "rendered" };
+            break;
+          }
+          if (Runs.#hosted(records.slice(at + 1), hosted)) {
+            ended = { at: at + 1, why: "hosted" };
             break;
           }
         }
@@ -417,6 +424,22 @@ export class Runs {
     return (
       ("outcome" in replayed && replayed.outcome === "head") ||
       (replayed.heads ?? []).some(({ written, kept }) => written !== undefined || kept === true)
+    );
+  }
+
+  /** {@link Cut}: a held field a record's run wrote through the hosted path, which folds it in the
+   * run's transaction ({@link Hosted}), stands past the `S` a later record of the run was prepared
+   * on, so the run ends before the first record holding one, which the call prepares again on
+   * what the write left. */
+  static #hosted(
+    this: void,
+    later: readonly RunRequest["records"][number][],
+    hosted: readonly { readonly field: string }[],
+  ): boolean {
+    if (hosted.length === 0) return false;
+    const fields = new Set(hosted.map(({ field }) => field));
+    return later.some(({ heads }) =>
+      (heads ?? []).some(({ table, rowId, name }) => fields.has(Lineage.ref(table, rowId, name))),
     );
   }
 

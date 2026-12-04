@@ -71,6 +71,9 @@ const rowValidator = () =>
     rowId: v.string(),
     records: v.bytes(),
     last: v.number(),
+    /** Its key in its transaction: the counter of the call's first record it holds plus one
+     * (docs/spec/fields/log.yaml, Cursor). */
+    seq: v.number(),
     wake: v.string(),
     pair: v.optional(pairValidator()),
     seed: v.optional(v.string()),
@@ -675,6 +678,9 @@ export const hosted = mutation({
       entry: v.optional(versionValidator()),
       written: v.any(),
       seen: v.optional(v.number()),
+      /** The counter of the push's record whose run wrote it plus one, where the row it logs keys
+       * (docs/spec/fields/log.yaml, Cursor). */
+      seq: v.optional(v.number()),
       handles: v.optional(handlesValidator()),
     };
   },
@@ -689,7 +695,7 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { rest, handles, ...args },
+    { rest, handles, seq, ...args },
   ): Promise<
     Id<"chunkRows"> | "unchanged" | "resetting" | { folded: Held } | { reminting: number }
   > => {
@@ -727,7 +733,7 @@ export const hosted = mutation({
           throw error;
         return null;
       });
-    return held ?? (await hosting.log(hosted, written));
+    return held ?? (await hosting.log(hosted, seq === undefined ? written : { ...written, seq }));
   },
 });
 

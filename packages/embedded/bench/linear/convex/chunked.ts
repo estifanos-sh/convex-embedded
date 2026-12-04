@@ -204,6 +204,7 @@ export const push = mutation({
           rowId: note,
           records: stored(new Records(logged).encode(writer)),
           last: last.counter,
+          seq: first.counter + 1,
           wake,
         },
       ]),
