@@ -18,7 +18,9 @@
  * flips in one of them, drawn once a run (docs/spec/fields/log.yaml, Settled); `beyond [seed]` the
  * `beyond` shape ({@link Replay.beyond}), a record inserting a row and writing two rows, one past a
  * document's bytes, read after its push and each job, drawn once a run (docs/spec/fields/log.yaml,
- * Deferred); `reads [seed]` the `reads` shape ({@link Replay.reads}), a replayed record reading two
+ * Deferred); `pins [seed]` the `pins` shape ({@link Replay.pins}), a replayed record storing the
+ * ids of a list's and a tree's items its argument names in another table, held to plain Convex's
+ * (docs/spec/fields/lineage.yaml, Row); `reads [seed]` the `reads` shape ({@link Replay.reads}), a replayed record reading two
  * rich texts of one row that another device's settled record moved, drawn once a run
  * (docs/spec/fields/log.yaml, Reads); `seeks` what a
  * row's settle spends at 1, 4 and 8 rich texts and at 1, 4 and 8 held texts ({@link Replay.seeks}).
@@ -885,7 +887,9 @@ class Tears {
   reads = 0;
   readonly failed = new Map<string, number[]>();
 
-  constructor(private readonly name: "torn" | "cut" | "pair" | "beyond" | "reads" = "torn") {}
+  constructor(
+    private readonly name: "torn" | "cut" | "pair" | "beyond" | "reads" | "pins" = "torn",
+  ) {}
 
   add(seed: number, ran: Torn): void {
     this.reads += ran.reads;
@@ -1014,7 +1018,8 @@ const main = async (args: readonly string[]): Promise<number> => {
     args[0] === "cut" ||
     args[0] === "pair" ||
     args[0] === "beyond" ||
-    args[0] === "reads"
+    args[0] === "reads" ||
+    args[0] === "pins"
   ) {
     const seed = Number(args[1] ?? 1);
     const replay = new Replay(seed);
@@ -1027,7 +1032,9 @@ const main = async (args: readonly string[]): Promise<number> => {
             ? await replay.beyond()
             : args[0] === "reads"
               ? await replay.reads()
-              : await replay.torn();
+              : args[0] === "pins"
+                ? await replay.pins()
+                : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1096,6 +1103,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   beyonds.add(from, await new Replay(from).beyond());
   const read = new Tears("reads");
   read.add(from, await new Replay(from).reads());
+  const pinning = new Tears("pins");
+  pinning.add(from, await new Replay(from).pins());
   for (let seed = from; seed < from + count; seed += 1) {
     tears.add(seed, await new Replay(seed).torn());
     cuts.add(seed, await new Replay(seed).cut());
@@ -1157,6 +1166,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...pairs.lines,
     ...beyonds.lines,
     ...read.lines,
+    ...pinning.lines,
   ])
     process.stdout.write(`${line}\n`);
   const carried = await carry();
@@ -1186,6 +1196,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !pairs.red &&
     !beyonds.red &&
     !read.red &&
+    !pinning.red &&
     carried &&
     rerun &&
     behinds &&

@@ -34,7 +34,10 @@
  * `span`: a `parents` row inserted and two rows' rich texts patched by their ids unread, an effect
  * beyond one row's collaborative fields (the `beyond` shape), and `twain`: a row's rich text patched
  * by its id with its argument, and its plain number set to which of its rich text and `gloss` held
- * `seen` as the run read them (the `reads` shape). Each
+ * `seen` as the run read them (the `reads` shape), and `pin`: a row's {@link REFS} or {@link OUTLINE}
+ * patched by its id with its argument, and a `parents` row inserted holding the `_id`, `ref` and
+ * `parent` of the argument's item whose text is `pick`, as an application keeps an item's id in
+ * another table, and `lay`: one of them patched by its id unread (the `pins` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -79,6 +82,10 @@ export const TEXTS = ["t1", "t2", "t3", "t4", "t5", "t6"] as const;
 /** A list of objects nesting a text, which the field log holds, no draw writes, and only the
  * `planted` shape inserts. */
 export const BLOCKS = "blocks";
+/** A list and a tree the field log holds, of items nesting a text and naming a `blocks` row, which
+ * no draw writes and only the `pins` shape does. */
+export const REFS = "refs";
+export const OUTLINE = "outline";
 /** A field a device views: a drawn held field, or {@link NOTE}. */
 export type Viewable = Held | typeof NOTE | (typeof TEXTS)[number];
 export type Column = Held | "n";
@@ -108,13 +115,21 @@ const schema = defineEmbeddedSchema({
     t5: v.optional(e.text()),
     t6: v.optional(e.text()),
     blocks: v.optional(e.list(v.object({ t: e.text() }))),
+    refs: v.optional(e.list(v.object({ t: e.text(), ref: v.optional(v.id("blocks")) }))),
+    outline: v.optional(e.tree(v.object({ t: e.text(), ref: v.optional(v.id("blocks")) }))),
   }).index("by_key", ["key"]),
   blocks: replicatedTable({
     key: v.string(),
     order: e.list(v.id("blocks")),
     cells: v.optional(e.list(v.object({ ref: v.id("blocks") }))),
   }).index("by_key", ["key"]),
-  parents: replicatedTable({ key: v.string(), n: v.number() }).index("by_key", ["key"]),
+  parents: replicatedTable({
+    key: v.string(),
+    n: v.number(),
+    pin: v.optional(v.string()),
+    ref: v.optional(v.string()),
+    under: v.optional(v.string()),
+  }).index("by_key", ["key"]),
 });
 
 const MODULE = "notes";
@@ -149,6 +164,8 @@ const NAMES = [
   "jot",
   "span",
   "twain",
+  "pin",
+  "lay",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -252,7 +269,8 @@ const notes = {
     args: { key: v.string(), field: v.string(), value: v.any() },
     handler: async (ctx, { key, field, value }) => {
       const id = await ctx.db.insert("notes", { key, ...FIRST });
-      await ctx.db.patch("notes", id, { [field === BLOCKS ? BLOCKS : column(field)]: value });
+      const named = field === BLOCKS || field === REFS || field === OUTLINE ? field : column(field);
+      await ctx.db.patch("notes", id, { [named]: value });
       return null;
     },
   }),
@@ -453,6 +471,36 @@ const notes = {
         rich,
         n: holds(row.rich.text) + 2 * holds(row.gloss?.text),
       });
+      return null;
+    },
+  }),
+  pin: replicated.mutation({
+    args: {
+      id: v.id("notes"),
+      key: v.string(),
+      field: v.string(),
+      value: v.any(),
+      pick: v.string(),
+    },
+    handler: async (ctx, { id, key, field, value, pick }) => {
+      await ctx.db.patch("notes", id, { [field === OUTLINE ? OUTLINE : REFS]: value });
+      const items: unknown[] = Array.isArray(value) ? value : [];
+      const item = Object(items.find((each) => Reflect.get(Object(each), "t") === pick));
+      const spelled = (held: unknown): string => (typeof held === "string" ? held : "none");
+      await ctx.db.insert("parents", {
+        key,
+        n: 0,
+        pin: spelled(Reflect.get(item, "_id")),
+        ref: spelled(Reflect.get(item, "ref")),
+        under: spelled(Reflect.get(item, "parent")),
+      });
+      return null;
+    },
+  }),
+  lay: replicated.mutation({
+    args: { id: v.id("notes"), field: v.string(), value: v.any() },
+    handler: async (ctx, { id, field, value }) => {
+      await ctx.db.patch("notes", id, { [field === OUTLINE ? OUTLINE : REFS]: value });
       return null;
     },
   }),

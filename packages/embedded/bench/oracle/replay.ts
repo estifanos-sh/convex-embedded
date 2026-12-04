@@ -60,6 +60,7 @@ import { Id, Writer } from "../../src/sequence/id";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
+import { Fold } from "../../src/sequence/fold/field";
 import { Frontier, Row as LogRow } from "../../src/sequence/fold/row";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
@@ -85,12 +86,14 @@ import {
   stamped,
   typed,
   BLOCKS,
+  OUTLINE,
+  REFS,
 } from "./app";
 import { Random } from "./history";
 import { Registry } from "./registry";
 import type { Applies } from "./applies";
 import type { Hashed } from "./hashed";
-import { type Ctx, Versions } from "./store";
+import { type Ctx, type Doc, Versions } from "./store";
 import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
@@ -157,7 +160,10 @@ interface Sent {
     | "twin"
     | "jot"
     | "span"
-    | "twain";
+    | "twain"
+    | "pin"
+    | "lay"
+    | "block";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -496,6 +502,8 @@ export class Replay {
   readonly #answers = new Map<number, string>();
   /** The last counter the device spent: a replica's first record is its push 0. */
   #counter = -1;
+  /** The device's clock in the `pins` shape, past every id its records minted. */
+  #clock = 1_000;
   #acked = -1;
   #keys = 0;
   #calls = 0;
@@ -3920,6 +3928,265 @@ export class Replay {
     });
   }
 
+  /**
+   * The `pins` shape (docs/spec/fields/log.yaml, Reads; docs/spec/fields/lineage.yaml, Row;
+   * docs/spec/fields/kinds.yaml, Opaque), over {@link REFS} and {@link OUTLINE} in turn: the device
+   * inserts a `blocks` row and, in the same call, a `pin` record writing two items, each nesting a
+   * text and naming the block by the id the device minted for it; its run stores, in a `parents`
+   * row, the `_id`, `ref` and `parent` of an item of its argument. Once both settle, the device
+   * builds a second `pin` adding an item; another device's `lay` then adds one too and settles, and
+   * the second `pin` is pushed after. Each stored id is held to what plain Convex's run of the same
+   * records stores: a new item no `_id`, an item the row holds the `_id` the settled row renders
+   * for it, its parent likewise, and the block its hosted id.
+   */
+  async pins(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      try {
+        for (const field of [REFS, OUTLINE] as const) {
+          const ran = await this.#pinned(field);
+          reads += ran.reads;
+          for (const [where, count] of ran.torn) torn.set(where, count);
+          for (const [where, text] of ran.first) first.set(where, text);
+        }
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  async #pinned(field: typeof REFS | typeof OUTLINE): Promise<Torn> {
+    const torn = new Map<string, number>();
+    const first = new Map<string, string>();
+    let reads = 0;
+    const tree = field === OUTLINE;
+    const kind =
+      this.#app.installation.kinds.get(App.TABLE)?.get(field) ??
+      this.#fail("threw", `oracle pins: no kind ${field}`);
+    const key = this.#key();
+    const block = this.#key();
+    const stored = (pinned: string): Doc => {
+      const found = this.#store.docs(App.PARENTS).find((each) => each.key === pinned);
+      if (found === undefined) this.#fail("lost", `the pins row ${pinned} is gone`);
+      return found;
+    };
+    const items = (): readonly Value[] => {
+      const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
+      if (found === undefined) this.#fail("lost", `the pins row ${key} is gone`);
+      return Values.items(Registry.value(found[field] ?? null));
+    };
+    const spelled = (value: Value, from: string, to: string): Value => {
+      if (value === from) return to;
+      if (Array.isArray(value)) return value.map((item) => spelled(item, from, to));
+      const fields = Values.object(value);
+      if (fields === undefined) return value;
+      return Object.fromEntries(
+        Object.entries(fields).map(([name, item]) => [name, spelled(item ?? null, from, to)]),
+      );
+    };
+    const author = (
+      fold: Fold,
+      replica: string,
+      counter: number,
+      clock: number,
+      written: Value,
+    ): { row: ArrayBuffer; minted: number } => {
+      const writer = Writer.replica(replica);
+      const frontier = fold.frontier();
+      const ops = fold.write(frontier, [writer, counter + 1], [writer, clock], written);
+      let minted = 0;
+      for (const { form } of ops)
+        minted +=
+          form.kind === "insert"
+            ? Array.from(form.text).length
+            : form.kind === "place"
+              ? form.values.length
+              : form.kind === "move"
+                ? 1
+                : 0;
+      return { row: buffer(new LogRow(writer, counter + 1, 0, frontier, ops).encode()), minted };
+    };
+    const pin = (
+      rowId: string,
+      pinned: string,
+      value: Value,
+      pick: string,
+      logged: { row: ArrayBuffer; minted: number },
+      clock: number,
+    ): Sent => {
+      const local = this.#local(App.PARENTS);
+      this.#counter += 1;
+      return {
+        ...this.#sent(
+          "pin",
+          { id: rowId, key: pinned, field, value, pick },
+          this.#counter,
+          pinned,
+          false,
+          [],
+          local,
+          () => undefined,
+        ),
+        logged: [{ table: App.TABLE, rowId, field, row: logged.row, argument: "value" }],
+        minted: logged.minted,
+        clock,
+      };
+    };
+    const judge = (record: string, pinned: string, want: Record<string, string>): void => {
+      const row = stored(pinned);
+      for (const [name, plain] of Object.entries(want)) {
+        reads += 1;
+        const held = Values.text(Registry.value(row[name] ?? "none"));
+        this.#say(`${field} ${record} stored ${name} ${held}, plain Convex ${plain}`);
+        if (held === plain) continue;
+        const where = `${field} ${record} ${name}`;
+        torn.set(where, 1);
+        first.set(where, `stored ${held}, plain Convex ${plain}`);
+      }
+    };
+    await this.#guard(async () => {
+      const local = this.#local();
+      this.#counter += 1;
+      const clocked = (sent: Sent): Sent => {
+        const clock = this.#clock;
+        this.#clock += 1;
+        return { ...sent, clock, minted: 1 };
+      };
+      await this.#push([
+        clocked(
+          this.#sent(
+            "born",
+            { key, field, value: [] },
+            this.#counter,
+            key,
+            false,
+            [],
+            local,
+            (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            },
+          ),
+        ),
+      ]);
+      await this.#settle();
+      const rowId = this.#ids.get(key) ?? "";
+      const ref = Lineage.ref(App.TABLE, rowId, field);
+      const minted = this.#local(App.BLOCKS);
+      this.#counter += 1;
+      const inserted = clocked(
+        this.#sent(
+          "block",
+          { key: block },
+          this.#counter,
+          block,
+          false,
+          [],
+          minted,
+          () => undefined,
+        ),
+      );
+      let clock = this.#clock;
+      const written: Value[] = tree
+        ? [
+            { t: "a", ref: minted },
+            { t: "b", parent: 0, ref: minted },
+          ]
+        : [{ t: "a", ref: minted }, { t: "b" }];
+      const once = author(this.#folded(ref, kind), REPLICA, this.#counter + 1, clock, written);
+      const pinnedOnce = `${key}:1`;
+      const opening = pin(rowId, pinnedOnce, written, "a", once, clock);
+      clock += once.minted;
+      await this.#push([inserted, opening]);
+      await this.#settle();
+      const hosted = this.#ids.get(block) ?? "";
+      this.#say(`${field} after the first pin: ${JSON.stringify(items())}`);
+      const viewed = this.#folded(ref, kind);
+      const seen = Values.items(viewed.value(undefined));
+      const pick = tree ? "b" : "a";
+      const added = tree
+        ? {
+            t: "c",
+            parent:
+              Values.get(seen.find((item) => Values.get(item, "t") === "b") ?? null, "_id") ?? null,
+          }
+        : { t: "c" };
+      const twice = author(viewed, REPLICA, this.#counter + 1, clock, [...seen, added]);
+      const argued = spelled([...seen, added], minted, hosted);
+      this.#say(`${field} the device's second pin argues ${JSON.stringify(argued)}`);
+      const pinnedTwice = `${key}:2`;
+      const second = pin(rowId, pinnedTwice, argued, pick, twice, clock);
+      this.#clock = clock + twice.minted;
+      const other = this.#folded(ref, kind);
+      const shown = Values.items(other.value(undefined));
+      this.#others += 1;
+      const turn = this.#others;
+      const laid = author(other, OTHER, turn, turn * 1_000, [...shown, { t: "x" }]);
+      await this.#push(
+        [
+          {
+            ...this.#sent(
+              "lay",
+              { id: rowId, field, value: spelled([...shown, { t: "x" }], minted, hosted) },
+              turn,
+              key,
+              false,
+              [],
+              undefined,
+              () => undefined,
+            ),
+            logged: [{ table: App.TABLE, rowId, field, row: laid.row, argument: "value" }],
+            minted: laid.minted,
+            clock: turn * 1_000,
+          },
+        ],
+        OTHER,
+      );
+      await this.#settle();
+      const before = { ...this.#store.metered };
+      await this.#push([second]);
+      const spent = this.#store.metered;
+      this.#say(
+        `${field} the second pin's push spent ${JSON.stringify(Object.fromEntries(Object.entries(spent).map(([name, count]) => [name, Number(count) - Number(Reflect.get(before, name) ?? 0)])))}`,
+      );
+      await this.#settle();
+      const settled = items();
+      this.#say(`${field} settled: ${JSON.stringify(settled)}`);
+      const named = (text: string): Value | undefined =>
+        settled.find((item) => Values.get(item, "t") === text);
+      const id = (text: string, name = "_id"): string =>
+        Values.text(Values.get(named(text) ?? null, name) ?? "none");
+      if (["a", "b", "c", "x"].some((text) => named(text) === undefined))
+        this.#fail("lost", `the pins row ${key} settled ${JSON.stringify(settled)}`);
+      judge("first pin", pinnedOnce, { pin: "none", ref: hosted, under: "none" });
+      judge("second pin", pinnedTwice, {
+        pin: id(pick),
+        ref: hosted,
+        under: tree ? id(pick, "parent") : "none",
+      });
+    });
+    return { reads, torn, first };
+  }
+
+  /** The device's fold of the field `ref` names, every row the log holds of it applied in log
+   * order but a refused one. */
+  #folded(ref: string, kind: Kind): Fold {
+    const fold = new Fold(kind, Fold.TOP);
+    const rows = this.#store
+      .docs("fieldLog")
+      .filter((doc) => doc.field === ref && doc.refused !== true);
+    const at = (doc: Doc): number => Number(doc.ts);
+    rows.sort((a, b) => at(a) - at(b) || Number(a.seq) - Number(b.seq));
+    for (const doc of rows) {
+      const bytes = doc.row;
+      if (bytes instanceof ArrayBuffer) fold.apply(LogRow.decode(new Uint8Array(bytes)));
+    }
+    return fold;
+  }
+
   /** A `jot` record appending `typing` to each held text of `key`'s row that `written` names, each
    * viewed as the deployment settled it. */
   async #jot(key: string, written: readonly string[], typing: string): Promise<Sent> {
@@ -4456,7 +4723,9 @@ export class Replay {
       record.name === "twin" ||
       record.name === "jot" ||
       record.name === "span" ||
-      record.name === "parent"
+      record.name === "parent" ||
+      record.name === "pin" ||
+      record.name === "lay"
     )
       return {};
     const split =

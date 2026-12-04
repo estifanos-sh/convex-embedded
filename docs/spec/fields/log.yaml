@@ -250,7 +250,16 @@ Reads:
     of its writer the record's frontier names and the row does not render, and an argument its
     device names as the field's whole value (fields/base.Declared) is handed as the record's row
     renders applied at that head, so a handler that reads the field and writes its argument, or lays
-    the argument's change onto another field it reads, reads and writes one state. A field held as chunks of a
+    the argument's change onto another field it reads, reads and writes one state. The handed
+    argument is that render, never the device's bytes: a device names an argument only where it
+    holds what its write left, so where the deployment's handler or schema is another version than
+    the device's and renders the row otherwise, the run reads and writes the render, an argument
+    the device sent beside it is not read, and a render the argument's validator refuses is refused
+    as a call its validator refuses is, writing nothing. Its ids are spelled as the field's render
+    spells them: an item's `_id` the writer and clock that placed it, the same on every replica
+    (fields/kinds.yaml, Opaque), an item the record itself places none, as the device's argument names
+    none (fields/lineage.yaml, Row), and a row's id its lineage, which the run hands its handler hosted
+    (fields/lineage.yaml, Rendered). A field held as chunks of a
     row its record names, or one a record of the call before it named, reads the head on the push's
     snapshot as the call's records before it left it, named or not, the one value a record naming
     it is handed; any other held field reads as the row holds it (Prepared; fields/merge.yaml,
