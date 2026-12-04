@@ -1,6 +1,9 @@
 //! `keysload <pack> [dir]`: a browser's first session (docs/spec/sync/keys.yaml, Held, Recovery,
 //! Unlocked), the core over the bench application's pack, whose schema seals fields, against a
-//! played deployment, with one client whose provider the host sets.
+//! played deployment, with one client whose provider the host sets. The provider is a custom JWT
+//! one, as the notes demo's and Clerk's are: the identity read names no Convex Auth user, so the
+//! account's principal is a `tokenIdentifier` longer than any Convex id (docs/spec/sync/keys.yaml,
+//! Rooted), and `_embedded/keyrings:find` is refused while signed out, as the deployment's is.
 //!
 //! - `signed out`: the provider's token names no one, so the session's identity read answers no
 //!   user: no keys can load, and `keys.state` refuses `EMBEDDED_PENDING` (reported `pending`)
@@ -10,9 +13,11 @@
 //!   attaches with the token. The user holds no account yet, so `_embedded/keyrings:find` answers
 //!   `[]`, and the keys, loaded once the user partition's device slot answered, root the account:
 //!   they ask the recovery slot for the code that roots it (`Wanted::Mint`).
+//! - `signed in at once`: the provider's first token names the user, as a page that remembers its
+//!   sign-in sets it.
 //!
-//! Held: signed out, the keys end `pending`; once signed in, they reach the recovery slot and never
-//! report `pending` on the way.
+//! Held: signed out, the keys end `pending`; once signed in, either way, they reach the recovery
+//! slot and never report `pending` on the way.
 //!
 //! Counted: the sessions, the `find` reads the deployment answered, the slots the core asked and
 //! whether one was asked after the first `find` answer (the recovery slot), and each state the
@@ -28,10 +33,14 @@ use serde_json::Value as Json;
 use super::device::{Driven, remote_options};
 use super::driver::timestamp;
 
-const USER: &str = "u1";
-/// A JWT whose payload claims `iss` `https://i` and `sub` `u1|s1`, as the device reads a token's
-/// subject; only the played deployment would verify it.
-const TOKEN: &str = "e30.eyJpc3MiOiJodHRwczovL2kiLCJzdWIiOiJ1MXxzMSJ9.c2ln";
+/// A provider's user, as Clerk names one: the identity read names no Convex Auth user, so the
+/// principal is the `tokenIdentifier` (docs/spec/sync/auth/partitions.yaml, Principal), longer
+/// than any Convex id.
+const SUBJECT: &str = "user_2NNEqL2nrIRdJ194ndJqAHwEfxC";
+/// A JWT whose payload claims `iss` `https://i` and `sub` `{SUBJECT}|s1`, as the device reads a
+/// token's subject; only the played deployment would verify it.
+const TOKEN: &str =
+    "e30.eyJpc3MiOiJodHRwczovL2kiLCJzdWIiOiJ1c2VyXzJOTkVxTDJucklSZEoxOTRuZEpxQUh3RWZ4Q3xzMSJ9.c2ln";
 
 #[derive(Default)]
 struct Played {
@@ -42,6 +51,8 @@ struct Played {
     identity: u64,
     finds: u64,
     sessions: u64,
+    /// The `find` queries the current socket holds, which an authentication reruns.
+    held: Vec<u64>,
 }
 
 impl Played {
@@ -50,28 +61,31 @@ impl Played {
             return super::driver::signed_out();
         }
         format!(
-            r#"{{"contractId":"{}","identityKey":"ik_{USER}","identity":{{"tokenIdentifier":"https://i|{USER}|s1","issuer":"https://i","subject":"{USER}|s1"}},"userId":"{USER}","epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+            r#"{{"contractId":"{}","identityKey":"ik_{SUBJECT}","identity":{{"tokenIdentifier":"https://i|{SUBJECT}|s1","issuer":"https://i","subject":"{SUBJECT}|s1"}},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
             storage::CURRENT_WIRE_CONTRACT_ID
         )
     }
 
-    fn transition(&mut self, query_set: u64, updates: &[(u64, String)]) -> String {
+    /// `find` as the deployment answers it: refused signed out, as `Keyrings.#principal` throws.
+    fn found(&self, query: u64) -> String {
+        if self.authenticated {
+            format!(r#"{{"type":"QueryUpdated","queryId":{query},"value":[],"logLines":[]}}"#)
+        } else {
+            format!(
+                r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"a keyring is read and written signed in","logLines":[],"errorData":null}}"#
+            )
+        }
+    }
+
+    fn transition(&mut self, query_set: u64, updates: &[String]) -> String {
         self.moved(query_set, self.identity, updates)
     }
 
-    fn moved(&mut self, query_set: u64, identity: u64, updates: &[(u64, String)]) -> String {
+    fn moved(&mut self, query_set: u64, identity: u64, updates: &[String]) -> String {
         let (set, ts) = self.version;
         let from = self.identity;
         self.identity = identity;
-        let modifications = updates
-            .iter()
-            .map(|(query, value)| {
-                format!(
-                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+        let modifications = updates.join(",");
         self.version = (query_set, ts + 1);
         format!(
             r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":{from},"ts":"{}"}},"endVersion":{{"querySet":{query_set},"identity":{identity},"ts":"{}"}},"modifications":[{modifications}]}}"#,
@@ -87,15 +101,23 @@ impl Played {
                 let new = frame["newVersion"].as_u64().unwrap_or(0);
                 let mut updates = Vec::new();
                 for change in frame["modifications"].as_array().into_iter().flatten() {
+                    let query = change["queryId"].as_u64().unwrap_or(0);
+                    if change["type"] == "Remove" {
+                        self.held.retain(|held| *held != query);
+                        continue;
+                    }
                     if change["type"] != "Add" {
                         continue;
                     }
-                    let query = change["queryId"].as_u64().unwrap_or(0);
                     if change["udfPath"] == "_embedded/keyrings:find" {
                         self.finds += 1;
-                        updates.push((query, "[]".to_owned()));
+                        self.held.push(query);
+                        updates.push(self.found(query));
                     } else if change["args"][0]["request"]["kind"] == "identity" {
-                        updates.push((query, self.identity()));
+                        let identity = self.identity();
+                        updates.push(format!(
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{identity},"logLines":[]}}"#
+                        ));
                     }
                 }
                 Ok(vec![self.transition(new, &updates)])
@@ -106,7 +128,8 @@ impl Played {
                     .is_some_and(|token| !token.is_empty());
                 let set = self.version.0;
                 let identity = frame["baseVersion"].as_u64().unwrap_or(self.identity) + 1;
-                Ok(vec![self.moved(set, identity, &[])])
+                let rerun: Vec<String> = self.held.iter().map(|query| self.found(*query)).collect();
+                Ok(vec![self.moved(set, identity, &rerun)])
             }
             _ => Ok(Vec::new()),
         }
@@ -149,6 +172,7 @@ impl Device {
                         self.played.authenticated = false;
                         self.played.version = (0, 0);
                         self.played.identity = 0;
+                        self.played.held.clear();
                         self.played.sessions += 1;
                         inputs.push(CoreInput::Connected {
                             socket,
@@ -234,7 +258,16 @@ impl Device {
     }
 }
 
-fn first_session(pack: &str, dir: &Path, signed_in: bool) -> Result<Counted, String> {
+/// When the provider's token names the user: never, after a first read named no one, or from
+/// its first read, as a page that remembers its sign-in sets it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sign {
+    Out,
+    Later,
+    Ready,
+}
+
+fn first_session(pack: &str, dir: &Path, sign: Sign) -> Result<Counted, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     driven.peered = Some(Vec::new());
     driven.heard = Some(Vec::new());
@@ -271,9 +304,9 @@ fn first_session(pack: &str, dir: &Path, signed_in: bool) -> Result<Counted, Str
     let Some(CoreAnswer::Provider { provider }) = device.driven.settled(arrive) else {
         return Err("arrive numbered no provider".to_owned());
     };
-    device.set(provider, None)?;
+    device.set(provider, (sign == Sign::Ready).then_some(TOKEN))?;
     let before = std::mem::take(&mut device.states);
-    if signed_in {
+    if sign == Sign::Later {
         device.set(provider, Some(TOKEN))?;
     }
     Ok(Counted {
@@ -295,15 +328,21 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness"),
         PathBuf::from,
     );
-    let counted = first_session(pack, &dir.join("keysload-in"), true).and_then(|signed_in| {
-        Ok((
-            signed_in,
-            first_session(pack, &dir.join("keysload-out"), false)?,
-        ))
-    });
+    let counted =
+        first_session(pack, &dir.join("keysload-in"), Sign::Later).and_then(|signed_in| {
+            Ok((
+                signed_in,
+                first_session(pack, &dir.join("keysload-out"), Sign::Out)?,
+                first_session(pack, &dir.join("keysload-ready"), Sign::Ready)?,
+            ))
+        });
     match counted {
-        Ok((signed_in, signed_out)) => {
-            for (case, counted) in [("signed in", &signed_in), ("signed out", &signed_out)] {
+        Ok((signed_in, signed_out, ready)) => {
+            for (case, counted) in [
+                ("signed in", &signed_in),
+                ("signed out", &signed_out),
+                ("signed in at once", &ready),
+            ] {
                 println!(
                     "keysload {case}: sessions {}, find answered {}, slots asked {}, recovery slot asked {}, keys reported {} signed out, then {}",
                     counted.sessions,
@@ -317,6 +356,8 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             let pending = |counted: &Counted| counted.states.iter().any(|state| state == "pending");
             if signed_in.minted
                 && !pending(&signed_in)
+                && ready.minted
+                && !pending(&ready)
                 && signed_out
                     .before
                     .last()

@@ -1457,13 +1457,11 @@ pub fn committed(recipients: &[Recipient]) -> Result<Digest, SealError> {
 }
 
 /// Refuses an op whose names are past Convex's bounds, `limitExceeded`: a table past its longest
-/// identifier, an id past its longest id.
+/// identifier, an id past its longest id. An account's name is its principal, a user id or a token
+/// identifier, which Convex does not bound: only the signed entry naming it does
+/// (docs/spec/sync/keys.yaml, Rooted).
 fn bounded(op: &Op) -> Result<(), SealError> {
     let fits = match op {
-        Op::Root {
-            name: Name::Account { user },
-            ..
-        } => user.len() <= Limits::LONGEST_ID,
         Op::Root {
             name: Name::Audience { table, row },
             ..
