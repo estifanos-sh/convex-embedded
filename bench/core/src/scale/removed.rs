@@ -21,11 +21,16 @@
 //! Last, the live check's last stage: the device's later run of a row whose held text another
 //! client removed after the device's write of it folded pushes no op on a presence register and
 //! leaves the text absent on both sides, counted from the pushes the device sent.
+//!
+//! Then the live check's stages in its own order, each wait ended at the first frame after which
+//! the watch shows the value and replication reads `idle`: the device's offline removal beside an
+//! edit commits, for `idle` waits on the chunks a page moved a held field past
+//! (docs/spec/sync/status.yaml, Idle).
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreEffect, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, ReplicationPhase};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
@@ -473,6 +478,7 @@ fn unset(pack: &str, program: &str, dir: &Path) -> Result<Vec<Unset>, String> {
         socket: Socket::open(program)?,
         watch: 0,
         stages: Vec::new(),
+        idle: false,
     };
     let ran = run.all();
     run.socket.close();
@@ -486,6 +492,8 @@ struct Unsets {
     socket: Socket,
     watch: u32,
     stages: Vec<Unset>,
+    /// Whether the last status the core reported read `idle`, where a stage reads them.
+    idle: bool,
 }
 
 impl Unsets {
@@ -524,7 +532,135 @@ impl Unsets {
             }
         }
         self.reopened()?;
-        self.presence()
+        self.presence()?;
+        for (field, last, next, beside) in [
+            (
+                "text",
+                serde_json::json!("written"),
+                serde_json::json!("written and pushed"),
+                serde_json::json!(" and pushed"),
+            ),
+            (
+                "doc",
+                serde_json::json!({ "items": [{ "n": 0 }, { "n": 1 }] }),
+                serde_json::json!({ "items": [{ "n": 0 }, { "n": 1 }, { "n": 2 }] }),
+                serde_json::json!({ "items": [{ "n": 0 }, { "n": 1 }, { "n": 2 }] }),
+            ),
+            (
+                "count",
+                serde_json::json!(5),
+                serde_json::json!(6),
+                serde_json::json!(1),
+            ),
+        ] {
+            for how in ["patch", "replace"] {
+                self.window(field, how, (&last, &next, &beside))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The live check's stage in its own order (`packages/embedded/bench/removed.ts`), each wait
+    /// ended as its `agreed` ends one: once the device's watch shows the value and its replication
+    /// reads `idle`, judged after each frame handed. The device removes a held field offline and
+    /// opens again offline, then online; another client writes it; the device writes it online and,
+    /// once that reads `idle`, removes it offline beside another client's write. Every offline
+    /// removal commits on the device: `idle` is not reported while a held field's chunks are owed
+    /// (docs/spec/sync/status.yaml, Idle), so the head no longer trails the row it shows
+    /// (docs/spec/fields/base.yaml, Trailing).
+    fn window(
+        &mut self,
+        field: &str,
+        how: &str,
+        (last, next, beside): (&serde_json::Value, &serde_json::Value, &serde_json::Value),
+    ) -> Result<(), String> {
+        let (id, _) = self.watching(&serde_json::json!({
+            "run": format!("{UNSET}-window-{how}-{field}"), "how": "alone", "field": field, "last": last,
+        }))?;
+        self.cycle()?;
+        let unset = [
+            ("id", string(&id)),
+            ("field", string(field)),
+            ("how", string(how)),
+        ];
+        self.offline()?;
+        let mut refused = Vec::new();
+        if let Err(error) = self.call("borns:unset", &unset) {
+            refused.push(format!("offline: {error}"));
+        }
+        self.driven.relaunch(false)?;
+        self.driven.relaunch(true)?;
+        self.watch = 0;
+        self.driven.heard = Some(Vec::new());
+        self.idle = false;
+        self.socket.answer(&mut self.driven)?;
+        let watch = self.watch(&id)?;
+        let place = (watch, field);
+        self.agreed(place, "absent")?;
+        self.put(&id, field, next)?;
+        self.socket.moved(&mut self.driven)?;
+        self.agreed(place, &next.to_string())?;
+        let call = self.driven.next_call();
+        self.driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(
+                CallKind::Mutation,
+                "borns:put",
+                &object(&[
+                    ("id", string(&id)),
+                    ("field", string(field)),
+                    ("value", Value::parse(&last.to_string())?),
+                ]),
+            ),
+        }])?;
+        self.agreed(place, &last.to_string())?;
+        if let Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) =
+            self.driven.settled(call)
+        {
+            refused.push(format!("online: {}", failure.message));
+        }
+        self.offline()?;
+        if let Err(error) = self.call("borns:unset", &unset) {
+            refused.push(format!("beside an edit: {error}"));
+        }
+        self.put(&id, field, next)?;
+        self.driven.heard = None;
+        let failed = !refused.is_empty();
+        refused.insert(
+            0,
+            format!("{how} {field} in the live order, each wait ended at idle"),
+        );
+        self.settled(refused.join("; "), (&id, watch, field), &beside.to_string())?;
+        if failed && let Some(stage) = self.stages.last_mut() {
+            stage.online = format!("refused, then {}", stage.online);
+        }
+        Ok(())
+    }
+
+    /// Hands the core the deployment's frames one at a time until the watch shows `want` of
+    /// `field` and replication reads `idle`, as the live check's `agreed` waits, or until the core
+    /// asks for nothing more.
+    fn agreed(&mut self, (watch, field): (u32, &str), want: &str) -> Result<(), String> {
+        loop {
+            if self.idle() && watched(&self.driven, watch, field)? == want {
+                return Ok(());
+            }
+            if !self.socket.framed(&mut self.driven)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Whether the last status the core reported reads `online` with nothing queued or in flight.
+    fn idle(&mut self) -> bool {
+        for effect in self.driven.heard.replace(Vec::new()).into_iter().flatten() {
+            if let CoreEffect::Status { status } = effect {
+                self.idle = matches!(status.phase, ReplicationPhase::Online)
+                    && !status.queued
+                    && status.inflight_mutations == 0;
+            }
+        }
+        self.idle
     }
 
     /// The live check's last stage: another client inserts a row with a held text, the device

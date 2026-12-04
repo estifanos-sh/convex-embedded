@@ -653,7 +653,8 @@ pub(crate) struct PushLane {
 impl PushLane {
     /// docs/spec/fields/sequencer.yaml, Lag: the held fields counted lagging, each field whose
     /// held state moved since the last count, whose row a commit deleted, or whose row a refusal
-    /// put back after it counted gone, counted again, its row read only then.
+    /// put back after it counted gone, counted again, its row read only then. A field whose page
+    /// moved past its chunk answer counts too, its chunks owed (docs/spec/sync/status.yaml, Idle).
     pub(crate) fn lagging(&mut self, session: &Session) -> RemoteResult<usize> {
         let Some(held) = self.held.as_mut() else {
             return Ok(0);
@@ -673,7 +674,7 @@ impl PushLane {
         moved.dedup();
         let mut lags = Vec::new();
         for name in moved {
-            if held.lags(&name) {
+            if held.lags(&name) || held.trails(&name) {
                 lags.push(name);
             } else {
                 held.lag(&name, false);

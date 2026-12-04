@@ -86,10 +86,14 @@ Unsaved:
 Idle:
   rule: >-
     Replication `online` is `idle` only with nothing queued, in flight or owed (a snapshot a field
-    owes included, and a row of the device's the feed has yet to bring, fields/sequencer.yaml, Lag),
-    an empty store once attached and its first pull reported; each case reads `queued` until its
-    own event.
-  from: [States, principles.Events, fields/sequencer.Lag]
+    owes included, a row of the device's the feed has yet to bring, fields/sequencer.yaml, Lag,
+    and a held field's chunks asked once a page answer moved its row's field past the chunk
+    answer the device holds, whose head trails the row it shows until they land,
+    fields/base.yaml, Trailing), an empty store once attached and its first pull reported; each
+    case reads `queued` until its own event. So a write an application makes once replication
+    reads `idle` finds every held field it reads at the row it shows, offline too.
+  from: [States, principles.Events, fields/sequencer.Lag, fields/base.Trailing]
+  checked: [removed]
 
 Scope:
   rule: >-

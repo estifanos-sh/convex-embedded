@@ -25,6 +25,8 @@ type Late<'a> = (&'a dyn Fn(&str) -> bool, &'a mut Vec<CoreInput<'static>>);
 const BATCH: u32 = 100;
 /// The exchanges the core and the socket may trade before the gate calls the run unquiet.
 const ROUNDS: usize = 10_000;
+/// The session [`Socket::read`] speaks for, no device core's.
+const READER: u32 = u32::MAX;
 
 /// The deployment's socket: the process running it, and the frames the core sent it by type.
 pub(super) struct Socket {
@@ -245,10 +247,16 @@ impl Socket {
     }
 
     /// The frames the deployment answers `frame` with over a connection of its own, a new
-    /// session's: the core's session is left behind.
+    /// session's seated apart: the core's session keeps its queries, as a real deployment never
+    /// drops a live session's.
     pub(super) fn read(&mut self, frame: &str) -> Result<Vec<String>, String> {
-        self.exchange(r#"{"connect":true}"#)?;
-        self.exchange(&serde_json::json!({ "frame": frame }).to_string())
+        let back = self.session;
+        self.seat(READER);
+        let read = self
+            .exchange(r#"{"connect":true}"#)
+            .and_then(|_| self.exchange(&serde_json::json!({ "frame": frame }).to_string()));
+        self.seat(back);
+        read
     }
 
     /// Holds the deployment's scheduler: each job a later mutation schedules waits for

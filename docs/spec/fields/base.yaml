@@ -58,7 +58,9 @@ Trailing:
     the deployment runs the call (mutations/online.yaml, Deployment), whose run reads the row
     as the device showed it or later, so every `_id` a device's read disclosed is writable, as
     Convex's are; offline, `EMBEDDED_PENDING` (errors/codes.yaml, Pending), as a field held only
-    as a manifest is.
+    as a manifest is. While chunks the device asked are owed for such a row, replication reads
+    `queued` (sync/status.yaml, Idle), so a write after `idle` meets no trailing head but that of
+    a field a reopen holds no record of (Device).
   from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
   checked: [kinds]
 

@@ -2098,6 +2098,21 @@ impl Held {
         })
     }
 
+    /// docs/spec/sync/status.yaml, Idle: whether a page answer moved the field's row past the
+    /// chunk answer it holds, in a transition after that answer landed, so its chunks are owed
+    /// and its head trails the row it shows until they land (docs/spec/fields/base.yaml,
+    /// Trailing), short of a field whose chunk read the deployment refused, which no answer
+    /// reaches. An answer newer than the page owes the page, not the chunks.
+    #[must_use]
+    pub fn trails(&self, name: &str) -> bool {
+        self.fields.get(name).is_some_and(|holding| {
+            !holding.refused
+                && holding.answered.is_some()
+                && !Self::agrees(holding)
+                && holding.paged > holding.chunked
+        })
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag: the fields whose held state moved since this last
     /// answered, each to be counted again by [`Self::lag`]; every field, the count emptied, when
     /// any may have. A tick so counts only what moved, never every lagging field.
