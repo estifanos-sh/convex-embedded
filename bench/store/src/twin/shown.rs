@@ -15,10 +15,11 @@ use std::sync::Arc;
 use sequence::fold::{Bases, Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
-    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, IndexDef, Membership, MergeFieldDef,
-    MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite, RemoteRowTarget,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom,
-    RunStart, RunWrite, SettledRows, StoreSchema, TableDef, TablePlacement, Tail, TailRow,
+    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, Followed, IndexDef, Membership,
+    MergeFieldDef, MergeFieldKind, PageTail, Refusal, Rejection, RemoteMember, RemotePageWrite,
+    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish,
+    RunPush, RunRoom, RunStart, RunWrite, SettledRows, StoreSchema, TableDef, TablePlacement, Tail,
+    TailRow,
 };
 use value::{Domain, Hasher, Hex, Minted, Object, Value};
 
@@ -311,6 +312,16 @@ pub(super) struct Sent {
     pub(super) dot: u64,
     pub(super) row: Option<Row>,
     pub(super) shown: Value,
+}
+
+/// One field's tail in a `rows` answer ([`Note::tails`]).
+pub(super) struct Answered<'a> {
+    pub(super) shape: Shape,
+    pub(super) bases: &'a mut Bases,
+    pub(super) rows: Vec<&'a Row>,
+    pub(super) cursor: Option<Cursor>,
+    pub(super) more: bool,
+    pub(super) up_to: i64,
 }
 
 pub(super) struct Note {
@@ -626,6 +637,68 @@ impl Note {
         self.store
             .fields()
             .feed(&self.place_of(shape), &tail, None)
+            .map_err(held)?;
+        Ok(())
+    }
+
+    /// What the device's next `rows` read names of the note's fields (docs/spec/fields/feeds.yaml,
+    /// Tail).
+    pub(super) fn follows(&self) -> Out<Vec<Followed>> {
+        self.store
+            .fields()
+            .follows(&[(NOTES, self.id.as_str())])
+            .map_err(held)
+    }
+
+    /// One `rows` answer's tails of the note's fields, filed in one page write as the driver
+    /// files them (docs/spec/fields/feeds.yaml, Tail): each its shape's page of `rows`, spelled
+    /// against `bases`, that field's own, ending at `cursor`, read through `up_to`.
+    pub(super) fn tails(&mut self, answered: Vec<Answered<'_>>) -> Out<()> {
+        let tails = answered
+            .into_iter()
+            .map(|answer| PageTail {
+                table: NOTES.to_owned(),
+                row: self.id.clone(),
+                field: answer.shape.field().to_owned(),
+                tail: Tail {
+                    rows: answer
+                        .rows
+                        .iter()
+                        .map(|row| TailRow {
+                            row: answer.bases.log(row),
+                            refused: false,
+                        })
+                        .collect(),
+                    prefix: usize::MAX,
+                    cursor: answer.cursor,
+                    more: answer.more,
+                },
+                up_to: answer.up_to,
+                named: Vec::new(),
+                walked: false,
+            })
+            .collect();
+        self.store
+            .remote()
+            .page()
+            .write(RemotePageWrite {
+                withheld: Vec::new(),
+                subscription: "s".to_owned(),
+                members: Membership::Whole(vec![RemoteMember {
+                    table: NOTES.to_owned(),
+                    server_document_id: self.id.clone(),
+                }]),
+                projections: Vec::new(),
+                holdings: Vec::new(),
+                files: Vec::new(),
+                received_time: 1,
+                results: Vec::new(),
+                kept: false,
+                stands: false,
+                observed: None,
+                read_at: None,
+                tails,
+            })
             .map_err(held)?;
         Ok(())
     }

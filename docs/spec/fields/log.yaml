@@ -2023,11 +2023,33 @@ Flipped:
 
 Unrendered:
   rule: >-
-    A feed answer read in pages files each page's rows as it comes and renders the field's row only
-    with the page that answers no more: a page before it renders nothing, nor does an answer to a
-    push of the field meanwhile, and that rows wait unrendered stands in the field's state, with the
-    frontier the document last rendered, so a reopen between pages renders them with the last. No
-    row renders part of a tail the log answered whole. A local write meanwhile is positioned at that
+    A row's landed fields the device follows by their logs render only together, at the row's
+    bound, as Convex reads a document at one snapshot (fields/merge.yaml, Cut); its held fields
+    land by their chunk answers (fields/merge.yaml, Holds), which pin no bound of it. A feed answer files each page's
+    rows as it comes; while every field it read ends at the bound it was read through and none of
+    the row's other landed fields lags behind rows it files, the row renders with that page.
+    Otherwise the row waits: its bound is pinned at that read's, the first tail answer's snapshot
+    of the round, every one of its landed fields is read through it (`upTo`,
+    fields/feeds.yaml, Tail) until each has ended there, a tail stopping short of it (a page of
+    `more`, a stop at an own row whose answer has not landed, a row naming a counter the field
+    lacks) or read past it leaving the field short, and the row renders every field at once with
+    the page that brings the last one to it, then reads past it again. A page before that renders
+    nothing, nor does an answer to a push of a field with rows the round holds back meanwhile, and
+    that the row waits, with its bound and how far each field read toward it, stands in each
+    field's state, beside the frontier the field's document last rendered, so a reopen reads each
+    through the bound again and renders the row with the last page. A field that lands while
+    the row waits (Unlanded) joins its round at what it landed through, which no tail can read
+    back: the bound rises to it where that is later, every other field read on to it, and a field
+    landed short of the bound is read on to the bound under it once it no longer waits unlanded.
+    Each round's bound rises at most once a field it joins, so each round ends, its backlog only
+    shrinking (`lean/Embedded/Snapshot.lean`, `pinned_ends`), and the row renders at each round's
+    bound one state (`rendered_cut`). Every round has an answer that ends it: each page holding
+    the row names every landed field of it with the bound, and a run returning the row reads every
+    field of it (fields/disclosure.yaml, Returned; sync/pages.yaml, Unreturned), so each of its
+    answers tails each field; a row no page returns leaves the device, its fields with it
+    (sync/pages.yaml, Held), or stays for its own unsettled write until that write's settlement
+    releases it, reading meanwhile as last rendered. No row
+    renders part of a tail the log answered whole. A local write meanwhile is positioned at that
     frontier with the device's own rows, the state its handler read, never at the fold's head: a
     diff against rows the document does not show would author ops undoing them, another writer's
     write lost (principles.NoLoss). The device's own rows are every writer of its replica's, a
@@ -2037,11 +2059,12 @@ Unrendered:
     writer's lens for what an item or a character is named by (fields/merge.yaml, Positioned), so
     a write costs what it changes and what its lens moved by, never the rows the window holds
     back; the window's first write moves the lens past each of them once. Its own read shows that
-    frontier with the write on top, and the last page renders the head over it. The frontier is one stored a field, kept from the page that left the field
-    unrendered, or from a page that stops at an own row whose answer has not landed, its earlier
-    rows filed, until the answer and the page read again render them; a write reads no filed row
-    back from the store for it (principles.Cost). Each page's answer names the cursor its rows end at, and the device reads
-    past it at once, the answer that files a page being the event that asks the next, so a field reads to its
+    frontier with the write on top, and the row's render shows the head over it. The frontier is
+    one stored a field, kept from the page that filed rows the row did not render until the row
+    renders them; a write reads no filed row back from the store for it (principles.Cost). Each
+    page's answer names the cursor its rows end at, and the device reads past it at once, the
+    answer that files a page being the event that asks the next, and a row that begins or ends
+    waiting has every page holding it read again under its bound or without it, so a field reads to its
     last page whatever else moves or leaves.
   from:
     [
@@ -2052,6 +2075,7 @@ Unrendered:
       principles.NoLoss,
       principles.Cost,
     ]
+  checked: [row, paged]
 
 Followed:
   rule: >-

@@ -280,12 +280,14 @@ impl Feeds {
 
     /// docs/spec/fields/feeds.yaml, Tail: whether `follow` changes what a page holding its row
     /// names of it: it begins, its capability arrives, its bound is handed anew while a write of
-    /// it waits, or the writes that waited land.
+    /// it waits, the writes that waited land, or its row begins or ends waiting at a bound
+    /// (docs/spec/fields/log.yaml, Unrendered).
     fn moves(&self, follow: &Follow) -> bool {
         self.held.get(&follow.name).is_none_or(|held| {
             (held.follow.cap.is_none() && follow.cap.is_some())
                 || Self::reopens(&held.follow, follow)
                 || (held.follow.unlanded && !follow.unlanded)
+                || held.follow.waits != follow.waits
         })
     }
 

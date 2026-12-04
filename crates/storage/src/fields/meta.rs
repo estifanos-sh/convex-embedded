@@ -39,6 +39,9 @@ pub(crate) struct Meta {
     /// docs/spec/fields/log.yaml, Unrendered: while rows wait unrendered, the frontier the
     /// document last rendered.
     pub(crate) rendered: Option<Frontier>,
+    /// docs/spec/fields/log.yaml, Unrendered: while the field's row waits, the bound its fields
+    /// render at and how far this field's tail has read toward it.
+    pub(crate) round: Option<Round>,
     /// docs/spec/fields/base.yaml, Landed: the landing the store stood at when the document last
     /// showed what the fold renders.
     pub(crate) shown: u64,
@@ -54,6 +57,35 @@ pub(crate) struct Meta {
     /// whose seed the field's log stands on here, carried by each record of the field until an
     /// answer folds one or the feed brings the deployment's first row.
     pub(crate) seed: Option<String>,
+}
+
+/// docs/spec/fields/log.yaml, Unrendered: a waiting row's bound, the one every one of its
+/// fields is read through, `None` where its tails name none (a feed handed outside a read).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Round {
+    pub(crate) bound: Option<i64>,
+    pub(crate) reach: Reach,
+}
+
+/// How far a field of a waiting row has read toward the row's bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// No tail of the field came since the row began waiting.
+    Unread,
+    /// Its tail came and stopped short of the bound.
+    Short,
+    /// Its tail ended at the bound.
+    Reached,
+}
+
+impl Reach {
+    const fn tag(self) -> u64 {
+        match self {
+            Self::Unread => 0,
+            Self::Short => 1,
+            Self::Reached => 2,
+        }
+    }
 }
 
 /// docs/spec/sync/reclaim.yaml, Rotate
@@ -184,6 +216,10 @@ impl Meta {
         out.option(self.rendered.as_ref(), &mut |out, rendered| {
             write_frontier(out, rendered);
         });
+        out.option(self.round.as_ref(), &mut |out, round| {
+            out.option(round.bound.as_ref(), &mut |out, bound| out.i64(*bound));
+            out.u64(round.reach.tag());
+        });
         out.u64(self.shown);
         out.count(self.stood.len());
         for (writer, counter) in &self.stood {
@@ -235,6 +271,16 @@ impl Meta {
             })
         })?;
         let rendered = reader.option(&mut read_frontier)?;
+        let round = reader.option(&mut |reader| {
+            Ok(Round {
+                bound: reader.option(&mut |reader| reader.i64())?,
+                reach: match reader.tag(3)? {
+                    0 => Reach::Unread,
+                    1 => Reach::Short,
+                    _ => Reach::Reached,
+                },
+            })
+        })?;
         let shown = reader.u64()?;
         let count = reader.count()?;
         let mut stood = Vec::with_capacity(count.min(16));
@@ -270,6 +316,7 @@ impl Meta {
             landed,
             unlanded,
             rendered,
+            round,
             shown,
             stood,
             passed,
@@ -539,6 +586,10 @@ pub struct Asked {
 
 /// A followed field as the driver subscribes to it.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each a fact of the field the driver compares on its own"
+)]
 pub struct Follow {
     pub table: String,
     pub row: String,
@@ -551,6 +602,8 @@ pub struct Follow {
     pub unlanded: bool,
     /// docs/spec/fields/log.yaml, Seeded: the unlanded writes' bound is an `open`'s.
     pub opened: bool,
+    /// docs/spec/fields/log.yaml, Unrendered: the field's row waits at a bound.
+    pub waits: bool,
 }
 
 /// docs/spec/fields/feeds.yaml, Tail
@@ -564,7 +617,8 @@ pub struct Followed {
     /// docs/spec/sync/pages.yaml, Closing: a device record of the field is unanswered or the
     /// deployment may not show a row of it (docs/spec/fields/log.yaml, Owed).
     pub pending: bool,
-    /// docs/spec/fields/log.yaml, Unlanded: the bound its unlanded writes wait under.
+    /// docs/spec/fields/log.yaml, Unlanded, Unrendered: the bound its unlanded writes wait
+    /// under, or its row's while the row waits.
     pub bound: Option<i64>,
 }
 

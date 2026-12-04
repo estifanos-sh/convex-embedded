@@ -17,8 +17,8 @@ use super::Txn;
 use crate::data::put_path;
 use crate::error::StorageError;
 use crate::fields::{
-    Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Renames, Retired, Tail,
-    Typed, Unlanded, Unshown, engine,
+    Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Reach, Renames, Retired,
+    Round, Tail, Typed, Unlanded, Unshown, engine,
 };
 use crate::keyspace::Keys;
 use crate::keyspace::fields::{FieldPlace, Place};
@@ -292,6 +292,16 @@ fn paged(row: &value::Shared, path: &str) -> Result<Option<Value>, StorageError>
 /// docs/spec/fields/log.yaml, Removed
 pub(super) fn stays(value: Value) -> Option<Value> {
     (!matches!(value, Value::Null)).then_some(value)
+}
+
+/// One field's tail a write filed, as its row's round reads it (docs/spec/fields/log.yaml,
+/// Unrendered): the bound it was read through, and whether it ended there.
+struct Tailed {
+    field: String,
+    up_to: Option<i64>,
+    ended: bool,
+    /// The field's state as the write left it, where the write knows it.
+    meta: Option<Meta>,
 }
 
 fn known_covers(known: &Frontier, row: &Row) -> bool {
@@ -2102,6 +2112,7 @@ impl Txn<'_> {
                 .unlanded
                 .as_ref()
                 .is_some_and(|unlanded| unlanded.opened),
+            waits: meta.round.is_some(),
         })
     }
 
@@ -2273,7 +2284,11 @@ impl Txn<'_> {
                     cursor: meta.cursor,
                     owed,
                     pending,
-                    bound: meta.unlanded.as_ref().map(|unlanded| unlanded.grant.up_to),
+                    bound: meta
+                        .unlanded
+                        .as_ref()
+                        .map(|unlanded| unlanded.grant.up_to)
+                        .or_else(|| meta.round.and_then(|round| round.bound)),
                 });
             }
         }
@@ -2482,6 +2497,8 @@ impl Txn<'_> {
             return Ok(());
         }
         let identity = self.fields_identity();
+        let mut rows: BTreeMap<(&str, &str), Vec<Tailed>> = BTreeMap::new();
+        let mut fed_at: FxHashMap<FieldPlace, usize> = FxHashMap::default();
         for page in tails {
             let place = (page.table.clone(), page.row.clone(), page.field.clone());
             let at = at_place(&identity, &place);
@@ -2490,10 +2507,15 @@ impl Txn<'_> {
                 .as_ref()
                 .and_then(|meta| meta.cursor)
                 .is_some_and(|cursor| page.tail.cursor.is_none_or(|end| end <= cursor));
-            let past = held
-                .as_ref()
-                .and_then(|meta| meta.unlanded.as_ref())
-                .is_some_and(|unlanded| page.up_to > unlanded.grant.up_to);
+            let past = held.as_ref().is_some_and(|meta| {
+                meta.unlanded
+                    .as_ref()
+                    .is_some_and(|unlanded| page.up_to > unlanded.grant.up_to)
+                    || meta
+                        .round
+                        .and_then(|round| round.bound)
+                        .is_some_and(|bound| page.up_to > bound)
+            });
             let dropped;
             let tail = if covered || past {
                 dropped = Tail {
@@ -2511,17 +2533,136 @@ impl Txn<'_> {
                 }
                 &page.tail
             };
-            let (fed, committed) =
-                self.fields_tail(&place, tail, Some(page.up_to), &mut out.flipped)?;
+            let mut kept = None;
+            let (fed, committed) = self.fields_tail(
+                &place,
+                (tail, Some(page.up_to)),
+                &mut out.flipped,
+                &mut kept,
+            )?;
             out.tailed.extend(committed);
             if page.walked && page.tail.more && page.tail.rows.is_empty() {
                 self.fields_unreached(&place)?;
             }
             self.store().fields.lock().changed.insert(place.clone());
+            rows.entry((&page.table, &page.row))
+                .or_default()
+                .push(Tailed {
+                    field: page.field.clone(),
+                    up_to: Some(page.up_to),
+                    ended: !page.tail.more && matches!(fed, Fed::Applied { stalled: false, .. }),
+                    meta: kept,
+                });
+            fed_at.insert(place.clone(), out.fed.len());
             out.fed.push((place, fed));
+        }
+        for (row, tailed) in rows {
+            for (place, committed) in self.fields_row(row, tailed)? {
+                if committed.is_empty() {
+                    continue;
+                }
+                out.tailed.extend(committed);
+                match fed_at.get(&place).and_then(|at| out.fed.get_mut(*at)) {
+                    Some((_, Fed::Applied { moved, .. })) => *moved = true,
+                    Some(_) => {}
+                    None => out.fed.push((
+                        place,
+                        Fed::Applied {
+                            moved: true,
+                            stalled: false,
+                        },
+                    )),
+                }
+            }
         }
         self.fields_settled();
         Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered: the landed fields of `row` render together, once
+    /// each has read its tail to the row's bound: the bound the row holds while it waits, or else
+    /// the one `tailed`, the tails this write filed, were read through. A tail short of it, or
+    /// rows to show beside a landed field no tail of this write read, makes the row wait: each
+    /// of its landed fields holds the round, so the driver reads every one through the bound and
+    /// no page or push answer renders a field with rows the round holds back
+    /// (docs/spec/fields/merge.yaml, Cut). Answers each field it rendered and the commits that
+    /// showed it.
+    fn fields_row(
+        &self,
+        (table, row): (&str, &str),
+        mut tailed: Vec<Tailed>,
+    ) -> Result<Vec<(FieldPlace, Vec<CommitResult>)>, StorageError> {
+        let identity = self.fields_identity();
+        let runtime = self.store().runtime(table)?;
+        let mut landed = Vec::with_capacity(runtime.def.merge_fields.len());
+        for def in &runtime.def.merge_fields {
+            let tail = tailed.iter_mut().find(|tail| tail.field == def.field);
+            let fed = tail.as_ref().map(|tail| (tail.up_to, tail.ended));
+            let place = (table.to_owned(), row.to_owned(), def.field.clone());
+            let mut meta = tail.and_then(|tail| tail.meta.take());
+            if meta.is_none() {
+                let at = at_place(&identity, &place);
+                meta = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
+            }
+            if let Some(meta) = meta
+                && meta.landed
+            {
+                landed.push((place, meta, fed));
+            }
+        }
+        let pinned = landed
+            .iter()
+            .find_map(|(_, meta, _)| meta.round.map(|round| round.bound));
+        // A field joining the round (its first, or a field that landed through a grant past the
+        // pin) cannot be read back below what it filed, so the pin rises to it.
+        let joined = landed
+            .iter()
+            .filter(|(_, meta, _)| meta.round.is_none())
+            .filter_map(|(_, _, fed)| fed.and_then(|(up_to, _)| up_to))
+            .max();
+        let bound = pinned.flatten().max(joined);
+        let filed = landed
+            .iter()
+            .any(|(_, meta, fed)| fed.is_some() && meta.rendered.is_some());
+        let reach: Vec<Reach> = landed
+            .iter()
+            .map(|(_, meta, fed)| match *fed {
+                Some((up_to, ended)) if ended && (up_to.is_none() || up_to == bound) => {
+                    Reach::Reached
+                }
+                Some(_) => Reach::Short,
+                None => match meta.round {
+                    Some(round) => round.reach,
+                    None if pinned.is_none() && !filed => Reach::Reached,
+                    None => Reach::Unread,
+                },
+            })
+            .collect();
+        let all = reach.iter().all(|reach| *reach == Reach::Reached);
+        let mut shown = Vec::new();
+        for ((place, mut meta, _), reach) in landed.into_iter().zip(reach) {
+            let round = (!all).then_some(Round { bound, reach });
+            let render = all && meta.rendered.is_some();
+            if meta.round == round && !render {
+                continue;
+            }
+            if meta.round.is_some() != round.is_some() {
+                self.store().fields.lock().changed.insert(place.clone());
+            }
+            meta.round = round;
+            if render {
+                meta.rendered = None;
+            }
+            let at = at_place(&identity, &place);
+            self.driver
+                .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+            if render {
+                let kind = self.fields_kind(table, &place.2)?;
+                let committed = self.fields_render(&place, &kind)?;
+                shown.push((place, committed));
+            }
+        }
+        Ok(shown)
     }
 
     /// One field's feed answer: its rows filed in arrival order and folded, its document moved to
@@ -2533,9 +2674,26 @@ impl Txn<'_> {
         up_to: Option<i64>,
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
-        let answer = self.fields_tail(place, tail, up_to, flipped)?;
+        let mut kept = None;
+        let (mut fed, mut committed) =
+            self.fields_tail(place, (tail, up_to), flipped, &mut kept)?;
+        let tailed = Tailed {
+            field: place.2.clone(),
+            up_to,
+            ended: !tail.more && matches!(fed, Fed::Applied { stalled: false, .. }),
+            meta: kept,
+        };
+        for (shown, mut rendered) in self.fields_row((&place.0, &place.1), vec![tailed])? {
+            if shown == *place
+                && !rendered.is_empty()
+                && let Fed::Applied { moved, .. } = &mut fed
+            {
+                *moved = true;
+            }
+            committed.append(&mut rendered);
+        }
         self.fields_settled();
-        Ok(answer)
+        Ok((fed, committed))
     }
 
     #[expect(
@@ -2545,9 +2703,9 @@ impl Txn<'_> {
     fn fields_tail(
         &self,
         place: &FieldPlace,
-        tail: &Tail,
-        up_to: Option<i64>,
+        (tail, up_to): (&Tail, Option<i64>),
         flipped: &mut Vec<RetainedRevision>,
+        kept: &mut Option<Meta>,
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -2762,19 +2920,15 @@ impl Txn<'_> {
         }
         #[cfg(feature = "counters")]
         drop(landing_phase);
-        let render = meta.landed && (moved || landing || meta.unrendered());
-        meta.rendered = if render && tail.more {
-            meta.rendered.take().or(Some(before))
-        } else {
-            None
-        };
+        if meta.landed && (moved || landing) {
+            meta.rendered.get_or_insert(before);
+        }
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-        if render && !tail.more {
-            committed.extend(self.fields_render(place, &kind)?);
-        }
         if answered {
             self.fields_unfollow(&place.0, &place.1)?;
+        } else {
+            *kept = Some(meta);
         }
         Ok((
             Fed::Applied {

@@ -21,7 +21,9 @@ Tail:
     the row's hosted id, with the field's cursor, `own` while the device is owed rows of it
     (fields/log.yaml, Reread), `behind` once its last tail said `more`, a push of its own row
     waited, or the field was not read since the store opened, and `upTo` while writes of it wait
-    unlanded, the bound they wait under (fields/log.yaml, Unlanded); each watch names them starting
+    unlanded, the bound they wait under (fields/log.yaml, Unlanded), or while its row waits to
+    render, the row's one bound, pinned until every landed field of the row ends there
+    (fields/log.yaml, Unrendered); each watch names them starting
     one entry further on, so no field named first starves the rest, the fields whose writes wait
     ahead of those whose do not. Its answer carries a named field's tail, the feed's answer of it
     bound by the run's snapshot or the entry's `upTo` where that is earlier, which it names
@@ -36,7 +38,7 @@ Tail:
     answers its cursor and `more` unread and is named `behind` again. Entries naming one field read
     it once. The device files a tail in the page's write, in its transaction, dropping each row at
     or below its cursor and a tail of a field it no longer follows, or, while writes of the field
-    wait, one read past their bound, keeping its cursor: a watch built before the writes names no
+    wait or its row waits, one read past their bound or the row's, keeping its cursor: a watch built before the writes names no
     bound, and its rerun may read rows the writes were not made on. It lands the field once a tail
     ends at the bound it waits under, its page's or its `open`'s (fields/log.yaml, Seeded): a run
     reads at its own snapshot, which no `open`'s commit names, so the entry names the bound and the

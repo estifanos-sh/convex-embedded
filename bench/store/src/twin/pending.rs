@@ -6,7 +6,9 @@
 //! state: each field holds what its feed landed with the device's own records, as authored, on
 //! top (`lean/Embedded/Snapshot.lean`, `pending_cut`), never the other writer's record 2 in `a`
 //! without its record 1 in `b` (`carried_prefix`). The feed then lands both fields, `b` first half
-//! the time, and the note reads as the deployment's.
+//! the time, each field's page rendering nothing while the other's lags behind it, and a read of
+//! each field again, as the driver reads every field of a row that waits (docs/spec/fields/log.yaml,
+//! Unrendered), renders the note, which reads as the deployment's.
 
 use std::path::Path;
 
@@ -96,6 +98,9 @@ fn case(dir: &Path, seed: u32, counted: &mut Pending) -> Out<()> {
     } else {
         note.feed(&[&theirs_a, &at_head], false)?;
         note.feed_to(b, &mut bases, &[&theirs_b], false)?;
+    }
+    for shape in [a, b] {
+        note.feed_to(shape, &mut Bases::default(), &[], false)?;
     }
     for (shape, model) in [(a, &mut models.0), (b, &mut models.1)] {
         let want = model.value(None).map_err(|error| engine(&error))?;

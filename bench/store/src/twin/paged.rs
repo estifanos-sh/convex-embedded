@@ -67,7 +67,7 @@ impl Paged {
 }
 
 /// Whether `value` holds the other writer's `mark` as [`Shape::marked`] wrote it.
-fn holds(shape: Shape, value: &Value, mark: &str) -> bool {
+pub(super) fn holds(shape: Shape, value: &Value, mark: &str) -> bool {
     match (shape, value) {
         (Shape::Rich, _) => texted(value).contains(mark),
         (Shape::Object, Value::Object(keys)) => keys.contains_key(mark),

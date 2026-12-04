@@ -1,0 +1,511 @@
+//! A row whose two collaborative fields land through separate feed pages
+//! (docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/merge.yaml, Cut): each seed draws a
+//! note's two fields of different kinds, both landed, and another writer's records, most writing
+//! both fields and the rest one, committing while the device reads. Each read names what the
+//! store hands the driver for the note's fields, and the stand-in deployment answers each named
+//! field's tail through the bound it names or the read's snapshot, a page of at most a drawn
+//! number of rows a field, so one field answers its last page while the other still says `more`,
+//! and records commit between reads past the snapshot the first page read at. A field neither
+//! behind nor bound is left out of an answer this often, as a read the device's own record
+//! asked carries that field's tail alone. After every answer the note is one state: a record
+//! writing both fields shows in both or in neither, and a writer's later record only with its
+//! earlier ones (`lean/Embedded/Snapshot.lean`, `closed_one`, `rendered_cut`). Between answers
+//! the device writes a field whose tail ended while the row still waits, the state its handler
+//! read; once every record settles the note reads as the deployment's head with every one of the
+//! other writer's marks in it (principles.NoLoss). In a drawn share of cases the second field
+//! lands only once the row waits on the first's backlog, by its own record's answer at a later
+//! stamp than the pinned bound, after another writer's record writing both fields past that
+//! bound, so it joins the round past the bound holding that record and the bound rises to it, the
+//! first field read on to it.
+
+use std::path::Path;
+
+use sequence::Writer;
+use sequence::fold::{Bases, Fold, Row};
+use storage::Cursor;
+use value::{Object, Value};
+
+use super::Out;
+use super::history::Random;
+use super::paged::holds;
+use super::shown::{Answered, Note, Sent, Shape, committed, engine, rich, texted};
+
+/// The other writer's marks, one a record; no write of the device's holds a capital.
+const MARKS: [&str; 10] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
+/// The mint the other writer's rows start from, apart from the device's.
+const MINT: u64 = 70_000;
+/// A record writes both fields this often, one otherwise.
+const BOTH: f64 = 0.7;
+/// A field neither behind nor bound is left out of an answer this often.
+const PARTIAL: f64 = 0.3;
+/// A record commits between two reads this often.
+const COMMITS: f64 = 0.5;
+/// The device writes a field whose tail ended between two reads, while the row waits, this often.
+const WRITES: f64 = 0.5;
+/// Reads past which a case that has not settled is red.
+const READS: usize = 400;
+/// The second field lands while the row waits this often.
+const LATE: f64 = 0.3;
+
+/// What the case drew and counted.
+#[derive(Default)]
+pub(super) struct Rowed {
+    pub cases: u64,
+    pub reads: u64,
+    pub waited: u64,
+    pub writes: u64,
+    pub records: u64,
+    pub both: u64,
+    pub rounds: u64,
+    pub tails: u64,
+    pub logged: u64,
+    pub late: u64,
+    pub rose: u64,
+}
+
+impl Rowed {
+    pub(super) fn add(&mut self, other: &Self) {
+        self.cases += other.cases;
+        self.reads += other.reads;
+        self.waited += other.waited;
+        self.writes += other.writes;
+        self.records += other.records;
+        self.both += other.both;
+        self.rounds += other.rounds;
+        self.tails += other.tails;
+        self.logged += other.logged;
+        self.late += other.late;
+        self.rose += other.rose;
+    }
+
+    pub(super) fn line(&self) -> String {
+        format!(
+            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound) (log.yaml, Unrendered; merge.yaml, Cut)",
+            self.cases,
+            self.reads,
+            self.waited,
+            self.rounds,
+            self.tails,
+            self.logged,
+            self.writes,
+            self.records,
+            self.both,
+            self.late,
+            self.rose
+        )
+    }
+}
+
+/// The deployment's log of the note's two fields and what the device read of them.
+struct World {
+    shapes: [Shape; 2],
+    models: [Fold; 2],
+    logs: [Vec<(u64, Row)>; 2],
+    bases: [Bases; 2],
+    behind: [bool; 2],
+    pages: [usize; 2],
+    wrote: Vec<[bool; 2]>,
+    now: u64,
+    tails: u64,
+    logged: u64,
+}
+
+impl World {
+    /// Another writer's next record, committed now, writing both fields where `both`, else the
+    /// fields drawn.
+    fn commit(&mut self, random: &mut Random, both: bool) -> Out<()> {
+        let at = self.wrote.len();
+        let Some(mark) = MARKS.get(at) else {
+            return Err("row: more records than marks".to_owned());
+        };
+        let wrote = if both || random.next() < BOTH {
+            [true, true]
+        } else if random.next() < 0.5 {
+            [true, false]
+        } else {
+            [false, true]
+        };
+        self.now += 1;
+        let other = Writer([9; sequence::WRITER]);
+        let counter = u64::try_from(at).unwrap_or(u64::MAX) + 1;
+        for (field, writes) in wrote.iter().enumerate() {
+            if !writes {
+                continue;
+            }
+            let shape = self.shapes[field];
+            let model = &mut self.models[field];
+            let head = model.value(None).map_err(|error| engine(&error))?;
+            let mint = MINT * counter + 500 * u64::try_from(field).unwrap_or(0);
+            let row = committed(
+                model,
+                (&other, counter),
+                mint,
+                &shape.marked(&head, mark),
+                self.now,
+            )?;
+            self.logs[field].push((self.now, row));
+        }
+        self.wrote.push(wrote);
+        Ok(())
+    }
+
+    /// The device's own record `sent` of field `field`, committed now.
+    fn settle(&mut self, note: &Note, field: usize, sent: &Sent) -> Out<()> {
+        self.now += 1;
+        if let Some(row) = &sent.row {
+            let logged = Row {
+                stamp: self.now,
+                ..row.clone()
+            };
+            self.models[field]
+                .apply(&logged)
+                .map_err(|error| engine(&error))?;
+            self.logs[field].push((self.now, logged));
+        }
+        note.merged(sent, self.now)
+    }
+
+    /// One `rows` read at the current snapshot: each field the device names answered through its
+    /// bound or the snapshot. Answers whether the row waits at a bound after it.
+    fn read(&mut self, note: &mut Note, random: &mut Random, first: bool) -> Out<bool> {
+        let follows = note.follows()?;
+        let now = i64::try_from(self.now).unwrap_or(i64::MAX);
+        let mut answered = Vec::with_capacity(2);
+        for (field, bases) in self.bases.iter_mut().enumerate() {
+            let shape = self.shapes[field];
+            let Some(follow) = follows
+                .iter()
+                .find(|follow| follow.place.2 == shape.field())
+            else {
+                continue;
+            };
+            let named =
+                first || self.behind[field] || follow.bound.is_some() || random.next() >= PARTIAL;
+            if !named {
+                continue;
+            }
+            let up_to = follow.bound.map_or(now, |bound| bound.min(now));
+            let after = follow.cursor.map_or(i64::MIN, |cursor| cursor.ts);
+            let unread: Vec<&(u64, Row)> = self.logs[field]
+                .iter()
+                .filter(|(ts, _)| {
+                    let ts = i64::try_from(*ts).unwrap_or(i64::MAX);
+                    ts > after && ts <= up_to
+                })
+                .collect();
+            let page = self.pages[field];
+            let more = unread.len() > page;
+            let taken: Vec<&(u64, Row)> = unread.into_iter().take(page).collect();
+            self.tails += 1;
+            self.logged += u64::try_from(taken.len()).unwrap_or(u64::MAX);
+            let cursor = taken.last().map_or(follow.cursor, |(ts, _)| {
+                Some(Cursor {
+                    ts: i64::try_from(*ts).unwrap_or(i64::MAX),
+                    seq: 0,
+                })
+            });
+            self.behind[field] = more;
+            answered.push(Answered {
+                shape,
+                bases,
+                rows: taken.into_iter().map(|(_, row)| row).collect(),
+                cursor,
+                more,
+                up_to,
+            });
+        }
+        if !answered.is_empty() {
+            note.tails(answered)?;
+        }
+        Ok(note.follows()?.iter().any(|follow| follow.bound.is_some()))
+    }
+
+    /// Whether every field read its log to the end and the row waits at no bound.
+    fn settled(&self, note: &Note) -> Out<bool> {
+        let follows = note.follows()?;
+        for (field, shape) in self.shapes.iter().enumerate() {
+            let Some(follow) = follows
+                .iter()
+                .find(|follow| follow.place.2 == shape.field())
+            else {
+                return Ok(false);
+            };
+            let last = self.logs[field]
+                .last()
+                .map_or(i64::MIN, |(ts, _)| i64::try_from(*ts).unwrap_or(i64::MAX));
+            if self.behind[field]
+                || follow.bound.is_some()
+                || follow.cursor.map_or(i64::MIN, |cursor| cursor.ts) < last
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The note is one state: each of the other writer's records shows in every field it wrote
+    /// or in none, and only with every earlier one (`closed_one`).
+    fn one(&self, note: &Note, read: usize) -> Out<()> {
+        let values = [
+            note.value_of(self.shapes[0])?,
+            note.value_of(self.shapes[1])?,
+        ];
+        let mut earlier_out = None;
+        for (at, wrote) in self.wrote.iter().enumerate() {
+            let mark = MARKS[at];
+            let shown: Vec<bool> = (0..2)
+                .filter(|field| wrote[*field])
+                .map(|field| holds(self.shapes[field], &values[field], mark))
+                .collect();
+            let all = shown.iter().all(|shown| *shown);
+            if !all && shown.iter().any(|shown| *shown) {
+                return Err(format!(
+                    "row: after read {read} the other writer's record {mark} shows in one field \
+                     of the row and not the other: `{}` reads {:?}, `{}` reads {:?}",
+                    self.shapes[0].field(),
+                    values[0],
+                    self.shapes[1].field(),
+                    values[1]
+                ));
+            }
+            if all && let Some(out) = earlier_out {
+                return Err(format!(
+                    "row: after read {read} the other writer's record {mark} shows without its \
+                     earlier record {out}: `{}` reads {:?}, `{}` reads {:?}",
+                    self.shapes[0].field(),
+                    values[0],
+                    self.shapes[1].field(),
+                    values[1]
+                ));
+            }
+            if !all {
+                earlier_out.get_or_insert(mark);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `value` with one char, key or item put in, never taking out what another writer wrote.
+fn appended(shape: Shape, value: &Value, typed: usize) -> Value {
+    let put = char::from(b'a' + u8::try_from(typed % 26).unwrap_or_default()).to_string();
+    match (shape, value) {
+        (Shape::Rich, _) => rich(&format!("{}{put}", texted(value))),
+        (Shape::Object, Value::Object(keys)) => {
+            let mut keys = keys.clone();
+            #[expect(clippy::cast_precision_loss, reason = "a count below 2^52")]
+            keys.insert("a".to_owned(), Value::Float64(typed as f64));
+            Value::Object(keys)
+        }
+        (Shape::Items, Value::Array(items)) => {
+            let mut items = items.clone();
+            items.push(Value::Object(Object::from([(
+                "text".to_owned(),
+                Value::String(put),
+            )])));
+            Value::Array(items)
+        }
+        _ => appended(shape, &shape.empty(), typed),
+    }
+}
+
+/// Reads until the row settles, the note one state after each, the device writing into `sent`
+/// while the row waits where it is given.
+fn drain(
+    world: &mut World,
+    note: &mut Note,
+    random: &mut Random,
+    (counted, total): (&mut Rowed, usize),
+    mut sent: Option<&mut Vec<(usize, Sent)>>,
+) -> Out<()> {
+    let mut waited = false;
+    for read in 0..READS {
+        let waits = world.read(note, random, read == 0)?;
+        counted.reads += 1;
+        counted.rounds += u64::from(waits && !waited);
+        waited = waits;
+        world.one(note, read)?;
+        if waits {
+            counted.waited += 1;
+            let ended: Vec<usize> = (0..2).filter(|field| !world.behind[*field]).collect();
+            if let Some(sent) = sent.as_deref_mut()
+                && !ended.is_empty()
+                && random.next() < WRITES
+            {
+                let field = ended[random.below(ended.len()) % ended.len()];
+                let shape = world.shapes[field];
+                let written = appended(shape, &note.value_of(shape)?, sent.len());
+                let put = note.put_to(shape, written.clone())?;
+                if shape.compared(&put.shown) != shape.compared(&written) {
+                    return Err(format!(
+                        "row: a write of `{}` while the row waited showed {:?}, it wrote {written:?}",
+                        shape.field(),
+                        put.shown
+                    ));
+                }
+                sent.push((field, put));
+                counted.writes += 1;
+            }
+        }
+        if world.wrote.len() < total && random.next() < COMMITS {
+            world.commit(random, false)?;
+        }
+        if world.wrote.len() == total && world.settled(note)? {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "row: the row did not settle in {READS} reads (bounds {:?})",
+        note.follows()?
+            .iter()
+            .map(|follow| follow.bound)
+            .collect::<Vec<_>>()
+    ))
+}
+
+/// The field `field`'s first record, its answer landing the field.
+fn land(world: &mut World, note: &mut Note, random: &mut Random, field: usize) -> Out<()> {
+    let shape = world.shapes[field];
+    let first = note.put_to(shape, shape.edited(random, &shape.empty()))?;
+    if first.row.is_none() {
+        return Err(format!(
+            "row: `{}`'s first write carried no row",
+            shape.field()
+        ));
+    }
+    world.settle(note, field, &first)
+}
+
+/// The second field lands by its own record's answer once the row waits on the first's backlog,
+/// after another writer's record of both fields past the pinned bound.
+fn late(world: &mut World, note: &mut Note, random: &mut Random, counted: &mut Rowed) -> Out<()> {
+    let a = world.shapes[0];
+    for typed in 0..2 + random.below(2) {
+        let put = note.put_to(a, appended(a, &note.value_of(a)?, typed))?;
+        world.settle(note, 0, &put)?;
+    }
+    world.pages[0] = 1;
+    world.read(note, random, true)?;
+    let pinned = bound_of(note, a)?;
+    if pinned.is_none() {
+        return Err("row: the first field's backlog left the row waiting at no bound".to_owned());
+    }
+    world.commit(random, true)?;
+    land(world, note, random, 1)?;
+    world.read(note, random, true)?;
+    world.one(note, 0)?;
+    counted.late += 1;
+    counted.rose += u64::from(bound_of(note, a)? > pinned);
+    Ok(())
+}
+
+/// The bound the device's next read names for `shape`'s field.
+fn bound_of(note: &Note, shape: Shape) -> Out<Option<i64>> {
+    Ok(note
+        .follows()?
+        .iter()
+        .find(|follow| follow.place.2 == shape.field())
+        .and_then(|follow| follow.bound))
+}
+
+fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
+    let mut random = Random::new(seed ^ 0x726f_7773);
+    let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
+    let b = Shape::ALL[(a as usize + 1 + random.below(2)) % Shape::ALL.len()];
+    let mut note = Note::new(dir, seed, a)?;
+    let small = 1 + random.below(2);
+    let large = 3 + random.below(3);
+    let pages = if random.next() < 0.5 {
+        [small, large]
+    } else {
+        [large, small]
+    };
+    let mut world = World {
+        shapes: [a, b],
+        models: [
+            Fold::new(a.kind(), Fold::TOP),
+            Fold::new(b.kind(), Fold::TOP),
+        ],
+        logs: [Vec::new(), Vec::new()],
+        bases: [Bases::default(), Bases::default()],
+        behind: [false, false],
+        pages,
+        wrote: Vec::new(),
+        now: 0,
+        tails: 0,
+        logged: 0,
+    };
+    let late_draw = random.next() < LATE;
+    land(&mut world, &mut note, &mut random, 0)?;
+    if late_draw {
+        late(&mut world, &mut note, &mut random, counted)?;
+    } else {
+        land(&mut world, &mut note, &mut random, 1)?;
+    }
+    let total = 4 + random.below(MARKS.len() - 3);
+    for _ in 0..2 + random.below(2) {
+        world.commit(&mut random, false)?;
+    }
+    let mut sent = Vec::new();
+    drain(
+        &mut world,
+        &mut note,
+        &mut random,
+        (counted, total),
+        Some(&mut sent),
+    )?;
+    for (field, put) in &sent {
+        world.settle(&note, *field, put)?;
+    }
+    drain(&mut world, &mut note, &mut random, (counted, total), None)?;
+    for (field, shape) in [a, b].into_iter().enumerate() {
+        let want = world.models[field]
+            .value(None)
+            .map_err(|error| engine(&error))?;
+        let read = note.value_of(shape)?;
+        if shape.compared(&read) != shape.compared(&want) {
+            return Err(format!(
+                "row: `{}` reads {read:?}, the deployment's head {want:?}",
+                shape.field()
+            ));
+        }
+        for (at, wrote) in world.wrote.iter().enumerate() {
+            if wrote[field] && !holds(shape, &read, MARKS[at]) {
+                return Err(format!(
+                    "row: the other writer's {} is lost from `{}`: reads {read:?} ({} local writes)",
+                    MARKS[at],
+                    shape.field(),
+                    sent.len()
+                ));
+            }
+        }
+    }
+    counted.records += u64::try_from(world.wrote.len()).unwrap_or(0);
+    counted.both += u64::try_from(
+        world
+            .wrote
+            .iter()
+            .filter(|wrote| wrote[0] && wrote[1])
+            .count(),
+    )
+    .unwrap_or(0);
+    counted.tails += world.tails;
+    counted.logged += world.logged;
+    counted.cases += 1;
+    Ok(())
+}
+
+/// Seed `seed`'s row of two fields: what it counted, and its failure.
+pub(super) fn row(seed: u32) -> (Rowed, Option<String>) {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("twin-row-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut counted = Rowed::default();
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return (counted, Some(format!("row: threw {error}")));
+    }
+    let failed = case(&dir, seed, &mut counted).err();
+    std::fs::remove_dir_all(&dir).ok();
+    (counted, failed)
+}
