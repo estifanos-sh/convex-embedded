@@ -34,6 +34,7 @@ import {
 import { Crossed } from "./crossed";
 import { Inserts } from "./inserts";
 import { Mutation } from "./mutation";
+import { Overtaken } from "./overtaken";
 import { type Logging, type Logs, Replays } from "./replays";
 import { Stands } from "./stands";
 import { Transport } from "./transport";
@@ -124,6 +125,7 @@ export class Runs {
         fences,
       );
     const written = new Set(common.written.map((row) => Runs.#key(row)));
+    const logs = new Set(common.holds);
     const woken = new Map(common.woken.map(({ field, job }) => [field, job]));
     const stood = new Stands();
     let owed: Partial<Usage> = {};
@@ -273,6 +275,7 @@ export class Runs {
           {
             ...common,
             written,
+            holds: logs,
             woken,
             named: behind.length === 0 ? named : [...named, ...behind],
             numbers,
@@ -309,6 +312,8 @@ export class Runs {
         costliest = Math.max(costliest, opened.count - opening);
         ran += 1;
         chain.step(record, from);
+        for (const { table, rowId, name } of record.heads ?? [])
+          logs.add(Lineage.ref(table, rowId, name));
         const took = Inserts.taken(
           record.pushed.inserts,
           ("deferred" in replayed ? replayed.deferred.push.effects : replayed.effects)?.inserts ??
@@ -354,10 +359,8 @@ export class Runs {
             DocumentSize.value(replayed.rows) + DocumentSize.value(replayed.same ?? []);
         } else {
           const { hosted = [], ...answer } = replayed;
-          const logged = hosted.filter(({ logged: row }) => row === true);
-          const sent = logged.length === 0 ? answer : { ...answer, hosted: logged };
-          count(sent);
-          answers.push(sent);
+          count(answer);
+          answers.push(answer);
           hand(replayed.tails);
           for (const ref of refs)
             if (Runs.#shown(replayed.tails, ref, record.seq)) rendered.add(ref);
@@ -376,6 +379,7 @@ export class Runs {
           break;
         }
       } catch (error) {
+        if (Overtaken.decode(error) !== undefined) throw Overtaken.encode(at);
         const limit = await Runs.limit(meter, error);
         const refusal = await Runs.refusal(this.ctx, error, limit);
         const after = Runs.#writes(await meter.metrics());

@@ -10,9 +10,10 @@ Cursor:
     so each writer's rows stand in counter order. A held field's chunk rows key by a record's place
     in its push, its counter plus one, which rises with the push's order (sync/push.yaml, Serial): a
     call's chunk row takes its first record's, and a hosted chunk row a record's run logs in the push
-    (Hosted) takes that record's, the call's chunk rows of the field split at it, so the fold takes
-    the records before it, it, and the records after it in the push's order; a hosted chunk row
-    outside a push keys at its hosted counter, its transaction's only rows of the field.
+    (Hosted) takes that record's, below the call's chunk row of the field, for no record of the call
+    before it logged one (fields/merge.yaml, Cut), so the fold takes it, then the call's records
+    after it, in the push's order; a hosted chunk row outside a push keys at its hosted counter, its
+    transaction's only rows of the field.
   from: [principles.Deterministic]
 
 Slice:
@@ -1204,7 +1205,9 @@ Hosted:
     that held no value starts nothing (Removed). A plain write of a field not started, which no
     replicated function runs (a plain mutation, a dashboard edit, a migration), still moves the row
     with no log, so a device's records on the value it moved from go as `rejected` revisions
-    (Unlanded). While a reset runs a patch starts no field and stores the row alone, and no fence moves
+    (Unlanded). A push's record whose run so writes a held field an earlier record of the push
+    logged ends the push before it (fields/merge.yaml, Cut).
+    While a reset runs a patch starts no field and stores the row alone, and no fence moves
     (sync/reset.md, Hosted). A row logged stores the view through it, as a rendering record's does, so the
     items it placed stand stamped in the transaction that placed them: a later run reads their ids
     and re-places none, and the settle finds the row already there and leaves it.

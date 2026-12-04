@@ -49,6 +49,7 @@ import { Heads, type Prepared, type Preparing } from "./heads";
 import type { Place } from "./folds";
 import { Lineages } from "./lineage";
 import { type Miss, Missed } from "./missed";
+import { Overtaken } from "./overtaken";
 import type { Installation } from "./installation";
 import { Marks } from "./marks";
 import { Plan } from "./plan";
@@ -74,6 +75,7 @@ import type {
   Runs as RunsLaw,
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
+import type { Cut } from "../../../../docs/spec/fields/merge.yaml";
 import type { Partitioned, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type {
   Line,
@@ -164,8 +166,6 @@ export class Call {
   readonly #logged = { fields: new Set<string>(), rows: new Set<string>() };
   /** {@link Resent}: each field a resent record's call held bare, as its receipt answers it. */
   readonly #bare = new Map<string, Landed>();
-  /** The places of the hosted rows the call's records' runs logged, by field ({@link Places}). */
-  readonly #hosting = new Map<string, number[]>();
   #identity: string | undefined;
   #heads: Heads | undefined;
   /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -183,6 +183,9 @@ export class Call {
   #cut = false;
   #unbounded = false;
   #bound = Number.POSITIVE_INFINITY;
+  /** {@link Cut}: the record whose run wrote through the hosted path a held field an earlier record
+   * of the call logged, which the call ends before ({@link Overtaken}). */
+  #overtaken: number | undefined;
   /** {@link RunsLaw}: the most records the call hands its next run. */
   #reach = Number.POSITIVE_INFINITY;
   #formed = 0;
@@ -396,7 +399,7 @@ export class Call {
     const { request, installation } = this;
     const lineages = this.#lineages;
     const pushed = request.records[at];
-    if (pushed === undefined) return "end";
+    if (pushed === undefined || at === this.#overtaken) return "end";
     const used = Meter.usage(await this.#meter.metrics());
     if (this.#ran !== undefined) this.#most = Meter.most(this.#most, this.#ran, used);
     this.#ran = used;
@@ -530,6 +533,7 @@ export class Call {
                   ...(pushed.held ?? []),
                   ...(holdingRecord.held ?? []),
                 ]),
+                ...this.#logs,
                 tails: [...refs].flatMap((field) => {
                   const tail = this.#tails.get(field);
                   return tail === undefined ? [] : [{ field, tail: tail.wire }];
@@ -681,6 +685,7 @@ export class Call {
       ...(request.low === undefined ? {} : { low: request.low }),
       ...(request.from === undefined ? {} : { from: request.from }),
       written: wrote(),
+      ...this.#logs,
       woken: woke(),
       named: [],
       numbers: lineages.numbers,
@@ -809,9 +814,19 @@ export class Call {
     shared: boolean,
     failed: NonNullable<Ran["refused"]> | undefined,
     fields: readonly { table: string; rowId: string }[],
-  ): Promise<number | "cut"> {
+  ): Promise<number | "cut" | "end"> {
     if (Heads.unread(error)) throw error;
     await this.#heads?.unrun();
+    const overtaken = Overtaken.decode(error);
+    if (overtaken !== undefined) {
+      if (at + overtaken === 0)
+        throw hostedError("EMBEDDED_INVARIANT", "a call's first record overtaken");
+      Transport.why("overtaken", at, overtaken);
+      if (overtaken === 0) return "end";
+      this.#overtaken = at + overtaken;
+      this.#bound = at + overtaken;
+      return -1;
+    }
     const missed = Missed.decode(error);
     if (missed !== undefined) return this.#miss(at, missed);
     const failing = failed ?? Runs.failed(error);
@@ -881,6 +896,13 @@ export class Call {
     return out;
   }
 
+  /** {@link Cut}: the held fields the call's records logged so far, which a record's run writing
+   * one through the hosted path ends the call before. */
+  get #logs(): { holds?: string[] } {
+    const holds = this.#heads?.logs ?? [];
+    return holds.length === 0 ? {} : { holds };
+  }
+
   async #finish(): Promise<BatchAnswer> {
     const { request } = this;
     const landed = [
@@ -889,7 +911,6 @@ export class Call {
         (place) => this.#written.has(Call.#at(this.#hosted(place))),
         this.#identity,
         this.#born.size > 0 ? this.#births : {},
-        this.#hosting,
       )) ?? []),
     ];
     if (this.#born.size > 0) {
@@ -1175,14 +1196,11 @@ export class Call {
       numbers: _numbers,
       unmetered: _unmetered,
       contexts: _contexts,
-      hosted,
+      hosted: _hosted,
       admission,
       ...replied
     } = replayed;
     this.#admission = admission;
-    for (const { field, logged } of hosted ?? [])
-      if (logged === true)
-        this.#hosting.set(field, [...(this.#hosting.get(field) ?? []), pushed.counter + 1]);
     const named =
       pushed.fields.length === 0 ? [] : Call.#refs(await this.#lineages.bindFields(pushed.fields));
     for (const row of wrote) this.#written.set(`${row.table}\u0000${row.rowId}`, row);

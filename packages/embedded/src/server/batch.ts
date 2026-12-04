@@ -476,9 +476,8 @@ const leftValidator = () => ({
   numbers: v.array(v.object({ table: v.string(), number: v.number() })),
   unmetered: readValidator(),
   /** The held fields the record's run wrote at head through the hosted path, which a later record
-   * of its run holding one of them stands past, each `logged` where its row was logged at the
-   * record's place, not folded (docs/spec/fields/merge.yaml, Cut). */
-  hosted: v.optional(v.array(v.object({ field: v.string(), logged: v.optional(v.literal(true)) }))),
+   * of its run holding one of them stands past (docs/spec/fields/merge.yaml, Cut). */
+  hosted: v.optional(v.array(v.object({ field: v.string() }))),
 });
 
 /**
@@ -607,6 +606,10 @@ export const replayValidator = () =>
     seq: v.number(),
     pushed: pushedValidator().omit("args"),
     written: leftValidator().written,
+    /** The held fields the call's records before the record logged, which its hold folds only at
+     * its end: a run writing one through the hosted path ends the call before the record
+     * (docs/spec/fields/merge.yaml, Cut). */
+    holds: v.optional(v.array(v.string())),
     tails: leftValidator().tails,
     woken: leftValidator().woken,
     named: leftValidator().named,
@@ -641,8 +644,9 @@ export type Replay = Infer<ReturnType<typeof replayValidator>>;
  * does not name reads. A shared run holds one of each for all its records and adds to them as each
  * returns.
  */
-export type Replaying = Omit<Replay, "written" | "woken" | "stood"> & {
+export type Replaying = Omit<Replay, "written" | "holds" | "woken" | "stood"> & {
   readonly written: ReadonlySet<string>;
+  readonly holds?: ReadonlySet<string>;
   readonly woken: ReadonlyMap<string, string>;
   readonly stood: Stands;
 };

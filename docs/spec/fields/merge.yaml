@@ -126,7 +126,13 @@ Cut:
     Hosted), below every later record of the call: the run ends before the first later record
     holding the field, and the call opens the field again in its transaction, on what that write
     left, never adopting it as an outside write nor starting the field a second time; a chunk row
-    keys at its record's place in the push (fields/log.yaml, Cursor). Drafted red-first
+    keys at its record's place in the push (fields/log.yaml, Cursor). No record of the call before
+    that write folds above it: the call's hold folds its records only at its end (fields/log.yaml,
+    Holding), so a write over a field an earlier record of the call logged would stand on `S`
+    without them and fold below them; the record's run rolls back instead, the records of its run
+    before it run again, and the call answers those and ends before it, and its device pushes it
+    again on what they left, as Convex runs a mutation on what the last one committed
+    (sync/push.yaml, Carried). Drafted red-first
     (2026-12-04): the oracle's `torn` shape holds it; the build lanes still to land one bound a row,
     a row's settle and hold and the own record pending each complete this rule's text with the
     mechanism it lands.

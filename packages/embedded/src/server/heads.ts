@@ -55,7 +55,6 @@ import type {
   Applied,
   Behind,
   Born,
-  Cursor,
   Holding,
   Hosted as HostedLaw,
   Inserted,
@@ -215,10 +214,6 @@ const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 /** A row of the call's log. */
 type Line = Logging["rows"][number];
-
-/** The places of the hosted rows a call's records' runs logged, by field, each its record's counter
- * plus one ({@link Cursor}). */
-type Places = ReadonlyMap<string, readonly number[]>;
 
 /** What a field's judge takes its run to have left: what it wrote, the value a correction takes it
  * to, and whether that value names the rows the call found by their hosted ids ({@link Respelled}). */
@@ -963,6 +958,14 @@ export class Heads {
         };
   }
 
+  /** {@link Cut}: the held fields the call's records logged so far, which its hold folds only at
+   * its end: a later record's run writing one through the hosted path would stand below them. */
+  get logs(): string[] {
+    return [...this.#fields.values()].flatMap(({ logged, place }) =>
+      logged.length === 0 ? [] : [Lineage.ref(place.table, place.rowId, place.name)],
+    );
+  }
+
   /** {@link Reads}: the tables holding a field a record of the call before `counter` named, the
    * ones a record replayed alone reads outside its rows only by a miss. */
   withheld(counter: number): string[] {
@@ -1469,14 +1472,8 @@ export class Heads {
     holds: (place: Place) => boolean,
     identity?: string,
     after: Partial<Usage> = {},
-    hosted: Places = new Map(),
   ): Promise<Landed[]> {
-    const logged: {
-      holding: Held;
-      last: number;
-      row: Omit<Line, "wake">;
-      rows: Omit<Line, "wake">[];
-    }[] = [];
+    const logged: { holding: Held; last: number; row: Omit<Line, "wake"> }[] = [];
     let deployed: number | undefined;
     for (const holding of this.#fields.values()) {
       await this.#restore(holding);
@@ -1513,18 +1510,11 @@ export class Heads {
               },
             }),
       };
-      logged.push({
-        holding,
-        last: last.counter,
-        row,
-        rows: this.#split(row, holding.logged, hosted.get(row.field) ?? []),
-      });
+      logged.push({ holding, last: last.counter, row });
     }
     const handed = new Set(
-      logged.flatMap(({ holding, rows }) =>
-        holds(holding.place) && !this.#bare(holding.place, holds) && rows.length === 1
-          ? [holding]
-          : [],
+      logged.flatMap(({ holding }) =>
+        holds(holding.place) && !this.#bare(holding.place, holds) ? [holding] : [],
       ),
     );
     for (const holding of this.#fields.values())
@@ -1614,13 +1604,10 @@ export class Heads {
       },
       {
         bytes: unhanded.reduce(
-          (bytes, { rows }) => rows.reduce((sum, row) => sum + Log.bytes(writer, row), bytes),
+          (bytes, { row }) => bytes + Log.bytes(writer, row),
           after.bytesWritten ?? 0,
         ),
-        documents: unhanded.reduce(
-          (documents, { rows }) => documents + rows.length,
-          after.documentsWritten ?? 0,
-        ),
+        documents: unhanded.length + (after.documentsWritten ?? 0),
       },
     );
     const held = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
@@ -1645,9 +1632,9 @@ export class Heads {
       woken.set(key, wake);
     }
     const wake = await new Settles(this.ctx.scheduler).rows([...woken.values()]);
-    const rows = left.flatMap(({ rows: split }) => {
+    const rows = left.map(({ row }) => {
       if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
-      return split.map((row) => ({ ...row, wake }));
+      return { ...row, wake };
     });
     let through: number | undefined;
     for (const { holding, last } of logged)
@@ -1671,47 +1658,6 @@ export class Heads {
         throw (await new Meter(this.ctx).refuse(error)) ?? error;
       });
     return landed;
-  }
-
-  /** `row` as the log writes it: one row, or, where a hosted row a record of the call logged on
-   * the field keys between its records, one row a run of them between those hosted rows, each
-   * keyed at its first record, so the field's fold takes every row of the call in its place
-   * ({@link Cursor}). The adoption the view derived goes with the first, the state it kept with
-   * the last. */
-  #split(
-    row: Omit<Line, "wake">,
-    records: Held["logged"],
-    cuts: readonly number[],
-  ): Omit<Line, "wake">[] {
-    const parts: Held["logged"][number][][] = [];
-    let cut: number | undefined;
-    let below = 0;
-    for (const record of records) {
-      const seq = record.record + 1;
-      while ((cuts[below] ?? Number.POSITIVE_INFINITY) < seq) below += 1;
-      if (cut === below) parts[parts.length - 1]?.push(record);
-      else parts.push([record]);
-      cut = below;
-    }
-    if (parts.length <= 1) return [row];
-    const { kept, stood, level, adoption, ...rest } = row;
-    return parts.flatMap((part, at) => {
-      const first = part[0];
-      const last = part[part.length - 1];
-      if (first === undefined || last === undefined) return [];
-      return [
-        {
-          ...rest,
-          records: stored(new Records(part).encode(this.call.writer)),
-          last: last.counter,
-          seq: first.record + 1,
-          ...(at === 0 && stood !== undefined ? { stood } : {}),
-          ...(at === 0 && level !== undefined ? { level } : {}),
-          ...(at === 0 && adoption !== undefined ? { adoption } : {}),
-          ...(at === parts.length - 1 && kept !== undefined ? { kept } : {}),
-        },
-      ];
-    });
   }
 
   /** What each record's receipt keeps of the call: its held verdicts, and each field the call

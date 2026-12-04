@@ -3187,8 +3187,10 @@ export class Replay {
    * each write typing into the text and writing the rich text as the text it leaves (`mirror`), so
    * plain Convex's every read of the row finds the two alike. Each round the device builds one or
    * two calls of one to three records over its views, the second over the first's records pending;
-   * a call's first record now and then writes the text unnamed (its device's run named no held
-   * write of it) before one naming it (docs/spec/fields/log.yaml, Holding). Between the calls'
+   * a call's record now and then writes the text unnamed (its device's run named no held write of
+   * it): the first, before one naming it, or a later one, after one naming it, its run writing the
+   * text through the hosted path on the call's earlier records (docs/spec/fields/log.yaml, Holding,
+   * Hosted). Between the calls'
    * pushes another client types into the row as often as not, the row settled first, as plain
    * Convex runs it between them. Every push, hosted write and settle job commits one at a time and
    * the row is read after each: the deployment's row as every query answers it, and the device's
@@ -3270,7 +3272,12 @@ export class Replay {
       const call = async (views: Map<string, Viewed>): Promise<Sent[]> => {
         const sent: Sent[] = [];
         const count = 1 + this.#random.below(3);
-        const unnamed = count > 1 && this.#random.next() < 0.3;
+        const unnamed =
+          count > 1 && this.#random.next() < 0.3
+            ? this.#random.next() < 0.5
+              ? 0
+              : 1 + this.#random.below(count - 1)
+            : undefined;
         for (let at = 0; at < count; at += 1) {
           const viewed = await this.#view(key, "body", new Map(), views);
           const view = Values.text(await viewed.field.render());
@@ -3278,7 +3285,7 @@ export class Replay {
           const text = String.fromCharCode(0x61 + this.#random.below(26));
           this.#counter += 1;
           const held =
-            unnamed && at === 0
+            unnamed === at
               ? []
               : [await this.#held(viewed, "body", typed(view, pos, text), this.#counter, true)];
           if (held.length === 0) this.#say(`#${this.#counter} writes ${key}'s text unnamed`);
