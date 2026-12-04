@@ -47,6 +47,14 @@ const READS: usize = 400;
 /// The second field lands while the row waits this often.
 const LATE: f64 = 0.3;
 
+/// The other writer's mark of its record `at`: one of `MARKS` for the first ten, then a bracketed
+/// number no other mark contains.
+fn mark_of(at: usize) -> String {
+    MARKS
+        .get(at)
+        .map_or_else(|| format!("[Q{at:05}]"), |mark| (*mark).to_owned())
+}
+
 /// What the case drew and counted.
 #[derive(Default)]
 pub(super) struct Rowed {
@@ -115,9 +123,8 @@ impl World {
     /// fields drawn.
     fn commit(&mut self, random: &mut Random, both: bool) -> Out<()> {
         let at = self.wrote.len();
-        let Some(mark) = MARKS.get(at) else {
-            return Err("row: more records than marks".to_owned());
-        };
+        let mark = mark_of(at);
+        let mark = mark.as_str();
         let wrote = if both || random.next() < BOTH {
             [true, true]
         } else if random.next() < 0.5 {
@@ -250,9 +257,10 @@ impl World {
             note.value_of(self.shapes[0])?,
             note.value_of(self.shapes[1])?,
         ];
-        let mut earlier_out = None;
+        let mut earlier_out: Option<String> = None;
         for (at, wrote) in self.wrote.iter().enumerate() {
-            let mark = MARKS[at];
+            let mark = mark_of(at);
+            let mark = mark.as_str();
             let shown: Vec<bool> = (0..2)
                 .filter(|field| wrote[*field])
                 .map(|field| holds(self.shapes[field], &values[field], mark))
@@ -279,7 +287,7 @@ impl World {
                 ));
             }
             if !all {
-                earlier_out.get_or_insert(mark);
+                earlier_out.get_or_insert_with(|| mark.to_owned());
             }
         }
         Ok(())
@@ -470,10 +478,10 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
             ));
         }
         for (at, wrote) in world.wrote.iter().enumerate() {
-            if wrote[field] && !holds(shape, &read, MARKS[at]) {
+            if wrote[field] && !holds(shape, &read, &mark_of(at)) {
                 return Err(format!(
                     "row: the other writer's {} is lost from `{}`: reads {read:?} ({} local writes)",
-                    MARKS[at],
+                    mark_of(at),
                     shape.field(),
                     sent.len()
                 ));
@@ -508,4 +516,185 @@ pub(super) fn row(seed: u32) -> (Rowed, Option<String>) {
     let failed = case(&dir, seed, &mut counted).err();
     std::fs::remove_dir_all(&dir).ok();
     (counted, failed)
+}
+
+/// What a sustained burst counted: the rounds the row waited at a pinned
+/// bound, the reads each took, the backlog `b` behind its bound when it pinned, and the records
+/// committed past the bound by the read that rendered it.
+#[derive(Default)]
+pub(super) struct Burst {
+    pub reads: u64,
+    pub records: u64,
+    pub rounds: u64,
+    pub round_reads: u64,
+    pub most_reads: u64,
+    pub backlog: u64,
+    pub most_backlog: u64,
+    pub most_needed: u64,
+    pub over_needed: u64,
+    pub past: u64,
+    pub most_past: u64,
+    pub renders: u64,
+    pub unended: u64,
+}
+
+impl Burst {
+    pub(super) fn line(&self, rate: f64, pages: [usize; 2]) -> String {
+        #[expect(clippy::cast_precision_loss, reason = "counts below 2^52")]
+        let mean = |sum: u64, n: u64| if n == 0 { 0.0 } else { sum as f64 / n as f64 };
+        format!(
+            "burst {rate} records a read, pages {pages:?}: {} reads, {} records, {} renders checked one state; {} rounds, reads a round mean {:.2} most {}; backlog b at the pin mean {:.2} most {}; most reads a round needed by ceil(b/page) {}, rounds past it {}; records past the bound at render mean {:.2} most {}; {} rounds unended at the cap",
+            self.reads,
+            self.records,
+            self.renders,
+            self.rounds,
+            mean(self.round_reads, self.rounds),
+            self.most_reads,
+            mean(self.backlog, self.rounds),
+            self.most_backlog,
+            self.most_needed,
+            self.over_needed,
+            mean(self.past, self.rounds),
+            self.most_past,
+            self.unended,
+        )
+    }
+}
+
+/// The log rows of each field past its cursor through `bound`, the reads they need at `pages`.
+fn behind_bound(world: &World, note: &Note) -> Out<(u64, u64)> {
+    let follows = note.follows()?;
+    let (mut rows, mut needed) = (0u64, 0u64);
+    for (field, shape) in world.shapes.iter().enumerate() {
+        let Some(follow) = follows
+            .iter()
+            .find(|follow| follow.place.2 == shape.field())
+        else {
+            continue;
+        };
+        let Some(bound) = follow.bound else {
+            continue;
+        };
+        let after = follow.cursor.map_or(i64::MIN, |cursor| cursor.ts);
+        let count = world.logs[field]
+            .iter()
+            .filter(|(ts, _)| {
+                let ts = i64::try_from(*ts).unwrap_or(i64::MAX);
+                ts > after && ts <= bound
+            })
+            .count();
+        let page = world.pages[field].max(1);
+        rows += u64::try_from(count).unwrap_or(0);
+        needed = needed.max(u64::try_from(count.div_ceil(page)).unwrap_or(0));
+    }
+    Ok((rows, needed))
+}
+
+/// Another writer commits `rate` records a read, on average, for `reads` reads, while the device
+/// reads the row at pages of `pages` rows a field: each round from the read that pins a bound to
+/// the read that renders the row is counted, and the row is checked one state at each render
+/// (`lean/Embedded/Snapshot.lean`, `pinned_ends`: a round ends within its backlog's pages, at any
+/// rate). An object field takes a key a record, so a seed drawing one stops at Convex's 1,024
+/// fields.
+pub(super) fn burst(
+    seed: u32,
+    rate: f64,
+    pages: [usize; 2],
+    reads: usize,
+) -> (Burst, Option<String>) {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("twin-burst-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut counted = Burst::default();
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return (counted, Some(format!("burst: threw {error}")));
+    }
+    let failed = bursted(&dir, seed, rate, pages, reads, &mut counted).err();
+    std::fs::remove_dir_all(&dir).ok();
+    (counted, failed)
+}
+
+fn bursted(
+    dir: &Path,
+    seed: u32,
+    rate: f64,
+    pages: [usize; 2],
+    reads: usize,
+    counted: &mut Burst,
+) -> Out<()> {
+    let mut random = Random::new(seed ^ 0x6275_7273);
+    let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
+    let b = Shape::ALL[(a as usize + 1 + random.below(2)) % Shape::ALL.len()];
+    let mut note = Note::new(dir, seed, a)?;
+    let mut world = World {
+        shapes: [a, b],
+        models: [
+            Fold::new(a.kind(), Fold::TOP),
+            Fold::new(b.kind(), Fold::TOP),
+        ],
+        logs: [Vec::new(), Vec::new()],
+        bases: [Bases::default(), Bases::default()],
+        behind: [false, false],
+        pages,
+        wrote: Vec::new(),
+        now: 0,
+        tails: 0,
+        logged: 0,
+    };
+    land(&mut world, &mut note, &mut random, 0)?;
+    land(&mut world, &mut note, &mut random, 1)?;
+    let mut owed = 0.0;
+    let mut round: Option<(u64, i64, u64)> = None;
+    for read in 0..reads {
+        owed += rate;
+        while owed >= 1.0 {
+            world.commit(&mut random, false)?;
+            owed -= 1.0;
+        }
+        let waits = world.read(&mut note, &mut random, read == 0)?;
+        counted.reads += 1;
+        if round.is_none() && waits {
+            let (rows, needed) = behind_bound(&world, &note)?;
+            counted.rounds += 1;
+            counted.backlog += rows;
+            counted.most_backlog = counted.most_backlog.max(rows);
+            counted.most_needed = counted.most_needed.max(needed);
+            let bound = note
+                .follows()?
+                .iter()
+                .filter_map(|follow| follow.bound)
+                .max()
+                .unwrap_or(i64::MIN);
+            round = Some((needed, bound, 0));
+        }
+        if let Some((needed, bound, took)) = round.as_mut() {
+            *took += 1;
+            if !waits {
+                counted.round_reads += *took;
+                counted.most_reads = counted.most_reads.max(*took);
+                counted.over_needed += u64::from(*took > *needed + 1);
+                let mut past: Vec<u64> = world
+                    .logs
+                    .iter()
+                    .flatten()
+                    .map(|(ts, _)| *ts)
+                    .filter(|ts| i64::try_from(*ts).unwrap_or(i64::MAX) > *bound)
+                    .collect();
+                past.sort_unstable();
+                past.dedup();
+                let past = u64::try_from(past.len()).unwrap_or(0);
+                counted.past += past;
+                counted.most_past = counted.most_past.max(past);
+                round = None;
+            }
+        }
+        if !waits {
+            world.one(&note, read)?;
+            counted.renders += 1;
+        }
+    }
+    counted.unended += u64::from(round.is_some());
+    counted.records = u64::try_from(world.wrote.len()).unwrap_or(0);
+    Ok(())
 }

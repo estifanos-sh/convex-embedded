@@ -2902,6 +2902,48 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("burst") {
+        let number = |at: usize, or: f64| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let rate = number(1, 1.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "small counts"
+        )]
+        let (pages, seeds, reads) = (
+            [number(2, 2.0) as usize, number(3, 4.0) as usize],
+            number(4, 10.0) as u32,
+            number(5, 200.0) as usize,
+        );
+        let mut failed = 0;
+        let mut total = row::Burst::default();
+        for seed in 1..=seeds {
+            let (case, failure) = row::burst(seed, rate, pages, reads);
+            if let Some(failure) = failure {
+                failed += 1;
+                println!("seed {seed}: {failure}");
+            }
+            total.reads += case.reads;
+            total.records += case.records;
+            total.rounds += case.rounds;
+            total.round_reads += case.round_reads;
+            total.most_reads = total.most_reads.max(case.most_reads);
+            total.backlog += case.backlog;
+            total.most_backlog = total.most_backlog.max(case.most_backlog);
+            total.most_needed = total.most_needed.max(case.most_needed);
+            total.over_needed += case.over_needed;
+            total.past += case.past;
+            total.most_past = total.most_past.max(case.most_past);
+            total.renders += case.renders;
+            total.unended += case.unended;
+        }
+        println!("{}; {failed} failed", total.line(rate, pages));
+        return if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("row") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let (from, count) = (number(1, 1), number(2, 1));
