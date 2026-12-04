@@ -11,6 +11,7 @@ import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Carried, Return } from "../../../docs/spec/sync/peers.yaml";
 import type { Carried as Admitted, Resend } from "../../../docs/spec/mutations/admission.yaml";
+import type { Idle } from "../../../docs/spec/sync/status.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
@@ -86,8 +87,8 @@ function contents(answer: unknown): string[] {
  * 1. `carry`: A's socket to the deployment is cut, its link to B kept; A types `operations`
  *    keystrokes, and B pushes each for A as a carried batch ({@link Carried}, {@link Admitted}):
  *    awaited until the deployment's watch holds every one.
- * 2. `return`: A types `operations` more and its socket comes back half-way; once both are idle
- *    the deployment holds each of A's keystrokes once, its return answered from the receipts B's
+ * 2. `return`: A types `operations` more and its socket comes back half-way; once both are idle,
+ *    B's watch showing every keystroke, the deployment holds each of A's keystrokes once, its return answered from the receipts B's
  *    pushes left ({@link Resend}, {@link Return}): 0 lost, 0 duplicated.
  *
  * `plain` (`carry-plain`, its control) runs the same devices, keystrokes, cut and return with no
@@ -178,6 +179,12 @@ export class CarryCheck {
       through(after, before, (later, earlier) => later - earlier);
     const per = (counted: Counted, records: number): Counted =>
       through(counted, counted, (value) => value / Math.max(records, 1));
+    /**
+     * B learns of A's last push only from the transition carrying it, which reaches B's socket
+     * apart from A's and the hosted watch's, so B reading idle may predate it ({@link Idle}): B is
+     * awaited until its own watch shows every keystroke.
+     */
+    const shows = (answer: unknown): boolean => contents(answer).length >= 2 * operations;
     const holding = (want: number): Promise<number> =>
       new Promise((resolve) => {
         const stop = live.onUpdate(held, { run }, (answer: unknown) => {
@@ -261,6 +268,7 @@ export class CarryCheck {
         await type(operations, () => a.network.raise());
         await bounded(`return: the deployment holds ${2 * operations}`, holding(2 * operations));
         await bounded("return: a idle", a.idle());
+        await bounded(`return: b holds ${2 * operations}`, b.hold<unknown>(held, { run }, shows));
         await bounded("return: b idle", b.idle());
       },
       operations,

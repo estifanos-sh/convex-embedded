@@ -105,6 +105,8 @@
 //! - `idle <pack> <socket> [dir]`: the `idle` check's `rows` stage, a watched read's change reading
 //!   idle only once the `rows` read it owes is subscribed again, its frames answered before the
 //!   next change or crossing it (`idle.rs`).
+//! - `received <pack> <socket> [dir]`: the `carry-plain` check's device that only receives,
+//!   holding every block another device placed offline and pushed on its return (`received.rs`).
 //! - `foreign <pack> <socket> [dir]`: a store meeting another epoch of the deployment's state,
 //!   reopened with no `closed` status, its unsent write settled on the new state (`foreign.rs`).
 //! - `epochs <pack> <socket> [dir]`: a device whose reopen for another epoch cannot empty its store
@@ -174,6 +176,7 @@ mod owned;
 mod papers;
 mod parity;
 mod parts;
+mod received;
 mod refiled;
 mod rejected;
 mod removed;
@@ -282,6 +285,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("parity") => parity::run(&args[1..]),
         Some("first") => first::run(&args[1..]),
         Some("idle") => idle::run(&args[1..]),
+        Some("received") => received::run(&args[1..]),
         Some("foreign") => foreign::run(&args[1..]),
         Some("standing") => standing::run(&args[1..]),
         Some("denied") => denied::run(&args[1..]),
@@ -316,7 +320,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | keysload | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | parented | roomless | ended | closed | overrun | first | idle | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | keystroke | structured | found | watched | stand | cleared | masked | entered | holder | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | keysload | members | owned | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | parented | roomless | ended | closed | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | keystroke | structured | found | watched | stand | cleared | masked | entered | holder | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }
