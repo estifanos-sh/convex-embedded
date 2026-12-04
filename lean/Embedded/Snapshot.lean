@@ -1,7 +1,7 @@
 /-!
 # Snapshot: a row's collaborative fields read at one state
 
-Lane wsnapshotdesign (`arch/snapshot-row.md`), a design model: no port is held to it yet.
+Lanes wsnapshotdesign to wsnaprev4 (`arch/snapshot-row.md`, revision 4), a design model: no port is held to it yet.
 
 Owner ruling 2026-12-04: a function reads all of a row's collaborative fields at one consistent
 state, as Convex reads a document at one snapshot (`docs/spec/principles.yaml, Convex`). Today a
@@ -50,30 +50,33 @@ deployment's rendered set, a device's landed set with its own records on top.
 - `inter_closed`: two closed sets meet in one, so the rendered set read through a bound is one
   state (`rendered_cut`); `own_closed`: a writer's every record added keeps it closed
   (`pending_cut`, the device's own records on top).
-- `cut_closed`, `landed_cut`: the cut is a commit timestamp and a place in it, the deployment's
-  rows first, its writer counted by transaction; `Ordered` then holds for every writer given only
-  that a device writer's later transaction holds later counters. Counted by the per-field
-  counters `seq` spells, it does not (`hosted_counters`; the same rows by transaction,
-  `hosted_cut`).
+- `cut_closed`, `landed_cut`: the cut is a commit timestamp and a place in it (`at + 1` of the
+  record whose run logged the line, 0 for the deployment's lines of no record); every writer,
+  the deployment's counted by that key, holds rising counters in key order (`Serial`). Counted by
+  the per-field counters `seq` spells, it does not (`hosted_counters`; the same rows by key,
+  `hosted_cut`); a hosted chunk row a push's hold writes sits at its record's place (`hold_keyed`).
 - `carried_prefix`: carried rows held as landed are `prefix_needed`'s state, so the device keeps
   its own record pending until the feed lands it.
 
-**What keeps it so** (lane wsnapshotdesign3).
+**What keeps it so** (lanes wsnapshotdesign3, wsnaprev4).
 
 - `rendered_closed`, `shown_closed`, `rendered_one`: the deployment's rendered set, moved only by
-  settles showing a cut and rendering pushes showing their snapshot and their own records, stays
-  closed, given only `Serial` and that no record of a push's writer commits inside its span.
-- `drains`, `wait_ends`, `filing_ends`: (a)'s wait for a hold whose backlog does not fit, and a held
-  row's landing across calls, end once the row's settle (or the tails call) outpaces its log;
-  `wait_starves`: without that, neither does.
+  settles showing a cut and rendering pushes showing their snapshot and their transaction's lines
+  (their records' and the deployment's), stays closed, given `Serial`, `Alone` (no record of the
+  push's writer commits inside its span) and `Quiet` (no deployment line of the row does: OCC on
+  the row).
+- `wait_ends`: (a)'s wait for a hold whose backlog does not fit a fresh call ends within `b - fit`
+  resends under any load, the backlog fitting or a resend that did not shrink it refusing the
+  record; `wait_starves`: without that rule it need not end. `pinned_ends`: a row's pull rounds
+  toward a pinned bound end within the backlog's rows.
 - `count_applies`, `sum_fits`: a count's difference is never refused by a settle for another
-  record's sake, once its sum is held wider than 64 bits (`int64_joint`: today's is not), so a count
-  defers beside another effect (N1).
-- `pledge_applies`: a fresh insert into a parent's list, judged at its push on the parent's size,
-  every pending row's growth and its own, is never refused by a settle; `pledge_torn`: judged
-  without reading the parent, a render racing it crosses the limit, so the pledge reads the row.
+  record's sake, once its sum is held wider than 64 bits (`int64_joint`: today's is not, nor is
+  `i128`, `i128_short`), so a count defers beside another effect (N1).
 - `turned_prefix`, `turned_ends`, `landed_places`: an author's frames place on a row in turn order,
-  every wait ending; `alone_torn`: placed each on its own wait, they do not.
+  every wait ending; `chained_iff`: checking the immediately preceding frame is checking them all;
+  `placed_closed`: a record placed after its writer's earlier records keeps the row closed with no
+  frontier for a field it did not write, so a plain-only frame places on arrival
+  (`plain_at_once`); `alone_torn`: placed each on its own wait, they do not.
 -/
 
 namespace Embedded.Snapshot
@@ -495,29 +498,25 @@ end Closed
 
 `seq` is no shared key: a hosted row, an adoption and a seed log under the deployment's writer at
 `MIN_SAFE_INTEGER` plus a counter it keeps per field, and a chunk row counts per field per call
-from 0. What every table shares is the commit timestamp. Within one, the deployment's rows of a
-row are one unit, before every device record of the transaction, and a device record's rows share
-its counter. So the cut is a commit timestamp and a place within it, `(T, K)`: `K = 0` takes the
-transaction's deployment rows, `K = n + 1` its device records through counter `n`. Normalized so,
-the deployment's writer is one writer whose counter on the row is its transaction, and `Ordered`
-holds for it with no hypothesis; a device writer's needs only that its later transaction holds
-later counters (`docs/spec/sync/push.yaml, Serial`). -/
+from 0. What every table shares is the commit timestamp. Within one, each line of the row has a
+place: 0 for the deployment's lines of no record (a hosted run, an adoption, a seed), `at + 1` for
+a pushed record's (`server/plan.ts:223`), and `at + 1` of the record whose hold wrote it for a
+hosted chunk row a push's hold makes (`server/replays.ts:639`, `server/mutation.ts:218`). So the
+cut is a commit timestamp and a place within it, `(T, K)`. The deployment's writer is one writer
+counted by its key `(ts, place)`; a device writer's later key holds a later counter
+(`docs/spec/sync/push.yaml, Serial`: one call at a time, its records in counter order). Both are
+`Serial` below, one hypothesis. -/
 
 /-- Rows of one record of a row in one transaction: the deployment's (`none`) or a device writer's
-record by counter. -/
+record, at a place of the transaction. -/
 structure Line where
   ts : Nat
   device : Option Nat
+  place : Nat
   counter : Nat
   a : Bool
   b : Bool
 deriving DecidableEq, Repr
-
-/-- The place within the transaction: the deployment's rows first. -/
-def Line.place (l : Line) : Nat :=
-  match l.device with
-  | none => 0
-  | some _ => l.counter + 1
 
 /-- The writer on the row: the deployment's is 0. -/
 def Line.writer (l : Line) : Nat :=
@@ -525,34 +524,35 @@ def Line.writer (l : Line) : Nat :=
   | none => 0
   | some w => w + 1
 
-/-- The writer's counter on the row: the deployment's transaction, a device record's own. -/
-def Line.at (l : Line) : Nat :=
-  match l.device with
-  | none => l.ts
-  | some _ => l.counter
+/-- The writer's counter on the row: a device record's own, the deployment's line's rank by key. -/
+def Line.at (l : Line) : Nat := l.counter
+
+theorem Line.device_of_writer (p q : Line) (h : p.writer = q.writer) : p.device = q.device := by
+  rcases p with ⟨_, _ | pw, _, _, _, _⟩ <;> rcases q with ⟨_, _ | qw, _, _, _, _⟩ <;>
+    simp only [Line.writer] at h
+  · rfl
+  · omega
+  · omega
+  · simp only [Option.some.injEq]; omega
+
+/-- `p`'s key `(ts, place)` is below `q`'s. -/
+def Line.Before (p q : Line) : Prop := p.ts < q.ts ∨ (p.ts = q.ts ∧ p.place < q.place)
+
+instance (p q : Line) : Decidable (p.Before q) := by unfold Line.Before; infer_instance
 
 /-- At or below the cut `(T, K)`. -/
 def Line.within (T K : Nat) (l : Line) : Bool := decide (l.ts < T ∨ (l.ts = T ∧ l.place ≤ K))
 
-/-- A device writer's later transaction holds later counters. -/
+/-- A writer's lines in key order hold rising counters: the deployment's by the definition of its
+counter, a device's by `docs/spec/sync/push.yaml, Serial`. -/
 def Serial (log : List Line) : Prop :=
-  ∀ p ∈ log, ∀ q ∈ log, ∀ w, p.device = some w → q.device = some w → p.ts < q.ts →
-    p.counter < q.counter
+  ∀ p ∈ log, ∀ q ∈ log, p.writer = q.writer → p.Before q → p.counter < q.counter
 
 theorem cut_closed (log : List Line) (T K : Nat) (serial : Serial log) :
     Closed log Line.writer Line.at (Line.within T K) := by
   intro p hp q hq hin hout hw
-  simp only [Line.within, decide_eq_true_eq, decide_eq_false_iff_not, not_or, not_and] at hin hout
-  rcases p with ⟨pt, _ | pw, pc, pa, pb⟩ <;> rcases q with ⟨qt, _ | qw, qc, qa, qb⟩ <;>
-    simp only [Line.writer, Line.at, Line.place] at hin hout hw ⊢
-  · omega
-  · omega
-  · omega
-  · have hw' : pw = qw := by omega
-    subst hw'
-    by_cases ht : pt < qt
-    · exact serial _ hp _ hq pw rfl rfl ht
-    · omega
+  simp only [Line.within, decide_eq_true_eq, decide_eq_false_iff_not] at hin hout
+  exact serial p hp q hq hw (by unfold Line.Before; omega)
 
 /-- Landed through a cut `(T, K)`, a row's fields are one state, deployment rows and chunk rows
 included. -/
@@ -560,8 +560,7 @@ theorem landed_cut (log : List Line) (T K : Nat) (serial : Serial log) :
     ∃ R : Nat → Nat, ∀ l ∈ log, (l.within T K = true ↔ l.at < R l.writer) :=
   closed_one log _ _ _ (cut_closed log T K serial)
 
-/-- Read through a bound, a closed rendered set stays one state: the device's tails of a row, all
-answered through one bound on one snapshot. -/
+/-- Read through a bound, a closed rendered set stays one state. -/
 theorem rendered_cut (log : List Line) (T K : Nat) (serial : Serial log) (shown : Line → Bool)
     (closed : Closed log Line.writer Line.at shown) :
     ∃ R : Nat → Nat, ∀ l ∈ log, (shown l && l.within T K) = true ↔ l.at < R l.writer :=
@@ -580,14 +579,27 @@ theorem hosted_counters :
   have : 1 < R 0 := h1.mp (by decide)
   exact absurd (h3.mpr this) (by decide)
 
-/-- The same rows counted by transaction are one state at that cut. -/
+/-- The same rows counted by key are one state at that cut. -/
+def byKey : List Line :=
+  [⟨1, none, 0, 1, true, false⟩, ⟨2, none, 0, 2, true, false⟩, ⟨2, none, 0, 2, false, true⟩]
+
 theorem hosted_cut :
-    ∃ R : Nat → Nat, ∀ l ∈ [(⟨1, none, 1, true, false⟩ : Line), ⟨2, none, 2, true, false⟩,
-      ⟨2, none, 1, false, true⟩], (l.within 1 0 = true ↔ l.at < R l.writer) :=
-  landed_cut _ 1 0 (by
-    intro p hp _ _ w h1
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl | rfl <;> simp at h1)
+    ∃ R : Nat → Nat, ∀ l ∈ byKey, (l.within 1 0 = true ↔ l.at < R l.writer) :=
+  landed_cut _ 1 0 (by unfold Serial; decide)
+
+/-- A push at `ts` 5 of device writer 0's records 1 (`at` 0) and 2 (`at` 1), record 2's hold
+writing a hosted chunk row at its place `at + 1 = 2`, after record 1 and beside record 2. -/
+def held : List Line :=
+  [⟨5, some 0, 1, 1, false, true⟩, ⟨5, none, 2, 7, false, true⟩, ⟨5, some 0, 2, 2, true, true⟩]
+
+/-- Keyed so, record 1's row comes before the hosted row record 2's hold wrote (`seq` the field's
+hosted counter put it first in the transaction instead), and the cut through record 1 is one
+state: it holds record 1 and neither the hosted row nor record 2. -/
+theorem hold_keyed :
+    (⟨5, some 0, 1, 1, false, true⟩ : Line).Before ⟨5, none, 2, 7, false, true⟩ ∧
+      held.map (Line.within 5 1) = [true, false, false] ∧
+      ∃ R : Nat → Nat, ∀ l ∈ held, (l.within 5 1 = true ↔ l.at < R l.writer) :=
+  ⟨by decide, by decide, landed_cut _ 5 1 (by unfold Serial; decide)⟩
 
 /-! ## Carried rows
 
@@ -609,14 +621,13 @@ theorem pending_cut (log : List Line) (T K own : Nat) (serial : Serial log) :
       (l.within T K || decide (l.writer = own)) = true ↔ l.at < R l.writer :=
   closed_one log _ _ _ (own_closed log _ _ _ own (cut_closed log T K serial))
 
-
 /-! ## The rendered set stays closed
 
 A rendering push reads the row in its transaction, so Convex serializes it with every other
-render of the row; it renders every row at or below its snapshot (`docs/spec/fields/log.yaml,
-Holding`) and its own records, which commit at its commit timestamp `C`. A settle shows a cut
-(`cut_closed`). A deferred push logs rows and shows none. Each move adds a closed set, and closed
-sets join closed. -/
+write of the row; it renders every row at or below its snapshot `T` (`docs/spec/fields/log.yaml,
+Holding`), and its own lines at its commit timestamp `C`: its records' and the deployment's lines
+its holds and adoptions wrote. A settle shows a cut (`cut_closed`). A deferred push logs rows and
+shows none. Each move adds a closed set, and closed sets join closed. -/
 
 theorem union_closed {α : Type} (log : List α) (w c : α → Nat) (S T : α → Bool)
     (hs : Closed log w c S) (ht : Closed log w c T) : Closed log w c (fun r => S r || T r) := by
@@ -632,54 +643,45 @@ def Line.upTo (T : Nat) (l : Line) : Bool := decide (l.ts ≤ T)
 theorem upTo_closed (log : List Line) (T : Nat) (serial : Serial log) :
     Closed log Line.writer Line.at (Line.upTo T) := by
   intro p hp q hq hin hout hw
-  rcases p with ⟨pt, _ | pw, pc, pa, pb⟩ <;> rcases q with ⟨qt, _ | qw, qc, qa, qb⟩ <;>
-    simp only [Line.upTo, Line.writer, Line.at, decide_eq_true_eq, decide_eq_false_iff_not]
-      at hin hout hw ⊢
-  · omega
-  · omega
-  · omega
-  · have hw' : pw = qw := by omega
-    subst hw'
-    exact serial _ hp _ hq pw rfl rfl (show pt < qt by omega)
+  simp only [Line.upTo, decide_eq_true_eq, decide_eq_false_iff_not] at hin hout
+  exact serial p hp q hq hw (by unfold Line.Before; omega)
 
-/-- No record of writer `w` commits between a push's snapshot `T` and its commit `C`: its device
-sends its next call once this one is answered (`docs/spec/sync/push.yaml, Serial`). -/
+/-- No record of writer `w` commits strictly between a push's snapshot `T` and its commit `C`: the
+device sends its next call once this one is answered (`docs/spec/sync/push.yaml, Serial`), and a
+resend of one call after a lost answer reads and writes the writer's receipt document as the first
+does (`docs/spec/mutations/admission.yaml, Resend`), so the later of the two commits retries. -/
 def Alone (log : List Line) (T C w : Nat) : Prop :=
   ∀ l ∈ log, l.device = some w → T < l.ts → C ≤ l.ts
 
-/-- What a rendering push at snapshot `T`, committing at `C` as device writer `w`, shows. -/
+/-- No deployment line of the row commits strictly between `T` and `C`: every such line's
+transaction writes the row the push reads in its own, so Convex's OCC retries the later. -/
+def Quiet (log : List Line) (T C : Nat) : Prop :=
+  ∀ l ∈ log, l.device = none → T < l.ts → C ≤ l.ts
+
+/-- What a rendering push at snapshot `T`, committing at `C` as device writer `w`, shows: every
+line at or below `T`, and its transaction's lines, its records' and the deployment's. -/
 def Line.rendered (T C w : Nat) (l : Line) : Bool :=
-  l.upTo T || (decide (l.device = some w) && decide (l.ts = C))
+  l.upTo T || (decide (l.ts = C) && (decide (l.device = some w) || decide (l.device = none)))
 
 theorem rendered_closed (log : List Line) (T C w : Nat) (serial : Serial log)
-    (alone : Alone log T C w) : Closed log Line.writer Line.at (Line.rendered T C w) := by
+    (alone : Alone log T C w) (quiet : Quiet log T C) :
+    Closed log Line.writer Line.at (Line.rendered T C w) := by
   intro p hp q hq hin hout hw
-  simp only [Line.rendered, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
+  have hdev := Line.device_of_writer p q hw
+  simp only [Line.rendered, Line.upTo, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
     Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not] at hin hout
-  rcases hin with h | ⟨hd, hc⟩
-  · exact upTo_closed log T serial p hp q hq h hout.1 hw
-  · have hqT : T < q.ts := by
-      have := hout.1
-      simp only [Line.upTo, decide_eq_false_iff_not] at this
-      omega
-    have hpw : p.writer = w + 1 := by simp [Line.writer, hd]
-    rw [hpw] at hw
-    have hqd : q.device = some w := by
-      cases hq' : q.device with
-      | none => simp [Line.writer, hq'] at hw
-      | some v =>
-        simp only [Line.writer, hq'] at hw
-        congr 1
-        omega
-    have hqC : q.ts ≠ C := by
+  have hqT : T < q.ts := by omega
+  rcases hin with h | ⟨hc, hd⟩
+  · exact serial p hp q hq hw (by unfold Line.Before; omega)
+  · have hqC : q.ts ≠ C := by
       rcases hout.2 with h | h
-      · exact absurd hqd h
       · exact h
-    have hCq : C ≤ q.ts := alone q hq hqd hqT
-    have hpa : p.at = p.counter := by simp [Line.at, hd]
-    have hqa : q.at = q.counter := by simp [Line.at, hqd]
-    rw [hpa, hqa]
-    exact serial p hp q hq w hd hqd (by omega)
+      · rcases hd with hd | hd <;> rw [hdev] at hd <;> simp_all
+    have hCq : C ≤ q.ts := by
+      rcases hd with hd | hd
+      · exact alone q hq (hdev ▸ hd) hqT
+      · exact quiet q hq (hdev ▸ hd) hqT
+    exact serial p hp q hq hw (by unfold Line.Before; omega)
 
 /-- What moves a row's rendered set (`docs/spec/fields/log.yaml, Shown`). -/
 inductive Move
@@ -692,7 +694,7 @@ def Move.shows : Move → Line → Bool
 
 def Move.Valid (log : List Line) : Move → Prop
   | .settle _ _ => True
-  | .render T C w => Alone log T C w
+  | .render T C w => Alone log T C w ∧ Quiet log T C
 
 theorem shown_closed (log : List Line) (serial : Serial log) (moves : List Move)
     (valid : ∀ m ∈ moves, m.Valid log) :
@@ -703,7 +705,9 @@ theorem shown_closed (log : List Line) (serial : Serial log) (moves : List Move)
     have hm : Closed log Line.writer Line.at m.shows := by
       cases m with
       | settle T K => exact cut_closed log T K serial
-      | render T C w => exact rendered_closed log T C w serial (valid (.render T C w) (by simp))
+      | render T C w =>
+        have hv := valid (.render T C w) (by simp)
+        exact rendered_closed log T C w serial hv.1 hv.2
     have hrest := ih fun m' h => valid m' (by simp [h])
     have heq : (fun l => (m :: rest).any (·.shows l)) =
         (fun l => m.shows l || rest.any (·.shows l)) := by
@@ -727,13 +731,17 @@ theorem answered_one (log : List Line) (serial : Serial log) (moves : List Move)
 
 /-! ## Waits that end
 
-(a)'s new wait: a rendering record whose hold's backlog `b` does not fit what the call leaves
-ends the call before it; its device resends once the row's settle has folded through the
-backlog's last row, which its `owed` watch answers; the next backlog is what the log gained
-meanwhile. M2's: a held row whose log backlog does not fit one `tails` call files that call's rows
-unlanded and asks again; it lands at the first call whose backlog fits beside its chunks. Each
-round ends on an event (the settle's commit, the call's answer); the rounds end once each round
-leaves less than it found. -/
+(a)'s wait: a rendering record whose hold's backlog `b` does not fit a fresh call is answered
+`held`; its device resends once the row's fold has passed the backlog's bound, which its `owed`
+watch answers from the row's folded-through key; the next backlog is what the log gained
+meanwhile. Nothing bounds that gain (Lag states no rate, and the settle shows every deferred row
+first in, first out however fast the log grows), so the wait ends by a counted fact instead: a
+resend whose backlog did not shrink since the attempt before is refused `limitExceeded` and kept
+as a `rejected` revision. The rounds then end within `b - fit + 1` attempts whatever the load.
+
+M2's: a row's fields render together once every field has reached the row's pinned bound. The
+bound stays fixed for the round, so the backlog only shrinks, by at least the one row each pull
+files. -/
 
 /-- `f` applied `k` times. -/
 def iter (f : Nat → Nat) : Nat → Nat → Nat
@@ -754,21 +762,38 @@ theorem drains (fit : Nat) (next : Nat → Nat) (gains : ∀ b, fit < b → next
       obtain ⟨k, hk, hf⟩ := ih (next b) (by omega)
       exact ⟨k + 1, by omega, hf⟩
 
-/-- (a)'s wait ends within `b - fit` resends where the row's settle folds a backlog faster than
-the log gains one (`docs/spec/fields/sequencer.yaml, Lag`: the premise under which any deferred row
-is ever shown). -/
-theorem wait_ends (fit : Nat) (gained : Nat → Nat) (outpaced : ∀ b, fit < b → gained b < b)
-    (b : Nat) : ∃ k, k ≤ b - fit ∧ iter gained k b ≤ fit :=
-  drains fit gained outpaced b
+/-- (a)'s wait, under any load: within `b - fit` resends either the backlog fits, or a resend
+finds a backlog no smaller than the one before and refuses the record. No rate is assumed. -/
+theorem wait_ends (fit : Nat) (gained : Nat → Nat) (b : Nat) :
+    ∃ k, k ≤ b - fit ∧
+      (iter gained k b ≤ fit ∨ iter gained k b ≤ gained (iter gained k b)) := by
+  suffices h : ∀ n b, b ≤ n → ∃ k, k ≤ b - fit ∧
+      (iter gained k b ≤ fit ∨ iter gained k b ≤ gained (iter gained k b)) from
+    h b b (Nat.le_refl b)
+  intro n
+  induction n with
+  | zero => intro b hb; exact ⟨0, by omega, Or.inl (by show b ≤ fit; omega)⟩
+  | succ n ih =>
+    intro b hb
+    by_cases h : b ≤ fit
+    · exact ⟨0, by omega, Or.inl h⟩
+    · by_cases hg : b ≤ gained b
+      · exact ⟨0, by omega, Or.inr hg⟩
+      · obtain ⟨k, hk, hf⟩ := ih (gained b) (by omega)
+        exact ⟨k + 1, by omega, hf⟩
 
-/-- M2: each call files `room` rows, the log gains `gained` during it; where that gain fits beside
-the chunks, the row lands within `b - fit` calls. -/
-theorem filing_ends (room fit gained b : Nat) (below : fit < room) (fits : gained ≤ fit) :
-    ∃ k, k ≤ b - fit ∧ iter (fun r => r - room + gained) k b ≤ fit :=
-  drains fit _ (fun r hr => by omega) b
+/-- A log gaining what its settle folds never lets the hold fit: the rule refuses the record at
+its first resend instead of holding every later record of its device behind it. -/
+theorem wait_starves :
+    (¬ ∃ k, k < 11 ∧ iter (fun b : Nat => b) k 10 ≤ 3) ∧ iter (fun b : Nat => b) 0 10 ≤ 10 := by
+  decide
 
-/-- A log gaining what its settle folds never lets the hold fit. -/
-theorem wait_starves : ¬ ∃ k, k < 11 ∧ iter (fun b : Nat => b) k 10 ≤ 3 := by decide
+/-- M2: a round's bound is pinned, so its backlog `b` only shrinks; each pull files at least the
+first row it reads (`log.ts`, the first document exempt), so the row renders within `b` pulls. -/
+theorem pinned_ends (room : Nat) (filed : 1 ≤ room) (b : Nat) :
+    ∃ k, k ≤ b ∧ iter (fun r => r - room) k b = 0 := by
+  obtain ⟨k, hk, hf⟩ := drains 0 (fun r => r - room) (fun r hr => by omega) b
+  exact ⟨k, by omega, by omega⟩
 
 /-! ## N1: a count's difference defers beside another effect
 
@@ -848,72 +873,10 @@ theorem sum_fits (ds : List Int) (few : ds.length < 2 ^ 93) (each : ∀ d ∈ ds
   have h3 : (2 : Nat) ^ 93 * 2 ^ 53 < 2 ^ 191 := by decide
   omega
 
-/-! ## A pledge: a fresh insert into a parent's list
 
-The notes demo's structural edit inserts a block and places it in its parent's `children` list.
-Its list row can be refused by a settle only for growth: the parent's bytes or the list's length
-(a fresh insert places in every state, its origins standing as tombstones,
-`docs/spec/fields/merge.yaml, Purged`). Judged at its push on the parent's size at its snapshot
-plus every pending row's growth and its own, it is never refused later, provided no row of the
-parent commits between its snapshot and its commit: the push conflicts with each such commit by
-reading the parent and its fields' log ranges past its snapshot in its transaction. -/
-
-def after (limit : Nat) (places : List Folded → Folded → Bool) :
-    Nat → List Folded → List Folded → Nat × List Folded
-  | size, applied, [] => (size, applied)
-  | size, applied, r :: rest =>
-    if (places applied r && decide (size + r.grows ≤ limit)) = true then
-      after limit places (size + r.grows) (applied ++ [r]) rest
-    else after limit places size applied rest
-
-theorem settle_append (limit : Nat) (places : List Folded → Folded → Bool) (pre rest : List Folded) :
-    ∀ size applied, settle limit places size applied (pre ++ rest) =
-      settle limit places size applied pre ++
-        settle limit places (after limit places size applied pre).1
-          (after limit places size applied pre).2 rest := by
-  induction pre with
-  | nil => intro size applied; simp [settle, after]
-  | cons r pre ih =>
-    intro size applied
-    simp only [List.cons_append, settle, after]
-    split <;> simp [ih]
-
-theorem settle_length (limit : Nat) (places : List Folded → Folded → Bool) (rows : List Folded) :
-    ∀ size applied, (settle limit places size applied rows).length = rows.length := by
-  induction rows with
-  | nil => intro _ _; simp [settle]
-  | cons r rest ih => intro size applied; simp only [settle]; split <;> simp [ih]
-
-theorem after_le (limit : Nat) (places : List Folded → Folded → Bool) (pre : List Folded) :
-    ∀ size applied, (after limit places size applied pre).1 ≤ size + (pre.map (·.grows)).sum := by
-  induction pre with
-  | nil => intro size applied; simp [after]
-  | cons r pre ih =>
-    intro size applied
-    simp only [after, List.map_cons, List.sum_cons]
-    split
-    · have := ih (size + r.grows) (applied ++ [r]); omega
-    · have := ih size applied; omega
-
-theorem pledge_applies (limit : Nat) (places : List Folded → Folded → Bool) (size : Nat)
-    (applied pre post : List Folded) (r : Folded) (fresh : ∀ s, places s r = true)
-    (judged : size + (pre.map (·.grows)).sum + r.grows ≤ limit) :
-    ∃ xs ys, settle limit places size applied (pre ++ r :: post) = xs ++ true :: ys ∧
-      xs.length = pre.length := by
-  let a := after limit places size applied pre
-  refine ⟨settle limit places size applied pre, settle limit places (a.1 + r.grows) (a.2 ++ [r]) post,
-    ?_, settle_length limit places pre size applied⟩
-  rw [settle_append]
-  have hle : a.1 ≤ size + (pre.map (·.grows)).sum := after_le limit places pre size applied
-  have hok : (places a.2 r && decide (a.1 + r.grows ≤ limit)) = true := by
-    simp only [fresh, Bool.true_and, decide_eq_true_eq]
-    omega
-  simp only [settle, hok, ↓reduceIte, a]
-
-/-- Judged on its snapshot (7 bytes of 10, growing 2) without reading the parent, a pledge meets
-a render that committed 2 bytes after that snapshot, and the settle refuses it. -/
-theorem pledge_torn :
-    7 + 2 ≤ 10 ∧ settle 10 (fun _ _ => true) (7 + 2) [] [⟨2, false⟩] = [false] := by decide
+/-- `i128`, the field-log fold's `Count.total` (`crates/sequence/src/fold/keyed.rs`), with an
+unchecked `+=`, does not hold that bound either: 2^93 differences of 2^53 pass 2^127. -/
+theorem i128_short : (2 : Nat) ^ 127 < 2 ^ 93 * 2 ^ 53 := by decide
 
 /-! ## M4: an author's frames place on a row in turn order
 
@@ -956,5 +919,47 @@ theorem landed_places (e l : Nat → Nat) (t i : Nat) (serial : ∀ j, j ≤ i �
 theorem alone_torn :
     let e := fun j : Nat => if j = 0 then 5 else 1
     e 1 ≤ 1 ∧ ¬ e 0 ≤ 1 := by decide
+
+/-- The rule as the member checks it: frame `i` places once its own wait has ended and the
+author's immediately preceding frame on the row has placed, one lookup of a map from (author,
+row) to its last frame. -/
+def chained (e : Nat → Nat) (t : Nat) : Nat → Prop
+  | 0 => e 0 ≤ t
+  | i + 1 => e (i + 1) ≤ t ∧ chained e t i
+
+/-- Checking the predecessor alone is checking every earlier frame. -/
+theorem chained_iff (e : Nat → Nat) (t : Nat) : ∀ i, chained e t i ↔ turned e t i := by
+  intro i
+  induction i with
+  | zero =>
+    refine ⟨fun h j hj => by rw [show j = 0 by omega]; exact h, fun h => h 0 (Nat.le_refl 0)⟩
+  | succ i ih =>
+    refine ⟨fun ⟨h, hp⟩ j hj => ?_, fun h => ⟨h (i + 1) (Nat.le_refl _), ih.mpr fun j hj => h j (by omega)⟩⟩
+    by_cases hji : j ≤ i
+    · exact (ih.mp hp) j hji
+    · rw [show j = i + 1 by omega]; exact h
+
+/-- Placing one record keeps the row's set closed when every earlier record of its writer is
+already in, whatever the set holds of any other writer: a frame needs frontiers only for the fields
+it writes, to place its ops there, and none for a field it does not write. -/
+theorem placed_closed {α : Type} (log : List α) (w c : α → Nat) (S : α → Bool) (r : α)
+    (h : Closed log w c S) (unique : ∀ q ∈ log, w q = w r → c q = c r → q = r)
+    (prior : ∀ q ∈ log, w q = w r → c q < c r → S q = true) (hr : r ∈ log)
+    [DecidableEq α] : Closed log w c (fun q => S q || decide (q = r)) := by
+  intro p hp q hq hin hout hw
+  simp only [Bool.or_eq_true, Bool.or_eq_false_iff, decide_eq_true_eq,
+    decide_eq_false_iff_not] at hin hout
+  rcases hin with hs | rfl
+  · exact h p hp q hq hs hout.1 hw
+  · have hlt : ¬ c q < c p := fun hl => by
+      have := prior q hq hw.symm hl
+      simp [this] at hout
+    have hne : c q ≠ c p := fun he => hout.2 (unique q hq hw.symm he)
+    omega
+
+/-- A plain-only frame names no frontier, so its own wait is its arrival: once its author's
+preceding frame on the row has placed (none waits, as today), it places on arrival. -/
+theorem plain_at_once (e : Nat → Nat) (t i : Nat) (arrived : e (i + 1) ≤ t) (prev : chained e t i) :
+    chained e t (i + 1) := ⟨arrived, prev⟩
 
 end Embedded.Snapshot
