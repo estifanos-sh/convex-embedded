@@ -249,13 +249,13 @@ export class Replays {
 
   /**
    * The arguments a record's handler runs with: `authored` itself, or a copy with each declared
-   * whole value a held field's head or a field row's lowered view rewrote ({@link Lowered}), which
-   * the replay validates as Convex validates a call's own.
+   * whole value a held field's head or a field row applied at the head its run reads rewrote
+   * ({@link Needed}, {@link Lowered}), which the replay validates as Convex validates a call's own.
    */
   handed(
     authored: Record<string, unknown>,
     heads: readonly { argument?: string; expected?: unknown }[] | undefined,
-    fields: readonly PushedField[],
+    fields: readonly { argument: string; value: Value }[],
   ): Record<string, unknown> {
     let handed = authored;
     const rewrite = (argument: string, expected: unknown) => {
@@ -268,13 +268,28 @@ export class Replays {
         throw hostedError("EMBEDDED_INVARIANT", `a held field's argument ${head.argument} unsent`);
       rewrite(head.argument, head.expected);
     }
-    for (const { argument, expected } of fields) {
-      if (argument === undefined || expected === undefined) continue;
+    for (const { argument, value } of fields) {
       if (!Object.hasOwn(handed, argument))
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `a field row's argument ${argument} unsent`);
-      rewrite(argument, expected);
+      rewrite(argument, value);
     }
     return handed;
+  }
+
+  /** {@link Needed}: each field row's declared argument as its row renders applied at the head. */
+  static async #authored(
+    this: void,
+    source: Bases | undefined,
+    fields: readonly PushedField[],
+  ): Promise<{ argument: string; value: Value }[]> {
+    const out: { argument: string; value: Value }[] = [];
+    if (source === undefined) return out;
+    for (const pushed of fields) {
+      if (pushed.argument === undefined) continue;
+      const value = await source.authored(pushed);
+      if (value !== undefined) out.push({ argument: pushed.argument, value });
+    }
+    return out;
   }
 
   /** {@link Carried}: the held field's value as the record's row holds it, `render(S)` as the
@@ -379,7 +394,11 @@ export class Replays {
         new Set(need.map(({ table, rowId }) => memberKey(table, rowId))),
       );
     }
-    const handed = this.handed(authored, replay.heads, pushed.fields);
+    const handed = this.handed(
+      authored,
+      replay.heads,
+      await Replays.#authored(run.source, pushed.fields),
+    );
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     await Tagged.run(pushed.randomSeed, async () => {
       const began = marks?.now() ?? 0;

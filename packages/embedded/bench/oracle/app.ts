@@ -32,7 +32,9 @@
  * the `seeks` probe), and `jot`: the row's held texts, `body`, {@link NOTE} and {@link TEXTS},
  * patched by its id unread, a write that defers its fold (the `seeks` probe's held fields), and
  * `span`: a `parents` row inserted and two rows' rich texts patched by their ids unread, an effect
- * beyond one row's collaborative fields (the `beyond` shape). Each
+ * beyond one row's collaborative fields (the `beyond` shape), and `twain`: a row's rich text patched
+ * by its id with its argument, and its plain number set to which of its rich text and `gloss` held
+ * `seen` as the run read them (the `reads` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -146,6 +148,7 @@ const NAMES = [
   "twin",
   "jot",
   "span",
+  "twain",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -437,6 +440,19 @@ const notes = {
       await ctx.db.insert("parents", { key, n: 0 });
       await ctx.db.patch("notes", a, { rich: ra });
       await ctx.db.patch("notes", b, { rich: rb });
+      return null;
+    },
+  }),
+  twain: replicated.mutation({
+    args: { id: v.id("notes"), rich: v.any(), seen: v.string() },
+    handler: async (ctx, { id, rich, seen }) => {
+      const row = await ctx.db.get("notes", id);
+      if (row === null) throw new ConvexError("oracle: no note");
+      const holds = (text: string | undefined): number => (text?.includes(seen) === true ? 1 : 0);
+      await ctx.db.patch("notes", id, {
+        rich,
+        n: holds(row.rich.text) + 2 * holds(row.gloss?.text),
+      });
       return null;
     },
   }),

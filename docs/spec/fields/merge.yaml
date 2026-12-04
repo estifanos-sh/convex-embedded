@@ -25,13 +25,17 @@ Rooted:
 
 Reads:
   rule: >-
-    The run reads a field at the seq the device read it: the record's `B` if written, the push's if
-    only read, the head on the push's snapshot if unnamed (the call's own if the call started it);
-    a field held as chunks of a row the record names, or one a record of the call before it named,
-    reads that head as the call's records before it left it whether the record names the field or
-    not, never the row, and any other held field reads the row (fields/log.yaml, Prepared); plain
-    reads answer the deployment's state.
-  from: []
+    The run reads every collaborative field of a row at one state, the head: what the row renders
+    on the push's snapshot with its writer's rows the record's frontier names on top, the call's
+    records before it among them (the call's own if the call started it), one set closed per writer
+    (Cut; `lean/Embedded/Snapshot.lean`, `rendered_one`, `own_closed`), never a field at the
+    frontier its device read it and another at the row. A field held as chunks of a row the record
+    names, or one a record of the call before it named, reads that head as the call's records
+    before it left it whether the record names the field or not, never the row, and any other held
+    field reads the row (fields/log.yaml, Prepared); plain reads answer the deployment's state. A
+    record still carries its frontier for each field it writes: its row is logged against it, and
+    its write is judged by that row applied at the head (fields/log.yaml, Faithful).
+  from: [Cut]
 
 Merged:
   rule: >-

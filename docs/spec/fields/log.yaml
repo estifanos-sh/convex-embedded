@@ -244,9 +244,12 @@ Shown:
 
 Reads:
   rule: >-
-    A record's run reads what its record names as its device read it: the row's value moved to the
-    frontier the record's row carries, over the rows the record's frontier knows and the row does not,
-    and back over the ones the row renders and the frontier does not. A field held as chunks of a
+    A record's run reads every collaborative field of a row at one state, the head
+    (fields/merge.yaml, Reads): a field its record names reads the row's value moved over the rows
+    of its writer the record's frontier names and the row does not render, and an argument its
+    device names as the field's whole value (fields/base.Declared) is handed as the record's row
+    renders applied at that head, so a handler that reads the field and writes its argument, or lays
+    the argument's change onto another field it reads, reads and writes one state. A field held as chunks of a
     row its record names, or one a record of the call before it named, reads the head on the push's
     snapshot as the call's records before it left it, named or not, the one value a record naming
     it is handed; any other held field reads as the row holds it (Prepared; fields/merge.yaml,
@@ -917,9 +920,9 @@ Written:
 
 Faithful:
   rule: >-
-    A device's row merges only when its ops render what the run wrote: the row's value as the run
-    read it, moved by the cuts the field's view compiled from the log to the row's own frontier with
-    the row applied, each minted id those cuts place hosted by the pair the view answers with them,
+    A device's row merges only when its ops render what the run wrote: the row's value moved by the
+    cuts the field's view compiled from the log to the head the run read (Reads) with the row
+    applied, each minted id those cuts place hosted by the pair the view answers with them,
     is the value the run wrote, a field or a map's key one of them lacks lacking in the other, for a
     removal is no empty value and an empty value no removal: a write of the empty value on a field
     its view renders absent, removed or never stated, `Cell`s its presence (Removed). So a modified
@@ -1084,12 +1087,12 @@ Lowered:
     names only rows logged and the member's own (Stated), and the row's write, which took a
     declared argument as the field's whole value (fields/base.Declared), sends `expected`, that argument as
     the lowered view renders it with the row. The deployment runs the record with the argument
-    rewritten to `expected`, validated again as Convex validates a call's own, so its
-    Head is compiled at the lowered view (Unplaced) and writes the row's own change alone: the
-    refused row's text is in neither side, and a row of its writer that later lands in its place is
-    not reverted. A row already lowered keeps its `expected`. A record whose `expected` the
-    argument's validator refuses is refused as a call its validator refuses is, writing nothing.
-  from: [Stated, Unplaced, fields/base.Declared, principles.Convex, principles.NoLoss]
+    rewritten to the lowered row applied at the head its run reads (Reads), validated again as
+    Convex validates a call's own, so it writes the row's own change alone: the refused row's text
+    is in neither side, and a row of its writer that later lands in its place is not reverted. A row
+    already lowered keeps its `expected`. A record whose rewritten argument the argument's
+    validator refuses is refused as a call its validator refuses is, writing nothing.
+  from: [Stated, Unplaced, Reads, fields/base.Declared, principles.Convex, principles.NoLoss]
 
 Unplaced:
   rule: >-
@@ -2363,8 +2366,9 @@ Walk:
   rule: >-
     A run's view opens each field its records name once and places the run's rows once: the rows
     are admitted into the field's tail in record order, and each record is answered two cuts, from
-    the view the record before it left (what is shown, for the first) to its own frontier, and from
-    that frontier through its own row, each step's cuts with the epilogue a view's have (Rendered),
+    the view the record before it left (what is shown, for the first) to the head it reads, that
+    view with its writer's rows the record's frontier names (Reads), and from that head through its
+    own row, each step's cuts with the epilogue a view's have (Rendered),
     a text route's from one placing of every step. A step behind what is shown moves that placing
     back once, over the stored rows the run's least view lacks (Moved), so each step still starts
     from the one before it. A field with any other route or a removed root answers every record as

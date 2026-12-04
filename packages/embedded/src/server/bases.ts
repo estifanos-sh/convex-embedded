@@ -475,6 +475,22 @@ export class Bases {
     );
   }
 
+  /** {@link Reads}: what the record's write of `pushed` renders as authored, its row applied over
+   * the head its run reads, in lineage ids as its device spells the argument; none where the field
+   * passed the record's frontier or of a row the snapshot does not hold, which its call inserts. */
+  async authored(pushed: {
+    readonly table: string;
+    readonly rowId: string;
+    readonly field: string;
+  }): Promise<Value | undefined> {
+    const { table, rowId, field } = pushed;
+    if (this.#named(table, rowId, field) === undefined) return undefined;
+    const row = await this.row(table, rowId);
+    if (row === null) return undefined;
+    const { through, below } = await this.based(table, rowId, field, row);
+    return below === true ? undefined : through;
+  }
+
   /** {@link Faithful} */
   async faithful(
     pushed: { readonly table: string; readonly rowId: string; readonly field: string },

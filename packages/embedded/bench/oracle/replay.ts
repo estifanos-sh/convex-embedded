@@ -156,7 +156,8 @@ interface Sent {
     | "mirror"
     | "twin"
     | "jot"
-    | "span";
+    | "span"
+    | "twain";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -3779,6 +3780,117 @@ export class Replay {
           this.#say(
             `settled: the grown row's rich text holds ${held.length} characters, the other device's ${held.includes("c") ? "applied" : "refused"}`,
           );
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The `reads` shape (docs/spec/fields/log.yaml, Reads; docs/spec/fields/merge.yaml, Cut): one
+   * row's rich text and `gloss`. The device builds a `twain` record over the row as it holds it,
+   * appending to the rich text; another device's `twin` then appends `x` to both texts and the
+   * row's settle renders it; the device's record is pushed after. Its run reads both texts and
+   * stores in the row's plain number which of them held `x`: one read of the row is one state, so
+   * both or neither, never one.
+   */
+  async reads(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const doc = () => {
+        const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (found === undefined) this.#fail("lost", `the reads row ${key} is gone`);
+        return found;
+      };
+      const text = (field: string): string =>
+        Values.text(Values.get(Registry.value(doc()[field] ?? null), "text"));
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const rowId = this.#ids.get(key) ?? "";
+          this.#counter += 1;
+          const counter = this.#counter;
+          const record: Sent = {
+            ...this.#sent(
+              "twain",
+              { id: rowId, rich: mirrored("a"), seen: "x" },
+              counter,
+              key,
+              false,
+              [],
+              undefined,
+              (rows) => {
+                const was = rows.get(key);
+                if (was !== undefined)
+                  rows.set(key, { ...was, rich: Registry.value(doc().rich ?? null), n: 3 });
+              },
+            ),
+            logged: [{ ...this.#line(new Typed(), rowId, "rich", counter, "a"), argument: "rich" }],
+            minted: 1,
+          };
+          await this.#push(
+            [
+              {
+                ...this.#sent(
+                  "twin",
+                  { id: rowId, rich: mirrored("x"), gloss: mirrored("x") },
+                  0,
+                  key,
+                  false,
+                  [],
+                  undefined,
+                  (rows) => {
+                    const was = rows.get(key);
+                    if (was !== undefined) rows.set(key, { ...was, rich: mirrored("x") });
+                  },
+                ),
+                logged: ["rich", "gloss"].map((field) => ({
+                  ...this.#line(new Typed(), rowId, field, 0, "x", 0, OTHER),
+                  argument: field,
+                })),
+                minted: 1,
+              },
+            ],
+            OTHER,
+          );
+          await this.#settle();
+          this.#say(
+            `settled the other device's x: rich "${text("rich")}", gloss "${text("gloss")}"`,
+          );
+          await this.#push([record]);
+          const n = doc().n;
+          const read = typeof n === "number" ? n : -1;
+          reads += 1;
+          this.#say(
+            `twain #${counter} answered ${this.#answers.get(counter) ?? "none"}: its run read x in ${["neither text", "the rich text alone", "gloss alone", "both texts"][read] ?? `n ${read}`}`,
+          );
+          if (read === 1 || read === 2) {
+            torn.set("run of a replayed record", 1);
+            first.set(
+              "run of a replayed record",
+              `read x in ${read === 1 ? "the rich text" : "gloss"} alone`,
+            );
+          }
+          await this.#settle();
+          this.#say(`settled: rich "${text("rich")}", gloss "${text("gloss")}"`);
+          if (!text("rich").includes("a") || !text("rich").includes("x") || text("gloss") !== "x")
+            this.#fail(
+              "lost",
+              `the reads row settled rich "${text("rich")}", gloss "${text("gloss")}"`,
+            );
         });
         return { reads, torn, first };
       } catch (error) {

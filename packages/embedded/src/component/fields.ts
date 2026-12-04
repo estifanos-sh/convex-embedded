@@ -273,18 +273,17 @@ export const viewed = async (
     return answer([], { unstated: true });
   if (held.below(stated, decoded !== undefined && Log.ranged(decoded)))
     return answer([], { below: true });
-  const cuts = await held.through(stated, undefined, pushed?.writer.hex);
+  const head = held.shown;
+  if (pushed !== undefined) head.raise(pushed.writer.hex, stated.get(pushed.writer.hex));
+  const cuts = await held.through(head, undefined, pushed?.writer.hex);
   if (cuts === undefined) return answer([], { below: true });
   if (pushed === undefined) return answer(cuts);
-  const past = stated.copy;
+  const past = head.copy;
   past.raise(pushed.writer.hex, pushed.counter);
   const through = await held.through(past, pushed);
   if (through === undefined) return answer(cuts, { below: true });
   if (!entered && at !== snapshot) return answer(cuts, { through });
-  const shown = held.shown;
-  shown.raise(pushed.writer.hex, pushed.counter);
-  const rendered = shown.same(past) ? through : await held.view(shown, pushed);
-  return answer(cuts, { through, rendered });
+  return answer(cuts, { through, rendered: through });
 };
 
 /** {@link Walk} */
@@ -412,7 +411,6 @@ export const walk = query({
         field: number;
         closed: Row;
         stated: View;
-        past: View;
       }[] = [];
       let why = snapshot === at ? undefined : "snapshot";
       if (why === undefined && record.counter + 1 >= heldAt) why = "logged";
@@ -445,15 +443,18 @@ export const walk = query({
                     ? "below"
                     : undefined;
         if (why !== undefined) break;
-        const past = stated.copy;
-        past.raise(author.hex, closed.counter);
-        admitted.push({ walked, field, closed, stated, past });
+        admitted.push({ walked, field, closed, stated });
       }
       if (why !== undefined) {
         ended = `${index}:${why}`;
         break;
       }
-      for (const { walked, field, closed, stated, past } of admitted) {
+      for (const { walked, field, closed, stated } of admitted) {
+        const before = walked.left ?? walked.held.shown;
+        const head = before.copy;
+        head.raise(author.hex, stated.get(author.hex));
+        const past = head.copy;
+        past.raise(author.hex, closed.counter);
         if (walked.again === undefined) {
           const shown = walked.held.shown;
           shown.raise(author.hex, closed.counter);
@@ -465,7 +466,7 @@ export const walk = query({
         } else walked.later.push({ index, closed, seq: record.seq });
         walked.held.tail.logged(closed, record.seq);
         prior.set(field, closed);
-        walked.steps.push([walked.left ?? walked.held.shown, stated], [stated, past]);
+        walked.steps.push([before, head], [head, past]);
         walked.records.push(index);
         walked.left = past;
       }

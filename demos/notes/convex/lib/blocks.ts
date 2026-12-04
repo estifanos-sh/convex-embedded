@@ -51,9 +51,8 @@ export function stripped(content: Rich, strip: string): Rich | undefined {
  * index reads no rich text (docs/spec/search/text.yaml, Rich). `text` is a collaborative text, so
  * its rendered value is the merged text (docs/spec/fields/log.yaml, Rendered); it takes the change
  * from the content the run read to `content`, laid onto `text` as the run read it, never
- * `content.text` itself: a replay reads the two at different states
- * (docs/spec/fields/merge.yaml, Reads), and a copy of one written over the other would undo
- * another writer's text there.
+ * `content.text` itself: the two are separate fields whose rows merge apart, and a copy of one
+ * written over the other would undo another writer's text there.
  */
 export function written(
   block: { seen: { stamp?: number }; content: Rich; text: string },
