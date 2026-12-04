@@ -179,7 +179,7 @@ pub use store::{
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
-    CommitResult, DeleteIn, Digest, DocWrite, DocumentSize, FieldAnswer, FieldWrite, FileMetadata,
+    CommitResult, DeleteIn, Digest, DocWrite, DocumentSize, FieldWrite, FileMetadata,
     FileStoreInput, Filing, Fingerprint, HeldRow, HeldWritten, Holding, HostedFile, IdMapping,
     IdMappingContent, IndexDef, JobCompletion, Lease, Membership, MergeFieldDef, MergeFieldKind,
     MigrationCandidate, MigrationStep, MutationRecord, MutationStatus, Order, OriginCursor,

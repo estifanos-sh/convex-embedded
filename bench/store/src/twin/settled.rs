@@ -144,7 +144,7 @@ fn named(dir: &Path) -> Out<Named> {
             },
             rows: Some(SettledRows::Stamped {
                 stamp: 1,
-                named: Vec::new(),
+                refused: Vec::new(),
                 archives: false,
             }),
             observed: None,

@@ -202,7 +202,7 @@ pub const COPIES: [Copied; 17] = [
         settled: "xaUTdV",
     },
     Copied {
-        name: "deleting across its inserts, a third writer's rows carried",
+        name: "deleting across its inserts, a third writer's rows logged before the answer",
         records: DELETING,
         copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
         refused: &[],
@@ -229,7 +229,7 @@ pub const COPIES: [Copied; 17] = [
         settled: "PxaUTV",
     },
     Copied {
-        name: "deleting across its inserts, a live twin's carried row naming a moved one",
+        name: "deleting across its inserts, a live twin's logged row naming a moved one",
         records: DELETING,
         copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
         refused: &[],

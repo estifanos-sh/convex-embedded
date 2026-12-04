@@ -1,5 +1,5 @@
 //! `fold [dir]`: the device's field log against a deployment played in process
-//! (docs/spec/fields/log.yaml, Flipped; docs/spec/fields/merge.yaml, Pending, Ready, Carried). A
+//! (docs/spec/fields/log.yaml, Flipped; docs/spec/fields/merge.yaml, Pending, Ready, Answered). A
 //! text, and a tree of plain maps, is held (`storage::held`), and its rows count on the held path
 //! in `bench-merge merge chunk held`.
 
@@ -14,11 +14,11 @@ use std::process::ExitCode;
 use sequence::fold::{Bases, Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
-    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, FieldAnswer, IndexDef, Membership,
-    MergeFieldDef, MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite,
-    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RetainedRevision, RunEffects,
-    RunFinish, RunPush, RunRoom, RunStart, RunWrite, SettledRows, StorageError, StoreSchema,
-    TableDef, TablePlacement, Tail, TailRow, Value,
+    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, IndexDef, Membership, MergeFieldDef,
+    MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite, RemoteRowTarget,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RetainedRevision, RunEffects, RunFinish,
+    RunPush, RunRoom, RunStart, RunWrite, SettledRows, StorageError, StoreSchema, TableDef,
+    TablePlacement, Tail, TailRow, Value,
 };
 use value::Object;
 
@@ -444,7 +444,7 @@ impl Device {
             sent,
             SettledRows::Stamped {
                 stamp: 1,
-                named: Vec::new(),
+                refused: Vec::new(),
                 archives: false,
             },
         )
@@ -486,19 +486,14 @@ impl Device {
         Ok(())
     }
 
-    /// Answers `sent` naming the field: refusing the row, or with the row its run wrote at head.
-    pub fn named(&self, sent: &Sent, row: Option<&Row>) -> Result<(), Failed> {
+    /// Answers `sent` applied, naming the field to refuse its row.
+    pub fn named(&self, sent: &Sent) -> Result<(), Failed> {
         self.answer(
             sent,
             SettledRows::Stamped {
                 stamp: 1,
-                named: vec![FieldAnswer {
-                    field: self.reference(),
-                    row: row.map(Row::encode),
-                    carried: Vec::new(),
-                    spent: Vec::new(),
-                }],
-                archives: row.is_none(),
+                refused: vec![self.reference()],
+                archives: true,
             },
         )
     }
@@ -730,7 +725,7 @@ fn spent_below(dir: &Path, reopened: bool) -> Result<bool, Failed> {
     let theirs = committed(&mut model, (&other, 1), 1, &rich("ao"), 2)?;
     let head = committed(&mut model, (&writer, dot), 50_000, &rich("aoh"), 3)?;
     let want = model.value(None).map_err(sequence_error)?;
-    device.named(&plain, Some(&head))?;
+    device.merged(&plain)?;
     device.rejected(&refused)?;
     let spent = device
         .store

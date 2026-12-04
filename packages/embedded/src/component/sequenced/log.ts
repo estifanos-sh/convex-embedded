@@ -1,4 +1,3 @@
-import { Hex } from "../../lib/digest";
 import { Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
@@ -21,7 +20,7 @@ import type {
   Unshown,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
-import type { Carried, Frontier } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Frontier } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** {@link Slice} */
@@ -567,44 +566,6 @@ export class Log {
     return joined.same(stated)
       ? row
       : new Row(row.writer, row.counter, row.stamp, joined.frontier, row.ops);
-  }
-
-  /** {@link Carried} */
-  static async carried(
-    this: void,
-    db: QueryCtx["db"],
-    field: string,
-    row: Row,
-    settled: View,
-    upTo: bigint,
-  ): Promise<{ carried: ArrayBuffer[]; spent: { writer: ArrayBuffer; counter: number }[] }> {
-    const seen = settled.copy;
-    const named = View.of(row.frontier);
-    const rows: Doc<"fieldLog">[] = [];
-    const spent: { writer: ArrayBuffer; counter: number }[] = [];
-    let bytes = 0;
-    for (;;) {
-      const ranges = named.past(seen).filter(([writer]) => writer !== row.writer.hex);
-      if (ranges.length === 0) break;
-      for (const [writer, , high] of ranges) seen.raise(writer, high);
-      for (const doc of await Log.#docs(db, field, ranges)) {
-        if (typeof doc.ts !== "bigint" || doc.ts > upTo) continue;
-        bytes += doc.row.byteLength;
-        if (bytes > SLICE_BYTES) break;
-        rows.push(doc);
-        for (const [writer, counter] of View.of(Row.decode(Bytes.of(doc.row)).frontier).held)
-          named.raise(writer, counter);
-      }
-      if (bytes > SLICE_BYTES) break;
-    }
-    const carried: ArrayBuffer[] = [];
-    for (const doc of rows.sort((a, b) => Log.order(Log.past(a), Log.past(b))))
-      if (doc.refused === true) {
-        const writer = Hex.decode(doc.writer);
-        if (writer !== undefined)
-          spent.push({ writer: Bytes.buffer(writer), counter: doc.counter });
-      } else carried.push(doc.row);
-    return { carried, spent };
   }
 
   static past(this: void, { ts, seq }: { ts: Doc<"fieldLog">["ts"]; seq: number }): Past {

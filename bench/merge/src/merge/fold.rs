@@ -1046,7 +1046,6 @@ struct Own {
     view: Vec<Viewed>,
     reordered: bool,
     rebased: bool,
-    answered: bool,
 }
 
 struct Device {
@@ -1058,7 +1057,6 @@ struct Device {
     pushed: usize,
     busy: bool,
     learned: usize,
-    carried: Vec<Committed>,
     joined: Vec<(u64, Frontier)>,
     waiting: VecDeque<usize>,
     caught: u64,
@@ -1138,7 +1136,7 @@ impl Device {
                     .any(|was| was.path.starts_with(&op.path) || op.path.starts_with(&was.path))
         };
         for own in &mut self.own {
-            if own.counter > counter && !own.answered && own.ops.iter().any(stands) {
+            if own.counter > counter && own.ops.iter().any(stands) {
                 own.rebased = true;
             }
         }
@@ -1183,7 +1181,6 @@ struct Tally {
     unheld: u64,
     waited: u64,
     replaced: u64,
-    carried: u64,
     rebuilt: u64,
     equal: u64,
     stale: u64,
@@ -1295,7 +1292,6 @@ impl History {
                 pushed: 0,
                 busy: false,
                 learned: 0,
-                carried: Vec::new(),
                 joined: Vec::new(),
                 waiting: VecDeque::new(),
                 caught: 0,
@@ -1613,10 +1609,7 @@ impl History {
                 (self.settled == self.log.len()).then_some(self.settled)
             } else {
                 let device = &self.devices[fold - 1];
-                (device.own.is_empty()
-                    && device.carried.is_empty()
-                    && device.waiting.is_empty()
-                    && !device.busy)
+                (device.own.is_empty() && device.waiting.is_empty() && !device.busy)
                     .then_some(device.learned)
             };
             let Some(known) = known else {
@@ -1736,13 +1729,6 @@ impl History {
                 let held = fold.holds(&writer, own.counter);
                 (writer, own.counter, held.then(|| Rc::clone(&own.bytes)))
             })
-            .chain(device.carried.iter().map(|entry| {
-                (
-                    entry.row.writer,
-                    entry.row.counter,
-                    Some(Rc::clone(&entry.bytes)),
-                )
-            }))
             .collect();
         let reordered = self.reordered(at, &frontier)
             || self.devices[at]
@@ -1787,7 +1773,6 @@ impl History {
             view,
             reordered,
             rebased: false,
-            answered: false,
         });
     }
 
@@ -2245,131 +2230,41 @@ impl History {
         past
     }
 
-    /// docs/spec/fields/merge.yaml, Answered
+    /// docs/spec/fields/merge.yaml, Answered: an answer stamps its rows or refuses them, and a
+    /// row it stamped stays as its device authored it until the feed lands the committed one.
     fn reply(&mut self, at: usize, built: &[Committed]) {
         let (device, fold) = (&self.devices[at], &self.folds.all[at + 1]);
         let writer = device.writer;
-        let differs = built.iter().any(|entry| {
-            let counter = entry.row.counter;
-            match entry.root {
-                Some(_) => fold.pending(&writer, counter),
-                None => {
-                    !fold.holds(&writer, counter)
-                        || device.own(counter).is_none_or(|own| {
-                            let own = &device.own[own];
-                            *own.bytes != *entry.bytes || own.frontier != entry.row.frontier
-                        })
-                }
-            }
-        });
-        if !differs {
+        let refused: Vec<u64> = built
+            .iter()
+            .filter(|entry| entry.root.is_some() && fold.pending(&writer, entry.row.counter))
+            .map(|entry| entry.row.counter)
+            .collect();
+        if refused.is_empty() {
             return;
         }
         self.catch(at);
-        self.carry(at, built);
-        for entry in built {
-            self.answer(at, entry);
+        for counter in refused {
+            self.refuse(at, counter);
         }
         self.rebuild(at);
     }
 
-    /// docs/spec/fields/merge.yaml, Carried
-    fn carry(&mut self, at: usize, built: &[Committed]) {
+    fn refuse(&mut self, at: usize, counter: u64) {
         let writer = self.devices[at].writer;
-        let mut named = Frontier::default();
-        let raise = |named: &mut Frontier, frontier: &Frontier| {
-            for (writer, counter) in frontier.entries() {
-                named.raise(*writer, *counter);
-            }
-        };
-        for answered in built.iter().filter(|answered| answered.root.is_none()) {
-            raise(&mut named, &answered.row.frontier);
-        }
-        for entry in self.log[self.settled..].iter().rev() {
-            if entry.root.is_none() && entry.row.counter <= named.get(&entry.row.writer) {
-                raise(&mut named, &entry.row.frontier);
-            }
-        }
-        for index in self.settled..self.log.len() {
-            let entry = &self.log[index];
-            let (held, counter) = (entry.row.writer, entry.row.counter);
-            if entry.root.is_some()
-                || held == writer
-                || counter > named.get(&held)
-                || self.folds.all[at + 1].holds(&held, counter)
-            {
-                continue;
-            }
-            if !self.folds.all[0].holds(&held, counter) {
-                if !self.folds.spend(at + 1, &held, counter) {
-                    self.fail("a fold could not spend a counter".to_owned());
-                }
-                self.devices[at].file(Filed::Spent(held, counter));
-                continue;
-            }
-            let entry = entry.clone();
-            if !self.folds.hold(at + 1, &entry.row) {
-                self.fail(format!("device {at} could not hold a carried row"));
-                continue;
-            }
-            self.tally.carried += 1;
-            self.devices[at].file(Filed::Held(entry.row.clone()));
-            self.devices[at].carried.push(entry);
-        }
-    }
-
-    fn answer(&mut self, at: usize, entry: &Committed) {
-        let writer = self.devices[at].writer;
-        let counter = entry.row.counter;
         let Some(index) = self.devices[at].own(counter) else {
             return;
         };
-        if entry.root.is_some() {
-            if self.folds.all[at + 1].pending(&writer, counter) {
-                if !self.folds.replace(at + 1, &writer, counter, None) {
-                    self.fail(format!("device {at} could not drop its refused {counter}"));
-                    self.dropped.insert(at + 1);
-                }
-                let replaced = self.devices[at].own[index].ops.clone();
-                self.devices[at].rebase(counter, &replaced);
+        if self.folds.all[at + 1].pending(&writer, counter) {
+            if !self.folds.replace(at + 1, &writer, counter, None) {
+                self.fail(format!("device {at} could not drop its refused {counter}"));
+                self.dropped.insert(at + 1);
             }
-            self.devices[at].answered(writer, counter, Filed::Spent(writer, counter));
-            self.tally.replaced += 1;
-            return;
+            let replaced = self.devices[at].own[index].ops.clone();
+            self.devices[at].rebase(counter, &replaced);
         }
-        self.devices[at].own[index].answered = true;
-        self.devices[at].own[index].rebased = false;
-        let own = &self.devices[at].own[index];
-        let same = *own.bytes == *entry.bytes && own.frontier == entry.row.frontier;
-        if same && self.folds.all[at + 1].holds(&writer, counter) {
-            return;
-        }
-        let row = Row {
-            writer,
-            counter,
-            stamp: PENDING,
-            frontier: entry.row.frontier.clone(),
-            ops: entry.row.ops.clone(),
-        };
-        if !self.folds.all[at + 1].ready(&row) {
-            self.tally.waited += 1;
-            self.fail(format!("device {at} waits on what {counter} names"));
-        }
-        if !self.folds.replace(at + 1, &writer, counter, Some(&row)) {
-            self.fail(format!("device {at} could not replace {counter}"));
-            self.dropped.insert(at + 1);
-        }
-        if let Some(ordinal) = self.devices[at].ordinals.get(&(writer, counter)).copied() {
-            self.devices[at].filed[ordinal] = Some(Filed::Held(row.clone()));
-        }
-        let mut replaced = self.devices[at].own[index].ops.clone();
-        replaced.extend_from_slice(&entry.row.ops);
-        self.devices[at].rebase(counter, &replaced);
+        self.devices[at].answered(writer, counter, Filed::Spent(writer, counter));
         self.tally.replaced += 1;
-        let own = &mut self.devices[at].own[index];
-        own.ops.clone_from(&entry.row.ops);
-        own.frontier.clone_from(&entry.row.frontier);
-        own.bytes = Rc::clone(&entry.bytes);
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
@@ -2395,12 +2290,7 @@ impl History {
                 failed |= fold.spend(&entry.row.writer, entry.row.counter).is_err();
             }
         }
-        let mut waiting: Vec<(Row, Option<&Own>)> = device
-            .carried
-            .iter()
-            .filter(|entry| self.folds.all[at + 1].holds(&entry.row.writer, entry.row.counter))
-            .map(|entry| (entry.row.clone(), None))
-            .collect();
+        let mut waiting: Vec<(Row, &Own)> = Vec::new();
         for own in &device.own {
             if self.folds.all[at + 1].holds(&writer, own.counter) {
                 let row = Row {
@@ -2410,7 +2300,7 @@ impl History {
                     frontier: own.frontier.clone(),
                     ops: own.ops.clone(),
                 };
-                waiting.push((row, (!own.answered).then_some(own)));
+                waiting.push((row, own));
             }
         }
         while !waiting.is_empty() && !failed && !stale {
@@ -2423,17 +2313,14 @@ impl History {
                     later.push((row, own));
                     continue;
                 }
-                match own {
-                    None => failed |= fold.hold(&row).is_err(),
-                    Some(own) => match fold.author(
-                        Some(&row.frontier),
-                        (&writer, row.counter),
-                        (&writer, own.clock),
-                        &own.edits,
-                    ) {
-                        Ok(ops) => stale |= *Op::bytes(&ops) != *own.bytes,
-                        Err(_) => stale = true,
-                    },
+                match fold.author(
+                    Some(&row.frontier),
+                    (&writer, row.counter),
+                    (&writer, own.clock),
+                    &own.edits,
+                ) {
+                    Ok(ops) => stale |= *Op::bytes(&ops) != *own.bytes,
+                    Err(_) => stale = true,
                 }
                 if stale {
                     break;
@@ -2782,10 +2669,6 @@ impl History {
             }
             same = *own.bytes == *bytes && own.frontier == row.frontier;
             self.devices[at].pushed -= 1;
-        } else {
-            self.devices[at]
-                .carried
-                .retain(|entry| entry.row.writer != held || entry.row.counter != counter);
         }
         let pending = self.folds.all[fold].pending(&held, counter);
         let filed = if applied {
@@ -3264,7 +3147,6 @@ impl History {
             "untainted": tally.untainted,
             "waited": tally.waited,
             "replaced": tally.replaced,
-            "carried": tally.carried,
             "rebuilt": { "replies": tally.rebuilt, "equal": tally.equal, "stale": tally.stale },
             "reopened": { "times": tally.reopened, "apart": tally.apart },
             "viewed": tally.viewed,

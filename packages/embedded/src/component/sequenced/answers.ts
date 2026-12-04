@@ -10,7 +10,6 @@ import type {
   Reread,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
-import type { Carried as CarriedLaw } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -65,17 +64,9 @@ export const errorValidator = () =>
   });
 export type Refused = Infer<ReturnType<typeof errorValidator>>;
 
-/** {@link AnsweredLaw} */
-export const committedValidator = () => v.object({ field: v.string(), row: v.optional(v.bytes()) });
+/** {@link AnsweredLaw}: a field whose row the record's push refused. */
+export const committedValidator = () => v.object({ field: v.string() });
 export type Committed = Infer<ReturnType<typeof committedValidator>>;
-
-/** {@link AnsweredLaw}, {@link CarriedLaw} */
-export const fieldAnswerValidator = () =>
-  v.object({
-    ...committedValidator().fields,
-    carried: v.optional(v.array(v.bytes())),
-    spent: v.optional(v.array(v.object({ writer: v.bytes(), counter: v.number() }))),
-  });
 
 /** {@link Resend} */
 /** How a record's write of a field held as chunks stood: applied, replaced by the deployment's
@@ -105,12 +96,6 @@ export const bareValidator = () =>
   v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
 export type Bare = Infer<ReturnType<typeof bareValidator>>;
 
-/** {@link Resend}: a field a receipt answers, `logged` where its row is the one the log holds
- * under the record's dot, which a resend reads there; `row` where a flip took that row's ops. */
-export const receiptFieldValidator = () =>
-  v.object({ ...committedValidator().fields, logged: v.optional(v.literal(true)) });
-export type ReceiptField = Infer<ReturnType<typeof receiptFieldValidator>>;
-
 export const receiptValidator = () =>
   v.object({
     counter: v.number(),
@@ -119,7 +104,7 @@ export const receiptValidator = () =>
     outcome: settledValidator(),
     effects: v.optional(effectsValidator()),
     error: v.optional(errorValidator()),
-    fields: v.optional(v.array(receiptFieldValidator())),
+    fields: v.optional(v.array(committedValidator())),
     /** {@link Resend} */
     held: v.optional(judgedValidator()),
     /** {@link Resent} */
@@ -144,7 +129,7 @@ export const answerValidator = () =>
     stamp: v.optional(v.number()),
     effects: v.optional(answeredEffectsValidator()),
     error: v.optional(errorValidator()),
-    fields: v.optional(v.array(fieldAnswerValidator())),
+    fields: v.optional(v.array(committedValidator())),
     held: v.optional(judgedValidator()),
     /** {@link Resent}: the push call gathers these into its answer's chunks. */
     bare: v.optional(pagedValidator(bareValidator())),

@@ -15,11 +15,10 @@ use std::sync::Arc;
 use sequence::fold::{Bases, Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
-    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, FieldAnswer, IndexDef, Membership,
-    MergeFieldDef, MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite,
-    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish,
-    RunPush, RunRoom, RunStart, RunWrite, SettledRows, StoreSchema, TableDef, TablePlacement, Tail,
-    TailRow,
+    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, IndexDef, Membership, MergeFieldDef,
+    MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite, RemoteRowTarget,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom,
+    RunStart, RunWrite, SettledRows, StoreSchema, TableDef, TablePlacement, Tail, TailRow,
 };
 use value::{Domain, Hasher, Hex, Minted, Object, Value};
 
@@ -112,7 +111,7 @@ impl Shape {
     const NOTE: &str = "note";
     const TEXT: &str = "text";
 
-    const fn field(self) -> &'static str {
+    pub(super) const fn field(self) -> &'static str {
         match self {
             Self::Rich => "body",
             Self::Object => "card",
@@ -410,18 +409,21 @@ impl Note {
     }
 
     pub(super) fn place(&self) -> (String, String, String) {
-        (
-            NOTES.to_owned(),
-            self.id.clone(),
-            self.shape.field().to_owned(),
-        )
+        self.place_of(self.shape)
+    }
+
+    fn place_of(&self, shape: Shape) -> (String, String, String) {
+        (NOTES.to_owned(), self.id.clone(), shape.field().to_owned())
     }
 
     pub(super) fn value(&self) -> Out<Value> {
+        self.value_of(self.shape)
+    }
+
+    /// What the note's row shows of `shape`'s field.
+    pub(super) fn value_of(&self, shape: Shape) -> Out<Value> {
         match self.store.doc().image(NOTES, &self.id).map_err(held)? {
-            Some(Value::Object(row)) => {
-                Ok(row.get(self.shape.field()).cloned().unwrap_or(Value::Null))
-            }
+            Some(Value::Object(row)) => Ok(row.get(shape.field()).cloned().unwrap_or(Value::Null)),
             _ => Err("shown: the note is gone".to_owned()),
         }
     }
@@ -436,6 +438,11 @@ impl Note {
 
     /// A record writing the note's field `value`, its row queued.
     pub(super) fn put(&mut self, value: Value) -> Out<Sent> {
+        self.put_to(self.shape, value)
+    }
+
+    /// A record writing `shape`'s field of the note `value`, its row queued.
+    pub(super) fn put_to(&mut self, shape: Shape, value: Value) -> Out<Sent> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
         self.store
@@ -455,7 +462,7 @@ impl Note {
                 }),
             })
             .map_err(held)?;
-        let patch = Object::from([(self.shape.field().to_owned(), value)]);
+        let patch = Object::from([(shape.field().to_owned(), value)]);
         self.store
             .run()
             .write(
@@ -495,7 +502,7 @@ impl Note {
         let row = push
             .fields
             .iter()
-            .find(|field| field.field == self.shape.field())
+            .find(|field| field.field == shape.field())
             .map(|field| Row::decode(&field.row))
             .transpose()
             .map_err(|_| format!("shown: {mutation}'s row does not decode"))?;
@@ -504,7 +511,7 @@ impl Note {
             seq: push.commit_seq,
             dot: push.counter + 1,
             row,
-            shown: self.value()?,
+            shown: self.value_of(shape)?,
         })
     }
 
@@ -542,25 +549,21 @@ impl Note {
             Self::applied(),
             SettledRows::Stamped {
                 stamp,
-                named: Vec::new(),
+                refused: Vec::new(),
                 archives: false,
             },
         )
     }
 
-    /// The deployment's run of `sent` wrote `head` at head, not the device's row.
-    fn replaced(&self, sent: &Sent, head: &Row) -> Out<()> {
+    /// The deployment's run of `sent` wrote at head, not the device's row: its answer names no
+    /// row, the head row coming by the feed (docs/spec/fields/merge.yaml, Answered).
+    pub(super) fn replaced(&self, sent: &Sent) -> Out<()> {
         self.settle(
             sent,
             Self::applied(),
             SettledRows::Stamped {
                 stamp: 1,
-                named: vec![FieldAnswer {
-                    field: storage::reference(NOTES, &self.id, self.shape.field()),
-                    row: Some(head.encode()),
-                    carried: Vec::new(),
-                    spent: Vec::new(),
-                }],
+                refused: Vec::new(),
                 archives: true,
             },
         )
@@ -590,12 +593,26 @@ impl Note {
     /// A feed page of `rows`, the last of its answer unless `more`
     /// (docs/spec/fields/log.yaml, Unrendered).
     pub(super) fn feed(&mut self, rows: &[&Row], more: bool) -> Out<()> {
+        let mut bases = std::mem::take(&mut self.bases);
+        let fed = self.feed_to(self.shape, &mut bases, rows, more);
+        self.bases = bases;
+        fed
+    }
+
+    /// A feed page of `rows` to `shape`'s field, spelled against `bases`, that field's own.
+    pub(super) fn feed_to(
+        &mut self,
+        shape: Shape,
+        bases: &mut Bases,
+        rows: &[&Row],
+        more: bool,
+    ) -> Out<()> {
         self.cursor += 1;
         let tail = Tail {
             rows: rows
                 .iter()
                 .map(|row| TailRow {
-                    row: self.bases.log(row),
+                    row: bases.log(row),
                     refused: false,
                 })
                 .collect(),
@@ -608,7 +625,7 @@ impl Note {
         };
         self.store
             .fields()
-            .feed(&self.place(), &tail, None)
+            .feed(&self.place_of(shape), &tail, None)
             .map_err(held)?;
         Ok(())
     }
@@ -750,7 +767,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Shown) -> Out<()> {
         let at = model.value(None).map_err(|error| engine(&error))?;
         let wrote = shape.marked(&at, "z");
         let head = committed(&mut model, (&writer, answered.dot), MINT, &wrote, stamp)?;
-        note.replaced(&answered, &head)?;
+        note.replaced(&answered)?;
         fed.push(head);
         counted.replaced += 1;
     } else {

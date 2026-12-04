@@ -171,7 +171,7 @@ fn run(dir: &Path) -> Out<(String, Counted)> {
             },
             rows: Some(SettledRows::Stamped {
                 stamp: 1,
-                named: Vec::new(),
+                refused: Vec::new(),
                 archives: false,
             }),
             observed: None,

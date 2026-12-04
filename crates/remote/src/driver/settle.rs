@@ -64,7 +64,7 @@ impl Settlement<'_> {
                     };
                     let rows = storage::SettledRows::Stamped {
                         stamp: answer.stamp.unwrap_or(0),
-                        named: answer.named.clone(),
+                        refused: answer.refused.clone(),
                         archives: verdict != Verdict::Merge,
                     };
                     (outcome, rows)

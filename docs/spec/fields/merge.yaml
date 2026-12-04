@@ -119,7 +119,8 @@ Cut:
     device's own records on top: a cut is a commit timestamp and a place in it, the deployment's
     rows of the transaction first, a device's records after them by counter (fields/log.yaml,
     Cursor); the deployment's rendered set read through one bound a row is a meet; a device's view
-    is its landed set with its own records, as authored, on top (`lean/Embedded/Snapshot.lean`,
+    is its landed set with its own records, as authored, on top, a push's answer landing nothing
+    (Answered) (`lean/Embedded/Snapshot.lean`,
     `closed_one`, `cut_closed`, `landed_cut`, `rendered_cut`, `pending_cut`, `rendered_closed`,
     `rendered_one`, `answered_one`; torn otherwise, `split_torn`, `hosted_counters`). In a push, a
     record's run writing a held field it does not name writes it through the hosted path (fields/log.yaml,
@@ -133,11 +134,11 @@ Cut:
     before it run again, and the call answers those and ends before it, and its device pushes it
     again on what they left, as Convex runs a mutation on what the last one committed
     (sync/push.yaml, Carried). Drafted red-first
-    (2026-12-04): the oracle's `torn` shape holds it; the build lanes still to land one bound a row,
-    a row's settle and hold and the own record pending each complete this rule's text with the
-    mechanism it lands.
+    (2026-12-04): the oracle's `torn` shape holds it, and the device twin's `pending` case the own
+    record on top; the build lanes still to land one bound a row and a row's settle and hold each
+    complete this rule's text with the mechanism it lands.
   from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
-  checked: [torn]
+  checked: [torn, pending]
 
 Named:
   rule: >-
@@ -207,8 +208,8 @@ Filter:
 Pending:
   rule: >-
     A device holds its own unpushed rows at the pending stamp 2^53 - 1, after every pushed row, and
-    holds every row until its feed answers it, its own and any an answer carried: one path, for a
-    deferred row a push answered can still settle refused (fields/log.yaml, Settled). The feed settles
+    holds every row it authored until its feed answers it: one path, for a deferred row a push
+    answered can still settle refused (fields/log.yaml, Settled). The feed settles
     a held row at the row's stamp, returning it first if it is held out, or drops it on the refused
     flag; a push's answer settles nothing. A
     held row is folded once, and an answer that re-resolves or refuses one replaces only it and what
@@ -260,40 +261,27 @@ Rigid:
 
 Answered:
   rule: >-
-    A push answer carries each row's stamp and, where the committed ops or frontier differ from those
-    its device authored (a Head, ids resolved again at the deployment's fold of the row's frontier, or
-    a frontier closed over its writer's last row), the committed ops and frontier or the refusal, so
-    the device holds the committed row before any row on it.
-  from: [Pending, Head, fields/ids.Mismatch]
-
-Carried:
-  rule: >-
-    An answer whose row's frontier names rows still unsettled at the deployment and past the frontier
-    its device authored the row on carries those rows, each with its writer, counter, stamp, frontier
-    and ops, in log order and closed under their frontiers, and of a named row its fold holds out,
-    naming what it refused, the counter alone, which the device spends. A row the authored frontier
-    names is one the device holds (Pending), so an answer's reads follow what its device lacks, never
-    the deployment's unsettled backlog. The device holds each row at its stamp and settles or drops it when
-    the log answers it, as it does its own, so a row an answer replaces never waits on a row the
-    answer named. A carried row is the deployment's whichever writer it names, the device's own or one
-    it retired among them (a live copy's, sync/reclaim.yaml, Copies): the feed settles it as any
-    writer's, never waiting on it as on a record the device authored (sync/reclaim.yaml, Wait), so
-    the field's feed passes it and every later row lands. The feed tells the two apart by the row
-    it holds alone: it waits on a row only where its writer is the device's, current or retired, and
-    the device holds it as it authored it, unstamped (`PENDING`), no answer having stamped it; a
-    carried row holds the stamp the deployment logged it at, so one of the device's own writer
-    passes.
-  from: [Answered, Ready, Pending]
+    A push answer carries each row's stamp and each refusal, never a row: the device holds its own
+    record as it authored it, pending, until the feed lands it in the row's cut, where the
+    committed ops and frontier, where they differ from those it authored (a Head, ids resolved
+    again at the deployment's fold of the row's frontier, or a frontier closed over its writer's
+    last row), replace it (Replaced), and every row they name has landed before it, so the device
+    never holds a row of another writer the feed has not landed, which a field of the row could
+    hold without that writer's earlier record in another (Cut; `lean/Embedded/Snapshot.lean`,
+    `pending_cut`, `carried_prefix`). A record whose run wrote at head a field it carried no row of
+    reaches that field by the feed alone (fields/log.yaml, Written).
+  from: [Pending, Head, Cut, fields/ids.Mismatch]
+  checked: [pending]
 
 Unheld:
   rule: >-
     A row a replacement leaves out of the deployment's fold, naming what is gone, is refused; one
     withheld only behind another row returns once that row is spent. A committed row naming a
     withheld row, or a later row of its writer, has the deployment spend that counter before it
-    holds the row, as a device does from the bare counter it carries. A committed row the fold still cannot hold settles refused with the closure
+    holds the row, as a device does from the bare counter the feed brings (Ready). A committed row the fold still cannot hold settles refused with the closure
     of that refusal, never applied later, and a row settled applied that a device cannot hold or
     fold is refused `EMBEDDED_INVARIANT`.
-  from: [Refused, Ready, Pending, Carried]
+  from: [Refused, Ready, Pending]
 
 Positioned:
   rule: >-

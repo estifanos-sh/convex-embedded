@@ -11,7 +11,7 @@
 //! each seed's field landing over several feed pages with local writes between them alone,
 //! `twin/paged.rs`, which every history also runs; `twin paged growth [writes] [backlog]`: a
 //! write's fold work while that backlog waits unrendered, at it and ten times it; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
-//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs). A history (`twin/history.rs`, the TypeScript oracle's draw
+//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin pending [from] [count]`: each seed's own record answered over another writer's unlanded records, `twin/pending.rs`, which every history also runs). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
 //! written whole, keyed, landed, re-keyed) stored in its own store under
@@ -63,6 +63,7 @@ mod inserts;
 mod model;
 mod paged;
 mod pairs;
+mod pending;
 mod read;
 mod removed;
 mod sealed;
@@ -2881,6 +2882,25 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("pending") {
+        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let (from, count) = (number(1, 1), number(2, 1));
+        let (mut cases, mut failed) = (0, 0);
+        for seed in from..from.saturating_add(count) {
+            let (counted, failure) = pending::pending(seed);
+            cases += counted.cases;
+            if let Some(failure) = failure {
+                failed += 1;
+                println!("seed {seed}: {failure}");
+            }
+        }
+        println!("pending: {cases} case(s); {failed} failed");
+        return if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("followed") {
         return if followed::followed() {
             ExitCode::SUCCESS
@@ -3064,7 +3084,13 @@ pub fn run(args: &[String]) -> ExitCode {
             check: "paged",
             message,
         });
-        let Some(failure) = ran.failure.or(failed).or(cut).or(lost) else {
+        let (_, own) = pending::pending(seed);
+        let own = own.map(|message| Failure {
+            step: 0,
+            check: "pending",
+            message,
+        });
+        let Some(failure) = ran.failure.or(failed).or(cut).or(lost).or(own) else {
             continue;
         };
         let key = failure.shape(history.unstarted);

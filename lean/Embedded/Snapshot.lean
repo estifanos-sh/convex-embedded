@@ -603,15 +603,15 @@ theorem hold_keyed :
 
 /-! ## Carried rows
 
-An answer carries the rows its row's committed frontier names in one field
-(`docs/spec/fields/merge.yaml, Carried`). Held as landed, they are `prefix_needed`'s state: writer
+An answer that carried the rows its row's committed frontier names in one field would leave them
+held as landed in that field alone: `prefix_needed`'s state, writer
 1's counter 2 carried in `a` because the device's committed row there names it, writer 1's counter
 1, which wrote `b` alone, not landed. Closing the carried set by record (every field the record
 wrote) does not repair it: the gap is an earlier record in another field, and closing by the
 writer's prefix across the row's fields would carry unbounded history. So the device keeps its own
 record pending, as authored, until the feed lands it (`own_closed`): the landed cut stays closed
 and its own records stand on top whole; the committed version and every row it names arrive
-through the feed, in the row's cut. -/
+through the feed, in the row's cut (`docs/spec/fields/merge.yaml, Answered`). -/
 
 theorem carried_prefix : ¬ OneState gap (fun _ => 2) (fun _ => 0) := prefix_needed
 

@@ -611,7 +611,6 @@ const logged = async (
   const writing = new Writing(ctx.db, snapshot);
   const writer = new Writer(Bytes.of(args.writer));
   const committed: Committed[] = [];
-  const carried = new Map<string, Awaited<ReturnType<typeof Log.carried>>>();
   const rendered: {
     field: string;
     cuts: Cut[];
@@ -656,23 +655,6 @@ const logged = async (
     spent.add("prior", reading);
     return Log.closed(row, prior);
   };
-  const tainted = async (
-    { field }: { field: string },
-    row: Row,
-    at: number | undefined,
-    cap: string | undefined,
-    upTo: bigint | undefined,
-  ): Promise<void> => {
-    committed.push({ field, row: Bytes.buffer(row.encode()) });
-    if (upTo === undefined) return;
-    const capabilities = await admissions.capabilities();
-    if (capabilities.refusal(args.identity, field, upTo, cap) !== undefined) return;
-    const state = View.decode(
-      await ctx.runQuery(internal.fields.state, { field }, { useStaleSnapshot: true }),
-    );
-    const held = at === undefined ? state : state.union(View.of(admitted(at).frontier));
-    carried.set(field, await Log.carried(ctx.db, field, row, held, upTo));
-  };
   const appending = spent.now();
   for (const { step, ...named } of args.adopted)
     await writing.apply({ ...named, started: false }, step);
@@ -688,7 +670,7 @@ const logged = async (
   await fences.bump(Paged.decode(args.bump));
   for (const { compile, at, refused, cap, upTo, rendered: cuts, held, ...named } of args.fields) {
     if (compile !== undefined) {
-      const { row, cuts, log, passed } = await writing.head(
+      const { cuts, log, passed } = await writing.head(
         named,
         compile,
         [writer, dot],
@@ -697,7 +679,6 @@ const logged = async (
         at === undefined ? undefined : await closed(at, named.field),
       );
       if (args.rendering) await stamped(named.field, cuts, log, passed, held);
-      await tainted(named, row, at, cap, upTo);
     } else if (at === undefined)
       throw new ConvexError({
         code: "EMBEDDED_INVALID_ARGUMENT",
@@ -722,8 +703,6 @@ const logged = async (
         const { log, passed } = await writing.render(named, row, args.seq, tail);
         await stamped(named.field, cuts, log, passed, held);
       }
-      if (!View.of(row.frontier).same(View.of(admitted(at).frontier)))
-        await tainted(named, row, at, cap, upTo);
     }
   }
   spent.add("append", appending);
@@ -732,21 +711,6 @@ const logged = async (
   spent.add("settle", settling);
   return {
     ...answered,
-    ...(answered.fields === undefined
-      ? {}
-      : {
-          fields: answered.fields.map((held) => {
-            const { carried: rows, spent } = carried.get(held.field) ?? {
-              carried: [],
-              spent: [],
-            };
-            return {
-              ...held,
-              ...(rows.length === 0 ? {} : { carried: rows }),
-              ...(spent.length === 0 ? {} : { spent }),
-            };
-          }),
-        }),
     stamp: now,
     rendered,
     tails: [...tails].map(([field, tail]) => ({ field, tail: tail.fresh() })),
@@ -904,23 +868,6 @@ export const push = mutation({
     await admissions.close();
     spent.add("close", closing);
     return { records: out, ...spent.wire };
-  },
-});
-
-/** {@link Snapshot} */
-export const state = internalQuery({
-  get args() {
-    return { field: v.string() };
-  },
-  get returns() {
-    return v.bytes();
-  },
-  handler: async (ctx, { field }) => {
-    const root = await ctx.db
-      .query("fieldRoots")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .unique();
-    return root?.state ?? new View().bytes;
   },
 });
 
@@ -1440,7 +1387,7 @@ export const flip = mutation({
       ...(await Log.spelled(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
       refused: true,
     });
-    await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field, doc.row);
+    await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field);
     return true;
   },
 });

@@ -27,7 +27,7 @@ export const file = mutation({
         claim: `${counter}`,
         seed: new ArrayBuffer(16),
         outcome: "merge",
-        fields: [{ field: "straddle", logged: true }],
+        fields: [{ field: "straddle" }],
       });
     await receipts.close();
     await ctx.db.insert("admissions", { writer, readyThrough: records - 1, clock: 0, acked });
@@ -39,7 +39,7 @@ export const file = mutation({
 export const flip = mutation({
   args: { writer: v.string(), counter: v.number() },
   handler: async (ctx, { writer, counter }) => {
-    await new Receipts(ctx.db, writer).refuse(counter, "straddle", new ArrayBuffer(8));
+    await new Receipts(ctx.db, writer).refuse(counter, "straddle");
     return null;
   },
 });

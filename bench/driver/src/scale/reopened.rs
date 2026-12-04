@@ -852,17 +852,16 @@ impl Played {
                 calls
                     .others
                     .push(Self::names(record, &Writer::replica(OTHER)));
-                let carried = self.carry(&calls, writer, counter)?;
+                self.carry(&calls, writer, counter)?;
                 calls.unstated += self.logs(record, 100 + calls.stamp)?;
                 self.chain(&calls, writer)?;
-                let fields = self.carrying(&carried);
                 if calls.writer.is_some_and(|first| first != writer) {
                     let first = calls.writer.unwrap_or(writer);
                     let named = Self::names(record, &first);
                     calls.moved = Some(calls.moved.map_or(named, |held| held.min(named)));
                 }
                 answers.push(format!(
-                    r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[]{fields}}}"#,
+                    r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[]}}"#,
                     100 + calls.stamp
                 ));
             }
@@ -896,20 +895,17 @@ impl Played {
         Ok(unstated)
     }
 
-    fn carry(
-        &mut self,
-        calls: &Calls,
-        writer: Writer,
-        counter: i64,
-    ) -> Result<Vec<String>, String> {
+    /// Rows of other writers the deployment logs before `counter`'s answer, which its row names
+    /// and the feed alone brings (docs/spec/fields/merge.yaml, Answered).
+    fn carry(&mut self, calls: &Calls, writer: Writer, counter: i64) -> Result<(), String> {
         match (
             calls.then,
             calls.writer.filter(|first| *first != writer),
             counter,
         ) {
             (Then::Third, Some(_), 0) => self.third(),
-            (Then::Twin, Some(first), 1) => self.twin(first, &calls.spent),
-            _ => Ok(Vec::new()),
+            (Then::Twin, Some(first), 1) => self.copy(first, &calls.spent),
+            _ => Ok(()),
         }
     }
 
@@ -937,27 +933,10 @@ impl Played {
         self.copied(writer, 1, (&format!("{shown}Y"), 5000 + at * 8), spent)
     }
 
-    fn carrying(&self, carried: &[String]) -> String {
-        if carried.is_empty() {
-            return String::new();
-        }
-        let own = self.log.last().cloned().unwrap_or_default();
-        let carried = carried
-            .iter()
-            .map(|row| format!(r#"{{"$bytes":"{row}"}}"#))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            r#","fields":[[{{"field":"{}","row":{{"$bytes":"{own}"}},"carried":[{carried}]}}]]"#,
-            storage::reference("notes", ROW, "body")
-        )
-    }
-
-    /// docs/spec/fields/merge.yaml, Carried
-    fn third(&mut self) -> Result<Vec<String>, String> {
+    /// docs/spec/fields/merge.yaml, Answered: a third writer's rows.
+    fn third(&mut self) -> Result<(), String> {
         let writer = Writer::replica(THIRD);
         let mut fold = Fold::new(Kind::Rich, Fold::TOP);
-        let mut carried = Vec::new();
         for counter in 1..=3 {
             let frontier = fold.frontier();
             let ops = fold
@@ -976,25 +955,9 @@ impl Played {
                 ops,
             };
             fold.apply(&row).map_err(|error| error.to_string())?;
-            let row = super::driver::base64(&row.encode());
-            self.log.push(row.clone());
-            carried.push(row);
+            self.log.push(super::driver::base64(&row.encode()));
         }
-        Ok(carried)
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Copies
-    fn twin(&mut self, first: Writer, spent: &[(Writer, u64)]) -> Result<Vec<String>, String> {
-        self.copy(first, spent)?;
-        Ok(self
-            .log
-            .iter()
-            .filter(|row| {
-                Row::decode(&super::driver::unbase64(row))
-                    .is_ok_and(|row| row.writer == first && row.counter > 1)
-            })
-            .cloned()
-            .collect())
+        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Copies: the live copy's next row over the whole log.

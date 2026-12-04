@@ -909,25 +909,16 @@ pub struct RemoteSettlementWrite {
     pub observed: Option<i64>,
 }
 
-/// One field an answer names (docs/spec/fields/log.yaml, Answered): no `row` refuses the device's,
-/// a `row` replaces it, and `carried` and `spent` are what that row names the device lacks.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct FieldAnswer {
-    pub field: String,
-    pub row: Option<Vec<u8>>,
-    pub carried: Vec<Vec<u8>>,
-    pub spent: Vec<(Vec<u8>, u64)>,
-}
-
 /// docs/spec/fields/log.yaml, Answered
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettledRows {
-    /// Each row stands under `stamp`, but for those `named` by `fieldRef`: a head row under the
-    /// record's dot, or none when the row was refused. `archives` when the deployment's run
-    /// wrote otherwise than the device's: each row the device wrote keeps a revision.
+    /// Each row stands under `stamp`, held as its device authored it until the feed lands it
+    /// (docs/spec/fields/merge.yaml, Answered), but for the fields `refused` names by `fieldRef`.
+    /// `archives` when the deployment's run wrote otherwise than the device's: each row the
+    /// device wrote keeps a revision.
     Stamped {
         stamp: u64,
-        named: Vec<FieldAnswer>,
+        refused: Vec<String>,
         archives: bool,
     },
     /// The record was refused, with the application's data when it threw some;

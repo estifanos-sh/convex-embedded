@@ -1042,8 +1042,8 @@ pub struct RecordAnswer {
     pub same: Vec<std::ops::Range<usize>>,
     /// docs/spec/fields/log.yaml, Stamped
     pub stamp: Option<u64>,
-    /// docs/spec/fields/log.yaml, Answered
-    pub named: Vec<storage::FieldAnswer>,
+    /// docs/spec/fields/log.yaml, Answered: the fields whose rows the record's push refused.
+    pub refused: Vec<String>,
     /// The verdict of each held field the record wrote, in the record's order
     /// (`arch/writers/wcutover-wire.md`, Push, the answer).
     pub held: Vec<crate::held::Verdict>,
@@ -1148,7 +1148,7 @@ impl RecordAnswer {
         let same = same(&wire.paged("same")?, record.rows.len())?;
         once(&authoritative, &same)?;
         let stamp = wire.optional_count("stamp")?;
-        let named = Self::named(wire.paged("fields")?)?;
+        let refused = Self::refused_fields(wire.paged("fields")?)?;
         let held = each(wire.paged("held")?, held_verdict)?;
         let mut answer = Self {
             outcome: Answer::Applied(Verdict::None),
@@ -1163,7 +1163,7 @@ impl RecordAnswer {
             authoritative,
             same,
             stamp,
-            named,
+            refused,
             held,
         };
         if let Some(effects) = wire.present("effects") {
@@ -1192,44 +1192,10 @@ impl RecordAnswer {
         Ok(answer)
     }
 
-    fn named(items: Vec<&[u8]>) -> RemoteResult<Vec<storage::FieldAnswer>> {
+    /// docs/spec/fields/merge.yaml, Answered: an answer names a field only to refuse its row.
+    fn refused_fields(items: Vec<&[u8]>) -> RemoteResult<Vec<String>> {
         each(items, |answered| {
-            let answered = Spans::exact(
-                answered,
-                "answered field",
-                &["field", "row", "carried", "spent"],
-            )?;
-            let field = answered.string("field")?;
-            let row = match answered.present("row") {
-                None | Some([::value::Tag::FALSE]) => None,
-                Some(_) => Some(
-                    answered
-                        .bytes("row")
-                        .map_err(|_| answered.invalid("row", "bytes or false"))?,
-                ),
-            };
-            let carried = match answered.listed("carried")? {
-                None => Vec::new(),
-                Some(rows) => each(rows, |row| match Value::decode(row) {
-                    Ok(Value::Bytes(row)) => Ok(row),
-                    _ => Err(RemoteError::protocol(
-                        "embedded:push answered field's carried row is not bytes",
-                    )),
-                })?,
-            };
-            let spent = match answered.listed("spent")? {
-                None => Vec::new(),
-                Some(rows) => each(rows, |entry| {
-                    let entry = Spans::exact(entry, "spent row", &["writer", "counter"])?;
-                    Ok((entry.bytes("writer")?, entry.count("counter")?))
-                })?,
-            };
-            Ok(storage::FieldAnswer {
-                field,
-                row,
-                carried,
-                spent,
-            })
+            Spans::exact(answered, "answered field", &["field"])?.string("field")
         })
     }
 

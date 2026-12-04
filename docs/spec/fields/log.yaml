@@ -264,9 +264,7 @@ Snapshot:
     handed there (Shown), and a render stands only on the transaction's snapshot, rendered
     again in the transaction on an older one. Nothing reads its own
     transaction through a bound at its snapshot, and a nested write hands its rows, what it showed
-    and its digest up, as a record's view hands its push the adoption it compiled (Adopted). What an
-    answer carries (fields/merge.yaml, Carried) is measured from the state on the stale snapshot too: a state only rises, so an older
-    one, or one a fold raised after it, names only rows the device is then handed again and holds by their dots. Convex counts a read on the snapshot against that query
+    and its digest up, as a record's view hands its push the adoption it compiled (Adopted). Convex counts a read on the snapshot against that query
     alone, never its transaction, so a push's room counts only what its transaction read, and a
     run's `getTransactionMetrics` adds the documents and ranges each read there spent before it in
     its push, its nested calls' among them, as the reads they stand for; a view read again in the
@@ -1272,11 +1270,11 @@ Bounded:
 
 Answered:
   rule: >-
-    A record's answer names a field whose row did not stand as authored: with `row`, the row its head
-    write folded under the record's dot; with `row: false`, the device's row was refused, and a
-    merge naming it so keeps the `rejected` revision Flipped does. A record whose rows stood answers
-    no field.
-  from: [Written, Refused, Flipped]
+    A record's answer names each field whose row was refused, and a merge naming it so keeps the
+    `rejected` revision Flipped does. A row that stood, or one its head write folded under the
+    record's dot, it names not: the device holds its row as authored until the feed lands the
+    committed one (fields/merge.yaml, Answered).
+  from: [Written, Refused, Flipped, fields/merge.Answered]
 
 Feed:
   rule: >-
@@ -1707,7 +1705,7 @@ Settled:
     doubling back. Every limit a settle meets is met inside a call it set limits on, so it ends in a
     successor or in Wedged. The flip is sound because a flipped row is not
     yet shown, so no feed's cursor has passed it: the feed answers the flag, and a device, holding
-    every row, its own and any an answer carried, until the log answers it (fields/merge.yaml, Pending),
+    every row it authored until the log answers it (fields/merge.yaml, Pending),
     drops the row and keeps its own write as a `rejected` revision, a bound reaching it whether or
     not the fold wrote a row (Reread); one that holds no such row spends
     the counter. A later row naming it is spent over or flips in its turn. So concurrent growth past a document ends at the row that crossed it, typed, and never wedges.
@@ -1978,11 +1976,11 @@ Wedged:
 
 Answer:
   rule: >-
-    A device holds each row it authored or an answer carried until the log answers it: the feed's
+    A device holds each row it authored until the log answers it: the feed's
     row settles it at the feed's stamp, replacing it if the row differs, and the feed's refused row
-    takes it out of the fold, spending its counter. A push's answer only names what stands or is
-    replaced, so the device writes no settled state outside the row's own arrival.
-  from: [Feed, Refused, fields/merge.Pending, fields/merge.Carried, principles.OnePath]
+    takes it out of the fold, spending its counter. A push's answer only names what it refused, so
+    the device writes no settled state outside the row's own arrival.
+  from: [Feed, Refused, fields/merge.Pending, fields/merge.Answered, principles.OnePath]
 
 Flipped:
   rule: >-

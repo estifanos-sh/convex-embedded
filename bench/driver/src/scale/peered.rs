@@ -916,7 +916,7 @@ fn own_chain(dir: &Path, k: usize, shape: Shape, fate: Fate) -> Result<usize, Fa
             member.merged(&sent_s0)?;
             member.feed(vec![(&head, false)])?;
         }
-        Fate::Refused | Fate::Unlogged => member.named(&sent_s0, None)?,
+        Fate::Refused | Fate::Unlogged => member.named(&sent_s0)?,
     }
     seen.push(member.value()?);
     let head = model.run(None, (&row_s1.writer, row_s1.counter), 2_000_000, &s1)?;
