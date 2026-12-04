@@ -1,0 +1,383 @@
+import SwiftUI
+import UIKit
+
+/// The page's title and its first paragraph as one text input, as Apple Notes shows a note's title
+/// and the body under it: Enter in the title opens a line under it in the same input, so the
+/// keyboard keeps the caret and every key typed after it.
+struct LeadField: UIViewRepresentable {
+  let page: PageModel
+
+  func makeCoordinator() -> Lead { Lead(title: page.title, body: page.body) }
+
+  func makeUIView(context: Context) -> LeadTextView { context.coordinator.input }
+
+  func updateUIView(_ view: LeadTextView, context: Context) {
+    view.isEditable = page.editable
+    context.coordinator.render()
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, uiView: LeadTextView, context: Context) -> CGSize? {
+    guard let width = proposal.width else { return nil }
+    return CGSize(width: width, height: uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+  }
+}
+
+final class LeadTextView: UITextView {
+  let hint = UILabel()
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    hint.sizeToFit()
+    hint.frame.origin = .zero
+  }
+}
+
+/// The lead field's text as the page holds it. Its first line is the title, written as
+/// `pages:editTitle` (or `pages:sealTitle`) with the title the field showed as its base; its second,
+/// when the page's first top-level block is a paragraph (`Body.head`), is that block, each
+/// keystroke a `blocks:type` of it. A newline typed in the title makes each new line a paragraph
+/// at the top of the body, the first of them the second line; Enter in the second line splits that
+/// block and the caret moves to the new one, as in any block; removing the newline between the two
+/// lines joins the block's text onto the title, its children moving up to the top level. Every
+/// keystroke is handed to the client as it is typed; one typed in a line whose insert has not
+/// returned its id yet is written, in order, as soon as it has.
+@MainActor
+final class Lead: NSObject, UITextViewDelegate {
+  let input = LeadTextView()
+  private let title: Title
+  private let body: Body
+  /// The text the input showed before its latest change.
+  private var shown = ""
+  /// The range of the shown text the input is replacing, and with what.
+  private var change: (range: NSRange, text: String)?
+  /// A paragraph this field inserted as its second line, shown from its keys until it is the head.
+  private var made: Made?
+  /// Heads this field joined onto the title, left out until their removal lands.
+  private var joined: Set<String> = []
+  /// Whether Enter in the second line is moving the caret to the block it split off.
+  private var splitting = false
+
+  private struct Made {
+    var id: String?
+    var text: String
+    var keys: [(base: String, text: String)] = []
+    var join = false
+  }
+
+  init(title: Title, body: Body) {
+    self.title = title
+    self.body = body
+    super.init()
+    input.delegate = self
+    input.isScrollEnabled = false
+    input.backgroundColor = .clear
+    input.textContainer.lineFragmentPadding = 0
+    input.textContainerInset = .zero
+    input.adjustsFontForContentSizeCategory = true
+    input.smartDashesType = .no
+    input.autocapitalizationType = .sentences
+    input.accessibilityLabel = "Page title"
+    input.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    input.hint.text = "Untitled"
+    input.hint.font = Self.titleFont
+    input.hint.textColor = .placeholderText
+    input.hint.isUserInteractionEnabled = false
+    input.addSubview(input.hint)
+    input.typingAttributes = Self.titled
+    title.changed = { [weak self] in self?.render() }
+    body.changed = { [weak self] in self?.render() }
+    body.leadCaret = { [weak self] at, typing in self?.caret(at, typing) }
+    body.leadShown = { [weak self] id in self?.rich(id) }
+    body.lead = { [weak self] text, at in self?.type(text, at: at) }
+    render()
+  }
+
+  private static var titleFont: UIFont { Figtree.font(Theme.sizeDisplay, .bold, .largeTitle) }
+
+  private static var titled: [NSAttributedString.Key: Any] {
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.paragraphSpacing = Theme.spaceSm
+    return [
+      .font: titleFont, .foregroundColor: Theme.UI.contentPrimary, .kern: Theme.sizeDisplay * Theme.trackingDisplay,
+      .paragraphStyle: paragraph,
+    ]
+  }
+
+  /// The head the field shows: the body's, unless this field joined it onto the title.
+  private var head: String? {
+    guard let head = body.head, !joined.contains(head) else { return nil }
+    return head
+  }
+
+  /// The text before the first newline and the text after it, if any.
+  private static func lines(_ text: String) -> (title: String, line: String?) {
+    guard let at = text.firstIndex(of: "\n") else { return (text, nil) }
+    return (String(text[..<at]), String(text[text.index(after: at)...]))
+  }
+
+  // MARK: Showing
+
+  /// Shows the title and the head as the page holds them, except a part with a keystroke still to
+  /// land, which shows its keys.
+  func render() {
+    if let id = made?.id, body.head == id, made?.keys.isEmpty == true { made = nil }
+    joined = joined.filter { body.rows[$0] != nil }
+    guard input.markedTextRange == nil else { return }
+    let editing = input.isFirstResponder
+    let now = input.attributedText ?? NSAttributedString()
+    let parts = Self.lines(now.string)
+    let titleLength = (parts.title as NSString).length
+    let rendered = NSMutableAttributedString(string: title.draft, attributes: Self.titled)
+    if let made, !made.join {
+      rendered.append(NSAttributedString(string: "\n" + made.text, attributes: Typeset.attributes([:], "paragraph", Typeset.base)))
+    } else if let head, let row = body.rows[head] {
+      rendered.append(NSAttributedString(string: "\n", attributes: Typeset.attributes([:], "paragraph", row.props)))
+      if editing, body.typing(head), let line = parts.line {
+        let length = (Self.lines(line).title as NSString).length
+        rendered.append(now.attributedSubstring(from: NSRange(location: titleLength + 1, length: length)))
+      } else {
+        rendered.append(Typeset.attributed(row.content, "paragraph", row.props))
+      }
+    }
+    input.hint.isHidden = !title.draft.isEmpty
+    guard !now.isEqual(to: rendered) else { return }
+    if editing {
+      let selection = TextCell.mapped(input.selectedRange, from: now.string, to: rendered.string)
+      input.attributedText = rendered
+      input.selectedRange = selection
+    } else {
+      input.attributedText = rendered
+    }
+    shown = EditorController.owned(rendered.string)
+    typing()
+    input.invalidateIntrinsicContentSize()
+  }
+
+  /// The head's rich text as the field shows it, for a private block's write.
+  private func rich(_ id: String) -> Rich? {
+    guard id == made?.id || (made == nil && id == head) else { return nil }
+    let storage = input.textStorage
+    let parts = Self.lines(storage.string)
+    guard parts.line != nil else { return nil }
+    let start = (parts.title as NSString).length + 1
+    let text = EditorController.owned(parts.line ?? "")
+    var marks: [Mark] = []
+    var scalar = 0
+    storage.enumerateAttribute(.marks, in: NSRange(location: start, length: storage.length - start)) { value, range, _ in
+      let run = (storage.string as NSString).substring(with: range).unicodeScalars.count
+      for (key, value) in (value as? Marks)?.values ?? [:] {
+        marks.append(Mark(from: scalar, to: scalar + run, key: key, value: value))
+      }
+      scalar += run
+    }
+    return Rich(text: text, marks: marks)
+  }
+
+  /// Puts the caret at `at` in the second line and types `typed` there.
+  private func caret(_ at: Int, _ typed: String) {
+    splitting = false
+    render()
+    if !input.isFirstResponder { input.becomeFirstResponder() }
+    let parts = Self.lines(shown)
+    let start = (parts.title as NSString).length + 1
+    let length = (shown as NSString).length
+    input.selectedRange = NSRange(location: min(length, start + at), length: 0)
+    if !typed.isEmpty { input.insertText(typed) }
+  }
+
+  /// Types `text` at `at`, else at the caret, which starts at the title's end.
+  private func type(_ text: String, at: Int?) {
+    if !input.isFirstResponder {
+      input.becomeFirstResponder()
+      input.selectedRange = NSRange(location: (Self.lines(shown).title as NSString).length, length: 0)
+    }
+    if let at { input.selectedRange = NSRange(location: min(at, (shown as NSString).length), length: 0) }
+    for character in text {
+      if character == "⌫" { input.deleteBackward() } else { input.insertText(String(character)) }
+    }
+  }
+
+  /// The title's look on the first line, the body's on the second.
+  private func typing() {
+    let titleLength = (Self.lines(shown).title as NSString).length
+    if input.selectedRange.location <= titleLength {
+      input.typingAttributes = Self.titled
+    } else if input.selectedRange.location == titleLength + 1 {
+      input.typingAttributes = Typeset.attributes([:], "paragraph", head.flatMap { body.rows[$0]?.props } ?? Typeset.base)
+    }
+  }
+
+  // MARK: Typing
+
+  func textViewDidChangeSelection(_ textView: UITextView) {
+    typing()
+  }
+
+  func textViewDidEndEditing(_ textView: UITextView) {
+    splitting = false
+    render()
+  }
+
+  func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+    if splitting {
+      body.keyboard?(text)
+      return false
+    }
+    let parts = Self.lines(shown)
+    let titleLength = (parts.title as NSString).length
+    if text == "\n", parts.line != nil, made == nil, range.location > titleLength {
+      if range.length > 0 {
+        input.textStorage.replaceCharacters(in: range, with: "")
+        change = (range, "")
+        textViewDidChange(input)
+      }
+      guard let rich = rich(head ?? "") else { return false }
+      splitting = true
+      body.enterHead?(range.location - titleLength - 1, rich)
+      return false
+    }
+    change = (range, text)
+    return true
+  }
+
+  func textViewDidChange(_ textView: UITextView) {
+    let text = EditorController.owned(input.text ?? "")
+    let before = shown
+    shown = text
+    let edit = change ?? Self.edit(before, text)
+    change = nil
+    guard input.markedTextRange == nil || before != text else { return }
+    let was = Self.lines(before)
+    let parts = text.components(separatedBy: "\n")
+    let separator = was.line == nil ? nil : (was.title as NSString).length
+    let caret = edit.range.location + (edit.text as NSString).length
+    if let separator, edit.range.location <= separator, edit.range.location + edit.range.length > separator {
+      join()
+      top(parts, keeping: false)
+      render()
+      input.selectedRange = NSRange(location: min(caret, (shown as NSString).length), length: 0)
+    } else if let separator, let line = was.line, edit.range.location > separator {
+      second(base: line, text: parts.count > 1 ? parts[1] : "")
+      if parts.count > 2 { below(Array(parts.dropFirst(2))) }
+    } else {
+      top(parts, keeping: separator != nil)
+    }
+    render()
+    typing()
+  }
+
+  /// The range of `before` that `after` replaced, and its replacement, when the input did not say.
+  private static func edit(_ before: String, _ after: String) -> (range: NSRange, text: String) {
+    let was = before as NSString
+    let now = after as NSString
+    var prefix = 0
+    while prefix < was.length, prefix < now.length, was.character(at: prefix) == now.character(at: prefix) { prefix += 1 }
+    var suffix = 0
+    while suffix < was.length - prefix, suffix < now.length - prefix,
+      was.character(at: was.length - 1 - suffix) == now.character(at: now.length - 1 - suffix)
+    {
+      suffix += 1
+    }
+    return (
+      NSRange(location: prefix, length: was.length - prefix - suffix),
+      now.substring(with: NSRange(location: prefix, length: now.length - prefix - suffix))
+    )
+  }
+
+  /// The lines of the text up to the head's: the first is the title, each other a new paragraph at
+  /// the top of the body.
+  private func top(_ parts: [String], keeping head: Bool) {
+    let lines = head ? Array(parts.dropLast()) : parts
+    title.type(lines.first ?? "")
+    let fresh = Array(lines.dropFirst())
+    guard let first = fresh.first else { return }
+    made = Made(text: first)
+    Task {
+      var after: String?
+      for (index, text) in fresh.enumerated() {
+        guard
+          let id = await body.send("blocks:insert", [
+            "space": .string(body.space), "page": .string(body.page), "parent": .null,
+            "after": after.map(JSON.string) ?? .null, "type": .string("paragraph"), "props": .object(Typeset.base),
+            "text": .string(text),
+          ])
+        else {
+          if index == 0 { made = nil }
+          render()
+          return
+        }
+        if index == 0 { landed(id) }
+        after = id
+      }
+    }
+  }
+
+  /// The paragraph made as the second line has its id: the keys typed into it are written now.
+  private func landed(_ id: String) {
+    guard var held = made else { return }
+    held.id = id
+    for key in held.keys { body.type(id, base: key.base, text: key.text) }
+    held.keys = []
+    made = held
+    if held.join {
+      made = nil
+      retire(id)
+    }
+    render()
+  }
+
+  /// A keystroke in the second line.
+  private func second(base: String, text: String) {
+    if var held = made {
+      held.text = text
+      if let id = held.id {
+        body.type(id, base: base, text: text)
+      } else {
+        held.keys.append((base, text))
+      }
+      made = held
+    } else if let head {
+      body.type(head, base: base, text: text)
+    }
+  }
+
+  /// Lines typed or pasted after the second: new paragraphs after the head, in order.
+  private func below(_ lines: [String]) {
+    guard let start = made?.id ?? head else { return }
+    Task {
+      var after = start
+      for text in lines {
+        guard
+          let id = await body.send("blocks:insert", [
+            "space": .string(body.space), "page": .string(body.page), "parent": .null,
+            "after": .string(after), "type": .string("paragraph"), "props": .object(Typeset.base),
+            "text": .string(text),
+          ])
+        else { return }
+        after = id
+      }
+    }
+  }
+
+  /// The newline under the title went: the head's text joined the title, and the head leaves.
+  private func join() {
+    if var held = made {
+      if let id = held.id {
+        made = nil
+        retire(id)
+      } else {
+        held.join = true
+        made = held
+      }
+      return
+    }
+    if let head { retire(head) }
+  }
+
+  /// Moves `id`'s children up to the top level after it, keeping their order, and removes it.
+  private func retire(_ id: String) {
+    joined.insert(id)
+    for child in (body.nested[id] ?? []).reversed() { body.post("blocks:outdent", ["id": .string(child)]) }
+    body.post("blocks:remove", ["ids": .array([.string(id)])])
+  }
+}

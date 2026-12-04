@@ -26,7 +26,7 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
             client.mutation("pages:editTitle", mapOf("id" to id, "title" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
         }
     }
-    val body = Body(scope, client, id, space, private)
+    val body = Body(scope, client, id, space, private, title)
 
     /** The page's revisions, held while it is open so a refused write is told as it lands. */
     val revisions = client.live<PageResult<Revision>>(
@@ -44,7 +44,10 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
     private var refused: Set<String>? = null
 
     init {
-        entry.changed = { entry.value?.page?.let { title.read(it.name) } }
+        entry.changed = {
+            entry.value?.page?.let { title.read(it.name) }
+            body.titled()
+        }
         revisions.changed = { told() }
     }
 

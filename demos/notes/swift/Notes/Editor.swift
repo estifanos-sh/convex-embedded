@@ -33,6 +33,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var lines: [Line] = []
   private var places: [String: Int] = [:]
   private var walks = 0
+  /// The head the list left out at its last answer: the lead field shows it.
+  private var hidden: String?
   private var items: [String: String] = [:]
   private weak var active: BlockTextView?
   /// Where the caret goes once the block a structural intent made or kept is laid out.
@@ -136,14 +138,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       guard let self, let input = self.field(id) else { return nil }
       return self.shown(input)
     }
-    content.focusStart = { [weak self] in
-      guard let self else { return }
-      guard let first = self.lines.first(where: { Self.shape(self.content.rows[$0.id]) == .text }) else {
-        if self.content.whole { self.append() }
-        return
-      }
-      focus(first.id, at: 0)
-    }
+    content.enterHead = { [weak self] at, rich in self?.enter(head: at, rich) }
     watchKeystrokes()
     answer(Set(content.rows.keys))
   }
@@ -187,10 +182,12 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// The rows answered: the list takes their order, and each block whose row changed shows it again.
   private func answer(_ changed: Set<String>) {
-    let next = content.lines
+    let head = content.head
+    let next = content.lines.filter { $0.id != head }
     var stale = changed
     if let active { stale.insert(active.id) }
-    let resumed = walks == content.walks && next.count >= lines.count
+    let resumed = walks == content.walks && next.count >= lines.count && head == hidden
+    hidden = head
     walks = content.walks
     if resumed || (next.count == lines.count && zip(next, lines).allSatisfy { $0.id == $1.id }) {
       let from = lines.count
@@ -246,8 +243,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         refill(line.id)
       }
     }
-    empty.isHidden = !lines.isEmpty || !content.whole
-    if let target, places[target.id] == nil, !content.follows(target.id) {
+    empty.isHidden = !lines.isEmpty || !content.whole || head != nil
+    if let target, places[target.id] == nil, !content.follows(target.id), target.id != head {
       self.target = nil
       release()
     }
@@ -293,7 +290,15 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// Puts the caret where `target` asks, once its block is laid out, and types what was held.
   private func land() {
-    guard let target, let index = places[target.id] else { return }
+    guard let target else { return }
+    if target.id == content.head, places[target.id] == nil, let caret = content.leadCaret {
+      self.target = nil
+      let typing = held
+      held = ""
+      caret(target.at, typing)
+      return
+    }
+    guard let index = places[target.id] else { return }
     let path = IndexPath(item: index, section: 0)
     if collection.cellForItem(at: path) == nil {
       collection.scrollToItem(at: path, at: .centeredVertically, animated: false)
@@ -651,6 +656,25 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     }
   }
 
+  /// Enter at the UTF-16 offset `at` of the head, which the lead field shows as `rich`: the head
+  /// keeps the text before it, a new paragraph after it the rest, and the caret moves there.
+  private func enter(head at: Int, _ rich: Rich) {
+    guard let id = content.head, let row = row(id) else { return }
+    let props = Kind.all[0].props(keeping: row.props)
+    let tail = Typeset.tail(rich, from: at)
+    restructure { [content] in
+      guard
+        let made = await content.send("blocks:split", [
+          "id": .string(id), "at": .number(Double(at)),
+          "next": .object(["type": .string("paragraph"), "props": .object(props)]),
+          "base": .string(rich.text),
+        ])
+      else { return (id, at) }
+      if !tail.marks.isEmpty, !content.sealed { content.post("blocks:edit", ["id": .string(made), "content": tail.json]) }
+      return (made, 0)
+    }
+  }
+
   /// The input showing `id`: the one being edited, or a visible cell's.
   private func field(_ id: String) -> BlockTextView? {
     if let active, active.id == id { return active }
@@ -684,7 +708,16 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       ])
       return true
     }
-    guard let index = places[id], index > 0 else { return true }
+    guard let index = places[id] else { return true }
+    guard index > 0 else {
+      guard let head = content.head, let text = self.row(head)?.content.text else { return true }
+      let caret = ((content.leadShown?(head)?.text ?? text) as NSString).length
+      restructure { [content] in
+        await content.send("blocks:merge", ["id": .string(id), "into": .string(head)])
+        return (head, caret)
+      }
+      return true
+    }
     let before = lines[index - 1]
     switch Self.shape(self.row(before.id)) {
     case .rule:

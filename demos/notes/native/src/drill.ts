@@ -5,6 +5,7 @@ import { Platform, Settings } from "react-native";
 import type { Account } from "./account";
 import type { Bodies } from "./bodies";
 import type { Block, Body } from "./body";
+import type { Lead } from "./lead";
 import type { Navigator } from "./navigator";
 
 import { solid } from "../../lib/kinds";
@@ -17,10 +18,9 @@ import type { Space } from "../../lib/workspace";
  * editor's writes, as the Swift and Android apps' drills do (`demos/notes/swift/Notes/Drill.swift`):
  * `name:<name>` signs in; `space:<kind>` makes a `shared` or `private` space, its home page blank;
  * `burst:<page>:<text>` types `text` at the end of the page's last block of
- * text, a key a frame, waiting for no write; `enter:<page>:<text>` opens the page, presses Enter
- * in its title and types `text` into the block that takes the caret; `title:<page>:<text>` does the
- * same from the first frame, each key into the input with the caret, the title until that block
- * takes it. Steps are joined by `,`, the
+ * text, a key a frame, waiting for no write; `open:<page>` opens the page; `enter:<page>:<text>`
+ * opens it, presses Enter at the end of its title and types `text` on the line that opens there, a
+ * key a frame, all in the one field ({@link Lead}). Steps are joined by `,`, the
  * text percent-encoded; a page step waits for the workspace to hold the page. An iOS simulator, which
  * opens no link without a tap, passes the steps as the launch argument `-drill <steps>`, encoded
  * once more: the argument is read as a property list, which takes a `:` for a path.
@@ -75,20 +75,14 @@ export class Drill {
         ? space.space.home
         : space?.space.pages.find((node) => node.page === id)?.page;
     if (space === undefined || page === undefined) return;
-    if (verb === "enter" || verb === "title") this.navigator.open(space.space._id, page, false);
+    if (verb === "enter" || verb === "open") this.navigator.open(space.space._id, page, false);
+    if (verb === "open") return;
     const body = bodies.open(space.space._id, page, space.space.kind === "private");
     await until(body.loaded, (loaded) => loaded);
     if (verb === "burst") {
       const block = last(body);
       if (block !== undefined) await keys(body, () => block, text);
-    } else if (verb === "enter") {
-      body.start();
-      await until(body.focused, (focused) => focused !== null);
-      await keys(body, () => body.focusedBlock(), text);
-    } else if (verb === "title") {
-      body.start();
-      await entered(body, text);
-    }
+    } else if (verb === "enter") await entered(body.lead, text);
   }
 }
 
@@ -114,16 +108,13 @@ async function keys(body: Body, target: () => Block | undefined, text: string): 
   }
 }
 
-/**
- * Types `text` right after Enter in a blank title, one key a frame, as a keyboard hands each to the
- * input with the caret: the title until a block takes it, then that block.
- */
-async function entered(body: Body, text: string): Promise<void> {
-  let title = "";
-  for (const key of Array.from(text)) {
-    const block = body.focusedBlock();
-    if (block !== undefined) body.typed(block, block.text + key);
-    else if (body.hold("", title + key)) title += key;
+/** Enter at the end of the title, then `text`, one key a frame, as a keyboard hands each over. */
+async function entered(lead: Lead, text: string): Promise<void> {
+  for (const key of ["\n", ...Array.from(text)]) {
+    const shown = lead.text;
+    const at = key === "\n" ? lead.lines.get().title.length : shown.length;
+    lead.select(at);
+    lead.change(shown.slice(0, at) + key + shown.slice(at));
     await new Promise<number>((resolve) => requestAnimationFrame(resolve));
   }
 }

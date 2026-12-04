@@ -9,6 +9,7 @@ import type { TextInput } from "react-native";
 
 import { client } from "./client";
 import { device, type Picked } from "./device";
+import { Lead } from "./lead";
 
 /** Where a page's writes stand: all answered, some still owed, or one refused. */
 export type DocumentSaveState = "saved" | "queued" | "error";
@@ -164,7 +165,7 @@ function message(error: unknown): string {
 }
 
 /** A private space, whose blocks the editor writes whole ({@link Written}). */
-type Private = { readonly space: Id<"spaces">; readonly written: Written };
+export type Private = { readonly space: Id<"spaces">; readonly written: Written };
 
 export class Block {
   readonly key: string;
@@ -344,11 +345,12 @@ export class Body {
   readonly saving = new Signal<DocumentSaveState>("saved");
   readonly failure = new Signal<string | null>(null);
   readonly refused = new Signal<unknown>(undefined);
-  /** The keys typed in the title that Enter there is moving to a block, shown after its draft. */
-  readonly ahead = new Signal("");
+  /** The page's first top-level block while it is a paragraph: the second line of the {@link Lead}. */
+  readonly head = new Signal<Block | undefined>(undefined);
+  readonly lead: Lead;
   readonly previews = new Map<string, string>();
   readonly heights = new Map<string, number>();
-  reveal: ((index: number) => void) | undefined;
+  reveal: ((key: string) => void) | undefined;
 
   readonly #blocks = new Map<BlockId, Block>();
   readonly #disclosed = new Map<BlockId, () => void>();
@@ -369,19 +371,6 @@ export class Body {
   #serial: Promise<unknown> = Promise.resolve();
   #running = 0;
   #focusing: { id: BlockId; caret: Caret } | undefined;
-  /**
-   * Keys typed in the title since Enter there ({@link start}): held while the caret moves, typed at
-   * the start of the block that takes it, and the hold ends once that block has them and the title
-   * has let go of the caret, after which no key is still on its way to the title.
-   */
-  #title: { keys: string; block: Block | undefined; blurred: boolean } | undefined;
-  /**
-   * Keys a hold typed at the start of a block whose input may not show them yet: a change the
-   * input reports without them was made over its text before they were laid in.
-   */
-  #inserted: { block: Block; keys: string } | undefined;
-  /** Whether the title has the caret. */
-  #titled = false;
   #copied: Row[] = [];
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
@@ -395,6 +384,7 @@ export class Body {
     sealed: boolean,
   ) {
     this.#sealed = sealed ? { space, written: new Written() } : null;
+    this.lead = new Lead(this, this.#sealed);
     this.#pages = new Pages(
       (paginationOpts: PaginationOptions) =>
         new Opening(client.watchQuery(api.pages.blocks, { id: page, paginationOpts })),
@@ -422,17 +412,27 @@ export class Body {
       body.#whole();
     };
     const row = client.watchQuery(api.pages.get, { id: page });
+    const readTitle = (): void => {
+      try {
+        const read = row.localQueryResult();
+        if (read) body.lead.read(read.page.sealed ?? read.page.title);
+      } catch {
+        return;
+      }
+    };
     body.#stops.push(
-      row.onUpdate(() => undefined),
+      row.onUpdate(readTitle),
       outline.onUpdate(readOutline),
       body.#pages.subscribe(() => body.#paged()),
     );
     readOutline();
+    readTitle();
     return body;
   }
 
   close(): void {
     for (const stop of this.#stops.splice(0)) stop();
+    this.lead.close();
     for (const made of this.#made.values()) made.stop();
     this.#made.clear();
     this.#pages.close();
@@ -599,15 +599,30 @@ export class Body {
     if (cut !== undefined) laid.walked.length = cut;
     const next = this.#kept(was, laid.walked, laid.seen, laid.hidden, keyed);
     this.#laid = next === laid.walked && cut === undefined ? laid : undefined;
+    this.#headed();
     if (next.length === was.length && next.every((entry, at) => entry === was[at])) return;
     this.#index = new Map(next.map((entry, at) => [entry.id, at]));
     this.entries.write(next);
+  }
+
+  #headed(): void {
+    const first = this.#order?.[0];
+    const block = first === undefined ? undefined : this.#blocks.get(first);
+    // An order whose first block has not loaded (a refiled head's hosted row) is not a page
+    // without a head: dropping the line under the title would collapse the caret on it.
+    if (first !== undefined && block === undefined) return;
+    this.head.write(block?.row.type === "paragraph" ? block : undefined);
+    const focusing = this.#focusing;
+    if (focusing === undefined || !this.lead.holds(focusing.id)) return;
+    this.#focusing = undefined;
+    this.lead.focus(focusing.caret.start, focusing.caret.end);
   }
 
   #resume(laid: Laid): void {
     const was = laid.walked;
     laid.walked = was.slice();
     this.#lay(laid, undefined);
+    this.#headed();
     if (laid.walked.length === was.length) {
       laid.walked = was;
       return;
@@ -762,6 +777,11 @@ export class Body {
   }
 
   focus(id: BlockId, start: number, end = start): void {
+    if (this.lead.holds(id)) {
+      this.#focusing = undefined;
+      this.lead.focus(start, end);
+      return;
+    }
     const block = this.#blocks.get(id);
     if (block?.input) {
       this.#focusing = undefined;
@@ -770,8 +790,8 @@ export class Body {
       return;
     }
     this.#focusing = { id, caret: { start, end } };
-    const index = this.#index.get(id);
-    if (index !== undefined) this.reveal?.(index);
+    const key = block?.key ?? id;
+    if (this.#index.has(id)) this.reveal?.(key);
   }
 
   focusedBlock(): Block | undefined {
@@ -785,16 +805,6 @@ export class Body {
   }
 
   focusChanged(block: Block, focused: boolean): void {
-    const title = focused ? this.#title : undefined;
-    if (title !== undefined && title.block === undefined) {
-      title.block = block;
-      if (title.keys !== "") {
-        this.typed(block, title.keys + block.text);
-        block.place(title.keys.length);
-        this.#inserted = { block, keys: title.keys };
-      }
-      if (title.blurred) this.#unhold();
-    }
     if (focused) {
       this.focused.write(block.id);
       this.range.write(spanOf(block.selection));
@@ -840,13 +850,7 @@ export class Body {
       if (block.failed) void this.#track(block.type(block.text));
   }
 
-  typed(block: Block, typed: string): void {
-    const inserted = this.#inserted;
-    let next = typed;
-    if (inserted?.block === block) {
-      if (typed.startsWith(inserted.keys)) this.#inserted = undefined;
-      else next = inserted.keys + typed;
-    }
+  typed(block: Block, next: string): void {
     const base = block.text;
     if (next === base) return;
     const code = block.row.type === "codeBlock";
@@ -1202,70 +1206,60 @@ export class Body {
     });
   }
 
+  /** A keystroke in the {@link Lead}'s head line, written as typed: no shortcut or menu opens there. */
+  key(block: Block, next: string): void {
+    void this.#track(block.type(next));
+  }
+
+  /** The block first read as `key`, which it keeps once its insert settles and it is refiled. */
+  keyed(key: BlockId): Block | undefined {
+    const block = this.#blocks.get(key);
+    if (block !== undefined) return block;
+    for (const held of this.#blocks.values()) if (held.key === key) return held;
+    return undefined;
+  }
+
   /**
-   * Enter in the title: the caret at the start of the first block of text, or in a new one, and
-   * the keys typed in the title until that block takes the caret typed there ({@link hold}).
+   * New top-level paragraphs of `first` and then `rest` after `after` (first when null), each
+   * insert made as the one before it answers its id: the ids, in order.
    */
-  start(): void {
-    if (this.#title !== undefined) return;
-    this.#title = { keys: "", block: undefined, blurred: !this.#titled };
-    for (const entry of this.entries.get()) {
-      if (entry.kind !== "block") continue;
-      const block = this.#blocks.get(entry.id);
-      if (block === undefined || solid.has(block.row.type)) continue;
-      this.focus(block.id, 0);
-      return;
+  place(
+    after: BlockId | null,
+    first: string,
+    rest: readonly string[],
+  ): [Promise<BlockId>, ...Promise<BlockId>[]] {
+    const row = (text: string) => ({
+      type: "paragraph",
+      props: paragraph,
+      content: { text, marks: [] },
+    });
+    const head = this.#insert(null, after, row(first)).then((id) => this.#follow(id));
+    const ids: [Promise<BlockId>, ...Promise<BlockId>[]] = [head];
+    let previous = head;
+    for (const text of rest) {
+      previous = previous.then(async (at) => this.#follow(await this.#insert(null, at, row(text))));
+      ids.push(previous);
     }
-    this.append();
+    void this.#track(previous);
+    return ids;
+  }
+
+  /** Deletes the block `id`, which this device inserted and nothing else holds yet. */
+  discard(id: BlockId): void {
+    void this.#track(client.mutation(api.blocks.remove, { ids: [id] }));
   }
 
   /**
-   * Takes the title's text `next`, typed over its `draft` while Enter there moves the caret: the
-   * keys past the draft are held for the block that takes the caret, or typed into it after the
-   * keys it already took. Answers whether it took them.
+   * The head joined to the title ({@link Lead}): its children move to the top level after it, last
+   * first so they keep their order, and it is deleted. Answers `true` once both are written.
    */
-  hold(draft: string, next: string): boolean {
-    const title = this.#title;
-    if (title === undefined || !next.startsWith(draft)) return false;
-    const keys = next.slice(draft.length);
-    const { block } = title;
-    if (block !== undefined) {
-      if (!keys.startsWith(title.keys)) return false;
-      const at = title.keys.length;
-      const text = block.text;
-      const caret = block.selection.start;
-      this.typed(block, text.slice(0, at) + keys.slice(at) + text.slice(at));
-      this.#inserted = { block, keys };
-      if (caret === at) block.place(keys.length);
-    }
-    title.keys = keys;
-    this.ahead.write(keys);
-    return true;
-  }
-
-  /** The title let go of the caret: no more keys reach it, so a hold whose block has them ends. */
-  blurred(): void {
-    this.#titled = false;
-    const title = this.#title;
-    if (title === undefined) return;
-    title.blurred = true;
-    if (title.block !== undefined) this.#unhold();
-  }
-
-  /**
-   * The title took the caret back: a hold ends, and answers the keys no block took, which the
-   * title keeps.
-   */
-  release(): string {
-    this.#titled = true;
-    const kept = this.#title?.block === undefined ? (this.#title?.keys ?? "") : "";
-    this.#unhold();
-    return kept;
-  }
-
-  #unhold(): void {
-    this.#title = undefined;
-    this.ahead.write("");
+  join(block: Block): Promise<true | undefined> {
+    const children = [...(this.#children.get(block.id) ?? [])].reverse();
+    return this.#intent(async () => {
+      for (const id of children) await client.mutation(api.blocks.outdent, { id });
+      await client.mutation(api.blocks.remove, { ids: [block.id] });
+      return true as const;
+    });
   }
 
   append(): void {

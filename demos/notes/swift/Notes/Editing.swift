@@ -15,6 +15,8 @@ final class Title {
   private(set) var saving = false
   private(set) var failure: String?
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
+  /// Told when a read changed the draft.
+  @ObservationIgnored var changed: (() -> Void)?
   /// The writes still to resolve.
   @ObservationIgnored private var writes = 0
   /// Ends once every write handed over so far has resolved.
@@ -37,7 +39,9 @@ final class Title {
 
   /// A read of the title, shown unless a typed value is still to be written.
   func read(_ title: String) {
-    if !saving && failedBase == nil && title != draft { draft = title }
+    guard !saving, failedBase == nil, title != draft else { return }
+    draft = title
+    changed?()
   }
 
   func retry() {

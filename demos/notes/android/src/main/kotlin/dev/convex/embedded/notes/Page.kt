@@ -43,7 +43,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -75,6 +76,8 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -89,8 +92,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
@@ -362,7 +365,7 @@ private fun Editor(page: PageModel, wide: Boolean) {
                 Column(Modifier.padding(horizontal = margin).padding(top = if (wide) 48.dp else Theme.spaceXxl)) {
                     PageIconPicker(page)
                     Spacer(Modifier.height(Theme.spaceMd))
-                    TitleField(page)
+                    LeadField(page)
                 }
             }
             item(key = "properties", contentType = "properties") {
@@ -376,6 +379,10 @@ private fun Editor(page: PageModel, wide: Boolean) {
             }
             pending[null]?.let { uploads -> items(uploads, key = { it.token }) { UploadItem(it, 0) } }
             itemsIndexed(body.entries, key = { _, entry -> body.key(entry.id) }, contentType = { _, entry -> body.block(entry.id)?.row?.let { row -> if (row.line) "text" else row.type } ?: "text" }) { index, entry ->
+                if (body.leads(entry.id)) {
+                    pending[entry.id]?.forEach { UploadItem(it, entry.depth) }
+                    return@itemsIndexed
+                }
                 val moving = body.dragging == entry.id
                 val shift = lift?.let { lift ->
                     when {
@@ -458,26 +465,48 @@ private fun PageIconPicker(page: PageModel) {
     }
 }
 
+/**
+ * The title and the head, the page's first paragraph, as one field ([Body.lead]): the first line
+ * in display type, the second as body text. Enter types a line break into it, as Apple Notes does.
+ */
 @Composable
-private fun TitleField(page: PageModel) {
-    val (title, titled) = follow(page.title.draft)
+private fun LeadField(page: PageModel) {
+    val body = page.body
+    val requester = remember { FocusRequester() }
     val heading = Type.display.copy(color = palette.contentPrimary)
+    val prose = proseOf(null)
+    val output = remember(heading, prose) {
+        OutputTransformation {
+            val text = asCharSequence()
+            val end = text.indexOf('\n').let { if (it < 0) text.length else it }
+            if (end > 0) {
+                addStyle(heading.toSpanStyle(), 0, end)
+                addStyle(heading.toParagraphStyle(), 0, end)
+            }
+            if (end + 1 < text.length) addStyle(prose.toParagraphStyle(), end + 1, text.length)
+        }
+    }
+    val leading = body.leading
+    LaunchedEffect(leading) {
+        val at = leading ?: return@LaunchedEffect
+        val length = body.lead.text.length
+        body.lead.edit { selection = TextRange(minOf(at.start, length), minOf(at.end, length)) }
+        requester.requestFocus()
+        body.leading = null
+    }
     BasicTextField(
-        value = title,
-        onValueChange = { page.title.type(titled(it).text) },
-        textStyle = heading,
+        state = body.lead,
+        inputTransformation = body.leadInput,
+        outputTransformation = output,
+        textStyle = prose.copy(lineHeight = TextUnit.Unspecified),
         cursorBrush = SolidColor(palette.accentBase),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-        keyboardActions = KeyboardActions(onNext = {
-            page.body.entries.firstOrNull()?.let { page.body.focus = Body.Focus(it.id, TextRange(0)) } ?: page.body.append()
-        }),
-        decorationBox = { inner ->
+        decorator = TextFieldDecorator { inner ->
             Box {
-                if (title.text.isEmpty()) Text("Untitled", style = heading, color = palette.contentTertiary)
+                if (body.lead.text.isEmpty()) Text("Untitled", style = heading, color = palette.contentTertiary)
                 inner()
             }
         },
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Page title" },
+        modifier = Modifier.fillMaxWidth().focusRequester(requester).semantics { contentDescription = "Page title" },
     )
 }
 
@@ -807,17 +836,6 @@ private suspend fun picked(context: Context, uri: Uri): Picked? =
 private fun camera(context: Context): Uri {
     val file = File(context.cacheDir, "camera").apply { mkdirs() }.resolve("photo.jpg")
     return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-}
-
-/** A field's text and selection, following [text] when it changes under the field. */
-@Composable
-private fun follow(text: String): Pair<TextFieldValue, (TextFieldValue) -> TextFieldValue> {
-    var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
-    if (field.text != text) {
-        val end = minOf(field.selection.end, text.length)
-        field = TextFieldValue(text, TextRange(minOf(field.selection.start, end), end))
-    }
-    return field to { next -> next.also { field = it } }
 }
 
 /**

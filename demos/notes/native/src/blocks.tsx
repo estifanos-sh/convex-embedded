@@ -101,7 +101,7 @@ function markStyle(colors: Palette, marks: ReadonlyMap<string, unknown>): TextSt
   };
 }
 
-function spans(colors: Palette, rich: Rich, epoch: number): ReactElement[] | string {
+export function spans(colors: Palette, rich: Rich, epoch: number): ReactElement[] | string {
   const { text, marks } = rich;
   if (marks.length === 0 && epoch === 0) return text;
   const cuts = new Set([0, text.length]);
@@ -950,16 +950,24 @@ export function BlockList({
   wide: boolean;
 }) {
   const styles = sheets[useScheme()];
-  const entries = useSignal(body.entries);
+  const listed = useSignal(body.entries);
+  const hidden = useSignal(body.lead.hides);
+  const entries = useMemo(
+    () => (hidden === undefined ? listed : listed.filter((entry) => entry.id !== hidden)),
+    [listed, hidden],
+  );
   const whole = useSignal(body.whole);
   const held = useSyncExternalStore(body.drag.subscribe, () => body.drag.get() !== null);
   const list = useRef<FlatList<Entry>>(null);
   useEffect(() => {
-    body.reveal = (index) => list.current?.scrollToIndex({ index, viewPosition: 0.4 });
+    body.reveal = (key) => {
+      const index = entries.findIndex((entry) => entry.key === key);
+      if (index >= 0) list.current?.scrollToIndex({ index, viewPosition: 0.4 });
+    };
     return () => {
       body.reveal = undefined;
     };
-  }, [body]);
+  }, [body, entries]);
   const first = entries[0]?.id;
   const renderItem = useCallback<ListRenderItem<Entry>>(
     ({ item }) =>

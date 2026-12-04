@@ -2,11 +2,14 @@ package dev.convex.embedded.notes
 
 import android.os.SystemClock
 import android.util.Log
+import android.view.Choreographer
 import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
 import kotlinx.coroutines.CancellationException
+import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * What a launch extra asks the app to do by itself, through the same models a person's taps
@@ -26,6 +29,9 @@ import kotlinx.coroutines.flow.first
  *   its one block a keystroke at a time, and opens it;
  * - `focus` puts the cursor at the end of the open page's last block of text, so keys an
  *   `adb shell input text` sends land there;
+ * - `title` puts the cursor at the end of the open page's title, the first line of its one field
+ *   with the page's first paragraph, so keys an `adb shell input` sends land there; `title:<text>`
+ *   then presses Enter there and types `text`, a key a frame, as the field's input hands each over;
  * - `dump` logs each shared space's pages, each as its title and its blocks' text in order.
  *
  * The activity is `singleTop`, so a drill sent to a running app arrives in `onNewIntent`.
@@ -103,6 +109,10 @@ object Drill {
                 val block = body.entries.asReversed().firstNotNullOfOrNull { entry -> body.block(entry.id)?.takeIf { it.text } } ?: return
                 body.focus = Body.Focus(block.id, TextRange(block.field.text.length))
                 until { body.focused == block.id }
+            }
+            "title" -> page(workspace)?.let { page ->
+                until { page.loaded }
+                title(page, rest)
             }
             "dump" -> dump(workspace)
         }
@@ -204,6 +214,21 @@ object Drill {
             shown = next
         }
         open(workspace, title)
+    }
+
+    /** The cursor at the end of [page]'s title; with [text], Enter there and [text] typed a key a frame. */
+    private suspend fun title(page: PageModel, text: String) {
+        val body = page.body
+        val end = page.title.draft.length
+        body.leading = TextRange(end)
+        until { body.leading == null }
+        if (text.isEmpty()) return
+        for (key in listOf("\n") + text.map { it.toString() }) {
+            val at = body.lead.selection.end
+            val shown = body.lead.text.toString()
+            body.typeLead(shown.substring(0, at) + key + shown.substring(at), at + key.length)
+            suspendCancellableCoroutine { next -> Choreographer.getInstance().postFrameCallback { next.resume(Unit) } }
+        }
     }
 
     /** Logs each shared space's pages as `title => block / block`, in the order their pages hold them. */

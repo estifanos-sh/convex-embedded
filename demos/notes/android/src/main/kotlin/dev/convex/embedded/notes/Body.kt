@@ -19,7 +19,9 @@ import androidx.compose.ui.text.TextRange
 import dev.convex.android.ConvexClient
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -52,6 +54,7 @@ class Body(
     private val page: String,
     private val space: String,
     val private: Boolean,
+    private val heading: Title,
 ) {
     /** A block where the list shows it: how deep, under which parent, and its number in a list. */
     data class Entry(val id: String, val parent: String?, val depth: Int, val number: Int)
@@ -73,11 +76,11 @@ class Body(
 
     /** Whether a keystroke or an intent is still being written. */
     val saving: Boolean
-        get() = running > 0 || blocks.values.any { it.title.saving }
+        get() = running > 0 || blocks.values.any { it.title.saving } || line?.writer?.saving == true
 
     /** Why the last write failed: an intent's, else a keystroke's. */
     val failure: String?
-        get() = refused ?: blocks.values.firstNotNullOfOrNull { it.title.failure }
+        get() = refused ?: blocks.values.firstNotNullOfOrNull { it.title.failure } ?: line?.writer?.failure
     var focus by mutableStateOf<Focus?>(null)
     var focused by mutableStateOf<String?>(null)
 
@@ -163,12 +166,14 @@ class Body(
 
     suspend fun settle() {
         for (block in blocks.values) block.title.settle()
+        line?.writer?.settle()
         serial.withLock {}
     }
 
     fun retry() {
         refused = null
         for (block in blocks.values) block.title.retry()
+        line?.writer?.retry()
     }
 
     /** One block: its row as last read, and the field that shows and edits its text. */
@@ -185,20 +190,7 @@ class Body(
          * handed to the client as it is typed; a private block's one `blocks:sealedWrite` of the
          * value this device computed from it, handed over alike.
          */
-        val title = Title(scope) { base, next ->
-            if (private) {
-                val sealed = change(id) { it.copy(content = it.content.typed(base, next)) }
-                if (sealed != null) {
-                    try {
-                        call<Unit?>("blocks:sealedWrite", sealed.first)
-                    } finally {
-                        sealed.second()
-                    }
-                }
-            } else {
-                call<Unit?>("blocks:type", mapOf("id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
-            }
-        }
+        val title = Title(scope) { base, next -> keystroke(id, base, next) }
 
         /** What the field showed when the row was last laid into it: a row equal to it is not news. */
         private var shown: BlockRow.Rich? = null
@@ -220,7 +212,8 @@ class Body(
                 val next = asCharSequence().toString()
                 scope.launch(Dispatchers.Main) {
                     type(next)
-                    enter(this@Block, newline)
+                    val row = row ?: return@launch
+                    enter(this@Block.id, row, newline, field.text.toString())
                 }
                 return@InputTransformation
             }
@@ -309,6 +302,23 @@ class Body(
     }
 
     /**
+     * One keystroke in the block [id]: one `blocks:type` from what its field showed; a private
+     * block's one `blocks:sealedWrite` of the value this device computed from it.
+     */
+    private suspend fun keystroke(id: String, base: String?, next: String) {
+        if (private) {
+            val sealed = change(id) { it.copy(content = it.content.typed(base, next)) } ?: return
+            try {
+                call<Unit?>("blocks:sealedWrite", sealed.first)
+            } finally {
+                sealed.second()
+            }
+        } else {
+            call<Unit?>("blocks:type", mapOf("id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
+        }
+    }
+
+    /**
      * Holds the id [id] answers until it answers another: a block made here is filed under its
      * minted id until its insert settles, and is refiled under its hosted id then. A minted id is
      * spelled with a `|`; a hosted one never changes.
@@ -336,6 +346,7 @@ class Body(
         if (collapsed.remove(old)) collapsed.add(new)
         slash?.let { if (it.id == old) slash = it.copy(id = new) }
         if (dragging == old) dragging = new
+        line?.let { if (it.id == old) it.id = new }
     }
 
     /** A private block's value as this device last wrote it, and how many of its writes are still to return. */
@@ -461,6 +472,7 @@ class Body(
         }
         if (reshaped || !loaded) frames = null
         if (frames == null || grown) lay()
+        relead()
         if (!loaded) loaded = true
         changed?.invoke()
     }
@@ -533,26 +545,23 @@ class Body(
 
     fun entry(id: String): Entry? = entries.getOrNull(index(id))
 
-    /** Enter at [at]: an empty list item leaves its list, anything else splits there. */
-    private suspend fun enter(block: Block, at: Int) {
-        val row = block.row ?: return
-        val empty = block.field.text.isEmpty()
-        if (empty && row.type in LISTS) {
-            if ((entry(block.id)?.depth ?: 0) > 0) return outdent(block.id)
-            return set(block.id, "paragraph", emptyMap())
+    /** Enter at [at] of [text], the block [id]'s text as its field showed it: an empty list item leaves its list, anything else splits there. */
+    private suspend fun enter(id: String, row: BlockRow, at: Int, text: String) {
+        if (text.isEmpty() && row.type in LISTS) {
+            if ((entry(id)?.depth ?: 0) > 0) return outdent(id)
+            return set(id, "paragraph", emptyMap())
         }
-        val text = block.field.text.toString()
         val (type, props) = next(row)
         if (private) {
-            val value = value(block.id) ?: return
+            val value = value(id) ?: return
             val (head, tail) = value.content.cut(at, text)
             val kept = value.copy(content = head)
             val made = Plain(type, tail, props)
-            val release = hold(block.id, kept)
+            val release = hold(id, kept)
             val created = try {
                 intent<String>(
                     "blocks:sealedSplit",
-                    mapOf("space" to space, "id" to block.id, "type" to type, "head" to kept.sealed(), "tail" to made.sealed()),
+                    mapOf("space" to space, "id" to id, "type" to type, "head" to kept.sealed(), "tail" to made.sealed()),
                 )
             } finally {
                 release()
@@ -564,7 +573,7 @@ class Body(
         }
         val cut = text.codePointCount(0, minOf(at, text.length))
         val rest = marks(row.content).filter { it.to > cut }.map { it.copy(from = maxOf(it.from, cut) - cut, to = it.to - cut) }
-        val args = mapOf("id" to block.id, "at" to at.toDouble(), "next" to mapOf("type" to type, "props" to props), "base" to text)
+        val args = mapOf("id" to id, "at" to at.toDouble(), "next" to mapOf("type" to type, "props" to props), "base" to text)
         val created = intent<String>("blocks:split", args) ?: return
         focus = Focus(created, TextRange(0))
         if (rest.isNotEmpty()) edit(created, text.substring(minOf(at, text.length)), rest)
@@ -589,7 +598,8 @@ class Body(
         scope.launch {
             if (row.type != "paragraph") return@launch set(block.id, "paragraph", emptyMap())
             val into = previous(block.id) ?: return@launch
-            val at = into.field.text.length
+            val lead = line?.takeIf { leads(into.id) }
+            val at = lead?.writer?.draft?.length ?: into.field.text.length
             if (private) {
                 val target = value(into.id) ?: return@launch
                 val joined = target.copy(content = target.content.joined((value(block.id) ?: return@launch).content))
@@ -602,7 +612,7 @@ class Body(
             } else {
                 intent<Unit?>("blocks:merge", mapOf("id" to block.id, "into" to into.id))
             }
-            focus = Focus(into.id, TextRange(at))
+            if (lead != null) leading = TextRange(heading.draft.length + 1 + at) else focus = Focus(into.id, TextRange(at))
         }
     }
 
@@ -946,9 +956,272 @@ class Body(
         upload.store()
     }
 
+    /**
+     * The page's title and its head, the first top-level block when it is a paragraph, as one
+     * field, as Apple Notes shows a note's first line as its title: the first line is the title
+     * ([heading]), the second the head's text, written by [line]. Enter in the title opens a line
+     * in this same field and never moves the caret to another, whose focus would make the
+     * keyboard drop a key in flight; the head is not shown again among the blocks.
+     */
+    val lead = TextFieldState()
+
+    /** Where the caret goes in [lead]: set by an intent that ends in the head, taken by the field. */
+    var leading by mutableStateOf<TextRange?>(null)
+
+    /**
+     * The head [lead] shows on its second line, and the writer of its keystrokes: an existing
+     * block's at once, a block inserted by Enter in the title once its insert answers its id, each
+     * keystroke still its own write, made in the order typed.
+     */
+    private inner class Line(val made: CompletableDeferred<String>, var id: String?) {
+        /** Whether the rows named it the head: until then a block Enter in the title inserted is still on its way. */
+        var landed = false
+        val writer = Title(scope) { base, next -> keystroke(made.await(), base, next) }
+
+        init {
+            writer.committed = { since -> committed?.invoke(since) }
+            writer.settled = { answer() }
+        }
+    }
+
+    private var line by mutableStateOf<Line?>(null)
+
+    /** What [lead] showed after the last edit its writers took: a field ahead of it holds an edit still on its way. */
+    private var shown = ""
+
+    /** Whether the block [id] is the head [lead] shows. */
+    fun leads(id: String): Boolean = line?.id?.let { key(it) == key(id) } == true
+
+    /** The title was read anew: [lead] shows it. */
+    fun titled() = relead()
+
+    /** The head the rows name, kept while a block Enter in the title inserted is still to be read, and [lead] laid from both. */
+    private fun relead() {
+        val first = order.firstOrNull()?.takeIf { id -> rows[id]?.let { it.type == "paragraph" && it.line } == true }
+        val current = line
+        val id = current?.id
+        val waiting = current != null && !current.made.isCancelled && !current.landed &&
+            (id == null || id !in rows || order.none { key(it) == key(id) })
+        if (!waiting) {
+            if (current != null && id != null && first != null && key(id) == key(first)) {
+                current.id = first
+                current.landed = true
+                current.writer.read(rows[first]?.content?.text.orEmpty())
+            } else {
+                line = first?.let { head ->
+                    Line(CompletableDeferred(head), head).also {
+                        it.landed = true
+                        it.writer.read(rows[head]?.content?.text.orEmpty())
+                    }
+                }
+            }
+        }
+        if (lead.text.toString() != shown) return
+        val next = heading.draft + (line?.let { "\n" + it.writer.draft } ?: "")
+        if (next == shown) return
+        lead.edit {
+            val was = asCharSequence().toString()
+            var prefix = 0
+            while (prefix < was.length && prefix < next.length && was[prefix] == next[prefix]) prefix++
+            var suffix = 0
+            while (suffix + prefix < was.length && suffix + prefix < next.length && was[was.length - 1 - suffix] == next[next.length - 1 - suffix]) suffix++
+            val map = { at: Int ->
+                when {
+                    at <= prefix -> at
+                    at >= was.length - suffix -> at + next.length - was.length
+                    else -> next.length - suffix
+                }
+            }
+            val kept = selection
+            replace(prefix, was.length - suffix, next.substring(prefix, next.length - suffix))
+            selection = TextRange(map(kept.start), map(kept.end))
+        }
+        shown = next
+    }
+
+    /**
+     * Each edit of [lead], read against what it showed before ([Edit]): the title's text a
+     * keystroke of the title, the second line's one of the head; a new line in the title new
+     * blocks at the top, the first of them the head; a new line in the head its split, the caret
+     * then in the block it made; the title's line break removed the head joined onto the title,
+     * as Apple Notes joins the line under a title. The field keeps the title and the head alone.
+     */
+    val leadInput = InputTransformation {
+        val was = originalText.toString()
+        val now = asCharSequence().toString()
+        if (now == was) return@InputTransformation
+        val edit = Edit.of(was, now, selection.end)
+        val shape = shape(was, now, edit)
+        if (shape.text != now) {
+            replace(0, length, shape.text)
+            selection = TextRange(minOf(shape.caret ?: selection.end, shape.text.length))
+        }
+        val text = shape.text
+        scope.launch(Dispatchers.Main) {
+            shape.apply()
+            shown = text
+        }
+    }
+
+    /** Types [next] into [lead], the caret then at [cursor], as its input would, for a drill. */
+    fun typeLead(next: String, cursor: Int) {
+        val was = lead.text.toString()
+        if (next == was) return
+        val shape = shape(was, next, Edit.of(was, next, cursor))
+        lead.edit {
+            replace(0, length, shape.text)
+            selection = TextRange(minOf(shape.caret ?: cursor, shape.text.length))
+        }
+        shape.apply()
+        shown = shape.text
+    }
+
+    /** One edit of a text: [from] to [to] of what it was, replaced by [inserted]. */
+    private data class Edit(val from: Int, val to: Int, val inserted: String) {
+        companion object {
+            /**
+             * The edit from [was] to [now]: placed where the caret ([cursor]) ends it when that
+             * spells it, else between their shared ends, which cannot tell a key typed beside a
+             * run of the same characters from one typed inside it.
+             */
+            fun of(was: String, now: String, cursor: Int): Edit {
+                val grown = now.length - was.length
+                if (grown > 0 && cursor in grown..now.length && was == now.removeRange(cursor - grown, cursor)) {
+                    return Edit(cursor - grown, cursor - grown, now.substring(cursor - grown, cursor))
+                }
+                if (grown < 0 && cursor in 0..now.length && cursor - grown <= was.length && now == was.removeRange(cursor, cursor - grown)) {
+                    return Edit(cursor, cursor - grown, "")
+                }
+                var prefix = 0
+                while (prefix < was.length && prefix < now.length && was[prefix] == now[prefix]) prefix++
+                var suffix = 0
+                while (suffix + prefix < was.length && suffix + prefix < now.length && was[was.length - 1 - suffix] == now[now.length - 1 - suffix]) suffix++
+                return Edit(prefix, was.length - suffix, now.substring(prefix, now.length - suffix))
+            }
+        }
+    }
+
+    /** What an edit of [lead] leaves in it, the caret when it moves, and the writes it makes. */
+    private class Shape(val text: String, val caret: Int?, val apply: () -> Unit)
+
+    private fun shape(was: String, now: String, edit: Edit): Shape {
+        val brk = was.indexOf('\n')
+        val end = if (brk < 0) was.length else brk
+        val grown = now.length - was.length
+        if (brk >= 0 && edit.from <= brk && edit.to > brk) {
+            val joined = now.replace('\n', ' ')
+            return Shape(joined, edit.from + edit.inserted.length) { join(joined) }
+        }
+        if (edit.to <= end && '\n' in edit.inserted) {
+            val lines = now.substring(0, end + grown).split('\n')
+            val title = lines.first()
+            val opened = lines.drop(1)
+            val text = title + "\n" + opened.first()
+            return Shape(text, if (opened.size == 1) title.length + 1 + (edit.from + edit.inserted.length - title.length - 1).coerceIn(0, opened.first().length) else text.length) {
+                open(title, opened)
+            }
+        }
+        if (edit.to <= end) {
+            return Shape(now, null) { heading.type(now.substring(0, end + grown)) }
+        }
+        val start = brk + 1
+        val typed = now.substring(start)
+        if ('\n' in edit.inserted) {
+            val base = was.substring(start)
+            val at = edit.from - start
+            val kept = typed.substringBefore('\n')
+            if (edit.inserted == "\n" && edit.from == edit.to) {
+                return Shape(now.substring(0, start) + kept, now.substring(0, start).length + kept.length) { split(base, at, kept) }
+            }
+            val rest = typed.split('\n').drop(1)
+            return Shape(now.substring(0, start) + kept, null) {
+                line?.writer?.type(kept)
+                after(rest)
+            }
+        }
+        return Shape(now, null) { line?.writer?.type(typed) }
+    }
+
+    /** The head joined onto the title: its children move to the top level after it, and it leaves the page. */
+    private fun join(title: String) {
+        heading.type(title)
+        val gone = line ?: return
+        line = null
+        scope.launch {
+            val id = named(gone.made.await())
+            gone.writer.settle()
+            for (child in children(id).asReversed()) outdent(child)
+            intent<Unit?>("blocks:remove", mapOf("ids" to listOf(id)))
+        }
+    }
+
+    /** New lines typed in the title: the title keeps the first, each other is a new block at the top, the first of them the head. */
+    private fun open(title: String, opened: List<String>) {
+        heading.type(title)
+        val made = CompletableDeferred<String>()
+        val fresh = Line(made, null)
+        fresh.writer.read(opened.first())
+        line = fresh
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var after: String? = null
+            for ((index, text) in opened.withIndex()) {
+                running++
+                val created = try {
+                    call<String>("blocks:insert", inserted(null, after, "paragraph", PARAGRAPH, text)).also { follow(it) }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    refused = describe(error)
+                    made.completeExceptionally(error)
+                    if (line === fresh) line = null
+                    answer()
+                    return@launch
+                } finally {
+                    running--
+                }
+                if (private) written.getOrPut(key(created)) { Held(Plain("paragraph", Content(text, emptyList()), PARAGRAPH)) }
+                if (index == 0) {
+                    fresh.id = created
+                    made.complete(created)
+                }
+                after = created
+            }
+            if (opened.size > 1) after?.let { focus = Focus(it, TextRange(opened.last().length)) }
+        }
+    }
+
+    /** Enter at [at] of the head's text [base]: it keeps [kept], a new block after it the rest, the caret there. */
+    private fun split(base: String, at: Int, kept: String) {
+        val old = line ?: return
+        val fresh = Line(old.made, old.id)
+        fresh.landed = old.landed
+        fresh.writer.read(kept)
+        line = fresh
+        scope.launch {
+            val id = named(old.made.await())
+            old.writer.settle()
+            val row = rows[id] ?: return@launch
+            enter(id, row, at, base)
+        }
+    }
+
+    /** The id the rows hold for the block minted as [id]: a refiled block keeps its minted id as its key. */
+    private fun named(id: String): String = rows.keys.firstOrNull { key(it) == key(id) } ?: id
+
+    /** Lines pasted into the head after its first: each a new block after it, in order. */
+    private fun after(rest: List<String>) {
+        val head = line ?: return
+        scope.launch {
+            var previous = head.made.await()
+            for (text in rest) previous = intent<String>("blocks:insert", inserted(null, previous, "paragraph", PARAGRAPH, text)) ?: return@launch
+            focus = Focus(previous, TextRange(rest.last().length))
+        }
+    }
+
     /** Runs the intent [name] after every keystroke and intent before it, the failure shown if it fails. */
     private suspend inline fun <reified T> intent(name: String, args: Map<String, Any?>): T? {
         for (block in blocks.values) block.title.settle()
+        line?.writer?.settle()
         running++
         val started = SystemClock.elapsedRealtimeNanos()
         return try {

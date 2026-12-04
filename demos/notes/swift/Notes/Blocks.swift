@@ -210,8 +210,16 @@ final class Body {
   @ObservationIgnored var timed: ((ContinuousClock.Instant) -> Void)?
   /// Types text at the editor's caret through its text input, as a keyboard does.
   var keyboard: ((String) -> Void)?
-  /// Puts the caret at the start of the first block.
-  @ObservationIgnored var focusStart: (() -> Void)?
+  /// Types text into the lead field (`Lead`), as a keyboard does, `⌫` a backspace: at the UTF-16
+  /// offset given, else at its caret, else at the end of the title.
+  var lead: ((String, Int?) -> Void)?
+  /// Puts the caret in the lead field's second line, the head, at a UTF-16 offset, and types the
+  /// text held while it moved there.
+  @ObservationIgnored var leadCaret: ((Int, String) -> Void)?
+  /// The rich text the lead field shows for a block, if it shows it.
+  @ObservationIgnored var leadShown: ((String) -> Rich?)?
+  /// Enter at a UTF-16 offset of the head as the lead field shows it: the editor splits it there.
+  @ObservationIgnored var enterHead: ((Int, Rich) -> Void)?
   /// Told that the block filed under the first id is now filed under the second, before the
   /// answer that shows it so: a block this device made is refiled under its hosted id once its
   /// insert settles.
@@ -502,7 +510,7 @@ final class Body {
     let reads = ["blocks:type", "blocks:mark", "blocks:set", "blocks:convert", "blocks:split", "blocks:merge"]
     guard reads.contains(name) else { return (name, args) }
     guard case .string(let id)? = args["id"], let row = held(id) else { return nil }
-    let content = shown?(id) ?? row.content
+    let content = shown?(id) ?? leadShown?(id) ?? row.content
     let base = args["base"]?.string ?? content.text
     var next = row
     next.content = content
@@ -534,7 +542,7 @@ final class Body {
       )
     case "blocks:merge":
       guard case .string(let into)? = args["into"], var target = held(into) else { return nil }
-      target.content = (shown?(into) ?? target.content).joined(content)
+      target.content = (shown?(into) ?? leadShown?(into) ?? target.content).joined(content)
       hold(into, target)
       return (
         "blocks:sealedMerge",
@@ -754,6 +762,13 @@ final class Body {
   }
 
   @ObservationIgnored private var top: [String] = []
+
+  /// The page's first top-level block when it is a paragraph: the second line of the lead field,
+  /// which the editor's list leaves out.
+  var head: String? {
+    guard let first = top.first, rows[first]?.type == "paragraph" else { return nil }
+    return first
+  }
   /// Each block's children, by the outline's rows.
   @ObservationIgnored private(set) var nested: [String: [String]] = [:]
   /// The outline answer `nested` was read from.

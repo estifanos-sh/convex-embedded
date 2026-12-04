@@ -10,7 +10,6 @@ struct PageScreen: View {
   let workspace: Workspace
   @Bindable var page: PageModel
   @Environment(\.horizontalSizeClass) private var size
-  @FocusState private var focus: Bool
 
   var body: some View {
     let wide = size == .regular
@@ -55,7 +54,7 @@ struct PageScreen: View {
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: Theme.spaceSm) {
         IconPicker(page: page)
-        TitleField(page: page, focus: $focus)
+        LeadField(page: page)
         Properties(page: page)
         PageBanner(page: page)
       }
@@ -198,27 +197,6 @@ private struct IconPicker: View {
       }
     }
     .disabled(!page.editable)
-  }
-}
-
-private struct TitleField: View {
-  let page: PageModel
-  var focus: FocusState<Bool>.Binding
-
-  var body: some View {
-    let draft = page.title.draft
-    TextField("Untitled", text: Binding(get: { draft }, set: page.type), axis: .vertical)
-      .font(.figtree(Theme.sizeDisplay, .bold))
-      .tracking(Theme.sizeDisplay * Theme.trackingDisplay)
-      .foregroundStyle(Theme.contentPrimary)
-      .focused(focus)
-      .submitLabel(.next)
-      .disabled(!page.editable)
-      .onSubmit {
-        focus.wrappedValue = false
-        page.body.focusStart?()
-      }
-      .accessibilityLabel("Page title")
   }
 }
 

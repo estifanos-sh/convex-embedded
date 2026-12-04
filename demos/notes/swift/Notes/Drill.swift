@@ -15,8 +15,10 @@ import SwiftUI
 /// page of that title in the first shared space and types its text into a block a keystroke at a
 /// time, `-drill type:<title>|<text>` types on at the end of that page's last block through the editor,
 /// `-drill burst:<title>|<text>` types it there with no wait for any write, `-drill blank:<title>`
-/// makes an empty page, `-drill enter:<title>|<text>` presses Enter in that page's title and types on,
-/// `-drill kill` ends the process at once, as the system kills it, and `-drill dump` logs each shared
+/// makes an empty page, `-drill enter:<title>|<text>` presses Enter at the end of that page's title and
+/// types on, in the one field that holds the title and the line under it,
+/// `-drill lead:<title>|<offset>|<keys>` types into that field at a UTF-16 offset (`⏎` Enter, `⌫`
+/// backspace), `-drill kill` ends the process at once, as the system kills it, and `-drill dump` logs each shared
 /// page's title and block texts in order, and a block's `text` where it differs from its content.
 /// Several steps are joined by `,`.
 @MainActor
@@ -50,6 +52,8 @@ enum Drill {
       await burst(String(step.dropFirst("burst:".count)), workspace)
     } else if step.hasPrefix("enter:") {
       await enter(String(step.dropFirst("enter:".count)), workspace)
+    } else if step.hasPrefix("lead:") {
+      await lead(String(step.dropFirst("lead:".count)), workspace)
     } else if step == "kill" {
       log.notice("drill kill")
       Darwin.kill(getpid(), SIGKILL)
@@ -96,8 +100,7 @@ enum Drill {
     case "add": workspace.sheet = .scan(.add)
     case "slash":
       guard let shown else { return }
-      await until { shown.body.keyboard != nil && shown.body.focusStart != nil }
-      shown.body.focusStart?()
+      await until { shown.body.keyboard != nil }
       shown.body.keyboard?("/")
     default:
       if name.hasPrefix("search:") { workspace.sheet = .search(String(name.dropFirst("search:".count))) }
@@ -217,23 +220,37 @@ enum Drill {
     log.notice("drill burst typed \(parts[1].count, privacy: .public)")
   }
 
-  /// Presses Enter in the title of the page titled `title` and types `text` at once, as the title
-  /// field's Enter does.
+  /// Presses Enter at the end of the title of the page titled `title` and types `text` after it, a
+  /// key a turn of the main queue, through the field that holds both lines.
   private static func enter(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
     let page = workspace.page(id, in: space)
     still { workspace.show(.page(id)) }
     await until { page.loaded || page.unavailable != nil }
-    await until { page.body.loaded && page.body.keyboard != nil && page.body.focusStart != nil }
-    page.body.focusStart?()
+    await until { page.body.loaded && page.body.lead != nil }
+    page.body.lead?("\n", nil)
+    await turn()
     for character in parts[1] {
-      page.body.keyboard?(String(character))
+      page.body.lead?(String(character), nil)
       await turn()
     }
     log.notice("drill enter typed \(parts[1].count, privacy: .public)")
     await page.settle()
     log.notice("drill enter settled")
+  }
+
+  /// Types `text` into the lead field of the page titled `title` at a UTF-16 offset, `⏎` an Enter and
+  /// `⌫` a backspace.
+  private static func lead(_ spec: String, _ workspace: Workspace) async {
+    let parts = spec.split(separator: "|", maxSplits: 2).map(String.init)
+    guard parts.count == 3, let at = Int(parts[1]), let (space, id) = await find(parts[0], workspace) else { return }
+    let page = workspace.page(id, in: space)
+    still { workspace.show(.page(id)) }
+    await until { page.loaded || page.unavailable != nil }
+    await until { page.body.loaded && page.body.lead != nil }
+    page.body.lead?(parts[2].replacingOccurrences(of: "⏎", with: "\n"), at)
+    await page.settle()
   }
 
   /// Makes a page titled `title` in the first shared space, with no blocks.
