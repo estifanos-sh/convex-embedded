@@ -11,7 +11,7 @@ use sequence::{Kind, Writer};
 use super::{at_place, corrupt};
 use crate::error::StorageError;
 use crate::fields::{Asked, Logged, Meta, engine};
-use crate::keyspace::fields::FieldPlace;
+use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::{Turn, Wait};
 use crate::push::Frame;
 use crate::store::Txn;
@@ -549,16 +549,9 @@ impl Txn<'_> {
                 Some(crate::types::Rejection::Rejected),
                 deferred.as_ref(),
             )?;
-            // docs/spec/fields/log.yaml, Spent: the log never holds the row, so what the field
-            // knows and shows of its writer falls below it, as a dropped frame's does
-            // (docs/spec/sync/peers.yaml, Closed); a later row of the writer still held keeps
-            // both, and the row is kept for that row's fall to pass.
-            let below = mine.frontier.get(&asked.dot);
-            if meta.known.get(&asked.dot) == asked.counter {
-                meta.fall(asked.dot, below);
-            } else {
-                meta.unlogged.push((asked.dot, asked.counter, below));
-            }
+            // docs/spec/fields/log.yaml, Spent: the log never holds the row, so the field falls
+            // below it as a dropped frame's does (docs/spec/sync/peers.yaml, Closed).
+            meta.unlog(asked.dot, asked.counter, mine.frontier.get(&asked.dot));
             self.fields_unstood(at, &mut meta, (&asked.dot, asked.counter))?;
             self.fields_unretire(at, own, &mut meta)?;
             self.driver
@@ -573,11 +566,12 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/log.yaml, Lowered: before another writer's held rows of `place` leave the
-    /// fold unanswered as written, each of `low` the least counter of a writer's that leaves, every
-    /// own row, of the current writer or a retired one, standing on one has its queued push's row
-    /// lowered below every other writer's held rows, with the argument its write took as the
-    /// field's whole value as that view renders it. Where `held`, the fold being rebuilt from the
-    /// log, the held row is lowered too, so it stands on no row that went.
+    /// fold unanswered as written, each of `low` the least counter of a writer's that leaves, a
+    /// retired own writer's among them, every own row, of the current writer or a retired one,
+    /// standing on one has its queued push's row lowered below every other writer's held rows, to
+    /// the highest row of that writer the log holds ([`Meta::below`]), with the argument its write
+    /// took as the field's whole value as that view renders it. Where `held`, the fold being
+    /// rebuilt from the log, the held row is lowered too, so it stands on no row that went.
     pub(super) fn fields_lowered(
         &self,
         place: &FieldPlace,
@@ -591,6 +585,9 @@ impl Txn<'_> {
         let writers = self.replica_writers()?;
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
+        let lowers = |writer: &Writer, row: &Row| {
+            *writer != row.writer && (!writers.contains(writer) || low.contains_key(writer))
+        };
         let mut standing = Vec::new();
         for own in &writers {
             for (_, ordinal) in self
@@ -604,7 +601,7 @@ impl Txn<'_> {
                     return Err(corrupt("a held row's entry names no held row"));
                 };
                 if low.iter().any(|(writer, counter)| {
-                    !writers.contains(writer) && row.frontier.get(writer) >= *counter
+                    lowers(writer, &row) && row.frontier.get(writer) >= *counter
                 }) {
                     standing.push((ordinal, row));
                 }
@@ -613,24 +610,20 @@ impl Txn<'_> {
         if standing.is_empty() {
             return Ok(());
         }
+        let mut falls = FxHashMap::default();
         let records = self.fields_records()?;
         let runtime = self.store().runtime(&place.0)?;
         for (ordinal, row) in standing {
             let mut lowered = Vec::with_capacity(row.frontier.entries().len());
             for (writer, counter) in row.frontier.entries() {
-                let first = if writers.contains(writer) {
-                    None
+                let fall = if lowers(writer, &row) {
+                    self.fields_fall(at, &mut falls, writer)?
                 } else {
-                    self.driver
-                        .keys(&mut |keys| keys.field_own_after(at, writer, 0, 1))?
-                        .first()
-                        .map(|(first, _)| *first)
+                    None
                 };
-                match first {
-                    Some(first) if first <= *counter => {
-                        if first > 1 {
-                            lowered.push((*writer, first - 1));
-                        }
+                match fall {
+                    Some((first, below)) if first <= *counter => {
+                        lowered.extend((below > 0).then_some((*writer, below)));
                     }
                     _ => lowered.push((*writer, *counter)),
                 }
@@ -685,6 +678,40 @@ impl Txn<'_> {
             }
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Lowered: `writer`'s first row `at` holds pending and the
+    /// highest row of the writer below it the log holds, kept in `falls`: the first row's
+    /// frontier names the writer's row before it, a field's counters being record dots, and that
+    /// row is passed where the log never holds it ([`Meta::below`]).
+    fn fields_fall(
+        &self,
+        at: Place<'_>,
+        falls: &mut FxHashMap<Writer, Option<(u64, u64)>>,
+        writer: &Writer,
+    ) -> Result<Option<(u64, u64)>, StorageError> {
+        if let Some(fall) = falls.get(writer) {
+            return Ok(*fall);
+        }
+        let first = self
+            .driver
+            .keys(&mut |keys| keys.field_own_after(at, writer, 0, 1))?
+            .first()
+            .copied();
+        let fall = match first {
+            Some((first, ordinal)) => {
+                let (Some(Logged::Held(row)), Some(meta)) = self.driver.keys(&mut |keys| {
+                    Ok((keys.field_row_read(at, ordinal)?, keys.field_meta_read(at)?))
+                })?
+                else {
+                    return Err(corrupt("a held row's entry names no held row"));
+                };
+                Some((first, meta.below(writer, row.frontier.get(writer))))
+            }
+            None => None,
+        };
+        falls.insert(*writer, fall);
+        Ok(fall)
     }
 
     /// docs/spec/sync/peers.yaml, Closed: each other member's row `frames` carried that the

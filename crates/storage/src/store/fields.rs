@@ -3985,6 +3985,8 @@ impl Txn<'_> {
                     let held = self
                         .driver
                         .keys(&mut |keys| keys.field_row_read(at, ordinal))?;
+                    let unlogged = held.as_ref().filter(|_| !reclaimed);
+                    self.fields_unlogged_own(&place, &kind, &mut meta, unlogged)?;
                     if flipped && let Some(Logged::Held(mine)) = &held {
                         moved.extend(self.fields_flip_archive(
                             &place,
@@ -4038,6 +4040,28 @@ impl Txn<'_> {
             self.fields_unfollow(table, row)?;
         }
         Ok(moved)
+    }
+
+    /// docs/spec/fields/log.yaml, Spent, Lowered: a push answer refused the device's own row
+    /// `held`, which the log never holds, so the field falls below it as it does below another
+    /// writer's; a retired writer's is another writer's to the deployment (Stated), so each row of
+    /// the current writer standing on it is lowered first.
+    fn fields_unlogged_own(
+        &self,
+        place: &FieldPlace,
+        kind: &Kind,
+        meta: &mut Meta,
+        held: Option<&Logged>,
+    ) -> Result<(), StorageError> {
+        let Some(Logged::Held(mine)) = held else {
+            return Ok(());
+        };
+        if Some(mine.writer) != self.fields_replica()?.writer {
+            let low = FxHashMap::from_iter([(mine.writer, mine.counter)]);
+            self.fields_lowered(place, kind, &low, false)?;
+        }
+        meta.unlog(mine.writer, mine.counter, mine.frontier.get(&mine.writer));
+        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Reclaimed

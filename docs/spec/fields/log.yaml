@@ -1061,7 +1061,11 @@ Spent:
     field's state with the writer's row before it, so a later fall of that writer passes it, and
     every refused row before it, to the row before them all (`lean/Embedded/Snapshot.lean`,
     `fall_unrefused`): falling to the later row's row before alone would name the refused row
-    (`chained_names`).
+    (`chained_names`). An own record a push answer refuses is answered so too, for the log never
+    holds its row either, and once its writer is retired (sync/reclaim.Fresh, Rotate) the
+    deployment reads that writer as another's (Stated). A kept row goes once the feed passes a
+    later row of its writer (sync/reclaim.Filed): every later fall of the writer lands at or above
+    that row, so none passes the kept one again.
     The question is kept in the store by the row's dot until the row is answered, so a
     restart asks it again; and as a link opens, or an author whose frames the member holds leaves
     the link set or reaches it only after leaving (sync/peers.Return), the member asks it of every
@@ -1081,8 +1085,11 @@ Lowered:
   rule: >-
     When another writer's row a member holds pending leaves its fold as no row it was, refused or
     answered with other ops, each own unsent row whose frontier names it is lowered before it
-    leaves: every other writer with a row held pending falls below its first one, so the frontier
-    names only rows logged and the member's own (Stated), and the row's write, which took a
+    leaves: every other writer with a row held pending, and a retired own writer whose row
+    leaves, falls below its first one, to the highest row of that writer the log holds: the first
+    one's row before it, past every row the log never holds (Spent), never the counter before it,
+    for a counter is its writer's record and may name no row of the field. So the frontier names
+    only rows logged and the member's current writer's (Stated), and the row's write, which took a
     declared argument as the field's whole value (fields/base.Declared), sends `expected`, that argument as
     the lowered view renders it with the row. The deployment runs the record with the argument
     rewritten to the lowered row applied at the head its run reads (Reads), validated again as

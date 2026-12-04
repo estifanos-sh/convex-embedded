@@ -2897,16 +2897,24 @@ pub fn run(args: &[String]) -> ExitCode {
     if args.first().map(String::as_str) == Some("pending") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let (from, count) = (number(1, 1), number(2, 1));
-        let (mut cases, mut failed) = (0, 0);
+        let (mut cases, mut failed) = (pending::Pending::default(), 0);
         for seed in from..from.saturating_add(count) {
             let (counted, failure) = pending::pending(seed);
-            cases += counted.cases;
+            cases.cases += counted.cases;
+            cases.lowered += counted.lowered;
+            cases.lowered_rows += counted.lowered_rows;
+            cases.retired += counted.retired;
+            cases.retired_writes += counted.retired_writes;
             if let Some(failure) = failure {
                 failed += 1;
                 println!("seed {seed}: {failure}");
             }
         }
-        println!("pending: {cases} case(s); {failed} failed");
+        println!(
+            "pending: {} case(s); {} lowered ({} queued rows lowered), {} retired ({} writes \
+             checked) (log.yaml, Stated); {failed} failed",
+            cases.cases, cases.lowered, cases.lowered_rows, cases.retired, cases.retired_writes
+        );
         return if failed == 0 {
             ExitCode::SUCCESS
         } else {

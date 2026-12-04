@@ -32,7 +32,12 @@
 //! closes (`cascade_whole`); the first member's two frames, the later standing on the earlier,
 //! refused in turn, after which a write of each field the row read to its end names neither
 //! (log.yaml, Spent, Stated; `fall_unrefused`); or the device's own record writing both fields,
-//! queued before the row waits and refused by its push answer (merge.yaml, Answered).
+//! queued before the row waits and refused by its push answer (merge.yaml, Answered). Of the
+//! cases drawing none of these, a stream of its own draws that last removal with the store losing
+//! power once the record is queued, so it is a retired writer's record refused while the fresh
+//! writer writes, after which a write of each field the row read to its end names no row of it
+//! (log.yaml, Spent, Stated; reclaim.yaml, Fresh). The stand-in deployment refuses a write naming
+//! a row its log does not hold as the deployment's `Stated` does.
 
 use std::path::Path;
 
@@ -44,7 +49,7 @@ use value::{Object, Value};
 use super::Out;
 use super::history::Random;
 use super::paged::holds;
-use super::shown::{Answered, Note, Sent, Shape, TITLE, committed, engine, rich, texted};
+use super::shown::{Answered, Note, Sent, Shape, TITLE, committed, engine, rich, texted, unstated};
 
 /// The other writer's marks, one a record; no write of the device's holds a capital.
 const MARKS: [&str; 10] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
@@ -88,6 +93,9 @@ const LATER_MINT: u64 = 97_000;
 const OWN: &str = "U";
 /// The writer of the member's frames that go.
 const GONE_BYTE: u8 = 6;
+/// Of the cases drawing no removal, the device's own record refused is its retired writer's this
+/// often.
+const RETIRED: f64 = 0.75;
 
 /// How the member's frame goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,6 +114,9 @@ enum Gone {
     Chained,
     /// The device's own record writing both fields, refused by its push answer.
     Own,
+    /// The device's own record writing both fields, its writer retired by a power cut once it is
+    /// queued, refused by its push answer.
+    Retired,
 }
 
 /// The member's frame that shows in both fields and then goes.
@@ -123,7 +134,7 @@ impl Going {
             Gone::Refused | Gone::Closed => &[GONE],
             Gone::Dependent => &[GONE, STANDS],
             Gone::Chained => &[GONE, LATER],
-            Gone::Own => &[OWN],
+            Gone::Own | Gone::Retired => &[OWN],
         }
     }
 }
@@ -156,8 +167,11 @@ pub(super) struct Rowed {
     pub dependent: u64,
     pub chained: u64,
     pub own: u64,
-    /// Writes after a chained refusal, each checked to name neither refused row.
+    pub retired: u64,
+    /// Writes after a chained refusal, each checked to name neither refused row, and after a
+    /// retired writer's refusal, checked to name no row of it.
     pub after_chained: u64,
+    pub after_retired: u64,
     /// What the removals cost: fold renders, log rows a fold rebuild replayed, and reads of the
     /// replica's writers.
     pub removal_renders: u64,
@@ -185,6 +199,8 @@ impl Rowed {
         self.chained += other.chained;
         self.own += other.own;
         self.after_chained += other.after_chained;
+        self.retired += other.retired;
+        self.after_retired += other.after_retired;
         self.removal_renders += other.removal_renders;
         self.removal_replayed += other.removal_replayed;
         self.removal_writers += other.removal_writers;
@@ -192,7 +208,7 @@ impl Rowed {
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound; {} member frames writing both fields placed while the row waited; {} member frames writing both fields gone after showing, {} of them while the row waited: {} with a dependent frame, {} chained refusals ({} writes after them), {} own records refused; the removals {} renders, {} log rows replayed, {} reads of the replica's writers) (log.yaml, Unrendered; merge.yaml, Cut; peers.yaml, Placed)",
+            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound; {} member frames writing both fields placed while the row waited; {} member frames writing both fields gone after showing, {} of them while the row waited: {} with a dependent frame, {} chained refusals ({} writes after them), {} own records refused, {} of them a retired writer's ({} writes after them); the removals {} renders, {} log rows replayed, {} reads of the replica's writers) (log.yaml, Unrendered; merge.yaml, Cut; peers.yaml, Placed)",
             self.cases,
             self.reads,
             self.waited,
@@ -211,6 +227,8 @@ impl Rowed {
             self.chained,
             self.after_chained,
             self.own,
+            self.retired,
+            self.after_retired,
             self.removal_renders,
             self.removal_replayed,
             self.removal_writers
@@ -284,6 +302,7 @@ impl World {
     fn settle(&mut self, note: &Note, field: usize, sent: &Sent) -> Out<()> {
         self.now += 1;
         if let Some(row) = &sent.row {
+            self.stated(field, row)?;
             let logged = Row {
                 stamp: self.now,
                 ..row.clone()
@@ -494,7 +513,7 @@ impl World {
                 )?
                 .0
             }
-            Gone::Refused | Gone::Closed | Gone::Own => true,
+            Gone::Refused | Gone::Closed | Gone::Own | Gone::Retired => true,
         };
         Ok(first && later)
     }
@@ -538,7 +557,7 @@ impl World {
                     .close()
                     .map_err(super::deployment::held)?;
             }
-            Gone::Own => {
+            Gone::Own | Gone::Retired => {
                 let own = going
                     .own
                     .first()
@@ -550,16 +569,25 @@ impl World {
         Ok(())
     }
 
-    /// The device writes each field whose tail ended after a chained refusal: its row names no
-    /// row of the refused frames' writer, for the log holds none (docs/spec/fields/log.yaml,
-    /// Stated).
-    fn after_chained(
-        &self,
-        note: &mut Note,
-        sent: &mut Vec<(usize, Sent)>,
-        counted: &mut Rowed,
-    ) -> Out<()> {
-        let gone = Writer([GONE_BYTE; sequence::WRITER]);
+    /// docs/spec/fields/log.yaml, Stated: the deployment refuses a write of `field` whose `row`
+    /// names a row its log does not hold.
+    fn stated(&self, field: usize, row: &Row) -> Out<()> {
+        match unstated(&self.logs[field].iter().map(|(_, held)| held), row) {
+            Some((writer, counter)) => Err(format!(
+                "row: the deployment refuses a write of `{}`: its row names writer {}'s row \
+                 {counter}, which its log never holds (log.yaml, Stated)",
+                self.shapes[field].field(),
+                writer.0[0]
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The device writes each field whose tail ended after a chained refusal, or a retired
+    /// writer's: its row names no row of the refused records, for the log holds none
+    /// (docs/spec/fields/log.yaml, Stated). Answers the writes.
+    fn after_refused(&self, note: &mut Note, sent: &mut Vec<(usize, Sent)>) -> Out<u64> {
+        let mut writes = 0;
         for field in 0..2 {
             if self.behind[field] {
                 continue;
@@ -567,21 +595,13 @@ impl World {
             let shape = self.shapes[field];
             let written = appended(shape, &note.value_of(shape)?, sent.len());
             let put = note.put_to(shape, written)?;
-            if let Some(row) = &put.row
-                && row.frontier.get(&gone) > 0
-            {
-                return Err(format!(
-                    "row: a write of `{}` after the member's two frames were refused names its \
-                     writer's row {}, which the log never holds",
-                    shape.field(),
-                    row.frontier.get(&gone)
-                ));
+            if let Some(row) = &put.row {
+                self.stated(field, row)?;
             }
             sent.push((field, put));
-            counted.writes += 1;
-            counted.after_chained += 1;
+            writes += 1;
         }
-        Ok(())
+        Ok(writes)
     }
 
     /// Whether every field read its log to the end and the row waits at no bound.
@@ -841,10 +861,16 @@ fn goes(
         removed(world, note, counted)?;
         world.one(note, read)?;
         counted.went_waiting += 1;
-        if gone == Gone::Chained
+        if matches!(gone, Gone::Chained | Gone::Retired)
             && let Some(sent) = sent
         {
-            world.after_chained(note, sent, counted)?;
+            let writes = world.after_refused(note, sent)?;
+            counted.writes += writes;
+            if gone == Gone::Chained {
+                counted.after_chained += writes;
+            } else {
+                counted.after_retired += writes;
+            }
             world.one(note, read)?;
         }
     }
@@ -864,6 +890,10 @@ fn removed(world: &mut World, note: &Note, counted: &mut Rowed) -> Out<()> {
         Some(Gone::Dependent) => counted.dependent += 1,
         Some(Gone::Chained) => counted.chained += 1,
         Some(Gone::Own) => counted.own += 1,
+        Some(Gone::Retired) => {
+            counted.own += 1;
+            counted.retired += 1;
+        }
         _ => {}
     }
     Ok(())
@@ -969,10 +999,10 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
                 _ => Gone::Own,
             })
         } else {
-            None
+            (Random::new(seed ^ 0x7274_7264).next() < RETIRED).then_some(Gone::Retired)
         };
         if let Some(gone) = gone {
-            if gone != Gone::Own {
+            if !matches!(gone, Gone::Own | Gone::Retired) {
                 note.store
                     .session()
                     .open(0)
@@ -998,7 +1028,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         world.commit(&mut random, false)?;
     }
     if let Some(going) = world.going.as_mut()
-        && going.gone == Gone::Own
+        && matches!(going.gone, Gone::Own | Gone::Retired)
     {
         let writes = [a, b].map(|shape| {
             note.value_of(shape)
@@ -1007,6 +1037,9 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         let [first, second] = writes;
         going.own = note.put_both([first?, second?])?;
         going.shown = true;
+        if going.gone == Gone::Retired {
+            note = note.cut()?;
+        }
         world.one(&note, 0)?;
     }
     let mut sent = Vec::new();

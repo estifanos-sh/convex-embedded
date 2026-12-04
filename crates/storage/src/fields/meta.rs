@@ -149,14 +149,8 @@ impl Meta {
     /// row before that one (`lean/Embedded/Snapshot.lean`, `fall_unrefused`), so neither names a
     /// row the log never holds (Stated); a row of the writer filed again past that waits for the
     /// row's round (`meet_readmits_nothing`).
-    pub(crate) fn fall(&mut self, writer: Writer, mut below: u64) {
-        while let Some(at) = self
-            .unlogged
-            .iter()
-            .position(|(by, counter, _)| *by == writer && *counter == below)
-        {
-            below = self.unlogged.swap_remove(at).2;
-        }
+    pub(crate) fn fall(&mut self, writer: Writer, below: u64) {
+        let below = self.below(&writer, below);
         self.unlogged
             .retain(|(by, counter, _)| *by != writer || *counter < below);
         self.known = Frontier::new(
@@ -177,6 +171,32 @@ impl Meta {
                     .map(|(by, counter)| (*by, if *by == writer { below } else { *counter }))
                     .collect(),
             );
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Spent: `writer`'s row `below`, or past it and each row before it
+    /// the log never holds to the row before them all: the highest row of the writer at or below
+    /// `below` the log holds (`fall_unrefused`).
+    pub(crate) fn below(&self, writer: &Writer, mut below: u64) -> u64 {
+        while let Some((_, _, before)) = self
+            .unlogged
+            .iter()
+            .find(|(by, counter, _)| by == writer && *counter == below)
+        {
+            below = *before;
+        }
+        below
+    }
+
+    /// docs/spec/fields/log.yaml, Spent: `writer`'s row `counter`, whose row before it is `below`,
+    /// left the fold and the log never holds it: where it is the writer's last row the field
+    /// knows, the field falls below it ([`Meta::fall`]); else it is kept for that row's fall to
+    /// pass.
+    pub(crate) fn unlog(&mut self, writer: Writer, counter: u64, below: u64) {
+        if self.known.get(&writer) == counter {
+            self.fall(writer, below);
+        } else {
+            self.unlogged.push((writer, counter, below));
         }
     }
 
@@ -209,6 +229,8 @@ impl Meta {
             }
         }
         self.known.raise(writer, counter);
+        self.unlogged
+            .retain(|(by, at, _)| *by != writer || *at > counter);
         let current = own == Some(writer);
         self.spent.retain(|(spent, at, _)| {
             if *spent == writer {

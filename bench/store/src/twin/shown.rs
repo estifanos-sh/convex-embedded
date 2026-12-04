@@ -682,6 +682,26 @@ impl Note {
         )
     }
 
+    /// The row `sent`'s queued push carries for `shape`'s field now, lowered or not
+    /// (docs/spec/fields/log.yaml, Lowered); none once the push left the queue.
+    pub(super) fn queued(&self, sent: &Sent, shape: Shape) -> Out<Option<Row>> {
+        let Some(push) = self
+            .store
+            .remote()
+            .envelope()
+            .push(&sent.mutation)
+            .map_err(held)?
+        else {
+            return Ok(None);
+        };
+        push.fields
+            .iter()
+            .find(|field| field.field == shape.field())
+            .map(|field| Row::decode(&field.row))
+            .transpose()
+            .map_err(|_| format!("shown: {}'s queued row does not decode", sent.mutation))
+    }
+
     /// A feed page of `rows`, the last of its answer unless `more`
     /// (docs/spec/fields/log.yaml, Unrendered).
     pub(super) fn feed(&mut self, rows: &[&Row], more: bool) -> Out<()> {
@@ -844,6 +864,27 @@ pub(super) fn texted(body: &Value) -> String {
         },
         _ => String::new(),
     }
+}
+
+/// docs/spec/fields/log.yaml, Stated: the entry of `row`'s frontier the deployment holding `log`
+/// refuses it for: another writer's counter above what the log shows of that writer at no row
+/// the log holds, or its own writer's at or past its own dot.
+pub(super) fn unstated<'a>(
+    log: &(impl Iterator<Item = &'a Row> + Clone),
+    row: &Row,
+) -> Option<(Writer, u64)> {
+    row.frontier
+        .entries()
+        .iter()
+        .find(|(writer, counter)| {
+            if *writer == row.writer {
+                return *counter >= row.counter;
+            }
+            let mut held = log.clone().filter(|held| held.writer == *writer);
+            let shown = held.clone().map(|held| held.counter).max().unwrap_or(0);
+            *counter > shown && !held.any(|held| held.counter == *counter)
+        })
+        .copied()
 }
 
 pub(super) fn engine(error: &sequence::Error) -> String {
