@@ -41,6 +41,22 @@ each field is complete through `R`.
   whatever records wrote which fields, given only that each writer's records stand in counter
   order in the log. The device's landing, the deployment's settle and a tail are all such cuts.
 - `split_torn`: two fields landed through two cursors are not, in general.
+
+**Closed sets** (lane wsnapshotdesign2). A reader holds a set, not always a prefix: the
+deployment's rendered set, a device's landed set with its own records on top.
+
+- `closed_one`: a set closed per writer (each writer's records in it below its records out of it)
+  is one state.
+- `inter_closed`: two closed sets meet in one, so the rendered set read through a bound is one
+  state (`rendered_cut`); `own_closed`: a writer's every record added keeps it closed
+  (`pending_cut`, the device's own records on top).
+- `cut_closed`, `landed_cut`: the cut is a commit timestamp and a place in it, the deployment's
+  rows first, its writer counted by transaction; `Ordered` then holds for every writer given only
+  that a device writer's later transaction holds later counters. Counted by the per-field
+  counters `seq` spells, it does not (`hosted_counters`; the same rows by transaction,
+  `hosted_cut`).
+- `carried_prefix`: carried rows held as landed are `prefix_needed`'s state, so the device keeps
+  its own record pending until the feed lands it.
 -/
 
 namespace Embedded.Snapshot
@@ -358,5 +374,222 @@ theorem split_prefix :
   have r2 : 2 < R 1 := h2.mp (by decide)
   have : Landed gap 0 .b ⟨1, 1, false, true⟩ := h1.mpr (show 1 < R 1 by omega)
   exact absurd this (by decide)
+
+/-! ## Closed sets: what any reader holds
+
+A reader's state is a set of records, not always a cursor prefix: the deployment's rendered set
+(rows a settle folded and rows a rendering push flagged, `docs/spec/fields/log.yaml, Shown`), a
+device's landed set with its own records on top. Any such set is one state when it is closed per
+writer: each writer's records in it are below each of its records out of it. -/
+
+section Closed
+
+variable {α : Type}
+
+/-- Each writer's records in `S` are below every record of its writer out of `S`. -/
+def Closed (log : List α) (w c : α → Nat) (S : α → Bool) : Prop :=
+  ∀ p ∈ log, ∀ q ∈ log, S p = true → S q = false → w p = w q → c p < c q
+
+/-- The least counter of writer `x` among `rest`, or `top`. -/
+def least (w c : α → Nat) (rest : List α) (top : Nat) (x : Nat) : Nat :=
+  rest.foldr (fun q m => if w q = x then min (c q) m else m) top
+
+theorem least_le (w c : α → Nat) (rest : List α) (top : Nat) (q : α) (hq : q ∈ rest) :
+    least w c rest top (w q) ≤ c q := by
+  induction rest with
+  | nil => simp at hq
+  | cons x rest ih =>
+    simp only [least, List.foldr_cons]
+    rcases List.mem_cons.mp hq with rfl | h
+    · simp only [ite_true]
+      exact Nat.min_le_left _ _
+    · have := ih h
+      simp only [least] at this
+      split
+      · exact Nat.le_trans (Nat.min_le_right _ _) this
+      · exact this
+
+theorem lt_least (w c : α → Nat) (rest : List α) (top : Nat) (p : α) (htop : c p < top)
+    (h : ∀ q ∈ rest, w p = w q → c p < c q) : c p < least w c rest top (w p) := by
+  induction rest with
+  | nil => simpa [least] using htop
+  | cons x rest ih =>
+    simp only [least, List.foldr_cons]
+    have ih' := ih (fun q hq => h q (List.mem_cons_of_mem _ hq))
+    simp only [least] at ih'
+    split
+    · rename_i hw
+      have := h x (by simp) hw.symm
+      omega
+    · exact ih'
+
+def ceiling (c : α → Nat) (log : List α) : Nat := log.foldr (fun r m => max (c r) m) 0 + 1
+
+theorem lt_ceiling (c : α → Nat) (log : List α) (r : α) (hr : r ∈ log) : c r < ceiling c log := by
+  induction log with
+  | nil => simp at hr
+  | cons x rest ih =>
+    simp only [ceiling, List.foldr_cons] at ih ⊢
+    rcases List.mem_cons.mp hr with rfl | h
+    · omega
+    · have := ih h
+      omega
+
+/-- A closed set is one state: one row frontier `R` holds exactly its records, in every field
+each wrote. -/
+theorem closed_one (log : List α) (w c : α → Nat) (S : α → Bool) (h : Closed log w c S) :
+    ∃ R : Nat → Nat, ∀ r ∈ log, (S r = true ↔ c r < R (w r)) := by
+  refine ⟨least w c (log.filter fun r => !S r) (ceiling c log), fun r hr => ⟨fun hs => ?_, fun hlt => ?_⟩⟩
+  · refine lt_least w c _ _ r (lt_ceiling c log r hr) (fun q hq hw => ?_)
+    have hq' := List.mem_filter.mp hq
+    exact h r hr q hq'.1 hs (by simpa using hq'.2) hw
+  · cases hs : S r
+    · have : r ∈ log.filter fun r => !S r := List.mem_filter.mpr ⟨hr, by simp [hs]⟩
+      have := least_le w c _ (ceiling c log) r this
+      omega
+    · rfl
+
+/-- Two closed sets meet in a closed set: the deployment's rendered set read through a bound. -/
+theorem inter_closed (log : List α) (w c : α → Nat) (S T : α → Bool) (hs : Closed log w c S)
+    (ht : Closed log w c T) : Closed log w c (fun r => S r && T r) := by
+  intro p hp q hq hin hout hw
+  simp only [Bool.and_eq_true] at hin
+  cases h : S q
+  · exact hs p hp q hq hin.1 h hw
+  · have : T q = false := by simpa [h] using hout
+    exact ht p hp q hq hin.2 this hw
+
+/-- A closed set with every record of one writer added stays closed: a device's landed set with
+its own records on top, each whole (`docs/spec/fields/merge.yaml, Pending`). -/
+theorem own_closed (log : List α) (w c : α → Nat) (S : α → Bool) (own : Nat)
+    (h : Closed log w c S) : Closed log w c (fun r => S r || decide (w r = own)) := by
+  intro p hp q hq hin hout hw
+  simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not] at hout
+  have hp' : S p = true := by
+    cases hsp : S p
+    · simp only [hsp, Bool.false_or, decide_eq_true_eq] at hin
+      exact absurd (hw ▸ hin) hout.2
+    · rfl
+  exact h p hp q hq hp' hout.1 hw
+
+end Closed
+
+/-! ## The cut over transactions
+
+`seq` is no shared key: a hosted row, an adoption and a seed log under the deployment's writer at
+`MIN_SAFE_INTEGER` plus a counter it keeps per field, and a chunk row counts per field per call
+from 0. What every table shares is the commit timestamp. Within one, the deployment's rows of a
+row are one unit, before every device record of the transaction, and a device record's rows share
+its counter. So the cut is a commit timestamp and a place within it, `(T, K)`: `K = 0` takes the
+transaction's deployment rows, `K = n + 1` its device records through counter `n`. Normalized so,
+the deployment's writer is one writer whose counter on the row is its transaction, and `Ordered`
+holds for it with no hypothesis; a device writer's needs only that its later transaction holds
+later counters (`docs/spec/sync/push.yaml, Serial`). -/
+
+/-- Rows of one record of a row in one transaction: the deployment's (`none`) or a device writer's
+record by counter. -/
+structure Line where
+  ts : Nat
+  device : Option Nat
+  counter : Nat
+  a : Bool
+  b : Bool
+deriving DecidableEq, Repr
+
+/-- The place within the transaction: the deployment's rows first. -/
+def Line.place (l : Line) : Nat :=
+  match l.device with
+  | none => 0
+  | some _ => l.counter + 1
+
+/-- The writer on the row: the deployment's is 0. -/
+def Line.writer (l : Line) : Nat :=
+  match l.device with
+  | none => 0
+  | some w => w + 1
+
+/-- The writer's counter on the row: the deployment's transaction, a device record's own. -/
+def Line.at (l : Line) : Nat :=
+  match l.device with
+  | none => l.ts
+  | some _ => l.counter
+
+/-- At or below the cut `(T, K)`. -/
+def Line.within (T K : Nat) (l : Line) : Bool := decide (l.ts < T ∨ (l.ts = T ∧ l.place ≤ K))
+
+/-- A device writer's later transaction holds later counters. -/
+def Serial (log : List Line) : Prop :=
+  ∀ p ∈ log, ∀ q ∈ log, ∀ w, p.device = some w → q.device = some w → p.ts < q.ts →
+    p.counter < q.counter
+
+theorem cut_closed (log : List Line) (T K : Nat) (serial : Serial log) :
+    Closed log Line.writer Line.at (Line.within T K) := by
+  intro p hp q hq hin hout hw
+  simp only [Line.within, decide_eq_true_eq, decide_eq_false_iff_not, not_or, not_and] at hin hout
+  rcases p with ⟨pt, _ | pw, pc, pa, pb⟩ <;> rcases q with ⟨qt, _ | qw, qc, qa, qb⟩ <;>
+    simp only [Line.writer, Line.at, Line.place] at hin hout hw ⊢
+  · omega
+  · omega
+  · omega
+  · have hw' : pw = qw := by omega
+    subst hw'
+    by_cases ht : pt < qt
+    · exact serial _ hp _ hq pw rfl rfl ht
+    · omega
+
+/-- Landed through a cut `(T, K)`, a row's fields are one state, deployment rows and chunk rows
+included. -/
+theorem landed_cut (log : List Line) (T K : Nat) (serial : Serial log) :
+    ∃ R : Nat → Nat, ∀ l ∈ log, (l.within T K = true ↔ l.at < R l.writer) :=
+  closed_one log _ _ _ (cut_closed log T K serial)
+
+/-- Read through a bound, a closed rendered set stays one state: the device's tails of a row, all
+answered through one bound on one snapshot. -/
+theorem rendered_cut (log : List Line) (T K : Nat) (serial : Serial log) (shown : Line → Bool)
+    (closed : Closed log Line.writer Line.at shown) :
+    ∃ R : Nat → Nat, ∀ l ∈ log, (shown l && l.within T K) = true ↔ l.at < R l.writer :=
+  closed_one log _ _ _ (inter_closed log _ _ _ _ closed (cut_closed log T K serial))
+
+/-- The deployment's writer counted by its per-field counters, as `seq` spells it: one transaction
+logs `a`'s counter 1, the next `a`'s 2 and `b`'s 1. The cut after the first holds `a`'s 1 and not
+`b`'s 1, the same counter of one writer, so no row frontier names it. -/
+def hosted : List Rec := [⟨0, 1, true, false⟩, ⟨0, 2, true, false⟩, ⟨0, 1, false, true⟩]
+
+theorem hosted_counters :
+    ¬ ∃ R : Nat → Nat, ∀ r ∈ hosted, ∀ f, r.wrote f → (Landed hosted 1 f r ↔ r.counter < R r.writer) := by
+  rintro ⟨R, h⟩
+  have h1 := h ⟨0, 1, true, false⟩ (by simp [hosted]) .a rfl
+  have h3 := h ⟨0, 1, false, true⟩ (by simp [hosted]) .b rfl
+  have : 1 < R 0 := h1.mp (by decide)
+  exact absurd (h3.mpr this) (by decide)
+
+/-- The same rows counted by transaction are one state at that cut. -/
+theorem hosted_cut :
+    ∃ R : Nat → Nat, ∀ l ∈ [(⟨1, none, 1, true, false⟩ : Line), ⟨2, none, 2, true, false⟩,
+      ⟨2, none, 1, false, true⟩], (l.within 1 0 = true ↔ l.at < R l.writer) :=
+  landed_cut _ 1 0 (by
+    intro p hp _ _ w h1
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl <;> simp at h1)
+
+/-! ## Carried rows
+
+An answer carries the rows its row's committed frontier names in one field
+(`docs/spec/fields/merge.yaml, Carried`). Held as landed, they are `prefix_needed`'s state: writer
+1's counter 2 carried in `a` because the device's committed row there names it, writer 1's counter
+1, which wrote `b` alone, not landed. Closing the carried set by record (every field the record
+wrote) does not repair it: the gap is an earlier record in another field, and closing by the
+writer's prefix across the row's fields would carry unbounded history. So the device keeps its own
+record pending, as authored, until the feed lands it (`own_closed`): the landed cut stays closed
+and its own records stand on top whole; the committed version and every row it names arrive
+through the feed, in the row's cut. -/
+
+theorem carried_prefix : ¬ OneState gap (fun _ => 2) (fun _ => 0) := prefix_needed
+
+/-- The device's state under that choice: its landed cut, closed, with its own records on top. -/
+theorem pending_cut (log : List Line) (T K own : Nat) (serial : Serial log) :
+    ∃ R : Nat → Nat, ∀ l ∈ log,
+      (l.within T K || decide (l.writer = own)) = true ↔ l.at < R l.writer :=
+  closed_one log _ _ _ (own_closed log _ _ _ own (cut_closed log T K serial))
 
 end Embedded.Snapshot
