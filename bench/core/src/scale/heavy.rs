@@ -59,6 +59,11 @@ pub(super) struct Socket {
     /// other session's core last connected.
     session: u32,
     seated: BTreeMap<u32, u32>,
+    /// Whether each page answer the deployment sends carries its first changed row twice, as the
+    /// live checks' tamper (`packages/embedded/bench/linear/tamper.ts`, `rows`) breaks it, and the
+    /// answers broken so.
+    pub(super) breaks: bool,
+    pub(super) tampered: u64,
 }
 
 impl Socket {
@@ -87,6 +92,8 @@ impl Socket {
             responded: false,
             session: 0,
             seated: BTreeMap::new(),
+            breaks: false,
+            tampered: 0,
         })
     }
 
@@ -192,11 +199,25 @@ impl Socket {
                 let reason = answer["closed"]["reason"].as_str().unwrap_or("");
                 (code, reason.to_owned())
             });
-        Ok(answer["frames"]
+        let frames = answer["frames"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|frame| frame.as_str().map(str::to_owned))
+            .filter_map(|frame| frame.as_str().map(str::to_owned));
+        if !self.breaks {
+            return Ok(frames.collect());
+        }
+        Ok(frames
+            .map(|text| {
+                let Ok(mut frame) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    return text;
+                };
+                if !doubled(&mut frame) {
+                    return text;
+                }
+                self.tampered += 1;
+                frame.to_string()
+            })
             .collect())
     }
 
@@ -672,6 +693,34 @@ impl Socket {
     pub(super) fn close(mut self) {
         drop(self.input);
         self.child.wait().ok();
+    }
+}
+
+/// Carries the first changed row of each page answer `value` holds twice; whether it held one.
+fn doubled(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Array(items) => {
+            let mut found = false;
+            for item in items {
+                found |= doubled(item);
+            }
+            found
+        }
+        serde_json::Value::Object(fields) => {
+            if fields.get("files").is_some_and(serde_json::Value::is_array)
+                && let Some(serde_json::Value::Array(listed)) = fields.get_mut("changes")
+                && let Some(first) = listed.first().cloned()
+            {
+                listed.push(first);
+                return true;
+            }
+            let mut found = false;
+            for field in fields.values_mut() {
+                found |= doubled(field);
+            }
+            found
+        }
+        _ => false,
     }
 }
 

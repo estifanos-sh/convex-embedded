@@ -30,7 +30,8 @@ type Row = { n: number; body: string };
  *    once, with its code, after exactly one whole re-read, and the watch answers no rows (no
  *    stand-in) until the cause is gone.
  * 2. `idle`: the device writes `operations` rows of its own, each settled, outside the page's
- *    reads: no page read goes out, for nothing the page answers changed.
+ *    reads: no page read goes out, for nothing the page answers changed, but the one whole read a
+ *    reconnect makes of a refused page ({@link StoreRefused}).
  * 3. `change`: the deployment rewrites another row's body, a real change of the page: exactly one
  *    whole re-read, refused again and reported no second time.
  * 4. `fixed`: disarmed, the deployment rewrites the first row's body again: one whole re-read, and
@@ -38,6 +39,9 @@ type Row = { n: number; body: string };
  * 5. `unread`: the tamper inverts a fingerprint of each `rows` answer, naming a row the device
  *    does not hold, and the deployment rewrites a third row's body: one whole re-read, which carries no
  *    fingerprints, and the page answers the change with no refusal reported.
+ *
+ * In every stage each `Connect` the device sends is counted, and the next page read after each is
+ * the reconnect's, counted apart (`evented`), never as a read with no event.
  */
 export class RefusedCheck {
   constructor(private readonly setting: Setting) {}
@@ -60,17 +64,29 @@ export class RefusedCheck {
     const hosted = new ConvexHttpClient(url);
     await hosted.mutation(seed, { run, count: scale });
     let reads = 0;
+    let connects = 0;
+    let evented = 0;
+    /** Reconnects whose whole read of the refused page has not gone out yet. */
+    let owed = 0;
     let read = (): void => {};
     const device = new Replica(join(stores, `refused-${run}.db`), url, {
       taps: {
         sent: (text) => {
           const frame = JSON.parse(text) as Json;
+          if (frame.type === "Connect") {
+            connects += 1;
+            owed += 1;
+          }
           if (frame.type !== "ModifyQuerySet") return;
           for (const change of (frame.modifications as Json[]) ?? []) {
             if (change.type !== "Add" || change.udfPath !== "embedded:pull") continue;
             const [first] = (change.args as Json[] | undefined) ?? [];
             const request = first?.request as Json | undefined;
-            if (request?.kind === "open" || request?.kind === "rerun") {
+            if (request?.kind !== "open" && request?.kind !== "rerun") continue;
+            if (owed > 0) {
+              owed -= 1;
+              evented += 1;
+            } else {
               reads += 1;
               read();
             }
@@ -103,6 +119,9 @@ export class RefusedCheck {
     await device.idle();
 
     reads = 0;
+    connects = 0;
+    evented = 0;
+    owed = 0;
     answers = [];
     errors = [];
     phase = "refusal";
@@ -116,10 +135,13 @@ export class RefusedCheck {
       return;
     }
     const readsToRefusal = reads;
+    const reconnectsToRefusal = connects;
     const errorsAtRefusal = errors.length;
     const [code] = codes;
 
     reads = 0;
+    connects = 0;
+    evented = 0;
     phase = "idle";
     const side = `${run}:side`;
     for (let n = 0; n < operations; n += 1) {
@@ -127,8 +149,11 @@ export class RefusedCheck {
       await device.idle();
     }
     const readsWhileIdle = reads;
+    const reconnectsWhileIdle = connects;
+    const eventedWhileIdle = evented;
 
     reads = 0;
+    connects = 0;
     phase = "change";
     const changed = new Promise<void>((resolve) => (read = resolve));
     await hosted.mutation(set, { run, n: 1, body: "changed" });
@@ -137,10 +162,12 @@ export class RefusedCheck {
     // reads `error` once it is done, never `idle`.
     await device.replication((state) => state.status === "error");
     const readsAfterChange = reads;
+    const reconnectsAfterChange = connects;
     const errorsAfterChange = errors.length;
     const standIns = answers.length;
 
     reads = 0;
+    connects = 0;
     read = () => {};
     phase = "fixed";
     const tampered = await device.tamper(null);
@@ -153,9 +180,11 @@ export class RefusedCheck {
     );
     await device.idle();
     const readsAfterFix = reads;
+    const reconnectsAfterFix = connects;
     const changedLanded = fixed.some((row) => row.n === 1 && row.body === "changed");
 
     reads = 0;
+    connects = 0;
     phase = "unread";
     const errorsBeforeUnread = errors.length;
     const tamperedBeforeUnread = await device.tamper("prints");
@@ -168,6 +197,7 @@ export class RefusedCheck {
     );
     await device.idle();
     const readsAfterUnread = reads;
+    const reconnectsAfterUnread = connects;
     const errorsAfterUnread = errors.length - errorsBeforeUnread;
     const unreadTampered = (await device.tamper(null)) - tamperedBeforeUnread;
     stop();
@@ -187,7 +217,9 @@ export class RefusedCheck {
       ...(standIns === 0 ? [] : [`the refused page answered ${standIns} stand-ins`]),
       ...(readsWhileIdle === 0
         ? []
-        : [`a refused page was read ${readsWhileIdle} times with no event`]),
+        : [
+            `a refused page was read ${readsWhileIdle} times with no event (${reconnectsWhileIdle} reconnects, ${eventedWhileIdle} reads after one)`,
+          ]),
       ...(readsAfterChange === 1
         ? []
         : [`a refused page was read ${readsAfterChange} times after a change, not once`]),
@@ -209,15 +241,21 @@ export class RefusedCheck {
       error: errors[0],
       tampered,
       readsToRefusal,
+      reconnectsToRefusal,
       errorsAtRefusal,
       idleWrites: operations,
       readsWhileIdle,
+      reconnectsWhileIdle,
+      eventedWhileIdle,
       readsAfterChange,
+      reconnectsAfterChange,
       errorsAfterChange,
       standIns,
       readsAfterFix,
+      reconnectsAfterFix,
       unreadTampered,
       readsAfterUnread,
+      reconnectsAfterUnread,
       errorsAfterUnread,
       check: { pass: failures.length === 0, failures },
     };
