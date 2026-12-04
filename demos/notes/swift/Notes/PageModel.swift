@@ -31,14 +31,13 @@ final class PageModel {
     let spaceId = space.id
     title =
       space.kind == .private
-      ? Title { _, _, next in
+      ? Title { _, next in
         try await client.mutation("pages:sealTitle", with: ["space": spaceId, "id": id, "sealed": next])
-        return next
       }
-      : Title { view, base, next in
-        let written = Edits.rebase(view, base, next)
-        try await client.mutation("pages:editTitle", with: ["id": id, "title": written])
-        return written
+      : Title { base, next in
+        var args: [String: ConvexEncodable?] = ["id": id, "title": next]
+        if let base { args["base"] = base }
+        try await client.mutation("pages:editTitle", with: args)
       }
     body = Body(client: client, space: space.id, page: id, sealed: space.kind == .private)
     let perf = workspace.app?.perf

@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useContext, useEffect, useState } from "react";
+import { KeyboardAvoidingView, Linking, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { account } from "./client";
+import { Shelf } from "./bodies";
+import { account, drill } from "./client";
 import { Icon } from "./icon";
 import { ios, palettes, space, type, usePalette, useScheme, type Palette } from "./theme";
 import { Button, Field, Prose } from "./ui";
@@ -14,6 +15,12 @@ export function SignInScreen() {
   const insets = useSafeAreaInsets();
   const [name, setName] = useState("");
   const submit = () => account.signIn(name);
+  const bodies = useContext(Shelf);
+  useEffect(() => {
+    drill.launch(bodies);
+    const subscription = Linking.addEventListener("url", ({ url }) => drill.follow(url, bodies));
+    return () => subscription.remove();
+  }, [bodies]);
   return (
     <KeyboardAvoidingView behavior={ios ? "padding" : undefined} style={styles.screen}>
       <ScrollView

@@ -100,13 +100,16 @@ struct Line: Equatable {
 /// A page's body as its rows, read a page at a time and laid out by the page's and each block's
 /// order, and the intents the editor sends about it: each a function of `blocks.ts`, sent one at a
 /// time in the order the editor asked, so an intent always meets the text the one before it left.
-/// Keystrokes into one block while a write runs are one write, the latest text with the base the
-/// first of them saw, as `Title` writes the title.
+/// A keystroke is one `blocks:type` of the edit from the text the input showed (`base`) to what it
+/// shows, which the handler lays onto the text as its run reads it; a mark is one `blocks:mark`
+/// over a range of the text the input showed. The device holds no text of its own to lay an edit
+/// on: a read can predate a write still landing. Keystrokes into one block while a write runs are
+/// one write, the latest text with the base the first of them saw, as `Title` writes the title.
 ///
 /// A private space's text is sealed, and a handler sees only its envelope
 /// (docs/spec/fields/sealed.yaml, Blind), so each intent that reads text goes to its device-run
-/// twin in `local/blocks.ts`, and a keystroke writes the block's whole value through
-/// `blocks:sealedWrite`: the head run decides between two concurrent writes of one block.
+/// twin in `local/blocks.ts`, which reads the plaintext and stores what it computes: the head run
+/// decides between two concurrent writes of one block.
 @MainActor @Observable
 final class Body {
   private(set) var loaded = false
@@ -141,9 +144,6 @@ final class Body {
   @ObservationIgnored private var queue: [Intent] = []
   @ObservationIgnored private var running: Intent?
   @ObservationIgnored private var drain: Task<Void, Never>?
-  /// The content this device last wrote to a block, until the block's row is read again: the row
-  /// can predate the write.
-  @ObservationIgnored private var wrote: [String: Rich] = [:]
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
   /// Whether the page is in a private space, its blocks' text sealed.
@@ -163,25 +163,9 @@ final class Body {
   /// last write (`docs/spec/mutations/settlement.yaml, Answered`).
   @ObservationIgnored private var drained = false
 
-  /// A write of a block's text computed when it is sent, on the content the device holds then: a
-  /// keystroke from `base`, the text the input showed, or a mark over a UTF-16 range of it.
-  private enum Change {
-    case typing(text: String, base: String)
-    case mark(from: Int, to: Int, key: String, value: JSON, base: String)
-
-    func apply(_ held: Rich) -> Rich {
-      switch self {
-      case .typing(let text, let base): Edits.typed(held, base, text)
-      case .mark(let from, let to, let key, let value, let base):
-        Edits.marked(held, from: from, to: to, key: key, value: value, base: base)
-      }
-    }
-  }
-
   private struct Intent {
     let name: String
     var args: [String: JSON]
-    var change: Change?
     /// The block a keystroke wrote, which a later keystroke into it joins.
     var typed: String?
     let since: ContinuousClock.Instant
@@ -223,12 +207,12 @@ final class Body {
 
   /// A keystroke: the block's input changed from `base` to `text`.
   func type(_ id: String, base: String, text: String) {
-    if let last = queue.indices.last, queue[last].typed == id, case .typing(_, let first)? = queue[last].change {
-      queue[last].change = .typing(text: text, base: first)
+    if let last = queue.indices.last, queue[last].typed == id {
+      queue[last].args["text"] = .string(text)
     } else {
       enqueue(
         Intent(
-          name: "blocks:edit", args: ["id": .string(id)], change: .typing(text: text, base: base),
+          name: "blocks:type", args: ["id": .string(id), "text": .string(text), "base": .string(base)],
           typed: id, since: .now, done: nil))
     }
   }
@@ -238,8 +222,11 @@ final class Body {
   func mark(_ id: String, from: Int, to: Int, key: String, value: JSON, base: String) {
     enqueue(
       Intent(
-        name: "blocks:edit", args: ["id": .string(id)],
-        change: .mark(from: from, to: to, key: key, value: value, base: base),
+        name: "blocks:mark",
+        args: [
+          "id": .string(id), "base": .string(base), "from": .number(Double(from)), "to": .number(Double(to)),
+          "key": .string(key), "value": value,
+        ],
         typed: nil, since: .now, done: nil))
   }
 
@@ -261,13 +248,13 @@ final class Body {
   @discardableResult
   func send(_ name: String, _ args: [String: JSON]) async -> String? {
     await withCheckedContinuation { (resume: CheckedContinuation<String?, Never>) in
-      enqueue(Intent(name: name, args: args, change: nil, typed: nil, since: .now, done: { resume.resume(returning: $0) }))
+      enqueue(Intent(name: name, args: args, typed: nil, since: .now, done: { resume.resume(returning: $0) }))
     }
   }
 
   /// Sends `name` after the intents before it, without waiting for it.
   func post(_ name: String, _ args: [String: JSON]) {
-    enqueue(Intent(name: name, args: args, change: nil, typed: nil, since: .now, done: nil))
+    enqueue(Intent(name: name, args: args, typed: nil, since: .now, done: nil))
   }
 
   /// Shows or hides a toggle's children.
@@ -306,27 +293,7 @@ final class Body {
       running = intent
       var send = intent.args
       var name = intent.name
-      var landed: (id: String, row: BlockRow, content: Rich)?
-      if let change = intent.change {
-        guard case .string(let id)? = send["id"], let row = rows[id] else {
-          running = nil
-          intent.done?(nil)
-          continue
-        }
-        let content = change.apply(wrote[id] ?? row.content)
-        if sealed {
-          name = "blocks:sealedWrite"
-          send = [
-            "space": .string(space), "id": .string(id), "type": .string(row.type),
-            "sealed": .object(["content": content.json, "props": .object(row.props)]),
-          ]
-        } else {
-          send["content"] = content.json
-        }
-        landed = (id, row, content)
-      } else if sealed {
-        (name, send) = Self.sealed(name, send, space: space)
-      }
+      if sealed { (name, send) = Self.sealed(name, send, space: space) }
       let args = JSON.object(send)
       sent?(name, (try? args.convexEncode().utf8.count) ?? 0)
       var made: String?
@@ -340,7 +307,6 @@ final class Body {
         } else {
           try await client.mutation(name, with: send)
         }
-        if let landed, rows[landed.id] === landed.row { wrote[landed.id] = landed.content }
         if failure != nil { failure = nil }
         if intent.typed != nil { committed?(intent.since) }
       } catch {
@@ -363,7 +329,7 @@ final class Body {
     var send = args
     send["space"] = .string(space)
     switch name {
-    case "blocks:set", "blocks:convert", "blocks:split", "blocks:merge":
+    case "blocks:type", "blocks:mark", "blocks:set", "blocks:convert", "blocks:split", "blocks:merge":
       return ("local/" + name, send)
     case "blocks:insert":
       let text = args["text"] ?? .string("")
@@ -451,10 +417,7 @@ final class Body {
     for row in results[start..<(results.count - end)] {
       arrived.insert(row.id)
       let was = rows.updateValue(row, forKey: row.id)
-      if was != row {
-        moved.insert(row.id)
-        wrote[row.id] = nil
-      }
+      if was != row { moved.insert(row.id) }
       if let was {
         if seen.contains(row.id),
           was.type != row.type || was.children != row.children || was.props["start"] != row.props["start"]

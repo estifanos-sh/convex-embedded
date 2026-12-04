@@ -133,7 +133,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     content.renamed = { [weak self] old, new in self?.rename(old, new) }
     content.keyboard = { [weak self] text in self?.keyboard(text) }
     content.focusStart = { [weak self] in
-      guard let self, let first = self.lines.first(where: { Self.shape(self.content.rows[$0.id]) == .text }) else { return }
+      guard let self else { return }
+      guard let first = self.lines.first(where: { Self.shape(self.content.rows[$0.id]) == .text }) else {
+        if self.content.whole { self.append() }
+        return
+      }
       focus(first.id, at: 0)
     }
     watchKeystrokes()
@@ -557,7 +561,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   }
 
   /// What a character typed at the caret shows until its row lands: a mark it is strictly inside,
-  /// as `Edits.typed` gives it.
+  /// as `typed` in `demos/notes/lib/rich.ts` gives it.
   private func typing(_ input: BlockTextView, _ row: BlockRow) -> [NSAttributedString.Key: Any] {
     let storage = input.textStorage
     let at = input.selectedRange.location
@@ -569,6 +573,10 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// Types `text` at the caret of the block being edited, or the last block, through its input.
   private func keyboard(_ text: String) {
+    if moving > 0 || target != nil {
+      held += text
+      return
+    }
     if active == nil, let last = lines.last(where: { Self.shape(row($0.id)) == .text }) {
       focus(last.id, at: Int.max)
     }
@@ -634,7 +642,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
           "base": .string(base),
         ])
       else { return nil }
-      if !tail.marks.isEmpty { content.post("blocks:edit", ["id": .string(made), "content": tail.json]) }
+      if !tail.marks.isEmpty, !content.sealed { content.post("blocks:edit", ["id": .string(made), "content": tail.json]) }
       return (made, 0)
     }
   }
@@ -734,6 +742,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     if let last = lines.last, last.parent == nil, Self.shape(row(last.id)) == .text, row(last.id)?.content.text.isEmpty == true {
       return focus(last.id, at: 0)
     }
+    append()
+  }
+
+  /// A paragraph after the body's last top-level block, the caret in it.
+  private func append() {
     let after = lines.last { $0.parent == nil }?.id
     restructure { [content] in
       guard

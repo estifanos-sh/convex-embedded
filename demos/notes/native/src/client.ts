@@ -2,6 +2,7 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 import { Platform } from "react-native";
 
 import { Account } from "./account";
+import { Drill } from "./drill";
 import { Linked } from "./linked";
 import { Menus } from "./menus";
 import { Navigator } from "./navigator";
@@ -24,6 +25,7 @@ class Composition {
   readonly linked = Linked.open(this.client);
   readonly navigator = new Navigator();
   readonly menus = new Menus();
+  readonly drill = new Drill(this.account, this.navigator);
 
   constructor() {
     void this.client.open().catch(() => undefined);
@@ -36,4 +38,4 @@ const scope = globalThis as typeof globalThis & { __convexEmbeddedDemo?: Composi
 // Fast Refresh re-evaluates this module; the store and its session outlive it.
 const composed = scope.__convexEmbeddedDemo ?? (scope.__convexEmbeddedDemo = new Composition());
 
-export const { client, account, linked, navigator, menus } = composed;
+export const { client, account, linked, navigator, menus, drill } = composed;

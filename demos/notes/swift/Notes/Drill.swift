@@ -13,8 +13,12 @@ import SwiftUI
 /// `comments`, `trash`, `settings`, `search:<words>` or `slash`; `-drill measure` types into the
 /// first page's title and body and logs the latencies `Perf` saw; `-drill write:<title>|<text>` makes a
 /// page of that title in the first shared space and types its text into a block a keystroke at a
-/// time, `-drill type:<title>|<text>` types on at the end of that page's last block through the editor, and
-/// `-drill dump` logs each shared page's title and block texts in order. Several steps are joined by `,`.
+/// time, `-drill type:<title>|<text>` types on at the end of that page's last block through the editor,
+/// `-drill burst:<title>|<text>` types it there with no wait for any write, `-drill blank:<title>`
+/// makes an empty page, `-drill enter:<title>|<text>` presses Enter in that page's title and types on,
+/// `-drill kill` ends the process at once, as the system kills it, and `-drill dump` logs each shared
+/// page's title and block texts in order, and a block's `text` where it differs from its content.
+/// Several steps are joined by `,`.
 @MainActor
 enum Drill {
   private static let log = Logger(subsystem: "dev.convex.embedded.notes", category: "drill")
@@ -42,6 +46,15 @@ enum Drill {
       await write(String(step.dropFirst("write:".count)), workspace)
     } else if step.hasPrefix("type:") {
       await type(String(step.dropFirst("type:".count)), workspace)
+    } else if step.hasPrefix("burst:") {
+      await burst(String(step.dropFirst("burst:".count)), workspace)
+    } else if step.hasPrefix("enter:") {
+      await enter(String(step.dropFirst("enter:".count)), workspace)
+    } else if step == "kill" {
+      log.notice("drill kill")
+      Darwin.kill(getpid(), SIGKILL)
+    } else if step.hasPrefix("blank:") {
+      await blank(String(step.dropFirst("blank:".count)), workspace)
     } else if step.hasPrefix("open:") {
       await open(String(step.dropFirst("open:".count)), workspace)
     } else if step.hasPrefix("screen:") {
@@ -162,12 +175,11 @@ enum Drill {
           "space": space.id, "page": page, "parent": nil, "after": nil, "type": "paragraph",
           "props": JSON.object([:]), "text": "",
         ])
-      var text = ""
+      var shown = ""
       for character in parts[1] {
-        text.append(character)
-        try await client.mutation(
-          "blocks:edit",
-          with: ["id": block, "content": JSON.object(["text": .string(text), "marks": .array([])])])
+        let next = shown + String(character)
+        try await client.mutation("blocks:type", with: ["id": block, "text": next, "base": shown])
+        shown = next
       }
     } catch {
       log.error("write failed: \(describe(error), privacy: .public)")
@@ -188,6 +200,61 @@ enum Drill {
     }
   }
 
+  /// Types `text` at the end of the page's last block as fast as keys arrive: each key on its own
+  /// turn of the main queue, so the answers of the writes before it can land between keys, and
+  /// nothing waits for a write.
+  private static func burst(_ spec: String, _ workspace: Workspace) async {
+    let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
+    guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
+    let page = workspace.page(id, in: space)
+    still { workspace.show(.page(id)) }
+    await until { page.loaded || page.unavailable != nil }
+    await until { page.body.loaded && page.body.keyboard != nil }
+    for character in parts[1] {
+      page.body.keyboard?(String(character))
+      await turn()
+    }
+    log.notice("drill burst typed \(parts[1].count, privacy: .public)")
+  }
+
+  /// Presses Enter in the title of the page titled `title` and types `text` at once, as the title
+  /// field's Enter does.
+  private static func enter(_ spec: String, _ workspace: Workspace) async {
+    let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
+    guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
+    let page = workspace.page(id, in: space)
+    still { workspace.show(.page(id)) }
+    await until { page.loaded || page.unavailable != nil }
+    await until { page.body.loaded && page.body.keyboard != nil && page.body.focusStart != nil }
+    page.body.focusStart?()
+    for character in parts[1] {
+      page.body.keyboard?(String(character))
+      await turn()
+    }
+    log.notice("drill enter typed \(parts[1].count, privacy: .public)")
+    await page.settle()
+    log.notice("drill enter settled")
+  }
+
+  /// Makes a page titled `title` in the first shared space, with no blocks.
+  private static func blank(_ title: String, _ workspace: Workspace) async {
+    await loaded(workspace)
+    guard let space = workspace.ordered.first(where: { $0.kind == .shared }) else { return }
+    do {
+      let _: String = try await workspace.client.mutation(
+        "pages:create", with: ["space": space.id, "parent": nil, "after": nil, "title": title])
+    } catch {
+      log.error("blank failed: \(describe(error), privacy: .public)")
+    }
+  }
+
+  /// Returns once the main queue has run what was queued on it before.
+  private static func turn() async {
+    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.async { resume.resume() }
+    }
+  }
+
   private static func dump(_ workspace: Workspace) async {
     await loaded(workspace)
     let client = workspace.client
@@ -205,7 +272,7 @@ enum Drill {
         if case .array(let blocks)? = rows?["page"] {
           for block in blocks {
             if case .string(let key)? = block["_id"], case .string(let text)? = block["content"]?["text"] {
-              texts[key] = text
+              texts[key] = block["text"] == .string(text) ? text : "\(text) <text \(block["text"]?.shown ?? "none")>"
             }
           }
         }

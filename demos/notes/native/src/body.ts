@@ -362,6 +362,8 @@ export class Body {
   #serial: Promise<unknown> = Promise.resolve();
   #running = 0;
   #focusing: { id: BlockId; caret: Caret } | undefined;
+  /** Keys typed in the title since Enter there, until the block it moved the caret to takes it. */
+  #title: string | undefined;
   #copied: Row[] = [];
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
@@ -760,6 +762,14 @@ export class Body {
   }
 
   focusChanged(block: Block, focused: boolean): void {
+    const held = focused ? this.#title : undefined;
+    if (held !== undefined) {
+      this.#title = undefined;
+      if (held !== "") {
+        this.typed(block, held + block.text);
+        block.place(held.length);
+      }
+    }
     if (focused) {
       this.focused.write(block.id);
       this.range.write(spanOf(block.selection));
@@ -1110,6 +1120,35 @@ export class Body {
             value: clear ? null : value,
           }),
     );
+  }
+
+  /**
+   * Enter in the title: the caret at the start of the first block of text, or in a new one, and
+   * the keys typed in the title until that block takes the caret typed there ({@link hold}).
+   */
+  start(): void {
+    if (this.#title !== undefined) return;
+    this.#title = "";
+    for (const entry of this.entries.get()) {
+      if (entry.kind !== "block") continue;
+      const block = this.#blocks.get(entry.id);
+      if (block === undefined || solid.has(block.row.type)) continue;
+      this.focus(block.id, 0);
+      return;
+    }
+    this.append();
+  }
+
+  /** Takes `text` typed in the title while Enter there is still moving the caret to a block. */
+  hold(text: string): boolean {
+    if (this.#title === undefined) return false;
+    this.#title += text;
+    return true;
+  }
+
+  /** Ends a {@link hold} whose block never took the caret: the title has it again. */
+  release(): void {
+    this.#title = undefined;
   }
 
   append(): void {

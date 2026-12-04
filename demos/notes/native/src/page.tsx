@@ -338,7 +338,7 @@ function Head({ body, held }: { body: Body; held: Held }) {
   return (
     <View style={styles.head}>
       {page.icon === undefined ? null : <Text style={styles.icon}>{page.icon}</Text>}
-      <TitleField editable={editor} held={held} />
+      <TitleField body={body} editable={editor} held={held} />
       <View style={styles.properties}>
         {space.space.kind === "private" ? (
           <Chip
@@ -371,7 +371,7 @@ function Head({ body, held }: { body: Body; held: Held }) {
  * The title, edited in place: a shared page's merges with every concurrent edit (`editTitle`
  * rebases onto the title its run reads), a private page's is sealed whole, and the head run decides.
  */
-function TitleField({ held, editable }: { held: Held; editable: boolean }) {
+function TitleField({ body, held, editable }: { body: Body; held: Held; editable: boolean }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const { read, space } = held;
@@ -412,14 +412,17 @@ function TitleField({ held, editable }: { held: Held; editable: boolean }) {
         editable={editable}
         multiline
         onChangeText={(next) => {
+          if (next.startsWith(title.draft) && body.hold(next.slice(title.draft.length))) return;
           failed.write(false);
           title.type(next).catch(() => failed.write(true));
         }}
+        onFocus={() => body.release()}
+        onSubmitEditing={() => body.start()}
         placeholder="Untitled"
         placeholderTextColor={colors.content.tertiary}
         scrollEnabled={false}
         selectionColor={colors.accent.base}
-        submitBehavior="blurAndSubmit"
+        submitBehavior="submit"
         style={styles.title}
         underlineColorAndroid="transparent"
         value={draft}

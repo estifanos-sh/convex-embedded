@@ -1,9 +1,10 @@
 import { api } from "$convex/_generated/api";
 import { usePaginatedQuery } from "convex/react";
-import { useEffect } from "react";
+import { useContext, useEffect } from "react";
 import { Linking } from "react-native";
 
-import { navigator } from "./client";
+import { Shelf } from "./bodies";
+import { drill, navigator } from "./client";
 import type { Route } from "./navigator";
 import { useWide } from "./theme";
 
@@ -67,9 +68,13 @@ export function Links() {
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
   const ready = spaces.status !== "LoadingFirstPage";
   const held = spaces.results;
+  const bodies = useContext(Shelf);
   useEffect(() => {
     if (!ready) return;
+    drill.spaces.write(held);
+    drill.launch(bodies);
     const follow = (url: string | null | undefined) => {
+      drill.follow(url ?? null, bodies);
       const landed = url == null ? undefined : routes(held, url);
       if (landed === undefined) return;
       const shown = landed.find((route) => route.kind === "page");
@@ -83,6 +88,6 @@ export function Links() {
     void Linking.getInitialURL().then(follow);
     const subscription = Linking.addEventListener("url", ({ url }) => follow(url));
     return () => subscription.remove();
-  }, [held, ready, wide]);
+  }, [bodies, held, ready, wide]);
   return null;
 }
