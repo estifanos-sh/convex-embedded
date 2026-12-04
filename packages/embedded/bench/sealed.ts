@@ -12,6 +12,7 @@ import { readEntry } from "../src/lib/sealed";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Recorded } from "./recorded";
+import { Stopper } from "./stopper";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type {
@@ -223,11 +224,13 @@ export class SealedCheck {
     const rooted = (args: Record<string, unknown>): Promise<void> =>
       bounded(
         new Promise<void>((resolve) => {
-          const stop = watcher.onUpdate(find, args, (roots: unknown) => {
-            if (!Array.isArray(roots) || roots.length === 0) return;
-            stop();
-            resolve();
-          });
+          new Stopper().watch((stop) =>
+            watcher.onUpdate(find, args, (roots: unknown) => {
+              if (!Array.isArray(roots) || roots.length === 0) return;
+              stop();
+              resolve();
+            }),
+          );
         }),
       );
     const used = (since: number, until: number): Record<string, Usage> => {
@@ -337,15 +340,17 @@ export class SealedCheck {
       const args = { root, member: await rootOf(member.user) };
       await bounded(
         new Promise<void>((resolve) => {
-          const stop = own.onUpdate(
-            wrapOf,
-            args,
-            (wrap: unknown) => {
-              if (wrap === null || text(record(wrap)?.key) === from) return;
-              stop();
-              resolve();
-            },
-            () => undefined,
+          new Stopper().watch((stop) =>
+            own.onUpdate(
+              wrapOf,
+              args,
+              (wrap: unknown) => {
+                if (wrap === null || text(record(wrap)?.key) === from) return;
+                stop();
+                resolve();
+              },
+              () => undefined,
+            ),
           );
         }),
       );
@@ -484,16 +489,18 @@ export class SealedCheck {
     // signs nothing for it: C stays refused below.
     const forgedSeen = bounded(
       new Promise<string>((resolve) => {
-        const stop = a.device.watch<Array<{ _id: string; user: string }>>(
-          roster,
-          { vault },
-          (rows) => {
-            const row = rows.find((each) => each.user === c.user);
-            if (row === undefined) return;
-            stop();
-            resolve(row._id);
-          },
-          () => undefined,
+        new Stopper().watch((stop) =>
+          a.device.watch<Array<{ _id: string; user: string }>>(
+            roster,
+            { vault },
+            (rows) => {
+              const row = rows.find((each) => each.user === c.user);
+              if (row === undefined) return;
+              stop();
+              resolve(row._id);
+            },
+            () => undefined,
+          ),
         );
       }),
     );
@@ -690,23 +697,25 @@ export class SealedCheck {
     ): Promise<{ rows?: Secret[]; error?: string }> =>
       bounded(
         new Promise((resolve) => {
-          const stop = device.watch<Secret[]>(
-            list,
-            { vault },
-            (rows) => {
-              seen = `${rows.length} rows, ${opens(rows)} open`;
-              if (rows.length < scale) return;
-              resolve({ rows });
-            },
-            (error: unknown) => {
-              seen = code(error) + String(error).slice(0, 160);
-              if (member && code(error) === "EMBEDDED_PENDING") {
-                pending.member += 1;
-                return;
-              }
-              stop();
-              resolve({ error: code(error) });
-            },
+          new Stopper().watch((stop) =>
+            device.watch<Secret[]>(
+              list,
+              { vault },
+              (rows) => {
+                seen = `${rows.length} rows, ${opens(rows)} open`;
+                if (rows.length < scale) return;
+                resolve({ rows });
+              },
+              (error: unknown) => {
+                seen = code(error) + String(error).slice(0, 160);
+                if (member && code(error) === "EMBEDDED_PENDING") {
+                  pending.member += 1;
+                  return;
+                }
+                stop();
+                resolve({ error: code(error) });
+              },
+            ),
           );
         }),
       );
@@ -758,12 +767,14 @@ export class SealedCheck {
     });
     const uploaded = await bounded(
       new Promise<Filed>((resolve) => {
-        const stop = watcher.onUpdate(files, { vault }, (rows: unknown) => {
-          const row = Array.isArray(rows) ? (rows[0] as Filed | undefined) : undefined;
-          if (row?.url === null || row?.url === undefined || row.size === null) return;
-          stop();
-          resolve(row);
-        });
+        new Stopper().watch((stop) =>
+          watcher.onUpdate(files, { vault }, (rows: unknown) => {
+            const row = Array.isArray(rows) ? (rows[0] as Filed | undefined) : undefined;
+            if (row?.url === null || row?.url === undefined || row.size === null) return;
+            stop();
+            resolve(row);
+          }),
+        );
       }),
     );
     const object = Buffer.from(await (await fetch(uploaded.url ?? "")).arrayBuffer());
@@ -797,31 +808,34 @@ export class SealedCheck {
       new Promise((resolve) => {
         const trail: string[] = [];
         let last: Filed | undefined;
+        const watching = new Stopper();
         const end = (answer: { row?: Filed; served?: Resolved; error?: string }) => {
           clearTimeout(bound);
-          stop();
+          watching.stop();
           resolve({ ...answer, trail });
         };
         const bound = setTimeout(() => end({ row: last }), settleMs / 2);
-        const stop = device.watch<Filed[]>(
-          files,
-          { vault },
-          (rows) => {
-            const row = rows[0];
-            trail.push(`url ${String(row?.url).slice(0, 40)}`);
-            last = row;
-            const url = row?.url;
-            if (url?.startsWith("blob:") === true)
-              void device.resolve(url).then((served) => end({ row, served }));
-          },
-          (error: unknown) => {
-            trail.push(`refused ${code(error)}`);
-            if (member && code(error) === "EMBEDDED_PENDING") {
-              pending.file += 1;
-              return;
-            }
-            end({ error: code(error) });
-          },
+        watching.watch(() =>
+          device.watch<Filed[]>(
+            files,
+            { vault },
+            (rows) => {
+              const row = rows[0];
+              trail.push(`url ${String(row?.url).slice(0, 40)}`);
+              last = row;
+              const url = row?.url;
+              if (url?.startsWith("blob:") === true)
+                void device.resolve(url).then((served) => end({ row, served }));
+            },
+            (error: unknown) => {
+              trail.push(`refused ${code(error)}`);
+              if (member && code(error) === "EMBEDDED_PENDING") {
+                pending.file += 1;
+                return;
+              }
+              end({ error: code(error) });
+            },
+          ),
         );
       });
     const downloaded = await fileAnswer(b.device, true);
@@ -881,16 +895,18 @@ export class SealedCheck {
       invitee === "written" &&
       (await bounded(
         new Promise<boolean>((resolve) => {
-          const stop = a.device.watch<Secret[]>(
-            list,
-            { vault },
-            (rows) => {
-              const pay = record(rows.find((row) => row.n === scale)?.pay);
-              if (pay === undefined) return;
-              stop();
-              resolve(pay.owner === guest.owner && pay.salary === guest.salary);
-            },
-            () => undefined,
+          new Stopper().watch((stop) =>
+            a.device.watch<Secret[]>(
+              list,
+              { vault },
+              (rows) => {
+                const pay = record(rows.find((row) => row.n === scale)?.pay);
+                if (pay === undefined) return;
+                stop();
+                resolve(pay.owner === guest.owner && pay.salary === guest.salary);
+              },
+              () => undefined,
+            ),
           );
         }),
       ));

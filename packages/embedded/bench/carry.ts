@@ -9,6 +9,7 @@ import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
+import { Stopper } from "./stopper";
 import type { Carried, Return } from "../../../docs/spec/sync/peers.yaml";
 import type { Carried as Admitted, Resend } from "../../../docs/spec/mutations/admission.yaml";
 import type { Idle } from "../../../docs/spec/sync/status.yaml";
@@ -187,12 +188,14 @@ export class CarryCheck {
     const shows = (answer: unknown): boolean => contents(answer).length >= 2 * operations;
     const holding = (want: number): Promise<number> =>
       new Promise((resolve) => {
-        const stop = live.onUpdate(held, { run }, (answer: unknown) => {
-          const count = contents(answer).length;
-          if (count < want) return;
-          stop();
-          resolve(count);
-        });
+        new Stopper().watch((stop) =>
+          live.onUpdate(held, { run }, (answer: unknown) => {
+            const count = contents(answer).length;
+            if (count < want) return;
+            stop();
+            resolve(count);
+          }),
+        );
       });
 
     await a.open(true);

@@ -12,6 +12,7 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
+import { Stopper } from "./stopper";
 import type { Idle, Listed, Tail } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
@@ -71,17 +72,19 @@ export class BehindCheck {
     seen: (shows: string) => void,
   ): Promise<void> {
     await new Promise<void>((shown) => {
-      const stop = client.onUpdate(partsGet, { run }, (row) => {
-        const items = record(record(row)?.doc)?.items;
-        const numbers = Array.isArray(items) ? record(items[0])?.n : undefined;
-        const first = Array.isArray(numbers) ? numbers[0] : undefined;
-        seen(
-          `${Array.isArray(items) ? items.length : "no"} items, the first from ${String(first)}`,
-        );
-        if (!Array.isArray(items) || items.length !== ITEMS.count || first !== fill) return;
-        stop();
-        shown();
-      });
+      new Stopper().watch((stop) =>
+        client.onUpdate(partsGet, { run }, (row) => {
+          const items = record(record(row)?.doc)?.items;
+          const numbers = Array.isArray(items) ? record(items[0])?.n : undefined;
+          const first = Array.isArray(numbers) ? numbers[0] : undefined;
+          seen(
+            `${Array.isArray(items) ? items.length : "no"} items, the first from ${String(first)}`,
+          );
+          if (!Array.isArray(items) || items.length !== ITEMS.count || first !== fill) return;
+          stop();
+          shown();
+        }),
+      );
     });
   }
 
@@ -143,11 +146,13 @@ export class BehindCheck {
    */
   static async #shows(client: ConvexClient, run: string, count: number): Promise<void> {
     await new Promise<void>((shown) => {
-      const stop = client.onUpdate(get, { run }, (row) => {
-        if (BehindCheck.#items(row).length !== count) return;
-        stop();
-        shown();
-      });
+      new Stopper().watch((stop) =>
+        client.onUpdate(get, { run }, (row) => {
+          if (BehindCheck.#items(row).length !== count) return;
+          stop();
+          shown();
+        }),
+      );
     });
   }
 
