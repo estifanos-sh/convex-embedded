@@ -1,6 +1,7 @@
 import type { EmbeddedErrorCode } from "../lib/error";
 import { Records } from "./chunked/records";
 import { Meter } from "./meter";
+import { Controls } from "./sequenced/controls";
 import { Log, ORIGIN, type Past } from "./sequenced/log";
 import { View } from "./sequenced/view";
 import { Writer } from "../sequence/id";
@@ -41,7 +42,7 @@ interface Read {
   readonly unfolded?: Unfolded;
 }
 
-type Cursor = Past & { readonly wedged?: string };
+type Cursor = Past & { readonly table: string; readonly rowId: string; readonly wedged?: string };
 
 /** {@link Slices} */
 export class Reset {
@@ -211,7 +212,10 @@ export class Reset {
       )
         yield read;
       else if (cursor.wedged === undefined)
-        yield { ...read, unfolded: { waits: { kind: "logged" } } };
+        yield {
+          ...read,
+          unfolded: { waits: { kind: "logged", table: cursor.table, rowId: cursor.rowId } },
+        };
       else yield denied(cursor.wedged);
     }
   }
@@ -233,17 +237,20 @@ export class Reset {
    * holds it. */
   async #cursor(field: string): Promise<Cursor | null> {
     const { db } = this.ctx;
-    const control = await db
-      .query("fieldControl")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .first();
-    if (control === null) return null;
+    const controls = new Controls(db);
+    const owner = await controls.field(field);
+    if (owner === null) return null;
+    const failure = (await controls.row(owner.table, owner.rowId))?.failure;
     const root = await db
       .query("fieldRoots")
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
-    const past = root === null ? ORIGIN : Log.past(root.upTo);
-    return control.failure === undefined ? past : { ...past, wedged: control.failure.code };
+    const past = {
+      ...(root === null ? ORIGIN : Log.past(root.upTo)),
+      table: owner.table,
+      rowId: owner.rowId,
+    };
+    return failure === undefined ? past : { ...past, wedged: failure.code };
   }
 
   /** {@link Denied}: `unfolded`'s records, a document a code, once however often a slice reads

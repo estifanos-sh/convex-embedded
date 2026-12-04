@@ -97,6 +97,7 @@ export class Log {
     this: void,
     db: MutationCtx["db"],
     field: string,
+    { table, rowId }: { readonly table: string; readonly rowId: string },
     row: Row,
     seq: number,
     { refused, rendered, digest, ts, wake }: Mark = {},
@@ -104,6 +105,8 @@ export class Log {
     const spelled = await Log.spelled(db, field, row);
     return await db.insert("fieldLog", {
       field,
+      table,
+      rowId,
       ts: ts ?? db.vars.commitTs,
       seq,
       writer: row.writer.hex,
@@ -342,6 +345,56 @@ export class Log {
         .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts))
         .first())
     );
+  }
+
+  /** {@link Exit}: an application row's oldest log row past `past` over every field, by key. */
+  static async after(
+    this: void,
+    db: QueryCtx["db"],
+    table: string,
+    rowId: string,
+    past: Past,
+  ): Promise<Doc<"fieldLog"> | null> {
+    return (
+      (await db
+        .query("fieldLog")
+        .withIndex("by_row", (q) =>
+          q.eq("table", table).eq("rowId", rowId).eq("ts", past.ts).gt("seq", past.seq),
+        )
+        .first()) ??
+      (await db
+        .query("fieldLog")
+        .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId).gt("ts", past.ts))
+        .first())
+    );
+  }
+
+  /** {@link Slice}: an application row's log rows past `past` at or below `snapshot`, every field's
+   * in one order by key. */
+  static async *row(
+    this: void,
+    db: QueryCtx["db"],
+    table: string,
+    rowId: string,
+    past: Past,
+    snapshot: bigint,
+  ): AsyncGenerator<Doc<"fieldLog">> {
+    yield* db
+      .query("fieldLog")
+      .withIndex("by_row", (q) =>
+        q.eq("table", table).eq("rowId", rowId).eq("ts", past.ts).gt("seq", past.seq),
+      );
+    yield* db
+      .query("fieldLog")
+      .withIndex("by_row", (q) =>
+        q.eq("table", table).eq("rowId", rowId).gt("ts", past.ts).lte("ts", snapshot),
+      );
+  }
+
+  /** {@link Slice}: whether a slice that took `taken` rows of `bytes` and `ops` stops before the
+   * next. */
+  static full(this: void, taken: number, bytes: number, ops: number, limit: number): boolean {
+    return taken > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS || taken >= limit);
   }
 
   /** {@link Feed}, {@link Unshown}, {@link Diverged} */

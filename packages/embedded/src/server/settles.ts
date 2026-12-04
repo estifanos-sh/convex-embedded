@@ -77,10 +77,11 @@ export class Settles {
 
   constructor(private readonly scheduler: Scheduler) {}
 
-  /** {@link Woken}: one wake of the fold of the field `ref`. */
-  async field(ref: string): Promise<GenericId<"_scheduled_functions">> {
+  /** {@link Woken}: one wake of the fold of a row's field-log fields. */
+  async logged(table: string, rowId: string): Promise<GenericId<"_scheduled_functions">> {
     return await this.scheduler.runAfter(0, makeFunctionReference<"mutation">(`${MODULE}:run`), {
-      ref,
+      table,
+      rowId,
     });
   }
 

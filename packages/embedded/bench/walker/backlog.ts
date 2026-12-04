@@ -102,7 +102,12 @@ export class BacklogCost {
       store.counted.tables.clear();
       store.counted.read.clear();
       const folded = await store.run(async (ctx) =>
-        handle(fold, ctx, { field: FIELD, kind, seen, limit: BacklogCost.SLICE }),
+        handle(fold, ctx, {
+          table: OWNER.table,
+          rowId: OWNER.rowId,
+          fields: [{ name: OWNER.name, kind, seen, held: { heads: [] } }],
+          limit: BacklogCost.SLICE,
+        }),
       );
       more = Reflect.get(Object(folded), "more") === true;
       first ??= store.counted.documents;

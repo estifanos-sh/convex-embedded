@@ -195,7 +195,11 @@ export class ViewCost {
         const folded: { readonly more: boolean } = await store.run(async (ctx) =>
           Reflect.apply(Reflect.get(fold, "_handler"), fold, [
             ctx,
-            { field, kind: shape.kind, seen: NOTHING },
+            {
+              table: OWNER.table,
+              rowId: OWNER.rowId,
+              fields: [{ name: OWNER.name, kind: shape.kind, seen: NOTHING, held: { heads: [] } }],
+            },
           ]),
         );
         more = folded.more;

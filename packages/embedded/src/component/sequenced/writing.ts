@@ -165,7 +165,7 @@ export class Writing {
   /** {@link Fence} */
   async defer(named: Named, row: Row, seq: number, tail: Tail): Promise<void> {
     await this.#started(named);
-    await Log.append(this.db, named.field, row, seq, { wake: named.wake });
+    await Log.append(this.db, named.field, named.owner, row, seq, { wake: named.wake });
     tail.logged(row, seq);
   }
 
@@ -178,7 +178,10 @@ export class Writing {
       .first();
     if (live === null) return;
     const empty = new Row(row.writer, row.counter, row.stamp, row.frontier, []);
-    await Log.append(this.db, named.field, empty, seq, { refused: true, wake: named.wake });
+    await Log.append(this.db, named.field, named.owner, empty, seq, {
+      refused: true,
+      wake: named.wake,
+    });
     tail.logged(empty, seq, true);
   }
 
@@ -198,7 +201,7 @@ export class Writing {
         .withIndex("by_floored", (q) => q.eq("field", named.field).gt("floored", this.snapshot))
         .first();
     await tail.enter(async (missing) => await Log.dots(this.db, named.field, missing));
-    const log = await Log.append(this.db, named.field, row, seq, {
+    const log = await Log.append(this.db, named.field, named.owner, row, seq, {
       rendered: true,
       wake: named.wake,
     });
@@ -243,7 +246,7 @@ export class Writing {
     if (row.ops.length === 0) await this.shown(named.field, digest, this.snapshot);
     else {
       const seq = HOSTED_SEQ + counter;
-      await Log.append(this.db, named.field, row, seq, {
+      await Log.append(this.db, named.field, named.owner, row, seq, {
         rendered: true,
         digest,
         wake: named.wake,
@@ -330,7 +333,7 @@ export class Writing {
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);
     const cuts = await field.view(after, row);
-    const log = await Log.append(this.db, named.field, row, seq, {
+    const log = await Log.append(this.db, named.field, named.owner, row, seq, {
       rendered: true,
       wake: named.wake,
     });
@@ -440,17 +443,17 @@ export class Writing {
   async apply(named: Named, { digest, row }: Step): Promise<void> {
     await this.#started(named);
     if (row === undefined) await this.shown(named.field, digest, this.snapshot);
-    else await this.hosted(named.field, Row.decode(Bytes.of(row)), digest);
+    else await this.hosted(named.field, named.owner, Row.decode(Bytes.of(row)), digest);
   }
 
   /** {@link Hosted}, {@link Root} */
-  async hosted(ref: string, row: Row, digest: string): Promise<Id<"fieldLog">> {
+  async hosted(ref: string, owner: Owner, row: Row, digest: string): Promise<Id<"fieldLog">> {
     await this.#unlogged(ref, row.writer.hex, row.counter);
     await this.db
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", ref).gt("ts", this.snapshot))
       .first();
-    return await Log.append(this.db, ref, row, HOSTED_SEQ + row.counter, {
+    return await Log.append(this.db, ref, owner, row, HOSTED_SEQ + row.counter, {
       rendered: true,
       digest,
     });

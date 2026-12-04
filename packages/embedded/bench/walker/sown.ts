@@ -352,7 +352,11 @@ export class Typing {
       const folded: { readonly more: boolean } = await this.store.run(async (ctx) =>
         Reflect.apply(Reflect.get(fold, "_handler"), fold, [
           ctx,
-          { field: FIELD, kind: this.kind, seen: NOTHING, held: { heads: [] } },
+          {
+            table: OWNER.table,
+            rowId: OWNER.rowId,
+            fields: [{ name: OWNER.name, kind: this.kind, seen: NOTHING, held: { heads: [] } }],
+          },
         ]),
       );
       this.#counting = undefined;

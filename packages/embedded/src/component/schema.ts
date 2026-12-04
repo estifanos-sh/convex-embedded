@@ -50,6 +50,8 @@ import { stagingStateValidator } from "./staged";
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
+    table: v.string(),
+    rowId: v.string(),
     ts: v.commitTs(),
     seq: v.number(),
     writer: v.string(),
@@ -62,6 +64,7 @@ export default defineSchema({
     wake: v.optional(v.string()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
+    .index("by_row", ["table", "rowId", "ts", "seq"])
     .index("by_dot", ["field", "writer", "counter"])
     .index("by_rendered", ["field", "rendered", "ts", "seq"])
     .index("by_flagged", ["field", "rendered", "writer", "counter"]),
@@ -101,11 +104,22 @@ export default defineSchema({
     table: v.string(),
     rowId: v.string(),
     name: v.string(),
+  }).index("by_field", ["field"]),
+  /**
+   * The settle of an application row's field-log fields, one document a row: the link that owns
+   * its folds and its bound, the term a flip names, the wedge, the key `(ts, seq)` its last fold
+   * folded every field through, and the fields a step waits in ({@link Control}).
+   */
+  rowControls: defineTable({
+    table: v.string(),
+    rowId: v.string(),
     term: v.number(),
     job: v.optional(v.string()),
     bound: v.optional(v.commitTs()),
     failure: v.optional(v.object({ code: v.string(), message: v.string() })),
-  }).index("by_field", ["field"]),
+    through: v.optional(v.object({ ts: v.commitTs(), seq: v.number() })),
+    moved: v.optional(v.array(v.object({ field: v.string(), name: v.string() }))),
+  }).index("by_row", ["table", "rowId"]),
   fieldFences: defineTable({ table: v.string(), rowId: v.string(), at: v.commitTs() }).index(
     "by_row",
     ["table", "rowId", "at"],

@@ -134,7 +134,14 @@ export class HostedCost {
     });
     for (let more = true; more;) {
       const folded: { readonly more: boolean } = await store.run(async (ctx) =>
-        Reflect.apply(Reflect.get(fold, "_handler"), fold, [ctx, { field, kind, seen: digest }]),
+        Reflect.apply(Reflect.get(fold, "_handler"), fold, [
+          ctx,
+          {
+            table: OWNER.table,
+            rowId: OWNER.rowId,
+            fields: [{ name: OWNER.name, kind, seen: digest, held: { heads: [] } }],
+          },
+        ]),
       );
       more = folded.more;
     }
@@ -276,7 +283,11 @@ export class HostedCost {
         const folded: { readonly more: boolean } = await store.run(async (ctx) =>
           Reflect.apply(Reflect.get(fold, "_handler"), fold, [
             ctx,
-            { field, kind: KIND, seen: digest },
+            {
+              table: OWNER.table,
+              rowId: OWNER.rowId,
+              fields: [{ name: OWNER.name, kind: KIND, seen: digest, held: { heads: [] } }],
+            },
           ]),
         );
         more = folded.more;

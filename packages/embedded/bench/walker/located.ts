@@ -321,7 +321,13 @@ export class LocatedCheck {
         const field = await Field.open(LocatedCheck.db(ctx), FIELD, KIND, snapshot, new Tail());
         return await Reflect.apply(Reflect.get(fold, "_handler"), fold, [
           ctx,
-          { field: FIELD, kind: KIND, seen: field.digest ?? "" },
+          {
+            table: OWNER.table,
+            rowId: OWNER.rowId,
+            fields: [
+              { name: OWNER.name, kind: KIND, seen: field.digest ?? "", held: { heads: [] } },
+            ],
+          },
         ]);
       });
       more = folded.more;
@@ -444,7 +450,7 @@ export class LocatedCheck {
     const seq = this.#seq;
     const shown = await this.store.run(async (ctx, snapshot) => {
       const db = LocatedCheck.db(ctx);
-      await Log.append(db, FIELD, row, seq, { rendered: true });
+      await Log.append(db, FIELD, OWNER, row, seq, { rendered: true });
       const field = await Field.open(db, FIELD, KIND, snapshot, new Tail());
       const next = field.shown;
       next.raise(author.writer.hex, counter);

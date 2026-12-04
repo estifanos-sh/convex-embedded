@@ -4,6 +4,7 @@ import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import type { Pass, Work } from "../pass";
+import { Controls } from "./controls";
 import { Resumed } from "./resumed";
 import type { Doc, MutationCtx } from "../server";
 import type { Collected, Fence } from "../../../../../docs/spec/fields/log.yaml";
@@ -88,7 +89,7 @@ export class Collect {
 
   async #held({ table, rowId, fields }: Dropped): Promise<boolean> {
     const fence = await this.#fence(table, rowId).first();
-    if (fence !== null) return true;
+    if (fence !== null || (await new Controls(this.db).row(table, rowId)) !== null) return true;
     for (const field of fields)
       if (
         (await this.db
@@ -156,6 +157,8 @@ export class Collect {
         documents += 1;
         if (spent()) return { ...work, resume: { row, field: fields.length, range: 0 } };
       }
+      const control = await new Controls(this.db).row(table, rowId);
+      if (control !== null) await this.db.delete(control._id);
     }
     return null;
   }

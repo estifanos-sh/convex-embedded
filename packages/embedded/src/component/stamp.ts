@@ -43,10 +43,10 @@ export interface Resume {
   readonly id?: string;
 }
 
-/** {@link Folded}: the settle a slice waits on, of a field the sequenced log holds, or of one held
- * as chunks, by its row and name. */
+/** {@link Folded}: the settle a slice waits on, of the row of a field the sequenced log holds, or
+ * of one held as chunks, by its row and name. */
 export type Waited =
-  | { readonly kind: "logged" }
+  | { readonly kind: "logged"; readonly table: string; readonly rowId: string }
   | {
       readonly kind: "chunked";
       readonly table: string;
@@ -58,6 +58,7 @@ const HANDLE = "function://";
 
 export const CLEARED = [
   "fieldControl",
+  "rowControls",
   "fieldFences",
   "fieldLive",
   "fieldRendered",
@@ -309,8 +310,9 @@ export class Stamp {
     waited: Waited,
   ): Promise<GenericId<"_scheduled_functions"> | undefined> {
     if (waited.kind === "logged") {
-      const run = Stamp.#handle<{ ref: string }>(handles?.run);
-      return run === undefined ? undefined : await ctx.scheduler.runAfter(0, run, { ref: field });
+      const run = Stamp.#handle<{ table: string; rowId: string }>(handles?.run);
+      const { table, rowId } = waited;
+      return run === undefined ? undefined : await ctx.scheduler.runAfter(0, run, { table, rowId });
     }
     const settle = Stamp.#handle<{
       table: string;

@@ -3,7 +3,8 @@
 
 Cursor:
   rule: >-
-    A field's log is read past a cursor `(ts, seq)`, its index `["field", "ts", "seq"]`: `ts` the
+    A field's log is read past a cursor `(ts, seq)`, its index `["field", "ts", "seq"]`, and an
+    application row's log, every field's rows in one order, by `["table", "rowId", "ts", "seq"]`: `ts` the
     commit timestamp of the row's transaction and `seq` an insert number within it, unique per field
     for any writers sharing the transaction: a record's rows take the batch's count up from its
     first, a hosted row `MIN_SAFE_INTEGER + counter`, below any record's and rising with its counter,
@@ -20,8 +21,15 @@ Slice:
   rule: >-
     A fold takes the rows past the control's cursor `(ts, seq)` at or below its snapshot, in cursor
     order, at most 1,024 rows, and applies each row's records in counter order, each judged alone
-    (Flipped). A fold that failed narrows the next slice by records, half the last one's, down to
-    one (Settled), and a slice so narrowed may stop inside a row: the cursor then names the row
+    (Flipped). A fold of an application row's field-log fields walks the row's log past `through` in
+    one order over every field, by the index `["table", "rowId", "ts", "seq"]`, and takes the slice
+    so bounded over the whole row, each field's rows judged by the field's own rule, ending only
+    between two places of a transaction: the hosted rows of a transaction stand at one place below
+    its records, and a record's rows in every field it wrote at its own (Cursor); a row at or below
+    its field's own cursor is passed unfolded. It folds each field's rows of the slice and sets
+    `through` to the slice's last key, so a record is folded in every field it wrote or in none
+    (fields/merge.yaml, Cut), and the rows past it wait for the next link. A fold that failed narrows the next slice by records, half the last one's,
+    down to one (Settled), and a slice so narrowed may stop inside a row: the cursor then names the row
     before it and the last counter folded, `through`, which the row holds too, so the next slice
     resumes at that row's next record and a status query sees the record folded. A row is its
     writer's status entry, no other document beside it: the status of a (writer, field) is the
@@ -1408,8 +1416,13 @@ Seeded:
 
 Control:
   rule: >-
-    Folds of a row are serialized by OCC on the field's control document, which every fold reads and
-    writes. A log row's `ts` is its commit timestamp, save the first row of a field its own
+    Folds of a row are serialized by OCC on the row's control document, one an application row with
+    field-log fields (`rowControls`), which every fold of the row reads and every fold that folds
+    writes, with the cut it folded the row's fields through (`through`, Slice) and the fields a step
+    waits in (`moved`: a moving key to file or pages to bury, which the fold or a born field's fold
+    that left it names); a field's own control names only its row, and its root keeps its own
+    cursor. A fold reads the row's control, the row's log past `through` (Slice) and, of its fields,
+    only those a row of that walk or a step names, so a field nothing moved costs a settle nothing. A log row's `ts` is its commit timestamp, save the first row of a field its own
     transaction starts: a seed's row is stamped with its open's snapshot (Seeded), which is safe only
     there, for no link's bound predates the start that row is part of. A fold reads the log only at or
     below its snapshot, and a row a later push logs carries its commit timestamp, past every snapshot a
@@ -1422,8 +1435,8 @@ Control:
     snapshot was older than its own (Hosted). A fold that folds a row, files a moving key, buries pages
     or adopts hands a successor, a link: the handing transaction writes the link's job and its own
     commit timestamp, the link's bound, into the control. A link is the owner while the control names
-    its job, which a settle knows by its `scheduledFunctionId`; the owner folds only rows at or below
-    its bound, a row past it being its own push's wake's, so only a fold that found nothing commits
+    its job, which a settle knows by its `scheduledFunctionId`; the owner folds only rows of the
+    row's fields at or below its bound, a row past it being its own push's wake's, so only a fold that found nothing commits
     without a successor, and it writes nothing (Idle). The control's term orders only a flip
     (Unshown). Every push that inserts log rows schedules a wake its rows name (Woken). A wake exits
     only on a job certain to fold its oldest unfolded row or to hand a link bounded past it (Exit), so
@@ -1487,8 +1500,11 @@ Unmoved:
 
 Exit:
   rule: >-
-    A settle reads the control document and the field's oldest unfolded row with `useStaleSnapshot`,
-    and the jobs they name. The owner, the link the control names, trusts a snapshot at or past its
+    A settle reads the row's control document and the row's oldest log row past its `through`, one
+    seek of the index `["table", "rowId", "ts", "seq"]` over every field (Cursor), with
+    `useStaleSnapshot`, and the jobs they name; a step the control names holds as an unfolded row
+    does, and the decision is the row's, as below for a field's. A row of a field its own fold
+    passed, a born field's (Born), reads as unfolded here and is passed by the next fold's walk. The owner, the link the control names, trusts a snapshot at or past its
     bound; any other job one that holds its own scheduled function, so at or past the commit that
     scheduled it and logged its rows. On a snapshot it trusts, a job exits when no row is unfolded,
     and otherwise in one of three cases: it is the owner and the oldest row is past its bound, that
@@ -1671,9 +1687,10 @@ Applied:
 Woken:
   rule: >-
     A call schedules one wake of every application row with a field whose rows it logs, after its
-    hold and before its log, and each row it logs names that wake's job, so a call wakes a field
+    hold and before its log, and each row it logs names that wake's job, so a call wakes a row
     once and schedules one function whatever its rows (Convex's 1,000 a mutation bound none of
-    it); scheduled in the call's transaction, the wake rolls back with it and its rows. A job of
+    it): the wake of a row's field-log fields names the row alone, and its settle folds every field
+    of the row that moved through one cut (Exit, Slice); scheduled in the call's transaction, the wake rolls back with it and its rows. A job of
     many rows settles none: it hands them on in two wakes of half each, so every row is settled by
     a job of one row of its call's wake's tree, a settle that fails fails its own row alone, a job
     schedules at most two functions besides a settle's link, and a row's name travels once a level
@@ -1784,10 +1801,10 @@ Collected:
     their own (Fence), each row its table and id, at most 18 bytes past the longest table name and
     id, so `arrayItems` of them fit `documentBytes` less a component row and every such pass but
     the last holds `arrayItems`, on the device's meter and the deployment's alike; each pass resumes and ends on its
-    own, a step walking one pass's rows; a step of the pass finds whether a row still holds documents (its fence, a field's
-    control or kept clock) before it deletes them, and takes no range its transaction has no room left for. The
+    own, a step walking one pass's rows; a step of the pass finds whether a row still holds documents (its fence, its row
+    control, a field's control or kept clock) before it deletes them, and takes no range its transaction has no room left for. The
     pass deletes each field's rendered, log, pages, nodes, ids, moves, keys, lists, seeds, root, kept
-    clock (sync/reset.md, Ids) and control documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
+    clock (sync/reset.md, Ids) and control documents, then the row's fence and its row control (Control), at most 2,048 documents or 2 MiB a step, control last so a
     concurrent wake finds it, the live mark and then the rendered document first, so a feed of a
     field being collected answers nothing from the pass's first step, as it did when the rendered
     document went first, and none reads a log the pass has begun as one a restore moved back
@@ -1951,7 +1968,8 @@ Wedged:
     flips it (Settled, Isolated), so only a failure with no record to flip, or a flip past its call's
     limits, is one. The settle's shell runs the fold in a nested mutation under limits that hold back the
     failure's own reads, since a failed call's reads stay counted, and catches it, recording
-    `EMBEDDED_INVARIANT` on the control with the wedge pair: the component's code digest and the
+    `EMBEDDED_INVARIANT` on the row's control with the wedge pair, which stops every field-log field
+    of the row past it: the component's code digest and the
     application settle module's. A held field's settle runs its folds and its one write of their row
     in a nested call of its own too, under limits that hold back each field's narrowing, and a throw
     there (the application's validator refusing the folded value) narrows each field it folded, so
@@ -1961,7 +1979,8 @@ Wedged:
     barrier for the field to be folded waits on nothing that ends it: `embedded:pull` `owed` answers
     the control's failure as `wedged`, and the call, forwarded or plain, is refused
     `EMBEDDED_INVARIANT` with it, never sent, and the pushes past its barrier go on
-    (mutations/online.yaml, Barrier); a watch the deployment fails refuses it the same way, with the
+    (mutations/online.yaml, Barrier), the failure read from the control of the field's row; a watch
+    the deployment fails refuses it the same way, with the
     code its failure carries, `EMBEDDED_INVARIANT` when it carries none. A call made while it stands
     wedged is refused the same way, and once a wake folds the rows, the next goes.
   from: [Control, Settled, principles.Typed, principles.NoLoss]

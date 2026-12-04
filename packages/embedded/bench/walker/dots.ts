@@ -104,10 +104,14 @@ export class DotReuse {
     }
   }
 
-  async fold(field: string, seen: string): Promise<void> {
+  async fold(seen: string): Promise<void> {
     for (let more = true; more;) {
       const folded = await this.store.run(async (ctx) =>
-        handle(fold, ctx, { field, kind: KIND, seen: digest(seen) }),
+        handle(fold, ctx, {
+          table: OWNER.table,
+          rowId: OWNER.rowId,
+          fields: [{ name: OWNER.name, kind: KIND, seen: digest(seen), held: { heads: [] } }],
+        }),
       );
       more = Reflect.get(Object(folded), "more") === true;
     }
@@ -240,7 +244,7 @@ export class DotReuse {
     for (let at = 0; at < n; at++) {
       const field = `render text ${at}`;
       await probe.hosted([{ field, written: "a" }]);
-      await probe.fold(field, "a");
+      await probe.fold("a");
       const tail = await probe.stale(field, "a");
       await probe.rendering(field, "ab");
       const { documents, ranges, bytes } = probe.store.counted;
@@ -260,7 +264,7 @@ export class DotReuse {
     const probe = await DotReuse.open();
     const field = "edit text";
     await probe.hosted([{ field, written: "a" }]);
-    await probe.fold(field, "a");
+    await probe.fold("a");
     let text = "a";
     for (let at = 0; at < lag; at++) {
       await probe.hosted([{ field, head: text, written: `${text}b` }]);
@@ -282,7 +286,7 @@ export class DotReuse {
     for (let at = 0; at < n; at++) {
       const field = `stale text ${at}`;
       await probe.hosted([{ field, written: "a" }]);
-      await probe.fold(field, "a");
+      await probe.fold("a");
       const tail = await probe.stale(field, "ax");
       await probe.hosted([{ field, head: "a", written: "ax" }]);
       spent.push(await probe.adopt(field, "ax", tail));
@@ -296,7 +300,7 @@ export class DotReuse {
     for (let at = 0; at < n; at++) {
       const field = `device text ${at}`;
       await probe.hosted([{ field, written: "a" }]);
-      await probe.fold(field, "a");
+      await probe.fold("a");
       const tail = await probe.stale(field, "ab");
       await probe.rendering(field, "ab");
       spent.push(await probe.adopt(field, "ab", tail));
@@ -310,7 +314,7 @@ export class DotReuse {
     for (let at = 0; at < n; at++) {
       const field = `twice text ${at}`;
       await probe.hosted([{ field, written: "a" }]);
-      await probe.fold(field, "a");
+      await probe.fold("a");
       const { documents, ranges, bytes } = probe.store.counted;
       const stood = await probe.hosted([
         { field, head: "a", written: "ab" },
@@ -334,7 +338,7 @@ export class DotReuse {
       const field = `shown text ${at}`;
       const named = digest(`ab ${field}`);
       await probe.hosted([{ field, written: "a" }]);
-      await probe.fold(field, "a");
+      await probe.fold("a");
       await probe.hosted([{ field, head: "a", written: "ab" }]);
       const tail = await probe.stale(field, "ab");
       await probe.hosted([{ field, head: "ab", written: "ab", named }]);
@@ -356,7 +360,7 @@ export class DotReuse {
     for (let at = 0; at < n; at++) {
       const field = `plain text ${at}`;
       await probe.hosted([{ field, written: "a" }]);
-      await probe.fold(field, "a");
+      await probe.fold("a");
       spent.push(await probe.adopt(field, "ay"));
     }
     return DotReuse.#sum(probe, "plain text", "ay", spent);

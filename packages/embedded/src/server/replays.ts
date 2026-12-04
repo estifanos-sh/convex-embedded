@@ -470,9 +470,19 @@ export class Replays {
     const prepared = replay.run;
     const viewed = await this.#viewed(rendering, verdicts, run);
     const fresh = new Map<string, string>();
-    for (const { ref } of [...verdicts, ...(run.source?.adopted ?? [])])
-      if (!replay.woken.has(ref) && !fresh.has(ref))
-        fresh.set(ref, await new Settles(ctx.scheduler).field(ref));
+    const rows = new Map<string, string>();
+    for (const { table, rowId, ref } of [...verdicts, ...(run.source?.adopted ?? [])]) {
+      if (replay.woken.has(ref) || fresh.has(ref)) continue;
+      const row = `${table}\u0000${rowId}`;
+      const job =
+        rows.get(row) ??
+        [...(this.installation.kinds.get(table)?.keys() ?? [])]
+          .map((name) => replay.woken.get(Lineage.ref(table, rowId, name)))
+          .find((woke) => woke !== undefined) ??
+        (await new Settles(ctx.scheduler).logged(table, rowId));
+      rows.set(row, job);
+      fresh.set(ref, job);
+    }
     const woken = (ref: string): string | undefined => replay.woken.get(ref) ?? fresh.get(ref);
     const args: Logging = {
       writer,

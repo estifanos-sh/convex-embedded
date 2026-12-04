@@ -496,17 +496,18 @@ export class Walked {
 
   async fold(): Promise<void> {
     for (let more = true; more;) {
-      const folded: { more: boolean; cuts: Cut[] } = await this.store.run(async (ctx) => {
-        const seen = (await handler<string | null>(digest, ctx, { field: REF })) ?? NOTHING;
-        return await handler(fold, ctx, {
-          field: REF,
-          kind: this.shape.kind,
-          seen,
-          held: { heads: [] },
-        });
-      });
+      const folded: { more: boolean; fields: { cuts: Cut[] }[] } = await this.store.run(
+        async (ctx) => {
+          const seen = (await handler<string | null>(digest, ctx, { field: REF })) ?? NOTHING;
+          return await handler(fold, ctx, {
+            table: OWNER.table,
+            rowId: OWNER.rowId,
+            fields: [{ name: OWNER.name, kind: this.shape.kind, seen, held: { heads: [] } }],
+          });
+        },
+      );
       more = folded.more;
-      this.stored = Cuts.apply(this.stored, folded.cuts);
+      this.stored = Cuts.apply(this.stored, folded.fields[0]?.cuts ?? []);
     }
     const merged = JSON.stringify(this.merged.value(undefined));
     const stored = JSON.stringify(this.stored ?? null);

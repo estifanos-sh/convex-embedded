@@ -38,8 +38,8 @@ export const busy = query({
 
 export const kick = mutation({
   args: { table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() },
-  handler: async (ctx, { ref }) => {
-    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), { ref });
+  handler: async (ctx, { table, rowId }) => {
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), { table, rowId });
     return null;
   },
 });

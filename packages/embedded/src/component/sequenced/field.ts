@@ -10,6 +10,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import { record } from "../../lib/record";
 import type { Absorbed } from "./absorbed";
 import { Bytes } from "./bytes";
+import { Controls } from "./controls";
 import { type Cut, Cuts } from "./cut";
 import { Ids } from "./ids";
 import { Registers, type Write } from "./keyed";
@@ -248,7 +249,9 @@ export class Field {
       clocks.raise(Writer.deployment().hex, kept.clock);
       await db.delete(kept._id);
     }
-    await db.insert("fieldControl", { field: ref, table, rowId, name, term: 0 });
+    await db.insert("fieldControl", { field: ref, table, rowId, name });
+    if ((await new Controls(db).row(table, rowId)) === null)
+      await db.insert("rowControls", { table, rowId, term: 0 });
     await db.insert("fieldRoots", {
       field: ref,
       upTo: ORIGIN,

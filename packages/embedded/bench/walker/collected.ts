@@ -33,6 +33,7 @@ const INDEXES: Record<string, readonly string[]> = {
   fieldRoots: ["field"],
   fieldControl: ["field"],
   fieldFences: ["table", "rowId", "at"],
+  rowControls: ["table", "rowId"],
 };
 
 const compare = (a: unknown, b: unknown): number => {

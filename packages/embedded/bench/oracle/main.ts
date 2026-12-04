@@ -11,7 +11,10 @@
  * ({@link Behind}); `large [texts...]` the live `nested` check's large stage, counted; `child` the
  * live `settled` check's `child minted` stage ({@link Replay.child}); `torn [seed]` one seed's
  * `torn` shape with its log ({@link Replay.torn}), which every run of seeds also draws for each
- * seed, its torn reads counted by class (docs/spec/fields/merge.yaml, Cut).
+ * seed, its torn reads counted by class (docs/spec/fields/merge.yaml, Cut); `cut [seed]` one
+ * seed's `cut` shape ({@link Replay.cut}), two field-log fields of one row read after each job,
+ * drawn for each seed too (docs/spec/fields/log.yaml, Control); `seeks` what a row's settle
+ * spends at 1, 4 and 8 rich texts ({@link Replay.seeks}).
  */
 import { performance } from "node:perf_hooks";
 
@@ -21,7 +24,7 @@ import { AXES, Growth, KINDS } from "./growth";
 import { Behind } from "./behind";
 import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
-import { Replay, type Torn } from "./replay";
+import { Replay, type Settled, type Torn } from "./replay";
 import { type Failure, System } from "./system";
 import { errorMessage } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
@@ -850,12 +853,14 @@ const bulked = async (
   return held;
 };
 
-/** The `torn` shape's reads of each class whose rich text is not its text, and the seeds they
+/** The `torn` (or `cut`) shape's reads of each class whose two fields differ, and the seeds they
  * came from, across a run's seeds. */
 class Tears {
   readonly #classes = new Map<string, { reads: number; seeds: number[]; first: string }>();
   reads = 0;
   readonly failed = new Map<string, number[]>();
+
+  constructor(private readonly name: "torn" | "cut" = "torn") {}
 
   add(seed: number, ran: Torn): void {
     this.reads += ran.reads;
@@ -882,13 +887,13 @@ class Tears {
     return [
       ...[...this.#classes].map(
         ([where, { reads, seeds, first }]) =>
-          `torn ${where}: ${reads} read(s) over ${seeds.length} seed(s): ${seeds.slice(0, 12).join(" ")}; first ${first}`,
+          `${this.name} ${where}: ${reads} read(s) over ${seeds.length} seed(s): ${seeds.slice(0, 12).join(" ")}; first ${first}`,
       ),
       ...[...this.failed].map(
         ([key, seeds]) =>
-          `torn failed ${key}: ${seeds.length} seed(s): ${seeds.slice(0, 12).join(" ")}`,
+          `${this.name} failed ${key}: ${seeds.length} seed(s): ${seeds.slice(0, 12).join(" ")}`,
       ),
-      `torn: ${this.reads} read(s), ${this.#classes.size} torn class(es), ${this.failed.size} failure class(es)`,
+      `${this.name}: ${this.reads} read(s), ${this.#classes.size} torn class(es), ${this.failed.size} failure class(es)`,
     ];
   }
 }
@@ -978,11 +983,11 @@ const main = async (args: readonly string[]): Promise<number> => {
     );
     return ran.failure === undefined ? 0 : 1;
   }
-  if (args[0] === "torn") {
+  if (args[0] === "torn" || args[0] === "cut") {
     const seed = Number(args[1] ?? 1);
     const replay = new Replay(seed);
-    const ran = await replay.torn();
-    const tears = new Tears();
+    const ran = args[0] === "cut" ? await replay.cut() : await replay.torn();
+    const tears = new Tears(args[0] === "cut" ? "cut" : "torn");
     tears.add(seed, ran);
     process.stdout.write(
       [
@@ -990,13 +995,26 @@ const main = async (args: readonly string[]): Promise<number> => {
         ...(ran.failure === undefined
           ? []
           : [
-              `torn seed ${seed}: ${ran.failure.check} at round ${ran.failure.step}: ${ran.failure.message}`,
+              `${args[0]} seed ${seed}: ${ran.failure.check} at round ${ran.failure.step}: ${ran.failure.message}`,
             ]),
         ...replay.lines,
         "",
       ].join("\n"),
     );
     return tears.red ? 1 : 0;
+  }
+  if (args[0] === "seeks") {
+    let held = true;
+    for (const f of [1, 4, 8]) {
+      const ran = await new Replay(1).seeks(f);
+      held &&= ran.failure === undefined;
+      const line = (what: string, { jobs, ranges, documents, written }: Settled): string =>
+        `seeks f=${f} ${what}: ${jobs} job(s), ${ranges} index ranges, ${documents} documents read, ${written} written`;
+      process.stdout.write(
+        `${[line("one field moved", ran.one), line("every field moved", ran.all), ...(ran.failure === undefined ? [] : [`seeks f=${f}: ${ran.failure.check}: ${ran.failure.message}`])].join("\n")}\n`,
+      );
+    }
+    return held ? 0 : 1;
   }
   if (args[0] === "calls") {
     const replay = new Replay(Number(args[1] ?? 1));
@@ -1029,8 +1047,10 @@ const main = async (args: readonly string[]): Promise<number> => {
   let played = 0;
   let flipped = 0;
   const tears = new Tears();
+  const cuts = new Tears("cut");
   for (let seed = from; seed < from + count; seed += 1) {
     tears.add(seed, await new Replay(seed).torn());
+    cuts.add(seed, await new Replay(seed).cut());
     const playing = performance.now();
     const replay = new Replay(seed);
     const calls = await replay.run();
@@ -1083,7 +1103,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   process.stdout.write(
     `calls: ${runs} histories of application calls, ${seconds(played)} (${(played / Math.max(runs, 1)).toFixed(1)} ms a seed); ${flipped} record(s) answered applied a fold then flipped\n`,
   );
-  for (const line of tears.lines) process.stdout.write(`${line}\n`);
+  for (const line of [...tears.lines, ...cuts.lines]) process.stdout.write(`${line}\n`);
   const carried = await carry();
   const rerun = await reruns();
   const behinds = await behind();
@@ -1106,6 +1126,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   );
   return failures.size === 0 &&
     !tears.red &&
+    !cuts.red &&
     carried &&
     rerun &&
     behinds &&

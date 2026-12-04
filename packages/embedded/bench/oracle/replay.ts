@@ -73,6 +73,7 @@ import {
   NOTE,
   type Viewable,
   mirrored,
+  GLOSSES,
   column,
   more,
   stamped,
@@ -138,7 +139,8 @@ interface Sent {
     | "parent"
     | "rank"
     | "child"
-    | "mirror";
+    | "mirror"
+    | "twin";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -406,6 +408,29 @@ export interface Torn {
   readonly reads: number;
   readonly torn: ReadonlyMap<string, number>;
   readonly first: ReadonlyMap<string, string>;
+}
+
+/** What a `seeks` probe counted ({@link Replay.seeks}): a row's settle after a record writing one
+ * of its rich texts, and after one writing all. */
+export interface Seeks {
+  readonly failure?: Failure;
+  readonly one: Settled;
+  readonly all: Settled;
+}
+
+/** The jobs one settle ran, and the index ranges, documents read and written they spent. */
+export interface Settled {
+  readonly jobs: number;
+  readonly ranges: number;
+  readonly documents: number;
+  readonly written: number;
+}
+
+/** A device's typing into a row's rich texts: each field's last character's id, and the counters
+ * of the rows its log holds, by writer. */
+class Typed {
+  readonly last = new Map<string, Id>();
+  readonly seen = new Map<string, Map<string, number>>();
 }
 
 export class Replay {
@@ -3353,6 +3378,230 @@ export class Replay {
     });
   }
 
+  /**
+   * The `cut` shape (docs/spec/fields/merge.yaml, Cut; docs/spec/fields/log.yaml, Control): one
+   * row whose second rich text, `gloss`, mirrors its rich text. Each record appends one character
+   * to both, its device's rows for the two fields authored over the row's log, and its run patches
+   * the row by its id unread with the two values those rows render (`twin`), so it merges and its
+   * fold is deferred to the row's settle (docs/spec/fields/log.yaml, Deferred), and plain Convex's
+   * every read of the row finds the two alike. Each round the device pushes one such record, over
+   * the row as the last round's settle left it, for a list item's origin a deferred record placed
+   * is one no view of the field holds; every scheduled job commits one at a time and the
+   * deployment's row is read after each, as every query answers it, and after each push. Each read whose gloss is not its
+   * rich text counts under its class; every settled row is held to plain Convex's run besides.
+   */
+  async cut(rounds = 8): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const read = (where: string): void => {
+        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (doc === undefined) this.#fail("lost", `the cut row ${key} is gone`);
+        const rich = Values.text(Values.get(Registry.value(doc.rich ?? null), "text"));
+        const gloss = Values.text(Values.get(Registry.value(doc.gloss ?? null), "text"));
+        reads += 1;
+        if (rich === gloss) return;
+        torn.set(where, (torn.get(where) ?? 0) + 1);
+        if (!first.has(where))
+          first.set(
+            where,
+            `round ${this.#step}: rich ${JSON.stringify(rich)}, gloss ${JSON.stringify(gloss)}`,
+          );
+      };
+      const settle = async (): Promise<void> => {
+        for (let runs = 0; ; runs += 1) {
+          if (runs >= JOBS) this.#fail("threw", `the cut row's settle ran ${JOBS} jobs`);
+          const before = this.#registry.job;
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+          if (this.#registry.job === before) break;
+          read(`deployment after job ${(this.#registry.last ?? "").split(":").pop() ?? ""}`);
+        }
+        await this.#settle();
+        read("deployment settled");
+      };
+      const device = new Typed();
+      let text = "";
+      const call = (): Sent[] => {
+        const typing = String.fromCharCode(0x61 + this.#random.below(26));
+        text = `${text}${typing}`;
+        return [
+          this.#twin(
+            device,
+            key,
+            typing,
+            new Map([
+              ["rich", text],
+              ["gloss", text],
+            ]),
+          ),
+        ];
+      };
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await settle();
+          for (; this.#step < rounds; this.#step += 1) {
+            let left = call();
+            for (let pushes = 0; left.length > 0; pushes += 1) {
+              if (pushes >= 8)
+                this.#fail("threw", `a call's ${left.length} records never answered`);
+              const { answered } = await this.#push(left);
+              this.#settled = false;
+              read("deployment after push");
+              left = left.slice(answered);
+            }
+            await settle();
+          }
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * A `twin` record appending `typing` to each rich text of `key`'s row that `texts` names, leaving
+   * the text it names: its device's row a field, each inserting the character after the field's
+   * last over every row its log holds, and its run patching the row by its id unread with the
+   * texts, so it merges and defers.
+   */
+  #twin(device: Typed, key: string, typing: string, texts: ReadonlyMap<string, string>): Sent {
+    const writer = Writer.replica(REPLICA);
+    const rowId = this.#ids.get(key) ?? "";
+    this.#counter += 1;
+    const counter = this.#counter;
+    const fields = [...texts.keys()];
+    const logged = fields.map((field) => {
+      const id = new Id(writer, counter);
+      const held = device.seen.get(field) ?? new Map<string, number>();
+      const ref = Lineage.ref(App.TABLE, rowId, field);
+      for (const doc of this.#store.docs("fieldLog"))
+        if (doc.field === ref && typeof doc.writer === "string" && typeof doc.counter === "number")
+          held.set(doc.writer, Math.max(held.get(doc.writer) ?? 0, doc.counter));
+      const frontier = new Frontier(
+        [...held].flatMap(([hex, at]) => {
+          const named = Hex.decode(hex);
+          return named === undefined ? [] : [[new Writer(named), at] as const];
+        }),
+      );
+      const op = {
+        path: [],
+        form: {
+          kind: "insert" as const,
+          left: device.last.get(field),
+          right: undefined,
+          side: "right" as const,
+          first: id,
+          text: typing,
+        },
+      };
+      const row = new LogRow(writer, counter + 1, 0, frontier, [op]);
+      device.last.set(field, id);
+      held.set(writer.hex, counter + 1);
+      device.seen.set(field, held);
+      return { table: App.TABLE, rowId, field, row: buffer(row.encode()), argument: field };
+    });
+    const values = Object.fromEntries([...texts].map(([field, text]) => [field, mirrored(text)]));
+    const rich = texts.get("rich");
+    return {
+      ...this.#sent(
+        "twin",
+        { id: rowId, ...values },
+        counter,
+        key,
+        false,
+        [],
+        undefined,
+        (rows) => {
+          const was = rows.get(key);
+          if (was !== undefined && rich !== undefined)
+            rows.set(key, { ...was, rich: mirrored(rich) });
+        },
+      ),
+      logged,
+      minted: 1,
+    };
+  }
+
+  /**
+   * docs/spec/fields/log.yaml, Control: what the settle of one row of `f` rich texts spends, the
+   * documents and index ranges of every job it runs, counted by the store: once after a record
+   * writing the first field alone, then after one writing all `f`, each over a row the record
+   * before started and settled.
+   */
+  async seeks(f: number): Promise<Seeks> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const fields = ["rich", "gloss", ...GLOSSES].slice(0, f);
+      const device = new Typed();
+      const texts = new Map(fields.map((field) => [field, ""]));
+      const append = (written: readonly string[], typing: string): Sent => {
+        const next = new Map(
+          written.map((field) => [field, `${texts.get(field) ?? ""}${typing}`] as const),
+        );
+        for (const [field, text] of next) texts.set(field, text);
+        return this.#twin(device, key, typing, next);
+      };
+      const spent = async (): Promise<Settled> => {
+        const at = { ...this.#store.metered };
+        let jobs = 0;
+        for (; jobs < JOBS; jobs += 1) {
+          const before = this.#registry.job;
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+          if (this.#registry.job === before) break;
+        }
+        const now = this.#store.metered;
+        return {
+          jobs,
+          ranges: now.ranges - at.ranges,
+          documents: now.read - at.read + now.gets - at.gets,
+          written: now.written - at.written,
+        };
+      };
+      let one: Settled | undefined;
+      let all: Settled | undefined;
+      let failure: Failure | undefined;
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          await this.#push([append(fields, "a")]);
+          await this.#settle();
+          await this.#push([append(fields.slice(0, 1), "b")]);
+          one = await spent();
+          await this.#push([append(fields, "c")]);
+          all = await spent();
+        });
+      } catch (error) {
+        if (!(error instanceof Stop)) throw error;
+        failure = error.failure;
+      }
+      return {
+        ...(failure === undefined ? {} : { failure }),
+        one: one ?? { jobs: 0, ranges: 0, documents: 0, written: 0 },
+        all: all ?? { jobs: 0, ranges: 0, documents: 0, written: 0 },
+      };
+    });
+  }
+
   /** `body` under the entropy its seed starts, what the deployment's functions log kept as its
    * lines under `ORACLE_DEBUG` alone, as Convex keeps a function's logs apart. */
   async #quiet<T>(body: () => Promise<T>): Promise<T> {
@@ -3615,7 +3864,9 @@ export class Replay {
           p: new ArrayBuffer(8),
           ...(inserts.length > 0
             ? { i: inserts.join(","), m: record.minted ?? inserts.length }
-            : {}),
+            : record.minted === undefined
+              ? {}
+              : { m: record.minted }),
           ...(record.held.length > 0
             ? {
                 h: Paged.encode(
@@ -3665,6 +3916,7 @@ export class Replay {
       record.name === "insert" ||
       record.name === "born" ||
       record.name === "put" ||
+      record.name === "twin" ||
       record.name === "parent"
     )
       return {};

@@ -163,6 +163,7 @@ export class Mutation {
       const logs = new Map((held?.logged ?? []).map((entry) => [entry.field, entry]));
       const woken = new Set(held?.woken);
       const stamped: { log: string; digest: string; raises: boolean }[] = [];
+      const rows = new Map<string, { table: string; rowId: string }>();
       for (const { table, rowId, field, ref, value, inserted, kind } of logged) {
         const log = logs.get(ref);
         const row = inserted ? {} : await run.capture.base(table, rowId);
@@ -176,8 +177,10 @@ export class Mutation {
         const digest = hashValue(Domain.PLAIN, stored ?? null);
         if (log !== undefined && digest !== log.digest)
           stamped.push({ log: log.log, digest, raises: false });
-        if (woken.has(ref)) await new Settles(ctx.scheduler).field(ref);
+        if (woken.has(ref)) rows.set(`${table}\u0000${rowId}`, { table, rowId });
       }
+      for (const { table, rowId } of rows.values())
+        await new Settles(ctx.scheduler).logged(table, rowId);
       await run.capture.render(renders);
       await run.capture.unseat();
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });

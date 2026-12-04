@@ -26,7 +26,10 @@
  * where that parent is not found, as an application refuses a parent its lookup cannot find (the
  * `child` shape), and `mirror`: text typed into the row's text at a position, as it reads it, and
  * the rich text written as the text it leaves, as an editor keeps a search copy beside its content
- * (`demos/notes/convex/lib/blocks.ts`, `written`; the `torn` shape). Each is registered in a {@link Registry} as Convex registers the application's
+ * (`demos/notes/convex/lib/blocks.ts`, `written`; the `torn` shape), and `twin`: a row's rich texts, its
+ * rich text and the optional `gloss` and {@link GLOSSES}, patched by its id unread, each the value
+ * its argument names, fields the field log holds, a write that defers its fold (the `cut` shape and
+ * the `seeks` probe). Each is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
  */
@@ -61,6 +64,9 @@ export type Held = keyof typeof HELD;
 /** The optional held text no draw writes, which {@link App}'s `note` sets and removes (the
  * `removed` shape). */
 export const NOTE = "note";
+/** The optional rich texts besides `gloss` that `twin` writes and no draw does (the `seeks`
+ * probe). */
+export const GLOSSES = ["g1", "g2", "g3", "g4", "g5", "g6"] as const;
 /** A list of objects nesting a text, which the field log holds, no draw writes, and only the
  * `planted` shape inserts. */
 export const BLOCKS = "blocks";
@@ -79,6 +85,13 @@ const schema = defineEmbeddedSchema({
     props: e.object(v.object({ a: v.optional(v.string()), b: v.optional(v.string()) })),
     meta: e.object(v.object({ title: v.optional(e.text()), m: v.optional(v.string()) })),
     note: v.optional(e.text()),
+    gloss: v.optional(e.rich()),
+    g1: v.optional(e.rich()),
+    g2: v.optional(e.rich()),
+    g3: v.optional(e.rich()),
+    g4: v.optional(e.rich()),
+    g5: v.optional(e.rich()),
+    g6: v.optional(e.rich()),
     blocks: v.optional(e.list(v.object({ t: e.text() }))),
   }).index("by_key", ["key"]),
   blocks: replicatedTable({
@@ -117,6 +130,7 @@ const NAMES = [
   "rank",
   "child",
   "mirror",
+  "twin",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -375,6 +389,18 @@ const notes = {
       if (row === null) throw new ConvexError("oracle: no note");
       const body = typed(row.body, pos, text);
       await ctx.db.patch("notes", row._id, { body, rich: mirrored(body) });
+      return null;
+    },
+  }),
+  twin: replicated.mutation({
+    args: {
+      id: v.id("notes"),
+      ...Object.fromEntries(
+        ["rich", "gloss", ...GLOSSES].map((field) => [field, v.optional(v.any())]),
+      ),
+    },
+    handler: async (ctx, { id, ...values }) => {
+      await ctx.db.patch("notes", id, values);
       return null;
     },
   }),
