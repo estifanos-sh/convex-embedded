@@ -10,6 +10,11 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.Menu
+import android.view.Window
+import android.widget.EditText
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Queues
@@ -38,6 +43,14 @@ class DeviceModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("NotesDevice")
+
+    Events("backspace")
+
+    OnCreate { listen() }
+
+    OnActivityEntersForeground { listen() }
+
+    OnDestroy { (appContext.currentActivity?.window?.callback as? Keys)?.backspace = {} }
 
     AsyncFunction("pick") { promise: Promise ->
       val activity = appContext.currentActivity ?: throw Exceptions.MissingActivity()
@@ -118,6 +131,14 @@ class DeviceModule : Module() {
     }
   }
 
+  /** Hands the activity's hardware Backspaces at a field's start to this module's JS listeners. */
+  private fun listen() {
+    val activity = appContext.currentActivity ?: return
+    val window = activity.window
+    val keys = window.callback as? Keys ?: Keys(activity, window.callback).also { window.callback = it }
+    keys.backspace = { sendEvent("backspace") }
+  }
+
   private fun preferences() = context.getSharedPreferences("notes", Context.MODE_PRIVATE)
 
   /** A DER `SEQUENCE { r, s }` as JWS writes it: r then s, each 32 bytes. */
@@ -139,4 +160,27 @@ class DeviceModule : Module() {
     bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
     return out.toByteArray()
   }
+}
+
+/**
+ * The activity's window callback, telling [backspace] of a hardware Backspace pressed with the
+ * caret at the start of a text field: React Native's `onKeyPress` hears only a soft keyboard's,
+ * through its input connection, and a key event deletes nothing there, so no change reports it. A
+ * soft keyboard's own key events carry [KeyEvent.FLAG_SOFT_KEYBOARD] and are left to `onKeyPress`.
+ */
+private class Keys(private val activity: Activity, private val inner: Window.Callback) : Window.Callback by inner {
+  var backspace: () -> Unit = {}
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (event.keyCode == KeyEvent.KEYCODE_DEL && event.action == KeyEvent.ACTION_DOWN &&
+      event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0
+    ) {
+      val field = activity.currentFocus as? EditText
+      if (field != null && field.selectionStart == 0 && field.selectionEnd == 0) backspace()
+    }
+    return inner.dispatchKeyEvent(event)
+  }
+
+  override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>?, menu: Menu?, deviceId: Int) =
+    inner.onProvideKeyboardShortcuts(data, menu, deviceId)
 }

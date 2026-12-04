@@ -154,7 +154,7 @@ const schema = defineEmbeddedSchema({
     seen: v.object({ stamp: v.optional(v.number()) }),
     stamp: v.optional(v.number()),
     table: v.optional(v.any()),
-  }).index("by_revId", ["revId"]),
+  }).index("by_page_and_revId", ["page", "revId"]),
   // A savepoint's block orders, by value, beside its `savedBlocks`.
   savedOrders: replicatedTable({
     space: v.id("spaces"),
@@ -164,7 +164,7 @@ const schema = defineEmbeddedSchema({
     parent: v.optional(v.id("blocks")),
     above: v.optional(v.id("blocks")),
     blocks: v.array(v.id("blocks")),
-  }).index("by_revId", ["revId"]),
+  }).index("by_page_and_revId", ["page", "revId"]),
   // This device's favorites and the pages it opened last: never replicated.
   pins: localTable({ page: v.id("pages") }).index("by_page", ["page"]),
   recent: localTable({ page: v.id("pages"), at: v.number() })

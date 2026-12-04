@@ -307,11 +307,13 @@ class Body(
      */
     private suspend fun keystroke(id: String, base: String?, next: String) {
         if (private) {
-            val sealed = change(id) { it.copy(content = it.content.typed(base, next)) } ?: return
+            val (args, release) = change(id) { it.copy(content = it.content.typed(base, next)) } ?: return
+            var applied = false
             try {
-                call<Unit?>("blocks:sealedWrite", sealed.first)
+                call<Unit?>("blocks:sealedWrite", args)
+                applied = true
             } finally {
-                sealed.second()
+                release(applied)
             }
         } else {
             call<Unit?>("blocks:type", mapOf("id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
@@ -349,35 +351,47 @@ class Body(
         line?.let { if (it.id == old) it.id = new }
     }
 
-    /** A private block's value as this device last wrote it, and how many of its writes are still to return. */
-    private class Held(var value: Plain) {
-        var writes = 0
-    }
+    /** A private block's value as this device wrote it, and whether its write is still to return. */
+    private class Held(val value: Plain, var running: Boolean)
 
     /**
-     * The values this device wrote to private blocks, by the id each was first shown under: each
-     * intent's value is computed on the last one written here, held from its call until a read
-     * after it returned, which the pages answer at or after it (docs/spec/mutations/settlement.yaml,
-     * Answered), so a burst never builds on a row older than its own writes (`demos/notes/lib/written.ts`).
+     * The values this device wrote to private blocks, by the id each was first shown under, oldest
+     * first: each intent's value is computed on the last one written here, held from its call until a
+     * read after it returned, which the pages answer at or after it (docs/spec/mutations/settlement.yaml,
+     * Answered), so a burst never builds on a row older than its own writes. A refused write leaves
+     * the list, so the next builds on the last value not refused (`demos/notes/lib/written.ts`).
      */
-    private val written = HashMap<String, Held>()
+    private val written = HashMap<String, ArrayList<Held>>()
 
     /** The private block [id]'s value: the latest this device wrote while it is held, else its row's. */
     private fun value(id: String): Plain? =
-        written[key(id)]?.value ?: blocks[id]?.row?.let { row ->
+        written[key(id)]?.lastOrNull()?.value ?: blocks[id]?.row?.let { row ->
             Plain(row.type, Content(row.content.text, marks(row.content)), row.props.mapValues { it.value.plain() })
         }
 
-    /** Holds [value] as the private block [id]'s; the returned release ends the hold its write takes. */
-    private fun hold(id: String, value: Plain): () -> Unit {
-        val held = written.getOrPut(key(id)) { Held(value) }
-        held.value = value
-        held.writes++
-        return { held.writes-- }
+    /**
+     * Holds [value] as the private block [id]'s; the returned release ends the hold its write takes,
+     * applied or refused: an applied write drops every value before it, a refused one only its own.
+     */
+    private fun hold(id: String, value: Plain): (Boolean) -> Unit {
+        val values = written.getOrPut(key(id)) { ArrayList() }
+        val held = Held(value, true)
+        values.add(held)
+        return { applied ->
+            val at = values.indexOf(held)
+            if (at >= 0) {
+                if (applied) {
+                    held.running = false
+                    values.subList(0, at).clear()
+                } else {
+                    values.removeAt(at)
+                }
+            }
+        }
     }
 
     /** `blocks:sealedWrite`'s arguments for [edit] of the private block [id]'s value, held until the release. */
-    private fun change(id: String, edit: (Plain) -> Plain): Pair<Map<String, Any?>, () -> Unit>? {
+    private fun change(id: String, edit: (Plain) -> Plain): Pair<Map<String, Any?>, (Boolean) -> Unit>? {
         val value = edit(value(id) ?: return null)
         return mapOf("space" to space, "id" to id, "type" to value.type, "sealed" to value.sealed()) to hold(id, value)
     }
@@ -385,11 +399,7 @@ class Body(
     /** Writes [edit] of the private block [id]'s value after the intents before it. */
     private suspend fun seal(id: String, edit: (Plain) -> Plain) {
         val (args, release) = change(id, edit) ?: return
-        try {
-            intent<Unit?>("blocks:sealedWrite", args)
-        } finally {
-            release()
-        }
+        intent<Unit?>("blocks:sealedWrite", args, release)
     }
 
     private var taken: List<BlockRow> = emptyList()
@@ -430,7 +440,7 @@ class Body(
         while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
         var reshaped = orders !== top
         var grown = false
-        written.entries.removeAll { it.value.writes == 0 && rows.containsKey(it.key) }
+        written.entries.removeAll { entry -> entry.value.none { it.running } && rows.containsKey(entry.key) }
         for ((id, live) in made.entries.toList()) {
             val now = (live.state as? Live.State.Ready)?.value
             if (live.state !is Live.State.Ready || now == id) continue
@@ -557,17 +567,12 @@ class Body(
             val (head, tail) = value.content.cut(at, text)
             val kept = value.copy(content = head)
             val made = Plain(type, tail, props)
-            val release = hold(id, kept)
-            val created = try {
-                intent<String>(
-                    "blocks:sealedSplit",
-                    mapOf("space" to space, "id" to id, "type" to type, "head" to kept.sealed(), "tail" to made.sealed()),
-                )
-            } finally {
-                release()
-            }
-            if (created == null) return
-            written.getOrPut(key(created)) { Held(made) }
+            val created = intent<String>(
+                "blocks:sealedSplit",
+                mapOf("space" to space, "id" to id, "type" to type, "head" to kept.sealed(), "tail" to made.sealed()),
+                hold(id, kept),
+            ) ?: return
+            written.getOrPut(key(created)) { arrayListOf(Held(made, false)) }
             focus = Focus(created, TextRange(0))
             return
         }
@@ -603,12 +608,11 @@ class Body(
             if (private) {
                 val target = value(into.id) ?: return@launch
                 val joined = target.copy(content = target.content.joined((value(block.id) ?: return@launch).content))
-                val release = hold(into.id, joined)
-                try {
-                    intent<Unit?>("blocks:sealedMerge", mapOf("space" to space, "id" to block.id, "into" to into.id, "sealed" to joined.sealed()))
-                } finally {
-                    release()
-                }
+                intent<Unit?>(
+                    "blocks:sealedMerge",
+                    mapOf("space" to space, "id" to block.id, "into" to into.id, "sealed" to joined.sealed()),
+                    hold(into.id, joined),
+                )
             } else {
                 intent<Unit?>("blocks:merge", mapOf("id" to block.id, "into" to into.id))
             }
@@ -642,13 +646,7 @@ class Body(
         val base = block.field.text.toString()
         if (private) {
             val (args, release) = change(block.id) { it.copy(content = it.content.marked(base, selection.min, selection.max, key, set)) } ?: return
-            scope.launch {
-                try {
-                    intent<Unit?>("blocks:sealedWrite", args)
-                } finally {
-                    release()
-                }
-            }
+            scope.launch { intent<Unit?>("blocks:sealedWrite", args, release) }
             return
         }
         val args = mapOf(
@@ -799,7 +797,7 @@ class Body(
         }
         scope.launch {
             val created = intent<String>("blocks:insert", inserted(null, last?.id, "paragraph", PARAGRAPH, "")) ?: return@launch
-            if (private) written.getOrPut(key(created)) { Held(Plain("paragraph", Content("", emptyList()), PARAGRAPH)) }
+            if (private) written.getOrPut(key(created)) { arrayListOf(Held(Plain("paragraph", Content("", emptyList()), PARAGRAPH), false)) }
             focus = Focus(created, TextRange(0))
         }
     }
@@ -1179,7 +1177,7 @@ class Body(
                 } finally {
                     running--
                 }
-                if (private) written.getOrPut(key(created)) { Held(Plain("paragraph", Content(text, emptyList()), PARAGRAPH)) }
+                if (private) written.getOrPut(key(created)) { arrayListOf(Held(Plain("paragraph", Content(text, emptyList()), PARAGRAPH), false)) }
                 if (index == 0) {
                     fresh.id = created
                     made.complete(created)
@@ -1218,24 +1216,33 @@ class Body(
         }
     }
 
-    /** Runs the intent [name] after every keystroke and intent before it, the failure shown if it fails. */
-    private suspend inline fun <reified T> intent(name: String, args: Map<String, Any?>): T? {
-        for (block in blocks.values) block.title.settle()
-        line?.writer?.settle()
-        running++
-        val started = SystemClock.elapsedRealtimeNanos()
-        return try {
-            serial.withLock { call<T>(name, args) }.also {
-                committed?.invoke(started)
-                if (it is String) follow(it)
+    /**
+     * Runs the intent [name] after every keystroke and intent before it, the failure shown if it
+     * fails; [release] ends the hold of the private value it writes, told whether it applied.
+     */
+    private suspend inline fun <reified T> intent(name: String, args: Map<String, Any?>, noinline release: ((Boolean) -> Unit)? = null): T? {
+        var applied = false
+        try {
+            for (block in blocks.values) block.title.settle()
+            line?.writer?.settle()
+            running++
+            val started = SystemClock.elapsedRealtimeNanos()
+            return try {
+                serial.withLock { call<T>(name, args) }.also {
+                    applied = true
+                    committed?.invoke(started)
+                    if (it is String) follow(it)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                refused = describe(error)
+                null
+            } finally {
+                running--
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            refused = describe(error)
-            null
         } finally {
-            running--
+            release?.invoke(applied)
         }
     }
 

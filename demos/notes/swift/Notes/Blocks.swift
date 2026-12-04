@@ -262,19 +262,20 @@ final class Body {
   /// last write (`docs/spec/mutations/settlement.yaml, Answered`).
   @ObservationIgnored private var drained = false
 
-  /// A private block's value as this device last wrote it, and its writes whose calls are still to
-  /// return.
+  /// A private block's value as this device wrote it, and whether its write is still to return.
   private struct Written {
     var type: String
     var content: Rich
     var props: [String: JSON]
-    var writes: Int
+    var running: Bool
   }
 
-  /// Each private block's value as this device last wrote it, held while a write of it is still to
-  /// return or its row is not yet read: once both, the row answers at or after every write
-  /// (`docs/spec/mutations/settlement.yaml, Answered`).
-  @ObservationIgnored private var written: [String: Written] = [:]
+  /// Each private block's values as this device wrote them, oldest first: its writes still to
+  /// return after the last that returned, held while one is still to return or its row is not yet
+  /// read: once both, the row answers at or after every write
+  /// (`docs/spec/mutations/settlement.yaml, Answered`). A refused write leaves the list, so the next
+  /// write builds on the last value not refused (`demos/notes/lib/written.ts`).
+  @ObservationIgnored private var written: [String: [Written]] = [:]
 
   private struct Intent {
     var name: String
@@ -326,7 +327,7 @@ final class Body {
       key(id, call.0, call.1)
     } else if let last = queue.indices.last, queue[last].typed == id {
       if sealed {
-        release(queue[last].name, queue[last].args)
+        replace(id)
         queue[last].args = call.1
       } else {
         queue[last].args["text"] = .string(text)
@@ -406,12 +407,13 @@ final class Body {
       await before?.value
       guard let self else { return }
       keyed[order] = nil
-      release(name, args)
       switch outcome {
       case .success:
+        release(name, args, applied: true)
         if failure != nil { failure = nil }
         committed?(since)
       case .failure(let error):
+        release(name, args, applied: false)
         let failed = Failure(error)
         if failed.code == .rejected { refused?(failed.message) } else { failure = failed.message }
       }
@@ -450,6 +452,7 @@ final class Body {
       let args = JSON.object(send)
       sent?(name, (try? args.convexEncode().utf8.count) ?? 0)
       var made: String?
+      var applied = false
       do {
         if name.hasPrefix("local/") {
           made = try await client.action(name, with: send)
@@ -460,6 +463,7 @@ final class Body {
         } else {
           try await client.mutation(name, with: send)
         }
+        applied = true
         if failure != nil { failure = nil }
         if intent.typed != nil { committed?(intent.since) }
       } catch {
@@ -467,7 +471,7 @@ final class Body {
         if failed.code == .rejected { refused?(failed.message) } else { failure = failed.message }
       }
       running = nil
-      release(name, send)
+      release(name, send, applied: applied)
       if let made {
         if sealed { adopt(made, name, send) }
         follow(made)
@@ -566,16 +570,24 @@ final class Body {
 
   /// A private block's value: the latest this device wrote while it is held, else its row's.
   private func held(_ id: String) -> Written? {
-    if let held = written[id] { return held }
+    if let held = written[id]?.last { return held }
     guard let row = rows[id] else { return nil }
-    return Written(type: row.type, content: row.content, props: row.props, writes: 0)
+    return Written(type: row.type, content: row.content, props: row.props, running: false)
   }
 
   /// Holds `value` as `id`'s until its write, about to be made, returns.
   private func hold(_ id: String, _ value: Written) {
     var held = value
-    held.writes = (written[id]?.writes ?? 0) + 1
-    written[id] = held
+    held.running = true
+    written[id, default: []].append(held)
+  }
+
+  /// Drops the write of `id` held before the last: its intent's arguments were replaced by the
+  /// last's before it was sent, so it never returns.
+  private func replace(_ id: String) {
+    guard var values = written[id], values.count >= 2, values[values.count - 2].running else { return }
+    values.remove(at: values.count - 2)
+    written[id] = values
   }
 
   /// The block a private write `name` writes the value of.
@@ -587,11 +599,20 @@ final class Body {
     }
   }
 
-  /// A private write `name` returned, or was replaced before it was sent.
-  private func release(_ name: String, _ args: [String: JSON]) {
-    guard let id = Self.target(name, args), var held = written[id] else { return }
-    held.writes = max(0, held.writes - 1)
-    written[id] = held
+  /// A private write `name` returned, `applied` or refused. The client returns a block's writes in
+  /// the order they were made, so the first still running is this one: an applied write drops
+  /// every value before it, a refused one only its own.
+  private func release(_ name: String, _ args: [String: JSON], applied: Bool) {
+    guard let id = Self.target(name, args), var values = written[id],
+      let at = values.firstIndex(where: \.running)
+    else { return }
+    if applied {
+      values[at].running = false
+      values.removeFirst(at)
+    } else {
+      values.remove(at: at)
+    }
+    written[id] = values.isEmpty ? nil : values
     if name == "blocks:sealedMerge", let gone = args["id"]?.string { written[gone] = nil }
   }
 
@@ -609,7 +630,7 @@ final class Body {
         }
         return Mark(from: Int(from), to: Int(to), key: key, value: mark["value"] ?? .null)
       })
-    written[id] = Written(type: type, content: rich, props: sealed["props"].flatMap(Self.fields) ?? [:], writes: 0)
+    written[id] = [Written(type: type, content: rich, props: sealed["props"].flatMap(Self.fields) ?? [:], running: false)]
   }
 
   private static func fields(_ json: JSON) -> [String: JSON]? {
@@ -688,7 +709,7 @@ final class Body {
       nested = lists
     }
     if blocks.status == .canLoadMore { blocks.loadMore() }
-    written = written.filter { $0.value.writes > 0 || rows[$0.key] == nil }
+    written = written.filter { entry in entry.value.contains(where: \.running) || rows[entry.key] == nil }
     let grew = blocks.status == .exhausted && !whole
     let results = blocks.results
     var start = min(blocks.take(), held.count)

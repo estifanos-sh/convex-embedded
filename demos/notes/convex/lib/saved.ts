@@ -19,40 +19,67 @@ export async function save(ctx: MutationCtx, page: GenericId<"pages">, revId: st
 }
 
 /**
- * Puts back every block and order `revId` saved that the page still holds and deletes each one
- * made since. A block deleted since stays deleted: its id is gone and no insert can take it.
+ * Returns the page to what `revId` saved, as a version restore does: every block and order it saved
+ * is put back and each one made since is deleted. One deleted since comes back under a new id, since
+ * no insert can take a deleted one, and the orders, parents and comments that named it name the new.
  */
 export async function restore(ctx: MutationCtx, page: GenericId<"pages">, revId: string) {
-  const blocks = new Set<string>();
-  for await (const { _id, _creationTime, revId: _, block, ...value } of ctx.db
+  const saved = [];
+  for await (const row of ctx.db
     .query("savedBlocks")
-    .withIndex("by_revId", (q) => q.eq("revId", revId))) {
-    blocks.add(block);
-    if ((await ctx.db.get(block)) !== null) await ctx.db.replace(block, value);
+    .withIndex("by_page_and_revId", (q) => q.eq("page", page).eq("revId", revId)))
+    saved.push(row);
+  const ids = new Map<GenericId<"blocks">, GenericId<"blocks">>();
+  for (const { _id, _creationTime, revId: _, block, ...value } of saved)
+    if ((await ctx.db.get(block)) === null) ids.set(block, await ctx.db.insert("blocks", value));
+  const id = (block: GenericId<"blocks">) => ids.get(block) ?? block;
+  const blocks = new Set<string>();
+  for (const { _id, _creationTime, revId: _, block, parent, ...value } of saved) {
+    blocks.add(id(block));
+    await ctx.db.replace(
+      id(block),
+      parent === undefined ? value : { ...value, parent: id(parent) },
+    );
   }
   for await (const block of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", page)))
     if (!blocks.has(block._id)) await ctx.db.delete(block._id);
   const orders = new Set<string>();
-  for await (const { _id, _creationTime, revId: _, order, ...value } of ctx.db
+  for await (const { _id, _creationTime, revId: _, order, parent, above, ...value } of ctx.db
     .query("savedOrders")
-    .withIndex("by_revId", (q) => q.eq("revId", revId))) {
-    orders.add(order);
-    if ((await ctx.db.get(order)) !== null) await ctx.db.replace(order, value);
+    .withIndex("by_page_and_revId", (q) => q.eq("page", page).eq("revId", revId))) {
+    const row = {
+      ...value,
+      ...(parent === undefined ? {} : { parent: id(parent) }),
+      ...(above === undefined ? {} : { above: id(above) }),
+      blocks: value.blocks.map(id),
+    };
+    if ((await ctx.db.get(order)) === null) orders.add(await ctx.db.insert("orders", row));
+    else {
+      await ctx.db.replace(order, row);
+      orders.add(order);
+    }
   }
   for await (const order of ctx.db
     .query("orders")
     .withIndex("by_page_and_parent", (q) => q.eq("page", page)))
     if (!orders.has(order._id)) await ctx.db.delete(order._id);
+  if (ids.size === 0) return;
+  for await (const comment of ctx.db
+    .query("comments")
+    .withIndex("by_page", (q) => q.eq("page", page))) {
+    const block = comment.block === undefined ? undefined : ids.get(comment.block);
+    if (block !== undefined) await ctx.db.patch(comment._id, { block });
+  }
 }
 
 /** Deletes what `save` kept of `page` under `revId`, once the revision itself is removed. */
 export async function discard(ctx: MutationCtx, page: GenericId<"pages">, revId: string) {
   for await (const row of ctx.db
     .query("savedBlocks")
-    .withIndex("by_revId", (q) => q.eq("revId", revId)))
-    if (row.page === page) await ctx.db.delete(row._id);
+    .withIndex("by_page_and_revId", (q) => q.eq("page", page).eq("revId", revId)))
+    await ctx.db.delete(row._id);
   for await (const row of ctx.db
     .query("savedOrders")
-    .withIndex("by_revId", (q) => q.eq("revId", revId)))
-    if (row.page === page) await ctx.db.delete(row._id);
+    .withIndex("by_page_and_revId", (q) => q.eq("page", page).eq("revId", revId)))
+    await ctx.db.delete(row._id);
 }

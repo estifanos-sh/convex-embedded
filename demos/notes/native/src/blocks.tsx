@@ -44,6 +44,7 @@ import {
   type Row,
   type View as Shown,
 } from "./body";
+import { device } from "./device";
 import {
   layout,
   mono,
@@ -375,6 +376,13 @@ function Typed({
   useLayoutEffect(() => {
     if (block.placing !== undefined) block.place(block.placing.start, block.placing.end);
   }, [block, rich]);
+  useEffect(() => {
+    if (!focused || ios) return;
+    const pressed = device.addListener("backspace", () => {
+      if (block.selection.start === 0 && block.selection.end === 0) body.backspace(block);
+    });
+    return () => pressed.remove();
+  }, [body, block, focused]);
   const code = row.type === "codeBlock";
   const input = (
     <TextInput

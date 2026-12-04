@@ -70,6 +70,12 @@ public final class DeviceModule: Module {
       if let name { UserDefaults.standard.set(name, forKey: NAME) }
       else { UserDefaults.standard.removeObject(forKey: NAME) }
     }
+
+    Function("drill") { () -> String? in
+      let arguments = ProcessInfo.processInfo.arguments
+      guard let at = arguments.firstIndex(of: "-drill"), at + 1 < arguments.count else { return nil }
+      return arguments[at + 1]
+    }
   }
 }
 

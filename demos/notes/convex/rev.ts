@@ -63,8 +63,8 @@ export const create = replicated.mutation({
 });
 
 /**
- * Restores a revision of a page. A savepoint puts back every block and order it saved that the page
- * still holds and deletes each one added since; a refused write is written again by value.
+ * Restores a revision of a page. A savepoint puts back every block and order it saved, one deleted
+ * since under a new id, and deletes each one added since; a refused write is written again by value.
  */
 export const restore = replicated.mutation({
   args: { id: v.id("pages"), revId: v.string() },

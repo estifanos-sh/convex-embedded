@@ -21,31 +21,41 @@ export function shown(content: Rich, text: string): Rich {
  * (docs/spec/mutations/settlement.yaml, Answered).
  */
 export class Written {
-  /** By the id a block was first read under, which it keeps once its insert settles and it is refiled. */
-  readonly #held = new Map<string, Sealed & { writes: number }>();
+  /**
+   * By the id a block was first read under, which it keeps once its insert settles and it is
+   * refiled: each write of it still to return, oldest first. A write that returns drops the ones
+   * before it, so a block holds at most its writes in flight.
+   */
+  readonly #held = new Map<string, { sealed: Sealed }[]>();
 
-  /** `id`'s value: the latest this device wrote while a write of it is still to return, else `read`. */
+  /**
+   * `id`'s value: the latest this device wrote whose write is still to return, else `read`. A
+   * refused write leaves the list, so the next write builds on the last value not refused.
+   */
   value(id: string, read: Sealed): Sealed {
-    return this.#held.get(id) ?? read;
+    const held = this.#held.get(id);
+    return held?.[held.length - 1]?.sealed ?? read;
   }
 
   /** Holds `sealed` as `id`'s value until `call`, its write, returns. */
   write<T>(id: string, sealed: Sealed, call: Promise<T>): Promise<T> {
-    const writes = (this.#held.get(id)?.writes ?? 0) + 1;
-    this.#held.set(id, { ...sealed, writes });
-    const release = (): void => {
-      const held = this.#held.get(id);
-      if (held === undefined) return;
-      if (held.writes <= 1) this.#held.delete(id);
-      else this.#held.set(id, { ...held, writes: held.writes - 1 });
+    const held = this.#held.get(id) ?? [];
+    const write = { sealed };
+    held.push(write);
+    this.#held.set(id, held);
+    const release = (applied: boolean): void => {
+      const at = held.indexOf(write);
+      if (at < 0) return;
+      held.splice(applied ? 0 : at, applied ? at + 1 : 1);
+      if (held.length === 0 && this.#held.get(id) === held) this.#held.delete(id);
     };
     return call.then(
       (answer) => {
-        release();
+        release(true);
         return answer;
       },
       (error: unknown) => {
-        release();
+        release(false);
         throw error;
       },
     );

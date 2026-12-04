@@ -1,4 +1,4 @@
-import { requireNativeModule } from "expo";
+import { requireNativeModule, type EventSubscription } from "expo";
 
 export type Picked = {
   uri: string;
@@ -19,6 +19,16 @@ type DeviceModule = {
   /** The name this device last signed in as, kept across launches. */
   name(): string | null;
   remember(name: string | null): void;
+  /**
+   * The launch argument after `-drill`, as given, on iOS: `UserDefaults` reads it as a property
+   * list, which turns `<page>:<text>` into a key path and drops it.
+   */
+  drill(): string | null;
+  /**
+   * A hardware Backspace with the caret at the start of a text field, on Android: React Native's
+   * `onKeyPress` hears only a soft keyboard's, through its input connection, never a key event.
+   */
+  addListener(event: "backspace", listener: () => void): EventSubscription;
 };
 
 export const device = requireNativeModule<DeviceModule>("NotesDevice");

@@ -341,6 +341,14 @@ export const sweep = replicated.internalMutation({
       .query("comments")
       .withIndex("by_page", (q) => q.eq("page", page)))
       await ctx.db.delete(row._id);
+    for await (const row of ctx.db
+      .query("savedBlocks")
+      .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
+      await ctx.db.delete(row._id);
+    for await (const row of ctx.db
+      .query("savedOrders")
+      .withIndex("by_page_and_revId", (q) => q.eq("page", page)))
+      await ctx.db.delete(row._id);
     if (rest.length > 0) await ctx.scheduler.runAfter(0, internal.pages.sweep, { pages: rest });
     return null;
   },

@@ -516,12 +516,12 @@ export class Body {
         block.read(row);
       }
     }
+    for (const [hosted, block] of refiled) this.#moved(block.minted, hosted);
     for (const id of this.#blocks.keys()) {
       if (held.has(id)) continue;
       this.#blocks.delete(id);
       if (this.focused.get() === id) this.focused.write(null);
     }
-    for (const [hosted, block] of refiled) this.#moved(block.minted, hosted);
     for (const [id, resolve] of this.#disclosed) {
       if (!held.has(id)) continue;
       this.#disclosed.delete(id);

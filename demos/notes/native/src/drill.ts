@@ -1,11 +1,12 @@
 import { api } from "$convex/_generated/api";
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
-import { Platform, Settings } from "react-native";
+import { Platform } from "react-native";
 
 import type { Account } from "./account";
 import type { Bodies } from "./bodies";
 import type { Block, Body } from "./body";
 import type { Lead } from "./lead";
+import { device } from "./device";
 import type { Navigator } from "./navigator";
 
 import { solid } from "../../lib/kinds";
@@ -22,8 +23,7 @@ import type { Space } from "../../lib/workspace";
  * opens it, presses Enter at the end of its title and types `text` on the line that opens there, a
  * key a frame, all in the one field ({@link Lead}). Steps are joined by `,`, the
  * text percent-encoded; a page step waits for the workspace to hold the page. An iOS simulator, which
- * opens no link without a tap, passes the steps as the launch argument `-drill <steps>`, encoded
- * once more: the argument is read as a property list, which takes a `:` for a path.
+ * opens no link without a tap, passes the steps as the launch argument `-drill <steps>`.
  */
 export class Drill {
   /** The spaces the workspace holds, as its sidebar last read them; empty while signed out. */
@@ -51,9 +51,8 @@ export class Drill {
   launch(bodies: Bodies): void {
     if (this.#launched) return;
     this.#launched = true;
-    const steps: unknown = Platform.OS === "ios" ? Settings.get("drill") : undefined;
-    if (typeof steps === "string")
-      this.follow(`convex-embedded-demo://drill/${decodeURIComponent(steps)}`, bodies);
+    const steps = Platform.OS === "ios" ? device.drill() : null;
+    if (steps !== null) this.follow(`convex-embedded-demo://drill/${steps}`, bodies);
   }
 
   async #step([verb, id = "", text = ""]: string[], bodies: Bodies): Promise<void> {
