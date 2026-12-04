@@ -1533,7 +1533,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           entered: boolean;
           fields: Array<{
-            after: ArrayBuffer;
             at?: bigint;
             field: string;
             holds?: {
@@ -1550,7 +1549,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               seed?: string;
             };
             kind: any;
-            row?: ArrayBuffer;
+            row: ArrayBuffer;
             tail?: {
               absorbed?: Array<{
                 after: ArrayBuffer;
