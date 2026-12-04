@@ -1061,7 +1061,6 @@ export class KeyringsCheck {
           );
     if (last !== undefined)
       measured.push({ paged: await this.paged(last.owner, last.usage, run, failures) });
-    marks.close();
     const row: Row = {
       browser: "node",
       scale,

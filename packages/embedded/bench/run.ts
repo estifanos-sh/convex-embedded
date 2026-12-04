@@ -714,6 +714,7 @@ const backendRace = async (
                 tails: plainLogs === undefined ? [logs] : [logs, plainLogs],
               },
             );
+            stall.enter(`check ${name} exited ${code}`);
             if (backend instanceof Backend && deduplicated !== undefined) {
               const reran = (await backend.metric(DEDUPLICATED)) - deduplicated;
               if (reran >= 0) unchanged.set(name, reran);

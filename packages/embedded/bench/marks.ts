@@ -14,10 +14,15 @@ export class LogEnded extends Error {
   }
 }
 
-/** The function log's completions, read on the wake `LogTail` sends; its end fails the wait. */
+/**
+ * The function log's completions, read on the wake `LogTail` sends; its end fails the wait. The
+ * wakes are read only while a wait is pending: the log tail holds their pipe open past the check's
+ * end, and a pipe being read holds the process, so a check that returned would never exit.
+ */
 export class Marks {
   readonly #waiting = new Set<{ check: () => void; fail: (error: Error) => void }>();
   #ended = false;
+  #listening = false;
   readonly #events: Record<string, unknown>[] = [];
   readonly #marked: number[] = [];
   #read = 0;
@@ -31,19 +36,31 @@ export class Marks {
     for (const { check } of this.#waiting) check();
     for (const { fail } of this.#waiting) fail(new LogEnded());
     this.#waiting.clear();
+    this.#listen();
   };
 
-  constructor(private readonly log: string) {
-    process.stdin.on("data", this.#woken);
-    process.stdin.on("end", this.#ending);
-  }
+  constructor(private readonly log: string) {}
 
-  /** Stops reading the wakes, whose pipe the log tail holds open past the check's end. */
-  close(): void {
-    process.stdin.off("data", this.#woken);
-    process.stdin.off("end", this.#ending);
-    process.stdin.pause();
-    process.stdin.unref();
+  #listen(): void {
+    const waiting = this.#waiting.size > 0;
+    // A paused pipe still reads its end, and emits it to no listener.
+    if (waiting && process.stdin.readableEnded) {
+      this.#ending();
+      return;
+    }
+    if (waiting === this.#listening) return;
+    this.#listening = waiting;
+    if (waiting) {
+      process.stdin.on("data", this.#woken);
+      process.stdin.on("end", this.#ending);
+      process.stdin.ref();
+      process.stdin.resume();
+    } else {
+      process.stdin.off("data", this.#woken);
+      process.stdin.off("end", this.#ending);
+      process.stdin.pause();
+      process.stdin.unref();
+    }
   }
 
   /** The completions from `since` on. */
@@ -92,6 +109,7 @@ export class Marks {
           const events = this.lines(since);
           if (!reached(events)) return;
           this.#waiting.delete(wait);
+          this.#listen();
           resolve(events);
         },
         fail: reject,
@@ -102,6 +120,7 @@ export class Marks {
         this.#waiting.delete(wait);
         reject(new LogEnded());
       }
+      this.#listen();
     });
   }
 

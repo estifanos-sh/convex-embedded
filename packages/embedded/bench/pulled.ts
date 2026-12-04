@@ -574,7 +574,6 @@ export class PulledCheck {
 
     clearTimeout(guard);
     await device.destroy();
-    marks.close();
     const report = {
       browser: "node",
       rows: [],

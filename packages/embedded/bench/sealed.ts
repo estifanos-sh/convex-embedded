@@ -1122,7 +1122,6 @@ export class SealedCheck {
     };
     for (const member of [c]) await member.device.destroy();
     await watcher.close();
-    marks.close();
 
     const traced = {
       codes: recorded.count([...secrets, ...forms(resetLink)]),

@@ -707,8 +707,10 @@ export class PagedCheck {
       enter("idle");
       await bounded(stage, device.idle());
     }
+    enter("close");
     await device.close();
     clearTimeout(guard);
+    enter("closed");
     const report = {
       browser: "node",
       rows: [],
