@@ -60,8 +60,16 @@ export class Answer {
         `\`options.numItems\` must be a positive number. Received \`${String(numItems)}\`.`,
         true,
       );
-    if (!Number.isSafeInteger(numItems))
-      throw new EmbeddedInvalidArgumentError("paginate: n must be a non-negative integer", true);
+    if (!Number.isFinite(numItems))
+      throw new EmbeddedInvalidArgumentError(
+        "Invalid arguments for `queryPage`: invalid type: null, expected usize",
+        true,
+      );
+    if (!Number.isInteger(numItems))
+      throw new EmbeddedInvalidArgumentError(
+        `Invalid arguments for \`queryPage\`: invalid type: floating point \`${numItems}\`, expected usize`,
+        true,
+      );
     if (numItems === 0)
       throw new EmbeddedInvalidArgumentError(
         "Must request at least 1 document while paginating",

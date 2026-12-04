@@ -14,7 +14,7 @@ import { Op, type Port } from "./port";
 
 /**
  * A query as Convex's `QueryInitializerImpl` and `QueryImpl` run it (`convex/server/impl/
- * query_impl.ts`, convex 1.47, Apache-2.0), with their texts and their one-use chaining. A port
+ * query_impl.ts`, convex 1.51, Apache-2.0), with their texts and their one-use chaining. A port
  * call answers every row the core has read for the stream, a chunk that doubles as an iteration
  * asks past it, and `collect`, `take`, `first` and `unique` ask for the rest at once, as Convex's
  * own executor reads ahead of its `queryStreamNext`: a row costs no crossing of its own, and the

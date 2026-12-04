@@ -43,7 +43,7 @@ pub use digest::{Digest, Domain, Hasher, Hex, Keyed};
 pub use encoded::Encoded;
 pub use entries::Entries;
 pub use entropy::Entropy;
-pub use hosted::Hosted;
+pub use hosted::{Hosted, Undecoded};
 pub use large::Large;
 pub use lax::Lax;
 pub use limits::{Clocks, Limits};

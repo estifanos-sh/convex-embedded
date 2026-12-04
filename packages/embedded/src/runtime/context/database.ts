@@ -7,7 +7,7 @@ import { QueryInitializer } from "./query";
 
 /**
  * `ctx.db` as Convex's `setupReader` and `setupWriter` build it (`convex/server/impl/
- * database_impl.ts`, convex 1.47, Apache-2.0), with their texts and both call shapes: `get(id)` and
+ * database_impl.ts`, convex 1.51, Apache-2.0), with their texts and both call shapes: `get(id)` and
  * `get(table, id)`, and the same for `patch`, `replace` and `delete`. A handler receives
  * `surface()`: Convex's `ctx.db` is a plain object of functions, which an application may spread
  * or wrap, so it gets one too, its keys in Convex's order.

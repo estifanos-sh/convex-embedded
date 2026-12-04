@@ -190,16 +190,18 @@ impl Cursor {
     }
 
     /// The cursor a request for a read of `scope` carries: one that is not a cursor, or that
-    /// another read minted, is refused with Convex's own text.
+    /// another read minted, is refused with Convex's own text (convex-backend
+    /// `cursor_parse_error`, `invalid_cursor`), whose `InvalidCursor` Convex's paginated hooks
+    /// read to restart the query.
     pub(crate) fn read(text: Option<&str>, scope: &str) -> Result<Option<Self>, String> {
         let Some(text) = text else {
             return Ok(None);
         };
         let Some(cursor) = Self::decode(text) else {
-            return Err(format!("invalid pagination cursor: {text}"));
+            return Err("Failed to parse cursor".to_owned());
         };
         if cursor.scope != scope {
-            return Err("Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.".to_owned());
+            return Err("InvalidCursor: Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.".to_owned());
         }
         Ok(Some(cursor))
     }

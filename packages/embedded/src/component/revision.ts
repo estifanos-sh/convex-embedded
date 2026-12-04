@@ -290,10 +290,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     const [createdAt, revId] = cursor?.key ?? [];
     if (cursor === undefined || cursor.end) return undefined;
     if (typeof createdAt !== "number" || typeof revId !== "string")
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `invalid pagination cursor: ${cursor.encode()}`,
-      );
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Failed to parse cursor");
     return { createdAt, revId };
   }
 }

@@ -913,52 +913,54 @@ impl Session<'_, '_> {
     pub(super) fn page(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("page");
-        if self.state.spent() {
-            return Err(invalid(
-                "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
-            ));
+        let arguments =
+            |reason: String| invalid(&format!("Invalid arguments for `queryPage`: {reason}"));
+        for name in ["cursor", "endCursor"] {
+            if let Some(held) = given(argument, name).filter(|held| held.as_str().is_none()) {
+                return Err(arguments(format!(
+                    "invalid type: {}, expected a string",
+                    unexpected(held)
+                )));
+            }
         }
+        let size = match argument.get("pageSize") {
+            Some(Value::Float64(size)) if *size < 0.0 => {
+                return Err(invalid(&format!(
+                    "`options.numItems` must be a positive number. Received `{size}`."
+                )));
+            }
+            None => {
+                return Err(invalid(
+                    "`options.numItems` must be a positive number. Received `undefined`.",
+                ));
+            }
+            held => sized(held)
+                .map_err(arguments)?
+                .ok_or_else(|| arguments("invalid type: null, expected usize".to_owned()))?,
+        };
+        let rows = sized(argument.get("maximumRowsRead")).map_err(arguments)?;
+        let bytes = sized(argument.get("maximumBytesRead")).map_err(arguments)?;
         let query = argument
             .get("query")
             .ok_or_else(|| invalid("a page names its query"))?;
         let mut stream = self.source(query)?;
-        let size = match argument.get("pageSize") {
-            Some(Value::Float64(size)) if *size >= 0.0 => *size,
-            other => {
-                let shown = match other {
-                    Some(Value::Float64(size)) => size.to_string(),
-                    _ => "undefined".to_owned(),
-                };
-                return Err(invalid(&format!(
-                    "`options.numItems` must be a positive number. Received `{shown}`."
-                )));
-            }
-        };
-        if size.fract() != 0.0 {
-            return Err(invalid("paginate: n must be a non-negative integer"));
-        }
-        let size = size as usize;
         if size == 0 {
             return Err(invalid("Must request at least 1 document while paginating"));
         }
         if self.state.meter.limited() && size > Limits::DOCUMENTS_READ {
             return Err(invalid(&format!("Requested too many items: {size}")));
         }
-        let limit_of = |name: &str| -> Result<Option<usize>, Fault> {
-            match given(argument, name) {
-                None => Ok(None),
-                Some(Value::Float64(held)) if *held > 0.0 && held.fract() == 0.0 => {
-                    Ok(Some(*held as usize))
-                }
-                Some(_) => Err(invalid(
-                    "maximumRowsRead and maximumBytesRead must be greater than 0",
-                )),
-            }
-        };
-        let options = Options {
-            rows: limit_of("maximumRowsRead")?,
-            bytes: limit_of("maximumBytesRead")?,
-        };
+        if rows == Some(0) || bytes == Some(0) {
+            return Err(invalid(
+                "maximumRowsRead and maximumBytesRead must be greater than 0",
+            ));
+        }
+        let options = Options { rows, bytes };
+        if self.state.spent() {
+            return Err(invalid(
+                "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
+            ));
+        }
         self.state.spend();
         if stream.search.is_some() {
             return self.page_search(&mut stream, argument, size, options);
@@ -1976,4 +1978,42 @@ fn unknown_table(table: &str) -> Fault {
         "EMBEDDED_INVALID_ARGUMENT",
         &format!("unknown table: {table}"),
     )
+}
+
+/// A `queryPage` size as Convex's serde reads a `usize` from the call's JSON: `None` for `null`,
+/// which is also what JSON makes of NaN and the infinities, else the value or serde's words.
+fn sized(held: Option<&Value>) -> Result<Option<usize>, String> {
+    match held {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Float64(size)) if !size.is_finite() => Ok(None),
+        Some(Value::Float64(size)) if size.fract() == 0.0 && *size < 0.0 => Err(format!(
+            "invalid value: {}, expected usize",
+            unexpected(&Value::Float64(*size))
+        )),
+        Some(Value::Float64(size)) if size.fract() == 0.0 => Ok(Some(*size as usize)),
+        Some(Value::Int64(size)) => usize::try_from(*size)
+            .map(Some)
+            .map_err(|_| format!("invalid value: integer `{size}`, expected usize")),
+        Some(other) => Err(format!(
+            "invalid type: {}, expected usize",
+            unexpected(other)
+        )),
+    }
+}
+
+/// What serde's `Unexpected` calls a JSON value, as Convex's argument errors quote it.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unexpected(held: &Value) -> String {
+    match held {
+        Value::Null => "null".to_owned(),
+        Value::Float64(number) if number.fract() == 0.0 => format!("integer `{number}`"),
+        Value::Float64(number) => format!("floating point `{number}`"),
+        Value::Int64(number) => format!("integer `{number}`"),
+        Value::Boolean(flag) => format!("boolean `{flag}`"),
+        Value::String(text) => format!("string \"{text}\""),
+        Value::Array(_) => "sequence".to_owned(),
+        Value::Object(_) | Value::Bytes(_) | Value::CommitTs => "map".to_owned(),
+    }
 }

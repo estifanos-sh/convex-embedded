@@ -1,9 +1,10 @@
 import { required } from "./expression";
+import { checked } from "./values";
 import { Effect, Op, type Port } from "./port";
 
 /**
  * `ctx.scheduler` as Convex's `setupMutationScheduler` and `setupActionScheduler` build it
- * (`convex/server/impl/scheduler_impl.ts`, convex 1.47, Apache-2.0): a mutation schedules as one
+ * (`convex/server/impl/scheduler_impl.ts`, convex 1.51, Apache-2.0): a mutation schedules as one
  * of its writes, an action as an effect it awaits. A handler receives `surface()`, a plain
  * object of functions, as Convex's `ctx.scheduler` is.
  */
@@ -30,7 +31,8 @@ export class Scheduler {
     if (typeof delayMs !== "number") throw new Error("`delayMs` must be a number");
     if (!Number.isFinite(delayMs)) throw new Error("`delayMs` must be a finite number");
     if (delayMs < 0) throw new Error("`delayMs` must be non-negative");
-    const job = { ...address(reference), ts: (Date.now() + delayMs) / 1000, args: argsOf(args) };
+    const parsed = argsOf(args);
+    const job = { ...address(reference), ts: (Date.now() + delayMs) / 1000, args: parsed };
     return await this.schedule(job);
   }
 
@@ -48,10 +50,11 @@ export class Scheduler {
     else await this.port.write(Op.cancel, { id });
   }
 
-  private async schedule(job: object): Promise<unknown> {
-    return this.action
-      ? await this.port.effect(Effect.schedule, job)
-      : await this.port.write(Op.schedule, job);
+  /** Refused as Convex's `convexToJson(functionArgs)` refuses arguments that are no Convex value. */
+  private async schedule(job: { ts: number; args: unknown }): Promise<unknown> {
+    return await checked(job.args, () =>
+      this.action ? this.port.effect(Effect.schedule, job) : this.port.write(Op.schedule, job),
+    );
   }
 }
 

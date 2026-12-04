@@ -1,6 +1,8 @@
+import { refusal } from "./values";
+
 /**
  * Convex's query builders as a handler calls them (`convex/server/impl` `filter_builder_impl.ts`,
- * `index_range_builder_impl.ts`, `search_filter_builder_impl.ts`, convex 1.47, Apache-2.0), with
+ * `index_range_builder_impl.ts`, `search_filter_builder_impl.ts`, convex 1.51, Apache-2.0), with
  * their texts: each serializes to the shape Convex's syscalls take, carrying Convex values where
  * Convex carries their JSON. The value encoding holds no `undefined`: an `undefined` operand is
  * the node `{ $undefined: null }` beside `$literal`, and an `undefined` bound's or search
@@ -13,7 +15,7 @@ export class Expression<T = unknown> {
 
   static serialize(this: void, operand: unknown): unknown {
     if (operand instanceof Expression) return operand.tree;
-    return operand === undefined ? { $undefined: null } : { $literal: operand };
+    return operand === undefined ? { $undefined: null } : { $literal: literal(operand) };
   }
 }
 
@@ -103,7 +105,7 @@ export class RangeBuilder {
 
   private bound(type: RangeBound["type"], fieldPath: string, value: unknown): RangeBuilder {
     this.consume();
-    return new RangeBuilder([...this.bounds, { type, fieldPath, value }]);
+    return new RangeBuilder([...this.bounds, { type, fieldPath, value: literal(value) }]);
   }
 
   private consume(): void {
@@ -143,7 +145,10 @@ export class SearchBuilder {
     // Convex checks the value only when the call did not pass exactly two arguments.
     if (args.length !== 2) required(value, 2, "search", "value");
     this.consume();
-    return new SearchBuilder([...this.filters, { type: "Eq", fieldPath: fieldName, value }]);
+    return new SearchBuilder([
+      ...this.filters,
+      { type: "Eq", fieldPath: fieldName, value: literal(value) },
+    ]);
   }
 
   export(): readonly SearchFilter[] {
@@ -159,6 +164,17 @@ export class SearchBuilder {
     }
     this.consumed = true;
   }
+}
+
+/**
+ * An operand as Convex's builders take it, which `convexOrUndefinedToJson` converts as the call
+ * is made: one that is no Convex value is refused then, in its words.
+ */
+function literal(operand: unknown): unknown {
+  if (operand === undefined) return operand;
+  const error = refusal(operand);
+  if (error !== undefined) throw error;
+  return operand;
 }
 
 /** Convex's `validateArg`: a missing argument is a `TypeError` naming it. */

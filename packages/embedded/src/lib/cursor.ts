@@ -89,16 +89,17 @@ export class Cursor {
 
   /**
    * The cursor a request for a read of `scope` carries: one that is not a cursor, or that another
-   * read minted, is refused with Convex's own text.
+   * read minted, is refused with Convex's own text (convex-backend `cursor_parse_error`,
+   * `invalid_cursor`), whose `InvalidCursor` Convex's paginated hooks read to restart the query.
    */
   static read(text: string | null | undefined, scope: string): Cursor | undefined {
     if (text === null || text === undefined) return undefined;
     const cursor = Cursor.decode(text);
     if (cursor === undefined)
-      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${text}`, true);
+      throw new EmbeddedInvalidArgumentError("Failed to parse cursor", true);
     if (cursor.scope !== scope)
       throw new EmbeddedInvalidArgumentError(
-        "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
+        "InvalidCursor: Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
         true,
       );
     return cursor;

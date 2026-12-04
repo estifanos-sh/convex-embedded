@@ -375,9 +375,12 @@ export class ProjectedQuery implements HostedQuery {
    * (`crates/kernel/src/handlers/query.rs`), or `undefined` for one it reads.
    */
   private static sized(numItems: number): string | undefined {
-    if (typeof numItems !== "number" || !(numItems >= 0))
+    if (typeof numItems !== "number" || numItems < 0)
       return `\`options.numItems\` must be a positive number. Received \`${String(numItems)}\`.`;
-    if (!Number.isInteger(numItems)) return "paginate: n must be a non-negative integer";
+    if (!Number.isFinite(numItems))
+      return "Invalid arguments for `queryPage`: invalid type: null, expected usize";
+    if (!Number.isInteger(numItems))
+      return `Invalid arguments for \`queryPage\`: invalid type: floating point \`${numItems}\`, expected usize`;
     if (numItems === 0) return "Must request at least 1 document while paginating";
     if (numItems > LIMITS.documentsRead) return `Requested too many items: ${numItems}`;
     return undefined;

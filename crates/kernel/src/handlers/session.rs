@@ -117,7 +117,7 @@ enum Reply {
 }
 
 /// A write's document as it arrived: each top-level field's name and its value's bytes, nothing
-/// built. A write that carries no object carries no fields, as Convex refuses a non-object.
+/// built.
 struct Document<'a> {
     bytes: &'a [u8],
     fields: Vec<(&'a str, &'a [u8])>,
@@ -125,6 +125,18 @@ struct Document<'a> {
 }
 
 impl<'a> Document<'a> {
+    /// The document `bytes` encode, refused in Convex's words when they encode no object
+    /// (convex-backend `insert`, `replace`, `PatchValue::from_uncommitted_json`).
+    fn object(method: &str, bytes: &'a [u8]) -> Result<Self, Fault> {
+        if bytes.first() == Some(&Tag::OBJECT) {
+            return Ok(Self::read(bytes));
+        }
+        Err(fault(
+            "EMBEDDED_INVALID_ARGUMENT",
+            &format!("Invalid argument `value` for `db.{method}`: Value must be an Object"),
+        ))
+    }
+
     fn read(bytes: &'a [u8]) -> Self {
         let mut input = Reader::new(bytes);
         let mut fields = Vec::new();
@@ -227,6 +239,35 @@ fn pending_file(storage_id: &str) -> Fault {
 #[inline(never)]
 pub(crate) fn unsupported(message: &str) -> Fault {
     fault("EMBEDDED_UNSUPPORTED", message)
+}
+
+/// Convex's refusal of an id no table's id spells (convex-backend `with_argument_error`, the id's
+/// decode error under `ArgName("id")`).
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn undecodable(method: &str, id: &str) -> Fault {
+    let reason = value::Hosted::read(id)
+        .err()
+        .map_or_else(String::new, |reason| reason.to_string());
+    fault(
+        "EMBEDDED_INVALID_ARGUMENT",
+        &format!("Invalid argument `id` for `db.{method}`: {reason}"),
+    )
+}
+
+/// Convex's refusal of an id of another table than the call names (convex-backend
+/// `check_table_name`).
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn mismatch(method: &str, table: &str, actual: &str) -> Fault {
+    fault(
+        "EMBEDDED_INVALID_ARGUMENT",
+        &format!(
+            "Invalid argument `id` for `db.{method}`: expected to be an Id<\"{table}\">, got Id<\"{actual}\"> instead."
+        ),
+    )
 }
 
 #[cold]
@@ -631,12 +672,9 @@ impl<'a, 'e> Session<'a, 'e> {
         let id = text(argument, "id").ok_or_else(|| invalid("get names an id"))?;
         let given_system = argument.get("system").and_then(Value::as_bool) == Some(true);
         let Some(row) = value::RowId::decode(id) else {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!(
-                    "Invalid argument `id` for `db.{}get`: {id} is not a valid Convex ID",
-                    if given_system { "system." } else { "" }
-                ),
+            return Err(undecodable(
+                if given_system { "system.get" } else { "get" },
+                id,
             ));
         };
         let named = given(argument, "table").and_then(Value::as_str);
@@ -668,6 +706,7 @@ impl<'a, 'e> Session<'a, 'e> {
         self.state.meter.point(&def.name, id).map_err(typed)?;
         let local = if minted.is_none() {
             let Some(local) = self.mapped(&def.name, row)? else {
+                self.foreign("get", named, row)?;
                 if !self.state.mutation {
                     self.state.tracker.doc(&def.name, id);
                 }
@@ -697,10 +736,7 @@ impl<'a, 'e> Session<'a, 'e> {
             }
             filing.into_id()
         } else {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("get: id does not belong to table {table}"),
-            ));
+            return Err(mismatch("get", table, minted.unwrap_or_default()));
         };
         Ok(Located::Row(def, local))
     }
@@ -1278,9 +1314,9 @@ impl<'a, 'e> Session<'a, 'e> {
                 "System tables (prefixed with `_`) are read-only.",
             ));
         }
+        let fields = Document::object("insert", document)?;
         let def = self.def(table)?;
         self.view(&def)?;
-        let fields = Document::read(document);
         if fields.has("_id") {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -1358,22 +1394,42 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The table and id a write names: `table` when the call named it, else the id's own.
-    fn named<'v>(&self, argument: &'v Value) -> Result<(String, &'v str), Fault> {
+    fn named<'v>(&self, method: &str, argument: &'v Value) -> Result<(String, &'v str), Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("a write names an id"))?;
-        let row = value::RowId::decode(id);
+        let Some(row) = value::RowId::decode(id) else {
+            return Err(undecodable(method, id));
+        };
         let table = match given(argument, "table")
             .and_then(Value::as_str)
-            .or_else(|| row.and_then(value::RowId::table))
+            .or_else(|| row.table())
         {
             Some(table) => table.to_owned(),
-            None => row
-                .map(|row| self.env.store.id().owner(row))
-                .transpose()
+            None => self
+                .env
+                .store
+                .id()
+                .owner(row)
                 .map_err(typed)?
-                .flatten()
                 .unwrap_or_default(),
         };
         Ok((table, id))
+    }
+
+    /// Refuses as Convex does a hosted id the store files under another table than the one the
+    /// call names; asked only once the id named no row of that table.
+    fn foreign(
+        &self,
+        method: &str,
+        named: Option<&str>,
+        row: value::RowId<'_>,
+    ) -> Result<(), Fault> {
+        let Some(named) = named else {
+            return Ok(());
+        };
+        match self.env.store.id().owner(row).map_err(typed)? {
+            Some(actual) if actual != named => Err(mismatch(method, named, &actual)),
+            _ => Ok(()),
+        }
     }
 
     /// Takes the system fields out of a write's fields, which name the row it writes: `_id` here,
@@ -1401,7 +1457,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     #[inline(never)]
     fn patch(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
-        let (table, named) = self.named(argument)?;
+        let (table, named) = self.named("patch", argument)?;
         if system(&table) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -1412,19 +1468,23 @@ impl<'a, 'e> Session<'a, 'e> {
         self.view(&def)?;
         let row = value::RowId::decode(named);
         let Some(id) = self.target(&def, named, row)? else {
+            if let Some(row) = row {
+                self.foreign(
+                    "patch",
+                    given(argument, "table").and_then(Value::as_str),
+                    row,
+                )?;
+            }
             self.unnamed(&def.name, named)?;
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Update on nonexistent document ID {named}"),
             ));
         };
-        if !row.is_some_and(|row| Self::belongs(&table, row, &def)) {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("patch: id does not belong to table {table}"),
-            ));
+        if let Some(row) = row.filter(|row| !Self::belongs(&table, *row, &def)) {
+            return Err(mismatch("patch", &table, row.table().unwrap_or_default()));
         }
-        let mut fields = Document::read(document);
+        let mut fields = Document::object("patch", document)?;
         let time = Self::system("patch", &mut fields, &id)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
             let field = fields.first().unwrap_or("");
@@ -1464,24 +1524,28 @@ impl<'a, 'e> Session<'a, 'e> {
 
     #[inline(never)]
     fn replace(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
-        let (table, named) = self.named(argument)?;
+        let (table, named) = self.named("replace", argument)?;
         let def = self.def(&table)?;
         self.view(&def)?;
         let row = value::RowId::decode(named);
         let Some(id) = self.target(&def, named, row)? else {
+            if let Some(row) = row {
+                self.foreign(
+                    "replace",
+                    given(argument, "table").and_then(Value::as_str),
+                    row,
+                )?;
+            }
             self.unnamed(&def.name, named)?;
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Replace on nonexistent document ID {named}"),
             ));
         };
-        if !row.is_some_and(|row| Self::belongs(&table, row, &def)) {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("replace: id does not belong to table {table}"),
-            ));
+        if let Some(row) = row.filter(|row| !Self::belongs(&table, *row, &def)) {
+            return Err(mismatch("replace", &table, row.table().unwrap_or_default()));
         }
-        let mut fields = Document::read(document);
+        let mut fields = Document::object("replace", document)?;
         let time = Self::system("replace", &mut fields, &id)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
             return Err(unsupported(&format!(
@@ -1502,10 +1566,17 @@ impl<'a, 'e> Session<'a, 'e> {
 
     #[inline(never)]
     fn delete(&mut self, argument: &Value) -> Result<Value, Fault> {
-        let (table, named) = self.named(argument)?;
+        let (table, named) = self.named("delete", argument)?;
         let def = self.def(&table)?;
         let row = value::RowId::decode(named);
         let Some(id) = self.target(&def, named, row)? else {
+            if let Some(row) = row {
+                self.foreign(
+                    "delete",
+                    given(argument, "table").and_then(Value::as_str),
+                    row,
+                )?;
+            }
             self.unnamed(&def.name, named)?;
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -1517,11 +1588,8 @@ impl<'a, 'e> Session<'a, 'e> {
                 "Local functions cannot delete replicated table {table}."
             )));
         }
-        if !row.is_some_and(|row| Self::belongs(&table, row, &def)) {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("delete: id does not belong to table {table}"),
-            ));
+        if let Some(row) = row.filter(|row| !Self::belongs(&table, *row, &def)) {
+            return Err(mismatch("delete", &table, row.table().unwrap_or_default()));
         }
         self.state.meter.point(&def.name, &id).map_err(typed)?;
         if self.state.mutation && self.env.sealer.membership(&def.name) {
