@@ -92,6 +92,9 @@ pub struct Writing {
     pub origin: Option<u128>,
     pub named: bool,
     pub sequence: u64,
+    /// docs/spec/fields/base.yaml, Restart: the sequence its document shows while its view waits
+    /// filed unrendered.
+    pub shown: Option<u64>,
 }
 
 impl Writing {
@@ -110,6 +113,7 @@ impl Writing {
         });
         out.byte(u8::from(self.named));
         out.u64(self.sequence);
+        out.option(self.shown.as_ref(), &mut |out, shown| out.u64(*shown));
         out.finish()
     }
 
@@ -126,6 +130,7 @@ impl Writing {
             let origin = reader.option(&mut |reader| reader.array().map(u128::from_be_bytes))?;
             let named = reader.bool()?;
             let sequence = reader.u64()?;
+            let shown = reader.option(&mut |reader| reader.u64())?;
             reader.finish()?;
             Ok(Self {
                 containers,
@@ -138,6 +143,7 @@ impl Writing {
                 origin,
                 named,
                 sequence,
+                shown,
             })
         };
         read(&mut reader).map_err(|refusal| unread("a held field's head", &refusal))
@@ -264,6 +270,9 @@ pub struct Unsaved {
     arrived: BTreeSet<u64>,
     /// Whether the field's writers changed (docs/spec/sync/reclaim.yaml, Owners).
     owned: bool,
+    /// The sequence its store holds as the one its document shows (docs/spec/fields/base.yaml,
+    /// Restart).
+    shown: Option<u64>,
 }
 
 impl Unsaved {
@@ -310,6 +319,14 @@ impl Unsaved {
         self.arrived.insert(sequence);
     }
 
+    /// The landing at `sequence` is kept no more: its store's copy goes, and one put since the
+    /// last flush, which its store never held, is written not at all.
+    pub(super) fn unarrived(&mut self, sequence: u64) {
+        if !self.arrived.remove(&sequence) {
+            self.arrived.insert(sequence);
+        }
+    }
+
     pub(super) fn named(&mut self, kept: &Kept) {
         for local in kept.locals() {
             if local != kept.counter {
@@ -319,7 +336,7 @@ impl Unsaved {
     }
 
     /// Whether nothing changed since the last flush or open, `counter` the field's last record.
-    pub(super) fn clean(&self, counter: i64) -> bool {
+    pub(super) fn clean(&self, counter: i64, shown: Option<u64>) -> bool {
         self.chunks.is_empty()
             && self.maps.is_empty()
             && self.records.is_empty()
@@ -327,11 +344,12 @@ impl Unsaved {
             && !self.routed
             && !self.raw
             && !self.owned
+            && self.shown == shown
             && counter <= self.saved
     }
 
     /// Everything stands as stored, its last record `counter`: what an open from the store leaves.
-    pub(super) fn stored(&mut self, counter: i64) {
+    pub(super) fn stored(&mut self, counter: i64, shown: Option<u64>) {
         self.chunks.clear();
         self.maps.clear();
         self.routed = false;
@@ -339,6 +357,7 @@ impl Unsaved {
         self.records.clear();
         self.arrived.clear();
         self.owned = false;
+        self.shown = shown;
         self.saved = counter;
     }
 }
@@ -364,6 +383,7 @@ impl Chars {
             origin: self.origin,
             named: false,
             sequence: self.sequence,
+            shown: self.shown_at,
         }
         .encode()
     }
@@ -390,7 +410,7 @@ impl Chars {
     /// Whether its store holds it as it stands.
     #[must_use]
     pub fn flushed(&self) -> bool {
-        self.unsaved.clean(self.counter)
+        self.unsaved.clean(self.counter, self.shown_at)
     }
 
     /// What changed since the last flush, for its store to write; the field holds it as stored
@@ -402,6 +422,7 @@ impl Chars {
             ..Flush::default()
         };
         self.unsaved.owned = false;
+        self.unsaved.shown = self.shown_at;
         if std::mem::take(&mut self.unsaved.routed) {
             flush.docs.push((
                 0,
@@ -531,6 +552,7 @@ impl Saved {
             raw,
             origin: writing.origin,
             sequence: writing.sequence,
+            shown: writing.shown,
             landings,
         })
     }

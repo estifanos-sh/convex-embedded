@@ -959,6 +959,9 @@ pub struct Containers {
     /// Every record below it is on the wire: where a mint, a size or a send starts.
     unsent: i64,
     pub sequence: u64,
+    /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
+    /// filed unrendered, kept in its store (docs/spec/fields/base.yaml, Restart).
+    shown_at: Option<u64>,
     retained: BTreeMap<u64, Landed>,
     /// The last call's base, for its client's next call past the same version.
     kept: Option<Box<Kept>>,
@@ -983,9 +986,11 @@ pub struct Containers {
     /// (docs/spec/mutations/revisions.yaml, Shown).
     unsaved_landings: BTreeSet<u64>,
     stored_landings: BTreeSet<u64>,
-    /// Whether the field's raw value changed, and whether its writers did.
+    /// Whether the field's raw value changed, whether its writers did, and whether the sequence
+    /// its document shows did.
     unsaved_raw: bool,
     unsaved_owners: bool,
+    unsaved_shown: bool,
     /// The pages the store holds of each list chunk and index chunk.
     paged: Paged,
 }
@@ -1115,6 +1120,7 @@ impl Containers {
             unsent: 0,
             windowed: std::cell::Cell::new(0),
             sequence: 0,
+            shown_at: None,
             retained: BTreeMap::new(),
             kept: None,
             acks: BTreeMap::new(),
@@ -1131,6 +1137,7 @@ impl Containers {
             stored_landings: BTreeSet::new(),
             unsaved_raw: false,
             unsaved_owners: false,
+            unsaved_shown: false,
             paged: Paged::default(),
         })
     }

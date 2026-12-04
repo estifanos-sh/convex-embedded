@@ -16,7 +16,7 @@ use super::Txn;
 use super::batch::BatchRows;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Mutation, Phase, Unkeyed};
+use crate::held::{Field, Mutation, Phase, SHOWN, Unkeyed};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::Turn;
 use crate::push::HeldRow;
@@ -72,10 +72,6 @@ pub struct Holds {
     pub places: BTreeMap<String, HeldPlace>,
     /// Each field's landings as (the store's landing token, the field's own sequence), in order.
     landings: BTreeMap<String, Vec<(u64, u64)>>,
-    /// docs/spec/fields/log.yaml, Unrendered: the sequence the document of each field shows while
-    /// its row keeps the field's moved view filed unrendered, which the field keeps its landings
-    /// past (as the client [`SHOWN`]) and a write is diffed at.
-    shown: BTreeMap<String, u64>,
     /// The least landing token a live client of the core acknowledged (build5.md §9.2), none with
     /// no client: a field keeps no landing below it, and takes it up as it is next touched.
     pub floor: Option<u64>,
@@ -108,13 +104,11 @@ pub struct Holds {
 enum Undo {
     /// It read the fields in.
     Loaded,
-    /// It may have moved the field `name`, which held `landings` landings, trailed or not and
-    /// showed `shown`.
+    /// It may have moved the field `name`, which held `landings` landings and trailed or not.
     Touched {
         name: String,
         landings: usize,
         trailing: bool,
-        shown: Option<u64>,
     },
     /// It refiled the field `from`, of the row `row`, as `to`.
     Rekeyed {
@@ -177,13 +171,11 @@ impl Holds {
     fn touch(&mut self, name: &str) {
         let landings = self.landings.get(name).map_or_default(Vec::len);
         let trailing = self.trailing.contains(name);
-        let shown = self.shown.get(name).copied();
         if let Some((_, undone)) = &mut self.journal {
             undone.push(Undo::Touched {
                 name: name.to_owned(),
                 landings,
                 trailing,
-                shown,
             });
         }
     }
@@ -219,12 +211,7 @@ impl Holds {
                     name,
                     landings,
                     trailing,
-                    shown,
                 } => {
-                    match shown {
-                        Some(shown) => self.shown.insert(name.clone(), shown),
-                        None => self.shown.remove(&name),
-                    };
                     if let Some(kept) = self.landings.get_mut(&name) {
                         kept.truncate(landings);
                         if kept.is_empty() {
@@ -251,9 +238,6 @@ impl Holds {
                     }
                     if self.trailing.remove(&to) {
                         self.trailing.insert(from.clone());
-                    }
-                    if let Some(shown) = self.shown.remove(&to) {
-                        self.shown.insert(from.clone(), shown);
                     }
                     if self.fallen.remove(&to) {
                         self.fallen.insert(from.clone());
@@ -322,7 +306,7 @@ impl Holds {
     #[must_use]
     pub fn based(&self, name: &str, handed: Option<u64>) -> (u64, Option<u64>) {
         let version = self.version(name, handed);
-        let shown = self.shown.get(name).copied();
+        let shown = self.fields.get(name).and_then(Field::shown_at);
         (shown.map_or(version, |shown| version.min(shown)), shown)
     }
 
@@ -339,9 +323,6 @@ impl Holds {
                 Some(version) => field.ack(0, version)?,
                 None => field.leave(0)?,
             }
-            if let Some(shown) = self.shown.get(*name) {
-                field.ack(SHOWN, *shown)?;
-            }
             if field.trailing() == 0 {
                 self.trailing.remove(*name);
             } else {
@@ -357,8 +338,8 @@ impl Holds {
     /// ([`Txn::held_filed`]).
     fn showing(&mut self, before: &BTreeMap<String, u64>) -> Result<(), StorageError> {
         for (name, sequence) in before {
-            let shown = self.shown.get(name).copied().unwrap_or(*sequence);
             if let Some(field) = self.fields.get_mut(name) {
+                let shown = field.shown_at().unwrap_or(*sequence);
                 field.ack(SHOWN, shown)?;
             }
         }
@@ -396,10 +377,6 @@ impl Holds {
         Ok(moved)
     }
 }
-
-/// The client a held field's acknowledgement of the sequence its document shows is kept under,
-/// apart from the core's clients' (client 0).
-const SHOWN: u32 = u32::MAX;
 
 /// Whether the held store holds a field of `kind` (docs/spec/fields/merge.yaml, Holds).
 #[must_use]
@@ -776,7 +753,6 @@ impl Txn<'_> {
         let shown = work(&mut holds)?;
         self.held_landed(&mut holds, &before)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
-        self.held_flush(&mut holds, names)?;
         let moved = match shown {
             Some(shown) => holds.moved(
                 &before
@@ -859,7 +835,7 @@ impl Txn<'_> {
                 },
             )?);
         }
-        self.held_filed(&before, &filed, &rendered)?;
+        self.held_filed(names, &before, &filed, &rendered)?;
         #[cfg(feature = "counters")]
         if refused && crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Err(crate::keyspace::engine(lsm::Error::Withdrawn));
@@ -869,36 +845,40 @@ impl Txn<'_> {
 
     /// The held fields `filed`, whose views moved while their row kept them unrendered, render
     /// at the next pass that names them, each keeping the sequence its document shows, its own
-    /// in `before` where it first files ([`Holds::showing`]); each of `rendered` and of `before`
-    /// that files none shows its view, which needs no landing kept.
+    /// in `before` where it first files ([`Holds::showing`]); each of `rendered` shows its view,
+    /// which needs no landing kept. The fields `names` are then written to the store as the
+    /// pass leaves them, so it keeps the sequence each document shows with every landing past it
+    /// and nothing a pass that files none kept for it (docs/spec/fields/base.yaml, Restart).
     fn held_filed(
         &self,
+        names: &[String],
         before: &BTreeMap<String, u64>,
         filed: &[String],
         rendered: &[String],
     ) -> Result<(), StorageError> {
         let mut holds = self.holds()?;
         for name in filed {
-            let Some(field) = holds.fields.get(name) else {
+            let Some(field) = holds.fields.get_mut(name) else {
                 continue;
             };
             field.stale();
-            if let Some(sequence) = before.get(name) {
-                holds.shown.entry(name.clone()).or_insert(*sequence);
+            if field.shown_at().is_none()
+                && let Some(sequence) = before.get(name)
+            {
+                field.show(Some(*sequence))?;
             }
         }
         for name in rendered {
-            holds.shown.remove(name);
+            if let Some(field) = holds.fields.get_mut(name) {
+                field.show(None)?;
+            }
         }
-        let Holds { fields, shown, .. } = &mut *holds;
         for name in before.keys() {
-            if !shown.contains_key(name)
-                && let Some(field) = fields.get_mut(name)
-            {
+            if let Some(field) = holds.fields.get_mut(name) {
                 field.leave(SHOWN)?;
             }
         }
-        Ok(())
+        self.held_flush(&mut holds, names)
     }
 
     /// Whether the row of `place` keeps its held views filed unrendered
@@ -1089,9 +1069,6 @@ impl Txn<'_> {
             }
             if held.trailing.remove(&from) {
                 held.trailing.insert(to.clone());
-            }
-            if let Some(shown) = held.shown.remove(&from) {
-                held.shown.insert(to.clone(), shown);
             }
             if held.fallen.remove(&from) {
                 held.fallen.insert(to.clone());
@@ -1290,7 +1267,6 @@ impl Txn<'_> {
                 holds.places.remove(&name);
                 holds.landings.remove(&name);
                 holds.trailing.remove(&name);
-                holds.shown.remove(&name);
             }
         }
         Ok(())
@@ -1737,11 +1713,15 @@ impl Txn<'_> {
         (table, row, field): (&str, &str, &str),
         value: Option<&Value>,
     ) -> Result<Option<Value>, StorageError> {
-        let name = super::reference(table, row, field);
-        let mut holds = self.holds()?;
-        let at = holds.shown.get(&name).copied();
-        match holds.fields.get_mut(&name) {
-            Some(held) => held.shows(value, at),
+        match self
+            .holds()?
+            .fields
+            .get_mut(&super::reference(table, row, field))
+        {
+            Some(held) => {
+                let at = held.shown_at();
+                held.shows(value, at)
+            }
             None => Ok(None),
         }
     }

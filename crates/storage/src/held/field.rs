@@ -965,6 +965,27 @@ impl Field {
         }
     }
 
+    /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
+    /// filed unrendered, which its store keeps (docs/spec/fields/base.yaml, Restart).
+    #[must_use]
+    pub fn shown_at(&self) -> Option<u64> {
+        match self {
+            Self::Text(chars) => chars.shown_at,
+            Self::Kinds(containers) => containers.shown_at(),
+        }
+    }
+
+    /// Its document shows the sequence `at` while its view waits filed, none once it renders.
+    pub fn show(&mut self, at: Option<u64>) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.show(at),
+            Self::Kinds(containers) => {
+                containers.show(at);
+                Ok(())
+            }
+        }
+    }
+
     /// `client` applied the transition at `sequence` (build5.md §9.2).
     pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
         match self {

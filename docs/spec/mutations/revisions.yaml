@@ -49,7 +49,8 @@ Shown:
     keeps the value each record such a version reaches renders, moved with its row
     (sync/reclaim.yaml, Rotate). Building a record's archive replays the field's log once, so its
     cost is the field's log, not the changed row. A held field keeps each landing since the first
-    own record pending, a copy's rows under the same writer among them, and writes it beside the
+    own record pending, or since the state its document shows while its view waits filed
+    unrendered (fields/merge.yaml, Holds), a copy's rows under the same writer among them, and writes it beside the
     held rows in the store write that holds it, what the landing touched and no more: a text's
     runs it placed and the runs it took out with their chars, by key, which an open places back as
     gaps; a container field's docs a keyed container's landing replaced, the ops taking each

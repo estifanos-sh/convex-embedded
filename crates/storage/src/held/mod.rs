@@ -59,6 +59,11 @@ pub use saved::{Kept, Landing, Saved};
 pub use session::{Member, Members, reindexed};
 pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
 
+/// The client a held field's acknowledgement of the sequence its document shows is kept under
+/// while a pass decides whether it files its view, apart from the core's clients' (client 0)
+/// (docs/spec/fields/log.yaml, Unrendered).
+pub const SHOWN: u32 = u32::MAX;
+
 use crate::error::StorageError;
 use view::{inc_of, lost};
 
@@ -144,8 +149,12 @@ pub struct Chars {
     /// Each live client's acknowledged transition; the floor is their least, the head with none.
     pub acks: BTreeMap<u32, u64>,
     /// docs/spec/mutations/revisions.yaml, Shown: the landings after the first pending record's
-    /// commit, by the sequence each took.
+    /// commit, or after the state its document shows ([`Chars::keeps`]), by the sequence each
+    /// took.
     pub arrived: BTreeMap<u64, Arrived>,
+    /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
+    /// filed unrendered, kept in its store (docs/spec/fields/base.yaml, Restart).
+    pub shown_at: Option<u64>,
     /// docs/spec/mutations/revisions.yaml, Shown: each pending record's image, kept when a record
     /// before it left the view.
     pub images: BTreeMap<i64, String>,
@@ -224,6 +233,7 @@ impl Chars {
             dead: FxHashMap::default(),
             acks: BTreeMap::new(),
             arrived: BTreeMap::new(),
+            shown_at: None,
             images: BTreeMap::new(),
             unsaved: Unsaved::default(),
             raw: None,
@@ -628,7 +638,7 @@ impl Chars {
         if end > first {
             arrived.placed.push((first, end - first));
         }
-        if !self.records.is_empty() && (!arrived.placed.is_empty() || !arrived.hid.is_empty()) {
+        if self.keeps().is_some() && (!arrived.placed.is_empty() || !arrived.hid.is_empty()) {
             self.unsaved.arrived(self.sequence);
             self.arrived.insert(self.sequence, arrived);
         }
@@ -792,10 +802,41 @@ impl Chars {
         })
     }
 
-    /// The least transition a live client acknowledged, or the head with none.
+    /// The least transition a live client acknowledged or its document shows, or the head with
+    /// none.
     #[must_use]
     pub fn floor(&self) -> u64 {
-        self.acks.values().copied().min().unwrap_or(self.sequence)
+        self.acks
+            .values()
+            .chain(&self.shown_at)
+            .copied()
+            .min()
+            .unwrap_or(self.sequence)
+    }
+
+    /// The sequence its store keeps each landing past: the first pending record's, or the one its
+    /// document shows while its view waits filed (or a pass under way may file it,
+    /// [`SHOWN`]), whichever is earlier; none where neither holds
+    /// (docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/base.yaml, Restart).
+    fn keeps(&self) -> Option<u64> {
+        self.records
+            .values()
+            .next()
+            .map(|record| record.sequence)
+            .into_iter()
+            .chain(self.shown_at)
+            .chain(self.acks.get(&SHOWN).copied())
+            .min()
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered: its document shows the sequence `at` while its view
+    /// waits filed, none once it renders, which its store keeps.
+    pub fn show(&mut self, at: Option<u64>) -> Result<(), StorageError> {
+        if self.shown_at == at {
+            return Ok(());
+        }
+        self.shown_at = at;
+        self.collect()
     }
 
     /// The landings and gaps kept for a client behind the floor.
@@ -850,14 +891,14 @@ impl Chars {
         Ok(())
     }
 
-    /// Drops the landings no pending record was written before.
+    /// Drops the landings its store keeps no more ([`Chars::keeps`]).
     fn unarrive(&mut self) {
-        let kept = match self.records.values().next().map(|record| record.sequence) {
+        let kept = match self.keeps() {
             Some(first) => self.arrived.split_off(&(first + 1)),
             None => BTreeMap::new(),
         };
         for sequence in std::mem::replace(&mut self.arrived, kept).into_keys() {
-            self.unsaved.arrived(sequence);
+            self.unsaved.unarrived(sequence);
         }
     }
 

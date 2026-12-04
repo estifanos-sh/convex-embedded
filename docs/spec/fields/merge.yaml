@@ -512,7 +512,12 @@ Holds:
     write of it, or a page's row overlaid with it, reads that state with the device's own records
     (fields/base.yaml, Device): a write diffs against it, so it authors only the device's change and
     leaves every member the filed transition added, and the document then shows that state with
-    the write, never the filed view (fields/log.yaml, Unrendered). What waits
+    the write, never the filed view (fields/log.yaml, Unrendered). The store keeps that state's
+    sequence with the field, and every landing past it beside the held rows, so a reopen while the
+    view waits reads the same state (fields/base.yaml, Restart): rendering the filed view at the
+    reopen instead would show the transition in the held field and not in a log field it also
+    wrote (`lean/Embedded/Snapshot.lean`, `render_torn`), and forgetting the state would diff a
+    write at the head, taking out what the filed transition added (`forgotten_drops`). What waits
     is at most the field's whole state, replaced by each later answer and never added to (lane
     wspikem2 measured 1.23 MB, a 20,000-item list in 478 documents).
   from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath, principles.Events]

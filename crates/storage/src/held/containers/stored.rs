@@ -88,7 +88,11 @@ impl Containers {
     ) -> Result<Landed, StorageError> {
         if record.edits.len() <= 1
             && self.records.is_empty()
-            && !self.acks.values().any(|ack| *ack <= self.sequence)
+            && !self
+                .acks
+                .values()
+                .chain(&self.shown_at)
+                .any(|ack| *ack <= self.sequence)
         {
             self.headed_alone(record, next)?;
             return Ok(Landed::default());
@@ -247,18 +251,37 @@ impl Containers {
         Ok(())
     }
 
-    /// The least transition a live client acknowledged, or the head with none, and below the
-    /// first own record pending: each landing past it is kept, for that record's archive takes
-    /// the head back over it (docs/spec/mutations/revisions.yaml, Shown).
+    /// The least transition a live client acknowledged or its document shows, or the head with
+    /// none, and below the first own record pending: each landing past it is kept, for that
+    /// record's archive takes the head back over it (docs/spec/mutations/revisions.yaml, Shown).
     #[must_use]
     pub fn floor(&self) -> u64 {
         let pending = self.records.values().next().map(|record| record.sequence);
         self.acks
             .values()
+            .chain(&self.shown_at)
             .copied()
             .chain(pending)
             .min()
             .unwrap_or(self.sequence)
+    }
+
+    /// The sequence its document shows while its view waits filed unrendered.
+    #[must_use]
+    pub const fn shown_at(&self) -> Option<u64> {
+        self.shown_at
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered: its document shows the sequence `at` while its view
+    /// waits filed, none once it renders, which its store keeps with every landing past it
+    /// (docs/spec/fields/base.yaml, Restart).
+    pub fn show(&mut self, at: Option<u64>) {
+        if self.shown_at == at {
+            return;
+        }
+        self.shown_at = at;
+        self.unsaved_shown = true;
+        self.collect();
     }
 
     /// The landings kept for a client behind the floor.
@@ -304,6 +327,7 @@ impl Containers {
             && self.unsaved_landings.is_empty()
             && !self.unsaved_raw
             && !self.unsaved_owners
+            && !self.unsaved_shown
             && self.seed != Seed::Stood
     }
 
@@ -315,6 +339,7 @@ impl Containers {
         }
         self.retire_spent();
         self.unsaved_owners = false;
+        self.unsaved_shown = false;
         let mut flush = Flush {
             head: Writing {
                 containers: true,
@@ -327,6 +352,7 @@ impl Containers {
                 origin: self.origin.map(|origin| origin.digest),
                 named: self.origin.is_some_and(|origin| origin.named),
                 sequence: self.sequence,
+                shown: self.shown_at,
             }
             .encode(),
             ..Flush::default()
@@ -410,11 +436,18 @@ impl Containers {
         Ok(flush)
     }
 
-    /// docs/spec/mutations/revisions.yaml, Shown: each landing past the first own record pending
-    /// that changed since the last flush written, and each its store holds that no record pending
-    /// is before any more taken out.
+    /// docs/spec/mutations/revisions.yaml, Shown: each landing past the first own record pending,
+    /// or past the state its document shows (docs/spec/fields/base.yaml, Restart), that changed
+    /// since the last flush written, and each its store holds past neither any more taken out.
     fn flush_landings(&mut self, flush: &mut Flush) -> Result<(), StorageError> {
-        let first = self.records.values().next().map(|record| record.sequence);
+        let first = self
+            .records
+            .values()
+            .next()
+            .map(|record| record.sequence)
+            .into_iter()
+            .chain(self.shown_at)
+            .min();
         let past = match first {
             Some(first) => self.stored_landings.split_off(&(first + 1)),
             None => BTreeSet::new(),
@@ -450,7 +483,7 @@ impl Containers {
         field.writes(&writing.owners, writing.members);
         field.counter = writing.counter;
         field.offs = writing.offs;
-        field.sequence = writing.sequence;
+        (field.sequence, field.shown_at) = (writing.sequence, writing.shown);
         field.origin = writing.origin.map(|digest| Origin {
             digest,
             named: writing.named,

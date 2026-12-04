@@ -489,6 +489,15 @@ impl Note {
         })
     }
 
+    /// The store closes and opens again under the same writer, nothing armed: every fact it keeps
+    /// across a reopen, no other.
+    pub(super) fn reopened(self) -> Out<Self> {
+        let Self { store, opens, .. } = self;
+        drop(store);
+        let store = Self::opened(&self.db, opens)?;
+        Ok(Self { store, ..self })
+    }
+
     pub(super) const fn shape(&self) -> Shape {
         self.shape
     }

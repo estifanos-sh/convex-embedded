@@ -96,8 +96,13 @@ Restart:
     outlasts the reopen, and names a version only through the landings of this open: a token handed
     before the reopen reads version 0, the field as it reopened, and the window of its call holds
     the landings since, never fewer. A version is read from a token, or from the field in the
-    transaction that uses it, and no caller keeps one across a reopen.
-  from: [Landed, principles.Deterministic]
+    transaction that uses it, and no caller keeps one across a reopen. One fact of a held field
+    survives it: while the field's view waits filed unrendered, the sequence its document shows,
+    kept with the field's state with every landing past it, for that document outlasts the reopen
+    and a write of it diffs against the state it shows (fields/merge.yaml, Holds); a reopen that
+    forgot it would diff the write at the head and take out what the filed transition added
+    (`lean/Embedded/Snapshot.lean`, `based_keeps`, `forgotten_drops`, `reopen_kept`).
+  from: [Landed, principles.Deterministic, principles.NoLoss]
 
 Shown:
   rule: >-

@@ -1549,4 +1549,97 @@ theorem authored_apart :
 
 end Ends
 
+/-! ## A write after a reopen while a held view waits filed (lane wheldreopen)
+
+A held field whose row waits keeps its moved view filed unrendered: its document shows the state at
+the sequence `s` it last rendered, its head every landing since (`docs/spec/fields/merge.yaml,
+Holds`). A write of it diffs at `s` with the device's own records, the state the handler read
+(`docs/spec/fields/base.yaml, Device`). The field is a set of members, each landing adding one
+(`ls`, in sequence order); `own` the device's records pending, `mine` the member the write adds.
+
+- `based_keeps` (P5): diffed at `s`, the write takes out no member the head holds, and adds its
+  own.
+- `forgotten_drops`: a reopen that forgets `s` diffs at the head: the write takes out the member
+  the filed landing added, a lost update.
+- `written_one` (P4): diffed at `s`, the document after the write holds no landing past `s`, so it
+  stays the row's one state with the logged fields read through the round's bound.
+- `render_torn`: rendering the filed view at the reopen instead (option b) shows the transition in
+  the held field and not in a logged field it also wrote (`whole`): no one state.
+- The rule taken (option a): the store keeps `s` with the field and every landing past it, so a
+  reopen reads the same base (`reopen_kept`): one base path, the one `based_keeps` holds.
+-/
+
+section Reopen
+
+/-- The field's state through sequence `s`: the members its first `s` landings added. -/
+def through (ls : List Nat) (s : Nat) (m : Nat) : Bool := (ls.take s).contains m
+
+/-- What the device holds of the field at `s`: the state through `s` with its own records. -/
+def holding (ls own : List Nat) (s : Nat) (m : Nat) : Bool := through ls s m || own.contains m
+
+/-- A write of `w` diffed against `base`, applied to the view `v`: each member `w` holds and the
+base does not is added, each the base holds and `w` does not is taken out. -/
+def applied (v base w : Nat → Bool) (m : Nat) : Bool :=
+  (v m && !(base m && !w m)) || (w m && !base m)
+
+/-- The handler read the document, the state at `s`, and added `mine`. -/
+def wrote (ls own : List Nat) (s mine : Nat) (m : Nat) : Bool := holding ls own s m || m == mine
+
+/-- A state through `s` is held through the head too: landings only add. -/
+theorem through_head (ls : List Nat) (s m : Nat) (h : through ls s m = true) :
+    through ls ls.length m = true := by
+  simp only [through, List.take_length, List.contains_iff_mem] at h ⊢
+  exact List.mem_of_mem_take h
+
+theorem based_keeps (ls own : List Nat) (s mine m : Nat) (hv : holding ls own ls.length m = true) :
+    applied (holding ls own ls.length) (holding ls own s) (wrote ls own s mine) m = true ∧
+      applied (holding ls own ls.length) (holding ls own s) (wrote ls own s mine) mine = true := by
+  constructor
+  · cases hb : holding ls own s m <;> simp [applied, wrote, hv, hb]
+  · cases hb : holding ls own s mine
+    · simp [applied, wrote, hb]
+    · have hv : holding ls own ls.length mine = true := by
+        simp only [holding, Bool.or_eq_true] at hb ⊢
+        exact hb.imp (through_head ls s mine) id
+      simp [applied, wrote, hb, hv]
+
+/-- The record pending adds 1, a filed landing adds 2 past `s = 0`, the write adds 3: diffed at the
+head, the write takes 2 out. -/
+theorem forgotten_drops :
+    applied (holding [2] [1] 1) (holding [2] [1] 1) (wrote [2] [1] 0 3) 2 = false ∧
+      applied (holding [2] [1] 1) (holding [2] [1] 0) (wrote [2] [1] 0 3) 2 = true := by decide
+
+/-- The document after a write diffed at `s` shows the write: the state through `s`, the device's
+own records and its member, no landing past `s`. -/
+theorem written_one (ls own : List Nat) (s mine m : Nat)
+    (shown : wrote ls own s mine m = true) : through ls s m = true ∨ own.contains m = true ∨
+      m = mine := by
+  simp only [wrote, holding, Bool.or_eq_true, beq_iff_eq] at shown
+  rcases shown with (h | h) | h
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr h)
+
+/-- Writer 2's transition wrote the holding field `a` and the logged field `b`; rendered at the reopen,
+`a` shows it while `b` waits through the round's bound below it. -/
+theorem render_torn : ¬ OneState [⟨2, 1, true, true⟩] (fun _ => 1) (fun _ => 0) :=
+  whole _ _ _ ⟨2, 1, true, true⟩ (by simp) rfl rfl (by decide) (by decide)
+
+/-- What a store keeps of a holding field: its landings, and the sequence its document shows while
+its view waits filed, none once it renders. -/
+structure Stored where
+  ls : List Nat
+  shown : Option Nat
+
+/-- The base a write diffs at: the shown state while one is kept, else the head. -/
+def Stored.base (k : Stored) (own : List Nat) : Nat → Bool :=
+  holding k.ls own (k.shown.getD k.ls.length)
+
+/-- A reopen reads back what the store kept: the same base. Forgetting `shown` is
+`forgotten_drops`. -/
+theorem reopen_kept (k : Stored) (own : List Nat) :
+    Stored.base { ls := k.ls, shown := k.shown } own = k.base own := rfl
+
+end Reopen
+
 end Embedded.Snapshot

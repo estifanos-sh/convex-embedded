@@ -1329,6 +1329,10 @@ pub(super) struct Held {
     /// the device's own still pending.
     pub based: [u64; 4],
     pub based_pending: u64,
+    /// The based cases whose store reopened between the filing and the write, by kind, and those
+    /// over an own record pending.
+    pub reopened: [u64; 4],
+    pub reopened_pending: u64,
 }
 
 impl Held {
@@ -1345,11 +1349,15 @@ impl Held {
             *based += other;
         }
         self.based_pending += other.based_pending;
+        for (reopened, other) in self.reopened.iter_mut().zip(other.reopened) {
+            *reopened += other;
+        }
+        self.reopened_pending += other.reopened_pending;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device)",
+            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device); {} written after the store reopened while the view waited filed (set {}, map {}, list {}, count {}; {} over an own record pending), the member kept (base.yaml, Restart)",
             self.cases,
             self.reads,
             self.rounds,
@@ -1363,7 +1371,13 @@ impl Held {
             self.based[1],
             self.based[2],
             self.based[3],
-            self.based_pending
+            self.based_pending,
+            self.reopened.iter().sum::<u64>(),
+            self.reopened[0],
+            self.reopened[1],
+            self.reopened[2],
+            self.reopened[3],
+            self.reopened_pending
         )
     }
 }
@@ -1559,19 +1573,27 @@ fn closed(world: &mut World, note: &mut Note, random: &mut Random, counted: &mut
 }
 
 /// Seed `seed`'s note of two logged fields and a held one: what it counted, and its failure.
-pub(super) fn held(seed: u32) -> (Held, Option<String>) {
+/// `reopened` runs only the based case whose store reopens between the filing and the write.
+pub(super) fn held(seed: u32, reopened: bool) -> (Held, Option<String>) {
     let dir = std::env::temp_dir()
         .join("device-harness")
         .join(format!("twin-held-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     let mut counted = Held::default();
-    let based = dir.join("based");
-    if let Err(error) = std::fs::create_dir_all(&based) {
+    let (based, reopen) = (dir.join("based"), dir.join("reopened"));
+    if let Err(error) =
+        std::fs::create_dir_all(&based).and_then(|()| std::fs::create_dir_all(&reopen))
+    {
         return (counted, Some(format!("row held: threw {error}")));
     }
-    let failed = held_case(&dir, seed, &mut counted)
-        .and_then(|()| based_case(&based, seed, &mut counted))
-        .err();
+    let failed = if reopened {
+        based_case(&reopen, seed, &mut counted, true).err()
+    } else {
+        held_case(&dir, seed, &mut counted)
+            .and_then(|()| based_case(&based, seed, &mut counted, false))
+            .and_then(|()| based_case(&reopen, seed, &mut counted, true))
+            .err()
+    };
     std::fs::remove_dir_all(&dir).ok();
     (counted, failed)
 }
@@ -1663,13 +1685,15 @@ fn held_holds(which: usize, value: &Value, members: &[&str]) -> bool {
 /// writes the field from the document it reads, half the time over a record of its own still
 /// pending. The write is diffed at what the document shows, so the member stays in the view, the
 /// document shows the row's one state (the device's write without that member) while the row
-/// waits, and every member once the row renders.
+/// waits, and every member once the row renders. With `reopen`, from a stream of its own, the
+/// store closes and opens again between the filing and the write, which keeps the state the
+/// document shows (docs/spec/fields/base.yaml, Restart).
 #[expect(
     clippy::too_many_lines,
     reason = "one case's landings, filing, write and checks, in the order they run"
 )]
-fn based_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
-    let mut random = Random::new(seed ^ 0x6261_7365);
+fn based_case(dir: &Path, seed: u32, counted: &mut Held, reopen: bool) -> Out<()> {
+    let mut random = Random::new(seed ^ if reopen { 0x7265_6f70 } else { 0x6261_7365 });
     let which = random.below(HELD.len()) % HELD.len();
     let pending = random.next() < 0.5;
     let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
@@ -1756,6 +1780,15 @@ fn based_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
             note.field_of(field)?
         ));
     }
+    if reopen {
+        note = note.reopened()?;
+        if note.field_of(field)? != shown {
+            return Err(format!(
+                "row held: `{field}` shows {:?} after the reopen while the row waits, not {shown:?}",
+                note.field_of(field)?
+            ));
+        }
+    }
     let written = held_added(which, &shown, MINE);
     note.put_held(field, written)?;
     members.push(MINE);
@@ -1795,8 +1828,13 @@ fn based_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
                      {members:?}"
                 ));
             }
-            counted.based[which] += 1;
-            counted.based_pending += u64::from(pending);
+            if reopen {
+                counted.reopened[which] += 1;
+                counted.reopened_pending += u64::from(pending);
+            } else {
+                counted.based[which] += 1;
+                counted.based_pending += u64::from(pending);
+            }
             return Ok(());
         }
     }

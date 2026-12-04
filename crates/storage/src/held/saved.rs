@@ -76,6 +76,8 @@ pub struct Saved {
     /// The digest of the value the head was seeded from ([`Chars::origin`]).
     pub origin: Option<u128>,
     pub sequence: u64,
+    /// docs/spec/fields/base.yaml, Restart
+    pub shown: Option<u64>,
     pub landings: Vec<Landing>,
 }
 
@@ -259,7 +261,9 @@ impl Chars {
     }
 
     /// The landings kept in its store placed again, their gaps already back: each landing's placed
-    /// and taken-out cells by their keys as they stand now.
+    /// and taken-out cells by their keys as they stand now, and each past the state its document
+    /// shows retained, its placed cells unseen by a base at that state
+    /// (docs/spec/fields/base.yaml, Restart).
     fn arrive(&mut self, landings: &[Landing]) -> Result<(), StorageError> {
         for landing in landings {
             let mut arrived = Arrived::default();
@@ -287,6 +291,13 @@ impl Chars {
                         }
                     }
                 }
+            }
+            if self.shown_at.is_some_and(|shown| landing.sequence > shown) {
+                self.retained
+                    .entry(landing.sequence)
+                    .or_default()
+                    .inserted
+                    .extend(arrived.placed.iter().copied());
             }
             self.arrived.insert(landing.sequence, arrived);
         }
@@ -331,6 +342,7 @@ impl Chars {
             raw: self.raw.as_deref().cloned(),
             origin: self.origin,
             sequence: self.sequence,
+            shown: self.shown_at,
             landings: self
                 .arrived
                 .iter()
@@ -408,8 +420,9 @@ impl Chars {
             field.records.push(record)?;
         }
         field.sequence = saved.sequence;
+        field.shown_at = saved.shown;
         field.arrive(&saved.landings)?;
-        field.unsaved.stored(field.counter);
+        field.unsaved.stored(field.counter, field.shown_at);
         Ok(field)
     }
 
