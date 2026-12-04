@@ -97,8 +97,6 @@ export const heldFieldValidator = () =>
     argument: v.optional(v.string()),
     edit: v.optional(v.bytes()),
     pair: pairValidator(),
-    cap: v.optional(v.string()),
-    upTo: v.optional(v.int64()),
     /** The stamp its frame went with, none for a record no session framed. */
     stamp: v.optional(v.number()),
     /** Its call wrote the kind's empty value, a removal among them (fields/log.yaml, Removed). */

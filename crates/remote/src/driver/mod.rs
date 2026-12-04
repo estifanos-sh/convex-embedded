@@ -1744,6 +1744,17 @@ impl RemoteDriver {
         if !mismatched && self.fields_turn()? && !self.authenticating {
             self.settle_and_dispatch(tick)?;
         }
+        // docs/spec/fields/merge.yaml, Holds: a row the feeds rendered takes its held answers in
+        // the turn of its render.
+        if !mismatched && !self.authenticating && self.pushes.withholding() {
+            tick.merge(
+                self.pushes
+                    .held_turn(&mut self.session, &mut self.pulls.paged)?,
+            );
+            if std::mem::take(&mut self.pushes.keyed) && !self.fenced {
+                tick.merge(self.pushes.dispatch(&mut self.session)?);
+            }
+        }
         if !mismatched && !self.authenticating {
             self.directory.turn(&mut self.session)?;
             self.keyrings.turn(&mut self.session)?;

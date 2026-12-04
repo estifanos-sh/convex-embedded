@@ -820,13 +820,11 @@ Holding:
     log while it runs, which commit order needs. The fold reads each control alone, never in its
     row's range (only the transaction's check of a field Behind reads the row's): a fold of a
     sibling field patches only its own control and may leave the row unwritten, which would then
-    conflict where Convex's writes of two fields of one row conflict only on the row. For each
-    field it so showed whose capability the
-    call's record carried, the push answers the field's chunks at its commit since the call's
-    version, with the writer's status (Slice): the device lands them with the answer, and asks no
-    chunks of its own write; a chunk answer it reads at an earlier `ts` lands nothing after them.
-    The read set gains the field's maps and the writer's status range, which only a fold or this
-    writer writes.
+    conflict where Convex's writes of two fields of one row conflict only on the row. The push
+    answers no field's chunks: its answer stamps and refuses (fields/merge.yaml, Answered), the
+    device's own record shows pending, as authored, until the field's chunks read answers the
+    transition holding it, and the row renders it there with its other fields (fields/merge.yaml,
+    Holds, Cut), so the hold reads no chunk, map or status range for an answer.
   from:
     [
       Deferred,
@@ -2078,7 +2076,9 @@ Unrendered:
   rule: >-
     A row's landed fields the device follows by their logs render only together, at the row's
     bound, as Convex reads a document at one snapshot (fields/merge.yaml, Cut); its held fields
-    land by their chunk answers (fields/merge.yaml, Holds), which pin no bound of it. A feed answer files each page's
+    land by their chunk answers (fields/merge.yaml, Holds), which pin no bound of it, all of them
+    at one transition, and while the row waits at a bound below a transition its held fields'
+    answers there stay untaken until the turn that renders the row. A feed answer files each page's
     rows as it comes; while every field it read ends at the bound it was read through and none of
     the row's other landed fields lags behind rows it files, the row renders with that page.
     Otherwise the row waits: its bound is pinned at that read's, the first tail answer's snapshot
@@ -2112,8 +2112,11 @@ Unrendered:
     back: the bound rises to it where that is later, every other field read on to it, and a field
     landed short of the bound is read on to the bound under it once it no longer waits unlanded.
     Each round's bound rises at most once a field it joins, so each round ends, its backlog only
-    shrinking (`lean/Embedded/Snapshot.lean`, `pinned_ends`), and the row renders at each round's
-    bound one state (`rendered_cut`). Every round has an answer that ends it: each page holding
+    shrinking, within `ceil(b / page) + 2` reads of a backlog of `b` log rows at any write rate
+    (`lean/Embedded/Snapshot.lean`, `pinned_ends`), and the row renders at each round's bound one
+    state (`rendered_cut`). How stale that state is at its render is not bounded: once records a
+    read exceed the rows a read takes, the backlog grows by their difference each round, as a plain
+    field's pages fall behind such a rate. Every round has an answer that ends it: each page holding
     the row names every landed field of it with the bound, and a run returning the row reads every
     field of it (fields/disclosure.yaml, Returned; sync/pages.yaml, Unreturned), so each of its
     answers tails each field; a row no page returns leaves the device, its fields with it

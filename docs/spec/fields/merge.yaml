@@ -494,8 +494,16 @@ Holds:
     and those it replaced put back where they stood, every key a later re-key moved going through
     the maps the fold reads; a keyed container's docs are the ones it replaced. The device's own
     later records then fold over it, so a record keyed against an incarnation a landing after that
-    version made finds it.
-  from: [Unlogged, fields/base.Device, principles.OnePath]
+    version made finds it. A held field's chunks land only by its chunks read, at the session
+    transition that answers it, never by a push's answer (fields/log.yaml, Holding), and every held
+    field of a row takes up its answer of one transition together, so the row's held fields stand
+    at one state. While the row waits at a bound below that transition (fields/log.yaml,
+    Unrendered), its held fields' answers stay untaken, the Convex client keeping each read's
+    latest result, so a held field never shows the row past the state its log fields render at;
+    the turn that renders the row takes them up. What waits is at most the field's whole state,
+    replaced by each later answer and never added to (lane wspikem2 measured 1.23 MB, a 20,000-item
+    list in 478 documents).
+  from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath]
 
 Born:
   rule: >-

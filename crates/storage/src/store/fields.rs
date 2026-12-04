@@ -2674,6 +2674,34 @@ impl Txn<'_> {
         Ok(shown)
     }
 
+    /// docs/spec/fields/log.yaml, Unrendered: whether `row` waits at a bound below `ts`: a landed
+    /// field of it holds a round that began before the transition at `ts`, so a held field's
+    /// answer there would show the row past the state its other fields render at.
+    pub(super) fn fields_pinned(
+        &self,
+        table: &str,
+        row: &str,
+        ts: i64,
+    ) -> Result<bool, StorageError> {
+        let identity = self.fields_identity();
+        let runtime = self.store().runtime(table)?;
+        for def in &runtime.def.merge_fields {
+            let place = (table.to_owned(), row.to_owned(), def.field.clone());
+            let at = at_place(&identity, &place);
+            let Some(meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
+                continue;
+            };
+            if meta.landed
+                && meta
+                    .round
+                    .is_some_and(|round| round.bound.is_none_or(|bound| bound < ts))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// One field's feed answer: its rows filed in arrival order and folded, its document moved to
     /// what the fold renders once the field has landed (docs/spec/fields/log.yaml, Feed).
     pub(crate) fn fields_feed(

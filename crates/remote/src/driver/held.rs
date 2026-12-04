@@ -186,6 +186,10 @@ pub(crate) struct Watch {
     /// The newest result stamp taken up, and the queries opened with a result already held.
     seen: u64,
     unread: BTreeSet<QueryId>,
+    /// docs/spec/fields/merge.yaml, Holds: the chunk reads whose answer waits untaken while its
+    /// row waits at a bound below the answer's transition, and the held fields they read.
+    back: BTreeSet<QueryId>,
+    withheld: BTreeSet<String>,
     wired: BTreeMap<String, String>,
     /// Each marker the deployment named, by the number the held state knows it by.
     marks: BTreeMap<String, u64>,
@@ -226,8 +230,10 @@ impl Watch {
         }
     }
 
-    /// The chunks a push answered for the held fields it folded in its write, each by the held
-    /// name its wire reference was asked under; a reference no read named is no field held here.
+    /// The fields a push held bare, each answered unstarted, by the held name its wire reference
+    /// was asked under; a reference no read named is no field held here. A push answers no
+    /// started chunks: those land by the field's chunks read alone (docs/spec/fields/merge.yaml,
+    /// Holds).
     pub(crate) fn landed(
         &self,
         held: &Held,
@@ -238,7 +244,13 @@ impl Watch {
             let Some((name, _)) = self.wired.iter().find(|(_, wired)| **wired == field) else {
                 continue;
             };
-            out.push((name.clone(), chunks(value.bytes(), held.writer, None)?));
+            let chunks = chunks(value.bytes(), held.writer, None)?;
+            if matches!(chunks, Chunks::Started { .. }) {
+                return Err(RemoteError::protocol(
+                    "a push answered a held field's started chunks",
+                ));
+            }
+            out.push((name.clone(), chunks));
         }
         Ok(out)
     }
@@ -319,6 +331,49 @@ impl Watch {
         Ok((moved, ahead))
     }
 
+    /// Whether a chunk answer waits untaken for its row to render.
+    pub(crate) fn withholding(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    /// docs/spec/fields/merge.yaml, Holds: the chunk answers of `answered` whose row waits at a
+    /// bound below `ts` leave it, kept back to be taken in the turn the row renders.
+    fn withhold(
+        &mut self,
+        session: &Session,
+        answered: &mut BTreeMap<Want, SubscriberId>,
+        ts: u64,
+    ) -> RemoteResult<()> {
+        self.withheld.clear();
+        let names: Vec<String> = answered
+            .keys()
+            .filter_map(|want| match want {
+                Want::Chunks(name, ..) => Some(name.clone()),
+                Want::Status(..) | Want::Markers(_) => None,
+            })
+            .collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let ts = i64::try_from(ts).unwrap_or(i64::MAX);
+        self.withheld = session
+            .store
+            .read(|store| Ok(store.fields().waiting(&names, ts)?))?;
+        if self.withheld.is_empty() {
+            return Ok(());
+        }
+        let withheld = &self.withheld;
+        let back = &mut self.back;
+        answered.retain(|want, subscriber| match want {
+            Want::Chunks(name, ..) if withheld.contains(name) => {
+                back.insert(subscriber.query());
+                false
+            }
+            Want::Chunks(..) | Want::Status(..) | Want::Markers(_) => true,
+        });
+        Ok(())
+    }
+
     /// The placing fields whose chunks answer this transition left unmoved, still current.
     fn current(
         &self,
@@ -332,6 +387,7 @@ impl Watch {
                 Want::Chunks(name, ..)
                     if held.placing(name)
                         && !answered.contains_key(want)
+                        && !self.withheld.contains(name)
                         && session.base.lift(open.subscriber).is_some() =>
                 {
                     Some(name.clone())
@@ -379,13 +435,16 @@ impl Watch {
         let results = session.base.latest_results();
         let latest = results.latest();
         let unread = std::mem::take(&mut self.unread);
+        let back = std::mem::take(&mut self.back);
         let mut answered: BTreeMap<Want, SubscriberId> = results
             .since(self.seen)
             .chain(unread)
+            .chain(back)
             .flat_map(|query| self.queries.get(&query).into_iter().flatten())
             .filter_map(|want| Some((want.clone(), self.open.get(want)?.subscriber)))
             .collect();
         self.seen = latest;
+        self.withhold(session, &mut answered, ts)?;
         let (markers_moved, ahead) = self.admit(session, held, &mut answered, &mut transition)?;
         let mut moved = !transition.pages.is_empty() || markers_moved;
         for (want, subscriber) in &answered {
@@ -510,6 +569,7 @@ impl Watch {
             self.open.iter().filter_map(move |(want, open)| match want {
                 Want::Chunks(name, ..)
                     if self.refused.contains(name) == refused
+                        && !self.withheld.contains(name)
                         && results.stamp(&open.subscriber).is_some() =>
                 {
                     Some(name.as_str())
@@ -691,6 +751,7 @@ impl Watch {
                 wants.remove(want);
                 if wants.is_empty() {
                     self.queries.remove(&query);
+                    self.back.remove(&query);
                 }
             }
             session.base.unsubscribe(open.subscriber);

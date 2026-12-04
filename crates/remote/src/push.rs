@@ -138,22 +138,18 @@ impl PushEnvelope {
         let held = push
             .held
             .into_iter()
-            .map(|entry| {
-                let grant = fields.grant(&entry.table, &entry.row_id, &entry.name)?;
-                Ok(HeldEntry {
-                    grant,
-                    table: entry.table,
-                    row_id: entry.row_id,
-                    name: entry.name,
-                    held: entry.field,
-                    counter: entry.counter,
-                    argument: entry.argument,
-                    minted: None,
-                    stamp: 0,
-                    emptied: false,
-                })
+            .map(|entry| HeldEntry {
+                table: entry.table,
+                row_id: entry.row_id,
+                name: entry.name,
+                held: entry.field,
+                counter: entry.counter,
+                argument: entry.argument,
+                minted: None,
+                stamp: 0,
+                emptied: false,
             })
-            .collect::<RemoteResult<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         let unfolded = unnamed(queued.unfolded, &held);
         let logical_fingerprint = push
             .logical_fingerprint
@@ -503,7 +499,6 @@ pub struct HeldEntry {
     pub held: String,
     pub counter: i64,
     pub argument: Option<String>,
-    pub grant: Option<(String, i64)>,
     pub minted: Option<(Vec<Addressed>, crate::held::Pair)>,
     pub stamp: u64,
     /// Whether the record wrote the kind's empty value, a removal among them, which its replay's
@@ -519,9 +514,6 @@ impl HeldEntry {
         let mut entry = Vec::with_capacity(12);
         if let Some(argument) = &self.argument {
             entry.push(("argument", Json::Text(argument)));
-        }
-        if let Some((cap, _)) = &self.grant {
-            entry.push(("cap", Json::Text(cap)));
         }
         entry.push((
             "counter",
@@ -584,9 +576,6 @@ impl HeldEntry {
             ));
         }
         entry.push(("table", Json::Text(&self.table)));
-        if let Some((_, up_to)) = &self.grant {
-            entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));
-        }
         Json::Object(entry)
     }
 }

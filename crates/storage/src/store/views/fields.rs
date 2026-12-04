@@ -441,6 +441,16 @@ impl Fields<'_> {
             .read(|txn| Ok::<_, StorageError>(txn.held_fallen()))
     }
 
+    /// docs/spec/fields/merge.yaml, Holds: of the held fields `names`, those whose row waits at a
+    /// bound below the transition `ts`, whose answers there stay untaken until the row renders.
+    pub fn waiting(
+        &self,
+        names: &[String],
+        ts: i64,
+    ) -> Result<std::collections::BTreeSet<String>, StorageError> {
+        self.store.read(|txn| txn.held_waiting(names, ts))
+    }
+
     /// `work` over the held fields (`crate::store::Holds`) `names` in one transaction; each it
     /// moved takes the store's next landing token, and its row's document shows its view, and
     /// each refusal it hands [`crate::store::Holds::reject`] is kept as a `rejected` revision.

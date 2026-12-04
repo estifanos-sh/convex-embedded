@@ -270,7 +270,7 @@ pub struct Call {
 pub enum Verdict {
     Applied,
     /// Logged as its ops and then a correction under the deployment author (C10), which the
-    /// chunks the answer carries hold.
+    /// field's chunks read answers.
     Replaced,
     /// Its handler kept what it read: logged with its ops retracted, a no-op as Convex lands a
     /// handler that writes nothing, so the record leaves the view once the rows it wrote are
@@ -285,7 +285,8 @@ pub enum Verdict {
 #[derive(Clone, Debug)]
 pub enum Answer {
     /// The call ran: each record's verdict in the call's order, at the push's commit `ts`, and
-    /// the chunks of each held field it folded in its write, at that commit.
+    /// each held field it held bare, answered unstarted at that commit; a field's started chunks
+    /// land by its chunks read alone (docs/spec/fields/merge.yaml, Holds).
     Ran {
         ts: u64,
         verdicts: Vec<Verdict>,
@@ -1835,8 +1836,8 @@ impl Held {
         Ok(settled)
     }
 
-    /// Lands the chunks a push answered at its commit `ts` for the fields it folded in its write,
-    /// as one transition, naming in `done` each field whose pending records it may have folded.
+    /// Lands the unstarted answers a push gave at its commit `ts` for the fields it held bare, as
+    /// one transition, naming in `done` each field whose pending records it may have folded.
     fn answered(
         &mut self,
         fields: &mut Fields,
@@ -1864,14 +1865,6 @@ impl Held {
                 )?;
                 settled.extend(folded);
                 settled.extend(self.unkeyed(&name, unkeyed));
-            }
-            if matches!(chunks, Chunks::Started { .. })
-                && self.retired_waits(&name, field(fields, &name)?)
-                && let Some(holding) = self.fields.get_mut(&name)
-            {
-                self.counts.deferred += 1;
-                holding.deferred = Some((chunks, ts));
-                continue;
             }
             if let Some(holding) = self.fields.get_mut(&name) {
                 statused(holding, field(fields, &name)?, (at, ts))?;

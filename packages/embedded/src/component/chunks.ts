@@ -47,6 +47,7 @@ import type {
   Slice,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
+import type { Holds } from "../../../../docs/spec/fields/merge.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
@@ -393,9 +394,9 @@ export const fold = mutation({
 /** {@link Holding}: every field a push holds in its write, folded in one transaction, in order,
  * the fields of a row read together, each with the push's own rows of it, which its log writes
  * only where the fold did not apply them, and the adoption its view derived past the window's
- * log, logged first ({@link Adopted}); and, for a field it showed and the pusher's capability
- * reaches, its chunks at the call's version for it, which the push answers so the device lands
- * its own write without a chunks read. A field `unstarted` is one the push's check read holding
+ * log, logged first ({@link Adopted}). It answers no chunks: a device lands its own write by its
+ * field's chunks read, at the transition that read answers, with the rest of its row
+ * ({@link Holds}). A field `unstarted` is one the push's check read holding
  * no control on the push's own snapshot, in its read set, which the fold starts without reading
  * the control again. It writes the call's log's `marks` first ({@link Log.mark}), whatever it
  * folds; before it answers it measures the push's patches of the rows it showed ({@link Patched})
@@ -428,16 +429,6 @@ export const hold = mutation({
             }),
           ),
           logged: v.number(),
-          answer: v.optional(
-            v.object({
-              version: v.optional(versionValidator()),
-              writer: v.string(),
-              members: v.array(v.string()),
-              identity: v.optional(v.string()),
-              upTo: v.optional(v.int64()),
-              cap: v.optional(v.string()),
-            }),
-          ),
         }),
       ),
       keep: v.object({ bytes: v.number(), documents: v.number() }),
@@ -466,7 +457,6 @@ export const hold = mutation({
       v.object({
         folded: heldValidator(),
         held: v.boolean(),
-        chunks: v.optional(shippedValidator()),
       }),
     );
   },
@@ -482,14 +472,10 @@ export const hold = mutation({
     const answers = [];
     const patched = new Patched();
     const left = { bytes: 0, documents: 0 };
-    const capabilities = await Capabilities.open(ctx.db);
-    const reads = new Answers(new ConvexReads(ctx));
-    const ready = new Map<string, number | undefined>();
     const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
     const adoptions = new Adoptions(store);
     const holds = new Map<string, { held: boolean; left: boolean }>();
     for (const {
-      answer,
       stood,
       level,
       adoption,
@@ -516,26 +502,6 @@ export const hold = mutation({
       const held = folding.held;
       const row = holds.get(asked.rowId) ?? { held: false, left: false };
       holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
-      const reached =
-        answer !== undefined &&
-        folded.kind === "folded" &&
-        folded.shown &&
-        capabilities.refusal(answer.identity, asked.field, answer.upTo, answer.cap) === undefined;
-      if (reached)
-        for (const writer of answer.members)
-          if (!ready.has(writer)) ready.set(writer, await reads.ready(writer));
-      const chunks = reached
-        ? await reads.chunks(
-            asked.field,
-            kind,
-            folded.value,
-            folded.version,
-            answer.version,
-            answer.writer,
-            answer.members.map((writer) => ({ writer, ready: ready.get(writer) })),
-            folding.control,
-          )
-        : undefined;
       const told: Held =
         folded.kind === "folded" &&
         folded.shown &&
@@ -558,26 +524,7 @@ export const hold = mutation({
         left.bytes += logged;
         left.documents += 1;
       }
-      if (chunks?.kind !== "started") {
-        answers.push({ folded: told, held });
-        continue;
-      }
-      const ship = shipped(chunks);
-      const members = [];
-      for (const member of ship.members ?? []) {
-        const next = await succeeded(ctx.db, reads, member.writer, asked.field);
-        const sealed = await reads.sealed(member.writer);
-        members.push({
-          ...member,
-          ...(next === undefined ? {} : { next }),
-          ...(sealed ? { sealed: true as const } : {}),
-        });
-      }
-      answers.push({
-        folded: told,
-        held,
-        chunks: ship.members === undefined ? ship : { ...ship, members },
-      });
+      answers.push({ folded: told, held });
     }
     if ([...holds.values()].some((row) => row.held && row.left))
       throw new ConvexError({ embeddedUnheld: true });

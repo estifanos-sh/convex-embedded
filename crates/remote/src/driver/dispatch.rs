@@ -989,6 +989,11 @@ impl PushLane {
         }
     }
 
+    /// Whether a held chunk answer waits untaken for its row to render.
+    pub(crate) fn withholding(&self) -> bool {
+        self.watch.withholding()
+    }
+
     /// docs/spec/sync/peers.yaml, Released: the records placement filed, which the held state
     /// takes at its next turn.
     pub(crate) fn place(&mut self, held: Vec<storage::PlacedHeld>) {

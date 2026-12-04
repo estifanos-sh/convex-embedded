@@ -64,7 +64,7 @@ import type {
   Unlanded,
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Cut, Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
+import type { Cut, Holds, Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Resent } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
@@ -177,9 +177,6 @@ interface Held {
    * each what it touches. */
   unapplied?: true;
   pair?: Pair;
-  /** The capability the call's record carried for the field, under which its push answers the
-   * field's chunks. */
-  grant?: { readonly upTo: bigint; readonly cap: string };
   /** `S` as it stood when the call had logged `logged` of its records and held none pending, which
    * a rebuild stands on in place of every record before them ({@link Applied}): none once an
    * outside write's adoption moved `S`. */
@@ -760,8 +757,6 @@ export class Heads {
       holding.ahead -= 1;
       this.#move(holding);
       holding.pair = held.pair;
-      if (held.cap !== undefined && held.upTo !== undefined)
-        holding.grant = { upTo: held.upTo, cap: held.cap };
     }
   }
 
@@ -1057,8 +1052,6 @@ export class Heads {
       if (held.edit !== undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a declared argument's edit apart from its row");
       holding.pair = held.pair;
-      if (held.cap !== undefined && held.upTo !== undefined)
-        holding.grant = { upTo: held.upTo, cap: held.cap };
       const values = {
         table: held.table,
         rowId: held.rowId,
@@ -1457,8 +1450,9 @@ export class Heads {
 
   /** The call's rows, one a field it logged, and the markers its fence made durable. A field whose
    * row the call's transaction writes (`holds`) folds in it first ({@link Holding}), its rows
-   * applied there and never logged, and answers the chunks of each it showed, one its check read
-   * unstarted, on the call's own snapshot, started without its control read again; the log writes the
+   * applied there and never logged, and answers each its check read unstarted as it stays bare, on
+   * the call's own snapshot, but no field's chunks: a device lands those by its chunks read, at the
+   * transition that read answers, with the rest of the row ({@link Holds}); the log writes the
    * rest, each naming the call's one wake of their rows ({@link Woken}), and counts the held fields' records as logged
    * ({@link Behind}). A call that trusted its view and refused a held record logs with no row, so
    * its view is checked again. A row whose view adopted an outside write names the control version
@@ -1542,15 +1536,8 @@ export class Heads {
       this.ctx,
       this.installation,
       logged.flatMap(({ holding, row }) => {
-        const { place, kind, pair, grant } = holding;
+        const { place, kind } = holding;
         if (!handed.has(holding)) return [];
-        const answer = {
-          writer: this.call.writer,
-          members: this.call.members,
-          ...(pair?.control === undefined ? {} : { version: pair.control }),
-          ...(identity === undefined ? {} : { identity }),
-          ...grant,
-        };
         const { records, seed, principal, stood, level, adoption } = row;
         const { seat } = holding;
         return [
@@ -1580,7 +1567,6 @@ export class Heads {
               ? { named: { writer: this.call.writer, ...holding.head.indexed } }
               : {}),
             read: holding.checked.value,
-            answer,
             logged: Log.bytes(writer, row),
           },
         ];
@@ -1612,17 +1598,14 @@ export class Heads {
       },
     );
     const held = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
-    const landed: Landed[] = [
-      ...folded.landed,
-      ...bare.map(({ holding }) => ({
-        field: holding.place.field,
-        chunks: {
-          kind: "unstarted" as const,
-          row: { digest: holding.row },
-          own: holding.head.own,
-        },
-      })),
-    ];
+    const landed: Landed[] = bare.map(({ holding }) => ({
+      field: holding.place.field,
+      chunks: {
+        kind: "unstarted" as const,
+        row: { digest: holding.row },
+        own: holding.head.own,
+      },
+    }));
     const left = logged.filter(({ holding }) => !held.has(holding.place.field));
     const woken = new Map<string, Wake>();
     for (const { holding } of left) {

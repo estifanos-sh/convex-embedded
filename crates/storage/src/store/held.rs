@@ -1083,6 +1083,38 @@ impl Txn<'_> {
         Ok(standing)
     }
 
+    /// docs/spec/fields/merge.yaml, Holds: of the held fields `names`, those whose row waits at a
+    /// bound below `ts`, whose chunk answers at `ts` stay untaken until the row renders.
+    pub(crate) fn held_waiting(
+        &self,
+        names: &[String],
+        ts: i64,
+    ) -> Result<BTreeSet<String>, StorageError> {
+        let places: Vec<(String, HeldPlace)> = {
+            let holds = self.holds()?;
+            names
+                .iter()
+                .filter_map(|name| Some((name.clone(), holds.places.get(name)?.clone())))
+                .collect()
+        };
+        let mut rows: BTreeMap<(String, String), bool> = BTreeMap::new();
+        let mut waiting = BTreeSet::new();
+        for (name, HeldPlace { table, row, .. }) in places {
+            let key = (table, row);
+            let waits = if let Some(waits) = rows.get(&key) {
+                *waits
+            } else {
+                let waits = self.fields_pinned(&key.0, &key.1, ts)?;
+                rows.insert(key, waits);
+                waits
+            };
+            if waits {
+                waiting.insert(name);
+            }
+        }
+        Ok(waiting)
+    }
+
     /// The held fields, read in from the store at the first touch after it opened: a reopen
     /// reads each field's chunks and pending records as they were flushed, and folds nothing. A
     /// field a rollback took back is read again so at its next touch

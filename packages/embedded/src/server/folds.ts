@@ -37,7 +37,6 @@ import type { Usage } from "../lib/limit";
 import { Meter } from "../component/meter";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
-import type { Landed } from "./batch";
 import type { EmbeddedComponent } from "./define";
 import type { Installation } from "./installation";
 import { entryOf, Settles, valueOf } from "./settles";
@@ -50,17 +49,6 @@ import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
 
-/** What a push asks of a field it folds: its chunks since the call's version, as its writer, with
- * the indexes of the placed authors' writers it names, under the capability its record
- * carried. */
-export interface Asked {
-  readonly version?: Version;
-  readonly writer: string;
-  readonly members: string[];
-  readonly identity?: string;
-  readonly upTo?: bigint;
-  readonly cap?: string;
-}
 type Query = GenericQueryCtx<GenericDataModel>;
 
 const MODULE = `${Transport.MODULE}/_settle`;
@@ -525,14 +513,13 @@ export class Folds {
       unstarted?: true;
       named?: { writer: string; index: number; version: Version };
       read: Value;
-      answer?: Asked;
       seat?: Seated;
       logged: number;
     }[],
     marks: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>["marks"],
     keep: { bytes: number; documents: number },
-  ): Promise<{ landed: Landed[]; held: ReadonlySet<string>; marked: boolean }> {
-    const out = { landed: new Array<Landed>(), held: new Set<string>(), marked: false };
+  ): Promise<{ held: ReadonlySet<string>; marked: boolean }> {
+    const out = { held: new Set<string>(), marked: false };
     const holding = [];
     const read = new Map<string, GenericDocument | null>();
     const kept = { ...keep };
@@ -597,7 +584,6 @@ export class Folds {
               unstarted,
               named,
               read: judged,
-              answer,
               value,
               rest,
               entries,
@@ -617,7 +603,6 @@ export class Folds {
               ...(adoption === undefined ? {} : { adoption }),
               ...(unstarted === undefined ? {} : { unstarted }),
               ...(named === undefined ? {} : { named }),
-              ...(answer === undefined ? {} : { answer }),
               ...(left === undefined ? {} : { left }),
               framed: framed(each),
               logged: each.logged,
@@ -679,8 +664,6 @@ export class Folds {
       if (folded?.kind === "folded" && folded.shown)
         Folds.#shown(patchOf(place.table, id), place, { present, kind }, each.entries, folded);
       else if (restore !== undefined) patchOf(place.table, id)[place.name] = restore;
-      if (answered?.chunks !== undefined)
-        out.landed.push({ field: place.field, chunks: answered.chunks });
     }
     for (const [id, { table, patch }] of patches) await ctx.db.patch(table, id, patch);
     return out;
