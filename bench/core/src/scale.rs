@@ -82,6 +82,8 @@
 //!   parent's hosted id (`child.rs`).
 //! - `answered <pack> <socket> [dir]`: one call of many pushes typed offline into one held text,
 //!   the bytes of the views their answers render, linear in the pushes (`answered.rs`).
+//! - `split <pack> <socket> [dir]`: Enter inside a line typed into a row the device inserted, live
+//!   and across a relaunch, over the same deployment (`split.rs`).
 //! - `unread <pack> <socket> [dir]`: an offline write on a held field no write had started, which
 //!   another client then starts, over the same deployment (`unread.rs`).
 //! - `removed <pack> <socket> [dir]`: a held text another client removes after the device's write
@@ -202,6 +204,7 @@ mod siblings;
 mod sign;
 mod slid;
 mod slotted;
+mod split;
 mod spread;
 mod stand;
 mod standing;
@@ -305,6 +308,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("resent") => resent::run(&args[1..]),
         Some("child") => child::run(&args[1..]),
         Some("unread") => unread::run(&args[1..]),
+        Some("split") => split::run(&args[1..]),
         Some("answered") => answered::run(&args[1..]),
         Some("removed") => removed::run(&args[1..]),
         Some("keystroke") => keystroke::run(&args[1..]),

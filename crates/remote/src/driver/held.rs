@@ -162,6 +162,8 @@ enum Want {
 
 struct Open {
     subscriber: SubscriberId,
+    /// The capability a chunks read carried (docs/spec/fields/feeds.yaml, Reasked).
+    grant: Option<Grant>,
 }
 
 /// The reads open for the held fields, and each field's wire reference by its held name.
@@ -579,31 +581,25 @@ impl Watch {
             }
             for want in asks {
                 if self.open.contains_key(&want) {
-                    continue;
+                    if !self.regranted(session, &name, &want)? {
+                        continue;
+                    }
+                    self.close(session, &want);
                 }
-                let args = match &want {
+                let (args, grant) = match &want {
                     Want::Chunks(..) => match next.chunks {
-                        Some(version) => {
-                            self.chunks_args(session, paged, &name, held.writer, version)?
-                        }
-                        None => None,
+                        Some(version) => self
+                            .chunks_args(session, paged, &name, held.writer, version)?
+                            .map_or((None, None), |(args, grant)| (Some(args), grant)),
+                        None => (None, None),
                     },
-                    Want::Status(writer, _, record) => self.wired.get(&name).map(|field| {
-                        let args = Object::default()
-                            .text("kind", "status")
-                            .text("writer", &Hex::encode(writer))
-                            .text("field", field);
-                        match record {
-                            Some(record) => {
-                                args.number("record", i64::try_from(*record).unwrap_or(i64::MAX))
-                            }
-                            None => args,
-                        }
-                    }),
-                    Want::Markers(_) => None,
+                    Want::Status(writer, _, record) => {
+                        (self.status_args(&name, writer, *record), None)
+                    }
+                    Want::Markers(_) => (None, None),
                 };
                 match args {
-                    Some(args) => self.subscribe(session, want, args)?,
+                    Some(args) => self.subscribe(session, want, args, grant)?,
                     None => {
                         self.deferred.insert(name.clone());
                     }
@@ -622,13 +618,45 @@ impl Watch {
                     let args = Object::default()
                         .text("kind", "markers")
                         .text("writer", &Hex::encode(&writer.0));
-                    self.subscribe(session, want, args)?;
+                    self.subscribe(session, want, args, None)?;
                 }
                 (false, true) => self.close(session, &want),
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/feeds.yaml, Reasked: whether `want`, a chunks read of `name` the
+    /// deployment refused, was asked under another capability than the one the store holds now.
+    fn regranted(&self, session: &Session, name: &str, want: &Want) -> RemoteResult<bool> {
+        let Some(open) = self.open.get(want) else {
+            return Ok(false);
+        };
+        if !matches!(want, Want::Chunks(..)) || !self.refused.contains(name) {
+            return Ok(false);
+        }
+        Ok(Self::placed(session, name)?.and_then(|placed| placed.2) != open.grant)
+    }
+
+    /// A `status` read of `writer`'s record `record` of the held field `name`, once it has a
+    /// wire reference.
+    fn status_args(
+        &self,
+        name: &str,
+        writer: &[u8; sequence::WRITER],
+        record: Option<u64>,
+    ) -> Option<Object> {
+        self.wired.get(name).map(|field| {
+            let args = Object::default()
+                .text("kind", "status")
+                .text("writer", &Hex::encode(writer))
+                .text("field", field);
+            match record {
+                Some(record) => args.number("record", i64::try_from(record).unwrap_or(i64::MAX)),
+                None => args,
+            }
+        })
     }
 
     /// The reads a field's wants name.
@@ -669,29 +697,27 @@ impl Watch {
         }
     }
 
-    fn subscribe(&mut self, session: &mut Session, want: Want, args: Object) -> RemoteResult<()> {
+    fn subscribe(
+        &mut self,
+        session: &mut Session,
+        want: Want,
+        args: Object,
+        grant: Option<Grant>,
+    ) -> RemoteResult<()> {
         let subscriber = session.pull(args.request())?;
         let query = subscriber.query();
         if session.base.latest_results().stamp(&subscriber).is_some() {
             self.unread.insert(query);
         }
         self.queries.entry(query).or_default().insert(want.clone());
-        self.open.insert(want, Open { subscriber });
+        self.open.insert(want, Open { subscriber, grant });
         Ok(())
     }
 
-    /// A `chunks` read of the held field `name`: its table, hosted row, name and wire reference,
-    /// the writer asking, the device's control version, and the capability it holds. The row is
-    /// placed for the page answers that carry it.
-    fn chunks_args(
-        &mut self,
-        session: &Session,
-        paged: &mut Paged,
-        name: &str,
-        writer: Writer,
-        version: Option<Version>,
-    ) -> RemoteResult<Option<Object>> {
-        let place = session.store.read(|store| {
+    /// The held field `name`'s place, hosted row, the capability the store holds for it, and
+    /// the digests a page answer's row is told by; none while it has no place.
+    fn placed(session: &Session, name: &str) -> RemoteResult<Option<Placing>> {
+        session.store.read(|store| {
             let (place, _) = store.fields().held(&[], |holds| {
                 Ok(holds.places.get(name).cloned().map(|place| {
                     let field = holds.fields.get(name);
@@ -709,8 +735,21 @@ impl Watch {
                 .fields()
                 .grant(&place.table, &place.row, &place.name)?;
             Ok(Some((place, row, grant, unwritten, origin)))
-        })?;
-        let Some((place, row, grant, unwritten, origin)) = place else {
+        })
+    }
+
+    /// A `chunks` read of the held field `name`: its table, hosted row, name and wire reference,
+    /// the writer asking, the device's control version, and the capability it holds, beside that
+    /// capability. The row is placed for the page answers that carry it.
+    fn chunks_args(
+        &mut self,
+        session: &Session,
+        paged: &mut Paged,
+        name: &str,
+        writer: Writer,
+        version: Option<Version>,
+    ) -> RemoteResult<Option<(Object, Option<Grant>)>> {
+        let Some((place, row, grant, unwritten, origin)) = Self::placed(session, name)? else {
             return Ok(None);
         };
         paged.place(
@@ -735,12 +774,24 @@ impl Watch {
         if let Some(version) = version {
             args = args.value("version", crate::push::version(version));
         }
-        if let Some((cap, up_to)) = grant {
-            args = args.text("cap", &cap).value("upTo", Value::Int64(up_to));
+        if let Some((cap, up_to)) = &grant {
+            args = args.text("cap", cap).value("upTo", Value::Int64(*up_to));
         }
-        Ok(Some(args))
+        Ok(Some((args, grant)))
     }
 }
+
+/// A capability a page handed a held field and the version it reaches.
+type Grant = (String, i64);
+
+/// What [`Watch::placed`] reads of a held field.
+type Placing = (
+    storage::HeldPlace,
+    String,
+    Option<Grant>,
+    Option<Value>,
+    Option<u128>,
+);
 
 fn version(value: &[u8]) -> RemoteResult<Version> {
     let wire = Spans::exact(value, "held version", &["counter", "nonce"])?;

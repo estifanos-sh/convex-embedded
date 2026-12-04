@@ -107,6 +107,16 @@ Unrevoked:
     capability costs one refused `open` per handing, never a loop of reads.
   from: [CapabilityRefused, principles.Events]
 
+Reasked:
+  rule: >-
+    A held field's `chunks` read goes under the capability the store holds for its row, none before
+    a page handed one, and is refused `capabilityMissing` then, its records waiting on it no more
+    (fields/log.yaml, Unlanded). The page that hands the row a capability asks the refused read again
+    under it, once per capability handed, so its answer lands and names the device's writer its
+    index before a fresh writer can succeed it (sync/reclaim.yaml, Owners): a read refused for good
+    leaves that writer's keys under its name, which no later writer of the device can write beside.
+  from: [CapabilityRefused, Unrevoked, principles.Events, principles.NoLoss]
+
 Durable:
   rule: >-
     Each disclosure is stored with its row in the page's write, a write changing it only for the rows
