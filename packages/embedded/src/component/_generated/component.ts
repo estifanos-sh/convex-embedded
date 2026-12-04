@@ -123,32 +123,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           },
         Name
       >;
-      driving: FunctionReference<
-        "query",
-        "internal",
-        { field: string },
-        {
-          control?: {
-            bound?: bigint;
-            cursor: { seq: number; through?: number; ts: bigint };
-            job?: string;
-            name: string;
-            rowId: string;
-            table: string;
-            wedge?: { code: string; digest: string };
-          };
-          oldest?: { seq: number; ts: bigint; wake?: string };
-          snapshot: bigint;
-        },
-        Name
-      >;
       fold: FunctionReference<
         "mutation",
         "internal",
         {
+          cut?: { seq: number; ts: bigint };
           entry?: { counter: number; nonce: string };
           field: string;
-          job?: string;
           kind: any;
           name: string;
           own?: Array<{
@@ -157,6 +138,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             seed?: string;
             writer: string;
           }>;
+          refused?: string;
           rest: number;
           rowId: string;
           table: string;
@@ -203,7 +185,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 row: string;
                 stored: number;
               };
-              job?: string;
               kind: any;
               left?: string;
               level?: number;
@@ -328,7 +309,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           entry?: { counter: number; nonce: string };
           field: string;
-          handles?: { remint: string; run: string; settle: string };
+          handles?: { remint: string; run: string };
           kind: any;
           name: string;
           rest: number;
@@ -396,6 +377,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               };
               last: number;
               level?: number;
+              name: string;
               pair?: {
                 control?: { counter: number; nonce: string };
                 row?: { counter: number; nonce: string };
@@ -445,31 +427,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           ready?: number;
           sealed?: true;
         },
-        Name
-      >;
-      narrow: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          code: string;
-          digest: string;
-          entry?: { counter: number; nonce: string };
-          field: string;
-          job?: string;
-          kind: any;
-          name: string;
-          own?: Array<{
-            principal?: string;
-            records: ArrayBuffer;
-            seed?: string;
-            writer: string;
-          }>;
-          rest: number;
-          rowId: string;
-          table: string;
-          value?: any;
-        },
-        null | number,
         Name
       >;
       status: FunctionReference<
@@ -597,7 +554,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       reset: FunctionReference<
         "mutation",
         "internal",
-        { handles?: { remint: string; run: string; settle: string } },
+        { handles?: { remint: string; run: string } },
         null,
         Name
       >;
@@ -722,14 +679,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       driving: FunctionReference<
         "query",
         "internal",
-        { rowId: string; table: string },
+        {
+          logs?: { held: boolean; logged: boolean };
+          rowId: string;
+          table: string;
+        },
         null | {
           bound?: bigint;
+          control?: string;
           failure?: string;
           job?: string;
           next?: { ts: bigint; wake?: string };
           stepping: boolean;
           term: number;
+          wedge?: string;
         },
         Name
       >;
@@ -738,11 +701,29 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           fields: Array<{ kind: any; name: string }>;
+          holds?: Array<{
+            entry?: { counter: number; nonce: string };
+            kind: any;
+            name: string;
+            rest: number;
+            value?: any;
+          }>;
+          logs?: { held: boolean; logged: boolean };
+          refused?: string;
           rowId: string;
           table: string;
           term: number;
         },
-        boolean,
+        {
+          flipped: boolean;
+          held: Array<{
+            field: string;
+            name: string;
+            shown: boolean;
+            value?: any;
+            version?: { counter: number; nonce: string };
+          }>;
+        },
         Name
       >;
       fold: FunctionReference<
@@ -763,12 +744,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             name: string;
             seen: string;
           }>;
+          holds?: Array<{
+            entry?: { counter: number; nonce: string };
+            kind: any;
+            name: string;
+            rest: number;
+            value?: any;
+          }>;
           job?: string;
           limit?: number;
           rowId: string;
           table: string;
         },
         {
+          control?: string;
           fields: Array<{
             adopted?: true;
             cuts: Array<
@@ -820,7 +809,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             named: Array<{ id: string; lineage: string; table: string }>;
             shows?: true;
           }>;
+          held: Array<{
+            field: string;
+            name: string;
+            shown: boolean;
+            value?: any;
+            version?: { counter: number; nonce: string };
+          }>;
           more: boolean;
+          rows: number;
           term: number;
         },
         Name
@@ -829,8 +826,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          control?: string;
           digests: Array<{ digest: string; field: string }>;
           job: string;
+          narrowed?: number;
           rowId: string;
           table: string;
           term: number;
@@ -843,7 +842,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           bump: Array<{ rowId: string; table: string }>;
-          handles?: { remint: string; run: string; settle: string };
+          handles?: { remint: string; run: string };
           writes: Array<{
             digest: string;
             field: string;
@@ -2103,7 +2102,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       wedge: FunctionReference<
         "mutation",
         "internal",
-        { message: string; rowId: string; table: string },
+        { digest: string; message: string; rowId: string; table: string },
         null,
         Name
       >;
