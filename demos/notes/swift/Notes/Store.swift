@@ -317,10 +317,13 @@ final class Connection {
   var pending: Bool { unsent > 0 }
   /// The deployment is of another wire contract, so syncing waits for an update of this app.
   private(set) var outdated = false
+  /// What sync stopped by, until the network returns or the app starts again (`watchFailure`).
+  private(set) var failure: ClientError?
   /// Told each time the socket opens.
   @ObservationIgnored var opened: (() -> Void)?
   @ObservationIgnored private var subscription: AnyCancellable?
   @ObservationIgnored private var protocolSubscription: AnyCancellable?
+  @ObservationIgnored private var failureSubscription: AnyCancellable?
 
   init(_ client: ConvexClient, deployed: Bool) {
     link = deployed ? .starting : .offline
@@ -345,6 +348,14 @@ final class Connection {
         MainActor.assumeIsolated {
           guard let self else { return }
           if (state == .mismatched) != self.outdated { self.outdated = state == .mismatched }
+        }
+      }
+    failureSubscription = client.watchFailure()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] failure in
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          if failure != self.failure { self.failure = failure }
         }
       }
   }

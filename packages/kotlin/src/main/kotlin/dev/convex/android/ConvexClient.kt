@@ -94,6 +94,7 @@ open class ConvexClient(
         )
     )
     private val _protocolFlow = MutableStateFlow(ProtocolState.CURRENT)
+    private val _failureFlow = MutableStateFlow<ClientException.EmbeddedException?>(null)
     private val webSocketStateSubscriber = object : ConnectionStateSubscriber {
         override fun onStateChange(state: WebSocketState) {
             _webSocketStateFlow.value = state
@@ -114,6 +115,10 @@ open class ConvexClient(
 
         override fun onProtocolChange(state: ProtocolState) {
             _protocolFlow.value = state
+        }
+
+        override fun onFailureChange(failure: ClientException.EmbeddedException?) {
+            _failureFlow.value = failure
         }
     }
 
@@ -164,6 +169,16 @@ open class ConvexClient(
 
     /** A [StateFlow] of whether the deployment speaks this build's wire contract, so an application can ask its user to update. */
     val protocolFlow: StateFlow<ProtocolState> = _protocolFlow.asStateFlow()
+
+    /**
+     * A [StateFlow] of the failure replication ended by, null while none holds: its
+     * [ClientException.EmbeddedException.code] is [EmbeddedErrorCode.INVARIANT] for a fault of the
+     * driver's own and [EmbeddedErrorCode.REPLICATION] for an answer of the deployment's the device
+     * cannot take. It holds until the network comes back up or replication starts again, never on a
+     * clock (`docs/spec/sync/status.yaml, Failed`); [connectionStateFlow] keeps Convex's shape, and
+     * queries still answer from the store meanwhile.
+     */
+    val failureFlow: StateFlow<ClientException.EmbeddedException?> = _failureFlow.asStateFlow()
 
     /**
      * Subscribes to the query with the given [name] and converts data from the subscription into a

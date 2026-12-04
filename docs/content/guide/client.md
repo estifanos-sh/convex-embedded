@@ -23,6 +23,7 @@ Convex's members, and a few of its own:
 | `prewarmQuery({ query, args })`                       | holds a query until its first answer                                                                                                 |
 | `connectionState()`, `subscribeToConnectionState(fn)` | Convex's `ConnectionState` (below)                                                                                                   |
 | `protocol()`, `subscribeToProtocol(fn)`               | `"mismatched"` while the deployment is of another wire contract, else `"current"` ([updates](/guide/updates#asking-users-to-update)) |
+| `failure()`, `subscribeToFailure(fn)`                 | the `{ code, message }` replication stopped by, else `null` (below)                                                                  |
 | `setAuth(fetchToken, onChange?)`, `clearAuth()`       | authentication, as Convex's (below)                                                                                                  |
 | `url`, `logger`                                       | the deployment's URL (`EMBEDDED_OFFLINE` with none) and the client's logger, as Convex's                                             |
 | `trace.subscribe(listener)`                           | every diagnostic span the client and its runtime produce                                                                             |
@@ -63,6 +64,31 @@ settled, from its commit, online or offline, plus each hosted mutation in flight
 `inflightActions` counts hosted actions in flight; `hasInflightRequests` is either being above
 zero, and `timeOfOldestInflightRequest` the oldest one's time. So `hasInflightRequests === false`
 means no write this device made is still only on it.
+
+Replication stops for good only on what no retry changes: an answer of the deployment's the device
+cannot take, or a fault of the sync driver's own. `ConnectionState` has no word for that, so the
+client publishes it beside it: `failure()` is an `EmbeddedConnectionError`, `{ code, message }`,
+`code` being `EMBEDDED_INVARIANT` for a fault of the driver's own, the store's code for a failure
+of the store, and `EMBEDDED_REPLICATION` for the rest ([error codes](/reference/errors)), or
+`null`; `subscribeToFailure(fn)` calls `fn` with each
+change. It holds until the network comes back up or the client starts again, never on a timer.
+Meanwhile local reads and writes go on, queries answer from the store, and every write stays on
+the device, counted in `inflightMutations`. The notes demo's sync badge reads "Sync stopped" and
+shows the code when pressed:
+
+<!-- sample: demos/notes/web/src/lib/failure.ts -->
+
+```ts
+export function useFailure(): EmbeddedConnectionError | null {
+  return useSyncExternalStore(
+    (notify) => client.subscribeToFailure(notify),
+    () => client.failure(),
+  );
+}
+```
+
+Swift publishes it as `watchFailure()` and Kotlin as `failureFlow`
+(`docs/spec/sync/status.yaml, Failed`).
 
 ## Authentication
 

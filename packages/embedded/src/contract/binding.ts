@@ -477,7 +477,8 @@ export const BINDING_DECLARATION = {
     // \`closed\` once the host stopped it.
     ReplicationPhase: { values: ["starting", "online", "offline", "error", "closed"] },
     // The \`status\` effect: the phase, whether anything is queued, in flight or owed, the failure
-    // an \`error\` holds, and Convex's own \`ConnectionState\` facts
+    // an \`error\` holds, the failure replication ended by until the event that clears it
+    // (\`ended\`, its code the connection state's), and Convex's own \`ConnectionState\` facts
     // (\`BaseConvexClient.connectionState\`), the wall instant of the oldest request included.
     Status: {
       fields: {
@@ -493,6 +494,7 @@ export const BINDING_DECLARATION = {
         inflightMutations: "u32",
         inflightActions: "u32",
         mismatched: "bool",
+        ended: "Failure?",
       },
     },
     // A call's `id` is what `remote.answer` names.

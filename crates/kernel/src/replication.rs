@@ -97,6 +97,12 @@ impl Replication {
         self.terminal.as_ref().or(self.mismatched.as_ref())
     }
 
+    /// The failure replication ended by as the status carries it, none once stopped
+    /// (docs/spec/sync/status.yaml, Failed).
+    fn failed(&self, closed: bool) -> Option<Failure> {
+        self.terminal.as_ref().filter(|_| !closed).map(connection)
+    }
+
     /// The failure every hosted watch answers: the terminal one, never a fault of the driver's
     /// own (docs/spec/queries/watches.yaml, Faulted).
     fn refused(&self) -> Option<&Failure> {
@@ -722,6 +728,7 @@ impl Core {
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
             inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
             mismatched: !closed && replication.mismatched.is_some(),
+            ended: replication.failed(closed),
         };
         if replication.status.as_ref() != Some(&status) {
             self.outbox.effect(&CoreEffect::Status {
@@ -740,6 +747,30 @@ impl Core {
             }
         }
     }
+}
+
+/// The failure replication ended by as the connection state carries it: its own code where the
+/// store's codes name one, `EMBEDDED_REPLICATION` for the rest (docs/spec/sync/replication.yaml,
+/// Terminal).
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn connection(failure: &Failure) -> Failure {
+    const NARROWER: [&str; 7] = [
+        "EMBEDDED_COMMIT_INDETERMINATE",
+        "EMBEDDED_STORE_ENDED",
+        "EMBEDDED_STORE_INCOMPATIBLE",
+        "EMBEDDED_DESYNC",
+        "EMBEDDED_PROTOCOL_MISMATCH",
+        "EMBEDDED_STORAGE",
+        "EMBEDDED_INVARIANT",
+    ];
+    let code = failure
+        .code
+        .as_deref()
+        .filter(|code| NARROWER.contains(code))
+        .unwrap_or("EMBEDDED_REPLICATION");
+    Failure::coded(code, failure.message.clone())
 }
 
 #[cold]

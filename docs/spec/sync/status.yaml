@@ -9,8 +9,9 @@ Derived:
 Convex:
   rule: >-
     Applications read Convex's `ConnectionState` (`connectionState`, `subscribeToConnectionState`,
-    `useConvexConnectionState`); replication's own states reach only the package's adapters
-    (devtools).
+    `useConvexConnectionState`), in Convex's exact shape; replication's own states reach only the
+    package's adapters (devtools), but for the two facts Convex has no word for, published beside
+    it: the deployment's wire contract (Protocol) and the failure replication ended by (Failed).
   from: [principles.Convex]
 
 States:
@@ -55,8 +56,11 @@ Hosts:
     current state first and then each change of a fact, the oldest request's wall time among them
     (`Date?` in Swift, `Instant?` in Kotlin); it is reported, never waited on or decided by. The
     socket's facts follow any client's state callback; the writes in flight come from the store's own
-    client alone.
-  from: [Facts, Inflight, principles.Events]
+    client alone. Beside it each publishes the deployment's wire contract (`watchProtocol`,
+    `protocolFlow`) and the failure replication ended by (`watchFailure`, a `ClientError` of
+    `EmbeddedError` or nil; `failureFlow`, a `ClientException.EmbeddedException` or null), each the
+    current value first and then each change, as the core's `status` reports them.
+  from: [Facts, Inflight, Protocol, Failed, principles.Events]
 
 Paused:
   rule: >-
@@ -75,6 +79,19 @@ Protocol:
     `watchProtocol`; `protocolFlow`), the current value first, and it is reported, never waited on
     or decided by.
   from: [Derived, sync/replication.Mismatch, principles.Events]
+
+Failed:
+  rule: >-
+    The status carries the failure replication ended by (sync/replication.yaml, Terminal) from the
+    turn it ends until the event that starts it again, the network coming back up or the host's next
+    `start`, never a clock; a mismatch is Protocol's, and a stopped replication carries none. Its
+    code is the connection state's: the failure's own where the store's codes name one
+    (`EMBEDDED_INVARIANT` for a fault of the driver's own) and `EMBEDDED_REPLICATION` for the rest.
+    Every host publishes it beside `ConnectionState` (`failure`, `subscribeToFailure`;
+    `watchFailure`; `failureFlow`), the current value first and then each change, so the
+    application can show its user that sync stopped; it is reported, never waited on or decided
+    by, and the hosted watches still answer from the store (queries/watches.yaml, Faulted).
+  from: [Derived, Convex, sync/replication.Terminal, queries/watches.Faulted, principles.Events]
 
 Unsaved:
   rule: >-

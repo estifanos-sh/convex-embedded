@@ -225,6 +225,18 @@ public class ConvexClient {
   public func watchProtocol() -> AnyPublisher<ProtocolState, Never> {
     return webSocketStateAdapter.protocolState.eraseToAnyPublisher()
   }
+
+  /// Publishes the failure replication ended by, nil while none holds, the current value first.
+  ///
+  /// The failure is a ``ClientError/EmbeddedError(msg:code:refusal:)`` whose `code` is
+  /// ``EmbeddedErrorCode/invariant`` for a fault of the driver's own and
+  /// ``EmbeddedErrorCode/replication`` for an answer of the deployment's the device cannot take.
+  /// It holds until the network comes back up or replication starts again, never on a clock
+  /// (`docs/spec/sync/status.yaml, Failed`); ``watchConnectionState()`` keeps Convex's shape, and
+  /// queries still answer from the store meanwhile.
+  public func watchFailure() -> AnyPublisher<ClientError?, Never> {
+    return webSocketStateAdapter.failure.eraseToAnyPublisher()
+  }
 }
 
 /// Authentication states that can be experienced when using an ``AuthProvider`` with
@@ -640,6 +652,7 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
       hasEverConnected: false, connectionCount: 0, connectionRetries: 0, inflightMutations: 0,
       inflightActions: 0))
   let protocolState = CurrentValueSubject<ProtocolState, Never>(.current)
+  let failure = CurrentValueSubject<ClientError?, Never>(nil)
 
   init() { }
 
@@ -664,6 +677,10 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
 
   func onProtocolChange(state: ProtocolState) {
     protocolState.send(state)
+  }
+
+  func onFailureChange(failure: ClientError?) {
+    self.failure.send(failure)
   }
   
   func newPublisher() -> AnyPublisher<WebSocketState, Never> {

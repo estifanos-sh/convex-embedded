@@ -14,10 +14,11 @@ extension Image {
 
 /// Where the device's link to the deployment, its unsent writes and its peer session stand.
 enum Phase: CaseIterable {
-  case connecting, synced, syncing, offline, outdated
+  case connecting, synced, syncing, offline, outdated, stopped
 
   @MainActor static func of(_ connection: Connection) -> Phase {
     if connection.outdated { return .outdated }
+    if connection.failure != nil { return .stopped }
     switch connection.link {
     case .online: return connection.pending ? .syncing : .synced
     case .offline: return .offline
@@ -32,6 +33,7 @@ enum Phase: CaseIterable {
     case .syncing: "Syncing"
     case .offline: "Offline"
     case .outdated: "Update to keep syncing"
+    case .stopped: "Sync stopped"
     }
   }
 
@@ -40,7 +42,7 @@ enum Phase: CaseIterable {
     case .connecting, .syncing: Icon.syncing.symbol
     case .synced: Icon.synced.symbol
     case .offline: Icon.offline.symbol
-    case .outdated: Icon.refused.symbol
+    case .outdated, .stopped: Icon.refused.symbol
     }
   }
 
@@ -49,7 +51,7 @@ enum Phase: CaseIterable {
     case .connecting, .syncing: Theme.statusSyncing
     case .synced: Theme.statusSynced
     case .offline: Theme.statusOffline
-    case .outdated: Theme.statusRejected
+    case .outdated, .stopped: Theme.statusRejected
     }
   }
 }
@@ -86,16 +88,26 @@ struct StatusGlyph: View {
       .animation(.easeOut(duration: Theme.motionQuick), value: phase)
       .animation(.easeOut(duration: Theme.motionQuick), value: linked)
     }
-    .accessibilityLabel(Self.spoken(phase, linked: linked, unsent: connection.unsent))
+    .accessibilityLabel(
+      Self.spoken(phase, linked: linked, unsent: connection.unsent, failure: connection.failure))
     .popover(isPresented: $shown) {
       StatusDetail(connection: connection, session: session)
         .presentationCompactAdaptation(.popover)
     }
   }
 
-  static func spoken(_ phase: Phase, linked: Int, unsent: Int) -> String {
-    [phase.label, linked > 0 ? Self.linked(linked) : nil, phase == .offline ? Self.unsent(unsent) : nil]
-      .compactMap { $0 }.joined(separator: ", ")
+  static func spoken(_ phase: Phase, linked: Int, unsent: Int, failure: ClientError?) -> String {
+    [
+      phase.label, Self.code(failure), linked > 0 ? Self.linked(linked) : nil,
+      phase == .offline || phase == .stopped ? Self.unsent(unsent) : nil,
+    ]
+    .compactMap { $0 }.joined(separator: ", ")
+  }
+
+  /// The code sync stopped by, as the failure carries it.
+  static func code(_ failure: ClientError?) -> String? {
+    guard case .EmbeddedError(_, let code, _)? = failure else { return nil }
+    return code.rawValue
   }
 
   static func linked(_ count: Int) -> String {
@@ -120,6 +132,15 @@ private struct StatusDetail: View {
         Text(phase.label).font(.figtree(Theme.sizeLabel, .medium))
       } icon: {
         Image(systemName: phase.symbol).foregroundStyle(phase.tone)
+      }
+      if case .EmbeddedError(let message, let code, _)? = connection.failure {
+        Text(code.rawValue)
+          .font(.system(size: Theme.sizeFootnote, design: .monospaced))
+          .foregroundStyle(Theme.statusRejected)
+          .textSelection(.enabled)
+        Text(message)
+          .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
       Text(Self.explain(phase, unsent: connection.unsent))
         .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
@@ -146,6 +167,7 @@ private struct StatusDetail: View {
     case .synced: "Every edit on this device has reached the deployment."
     case .connecting: "Reaching the deployment."
     case .outdated: "The deployment runs a newer version. Update the app to keep syncing."
+    case .stopped: "\(StatusGlyph.unsent(unsent)). Edits continue here; sync resumes when the network returns or the app reopens."
     }
   }
 }

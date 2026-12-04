@@ -4,33 +4,47 @@ import { memo, useSyncExternalStore, type ReactElement } from "react";
 
 import { Icon } from "./icon";
 import { paused, peers } from "./lib/client";
+import { useFailure } from "./lib/failure";
 import { useProtocol } from "./lib/protocol";
 
 /** Where the device stands with the deployment, as the pill says it. */
-type Link = "synced" | "syncing" | "offline" | "connecting" | "outdated";
+type Link = "synced" | "syncing" | "offline" | "connecting" | "outdated" | "stopped";
 
 /**
  * The sync status: the deployment link from Convex's `ConnectionState`, the writes still to send,
  * and the devices this one is linked to directly (`Session.state()`), as a glyph and a word whose
- * popover says the rest, a wait to sign in among it. A peer's edit looks like any edit.
+ * popover says the rest, a wait to sign in among it, and the code sync stopped by
+ * (`client.failure()`). A peer's edit looks like any edit.
  */
 export function Pill(): ReactElement {
   const connection = useConvexConnectionState();
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";
+  const failure = useFailure();
   const unsent = connection.inflightMutations;
   const link: Link = outdated
     ? "outdated"
-    : connection.isWebSocketConnected
-      ? unsent > 0
-        ? "syncing"
-        : "synced"
-      : connection.hasEverConnected || connection.connectionRetries > 0
-        ? "offline"
-        : "connecting";
+    : failure !== null
+      ? "stopped"
+      : connection.isWebSocketConnected
+        ? unsent > 0
+          ? "syncing"
+          : "synced"
+        : connection.hasEverConnected || connection.connectionRetries > 0
+          ? "offline"
+          : "connecting";
   const waiting = useSyncExternalStore(paused.subscribe, () => paused.state) !== null;
   const links = session.kind === "open" ? session.links : 0;
-  return <Shown link={link} unsent={unsent} links={links} waiting={waiting} />;
+  return (
+    <Shown
+      link={link}
+      unsent={unsent}
+      links={links}
+      waiting={waiting}
+      code={failure?.code ?? null}
+      message={failure?.message ?? null}
+    />
+  );
 }
 
 const LABEL: Record<Link, string> = {
@@ -39,6 +53,7 @@ const LABEL: Record<Link, string> = {
   offline: "Offline",
   connecting: "Connecting",
   outdated: "Update to keep syncing",
+  stopped: "Sync stopped",
 };
 
 const GLYPH = {
@@ -47,6 +62,7 @@ const GLYPH = {
   offline: "offline",
   connecting: "syncing",
   outdated: "refused",
+  stopped: "refused",
 } as const;
 
 const Shown = memo(function Shown(props: {
@@ -54,12 +70,14 @@ const Shown = memo(function Shown(props: {
   unsent: number;
   links: number;
   waiting: boolean;
+  code: string | null;
+  message: string | null;
 }): ReactElement {
-  const { link, unsent, links, waiting } = props;
+  const { link, unsent, links, waiting, code, message } = props;
   const linked = links === 1 ? "Linked to 1 device" : `Linked to ${links} devices`;
   const label = links > 0 ? `${LABEL[link]} · ${linked}` : LABEL[link];
   const footnote =
-    link === "offline"
+    link === "offline" || link === "stopped"
       ? unsent > 0
         ? `Saved on this device · ${unsent} to send`
         : "Saved on this device"
@@ -85,6 +103,8 @@ const Shown = memo(function Shown(props: {
               <Icon name={GLYPH[link]} size={18} />
               {LABEL[link]}
             </p>
+            {code === null ? null : <p className="pillCode">{code}</p>}
+            {message === null ? null : <p className="footnote">{message}</p>}
             {footnote === null ? null : <p className="footnote">{footnote}</p>}
             {waiting ? <p className="footnote">Waiting to sign in</p> : null}
             <p className="pillPopupRow">

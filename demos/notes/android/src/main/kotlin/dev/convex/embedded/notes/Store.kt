@@ -325,6 +325,10 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
     var outdated: Boolean by mutableStateOf(false)
         private set
 
+    /** What sync stopped by, until the network returns or the app starts again (`failureFlow`). */
+    var failure: ClientException.EmbeddedException? by mutableStateOf(null)
+        private set
+
     /** Told each time the socket opens. */
     var opened: (() -> Unit)? = null
 
@@ -345,6 +349,9 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
         }
         scope.launch {
             client.protocolFlow.collect { outdated = it == ProtocolState.MISMATCHED }
+        }
+        scope.launch {
+            client.failureFlow.collect { failure = it }
         }
     }
 }

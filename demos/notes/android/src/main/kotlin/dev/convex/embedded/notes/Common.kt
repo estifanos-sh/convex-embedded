@@ -138,11 +138,13 @@ enum class Phase(val label: String, val icon: Icon) {
     Syncing("Syncing", Icon.syncing),
     Offline("Offline", Icon.offline),
     Outdated("Update to keep syncing", Icon.refused),
+    Stopped("Sync stopped", Icon.refused),
 }
 
 fun phase(connection: Connection): Phase =
     when {
         connection.outdated -> Phase.Outdated
+        connection.failure != null -> Phase.Stopped
         connection.link == Connection.Link.Online && connection.pending -> Phase.Syncing
         connection.link == Connection.Link.Online -> Phase.Synced
         connection.link == Connection.Link.Offline -> Phase.Offline
@@ -155,20 +157,24 @@ fun Phase.tone(): Color =
         Phase.Connecting, Phase.Syncing -> palette.statusSyncing
         Phase.Synced -> palette.statusSynced
         Phase.Offline -> palette.statusOffline
-        Phase.Outdated -> palette.statusRejected
+        Phase.Outdated, Phase.Stopped -> palette.statusRejected
     }
 
 /** The links the peer session holds, 0 while closed. */
 fun links(session: SessionState): Int = (session as? SessionState.Open)?.links ?: 0
 
-/** Where the writes stand in words: the phase, the devices linked, and offline what waits to send. */
+/**
+ * Where the writes stand in words: the phase, the code sync stopped by, the devices linked, and
+ * offline or stopped what waits to send.
+ */
 fun spoken(connection: Connection, session: SessionState): String {
     val shown = phase(connection)
     val linked = links(session)
     return buildList {
         add(shown.label)
+        connection.failure?.let { add(it.code.code) }
         if (linked > 0) add("Linked to $linked device${if (linked == 1) "" else "s"}")
-        if (shown == Phase.Offline) add(if (connection.unsent > 0) "Saved on this device · ${connection.unsent} to send" else "Saved on this device")
+        if (shown == Phase.Offline || shown == Phase.Stopped) add(if (connection.unsent > 0) "Saved on this device · ${connection.unsent} to send" else "Saved on this device")
     }.joinToString(" · ")
 }
 

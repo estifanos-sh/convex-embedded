@@ -266,7 +266,8 @@ function Properties(props: { page: Id<"pages">; meta: Meta; sealed: boolean }): 
 ```
 
 The status pill follows the connection with `useConvexConnectionState()`; a write the device
-committed counts in `inflightMutations` until the deployment settles it:
+committed counts in `inflightMutations` until the deployment settles it, and `client.failure()`
+says when sync stopped for good:
 
 <!-- sample: demos/notes/web/src/pill.tsx -->
 
@@ -275,16 +276,19 @@ export function Pill(): ReactElement {
   const connection = useConvexConnectionState();
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";
+  const failure = useFailure();
   const unsent = connection.inflightMutations;
   const link: Link = outdated
     ? "outdated"
-    : connection.isWebSocketConnected
-      ? unsent > 0
-        ? "syncing"
-        : "synced"
-      : connection.hasEverConnected || connection.connectionRetries > 0
-        ? "offline"
-        : "connecting";
+    : failure !== null
+      ? "stopped"
+      : connection.isWebSocketConnected
+        ? unsent > 0
+          ? "syncing"
+          : "synced"
+        : connection.hasEverConnected || connection.connectionRetries > 0
+          ? "offline"
+          : "connecting";
 ```
 
 A device-only function is a Convex function reference too, imported from its module instead of

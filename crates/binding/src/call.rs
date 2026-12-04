@@ -2683,6 +2683,7 @@ pub struct Status {
     pub inflight_mutations: u32,
     pub inflight_actions: u32,
     pub mismatched: bool,
+    pub ended: Option<Failure>,
 }
 
 impl Status {
@@ -2706,6 +2707,9 @@ impl Status {
         out.u32(self.inflight_mutations);
         out.u32(self.inflight_actions);
         out.bool(self.mismatched);
+        out.option(self.ended.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -2722,6 +2726,7 @@ impl Status {
             inflight_mutations: input.u32()?,
             inflight_actions: input.u32()?,
             mismatched: input.bool()?,
+            ended: input.option(&mut |input| Failure::decode(input))?,
         })
     }
 }
@@ -6316,6 +6321,9 @@ impl Status {
         input.u32()?;
         input.u32()?;
         input.bool()?;
+        if input.bool()? {
+            Failure::skip(input)?;
+        }
         Ok(())
     }
 }

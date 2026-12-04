@@ -94,6 +94,7 @@ class MobileConvexClient(
             var connected = false
             var state: ConnectionState? = null
             var protocolState = ProtocolState.CURRENT
+            var ended: Failure? = null
             val connection = subscriber as? ConnectionStateSubscriber
             withContext(opened.host) {
                 opened.onStatus = { status ->
@@ -117,6 +118,10 @@ class MobileConvexClient(
                         if (protocolNext != protocolState) {
                             protocolState = protocolNext
                             connection.onProtocolChange(protocolNext)
+                        }
+                        if (status.ended != ended) {
+                            ended = status.ended
+                            connection.onFailureChange(status.ended?.let { coded(it.code ?: "EMBEDDED_REPLICATION", it.message, it.refusal) })
                         }
                     }
                     if (status.isWebSocketConnected != connected) {

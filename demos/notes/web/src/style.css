@@ -964,7 +964,9 @@
   }
 
   .pill[data-link="outdated"],
-  .pill[data-link="outdated"] > .icon {
+  .pill[data-link="outdated"] > .icon,
+  .pill[data-link="stopped"],
+  .pill[data-link="stopped"] > .icon {
     color: var(--status-rejected);
   }
 
@@ -999,6 +1001,13 @@
     gap: var(--space-sm);
     width: 260px;
     padding: var(--space-md);
+    overflow-wrap: anywhere;
+  }
+
+  .pillCode {
+    color: var(--status-rejected);
+    font-family: var(--font-mono);
+    font-size: var(--type-footnote);
   }
 
   .pillPopupTitle,

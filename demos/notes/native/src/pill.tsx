@@ -1,8 +1,9 @@
+import type { EmbeddedConnectionError } from "@estifanos-sh/convex-embedded/native";
 import type { SessionState } from "@estifanos-sh/convex-embedded/peer";
 import type { ConnectionState } from "convex/browser";
 import { useConvexConnectionState } from "convex/react";
 import { useSyncExternalStore } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { client, linked } from "./client";
 import { Icon, type Meaning } from "./icon";
@@ -13,14 +14,17 @@ export interface Standing {
   readonly glyph: Meaning;
   readonly label: string;
   readonly tone: keyof Palette["status"] | "quiet";
-  /** Writes this device holds that the deployment has not answered, while offline. */
+  /** Writes this device holds that the deployment has not answered, while offline or stopped. */
   readonly unsent: number | null;
   readonly links: number;
+  /** What sync stopped by (`client.failure()`), its code shown on a press. */
+  readonly failure: EmbeddedConnectionError | null;
 }
 
 export function standing(
   connection: ConnectionState,
   protocol: "current" | "mismatched",
+  failure: EmbeddedConnectionError | null,
   session: SessionState,
 ): Standing {
   const links = session.kind === "open" ? session.links : 0;
@@ -29,8 +33,10 @@ export function standing(
     label: string,
     tone: Standing["tone"],
     unsent: number | null = null,
-  ): Standing => ({ glyph, label, tone, unsent, links });
+  ): Standing => ({ glyph, label, tone, unsent, links, failure });
   if (protocol === "mismatched") return shown("refused", "Update to keep syncing", "rejected");
+  if (failure !== null)
+    return shown("refused", "Sync stopped", "rejected", connection.inflightMutations);
   if (connection.isWebSocketConnected)
     return connection.inflightMutations === 0
       ? shown("synced", "Synced", "synced")
@@ -47,17 +53,25 @@ function useProtocol(): "current" | "mismatched" {
   );
 }
 
+function useFailure(): EmbeddedConnectionError | null {
+  return useSyncExternalStore(
+    (notify) => client.subscribeToFailure(notify),
+    () => client.failure(),
+  );
+}
+
 export function useStanding(): Standing {
   const connection = useConvexConnectionState();
   const protocol = useProtocol();
+  const failure = useFailure();
   const session = useSyncExternalStore(linked.state.subscribe, linked.state.get);
-  return standing(connection, protocol, session);
+  return standing(connection, protocol, failure, session);
 }
 
 /**
  * Where this device's writes stand: synced, syncing, offline with what it still has to send, and
  * the devices of the account it is linked to directly. The color crossfades; the words never
- * stand in for a state that has not happened.
+ * stand in for a state that has not happened. Once sync stopped, a press says its code.
  */
 export function StatusPill({ compact = false }: { compact?: boolean }) {
   const colors = usePalette();
@@ -71,12 +85,21 @@ export function StatusPill({ compact = false }: { compact?: boolean }) {
   const linkedLabel =
     state.links === 0 ? null : `Linked to ${state.links} device${state.links === 1 ? "" : "s"}`;
   const spoken = [state.label, linkedLabel].filter((part) => part !== null).join(", ");
+  const { failure } = state;
+  const explain =
+    failure === null
+      ? undefined
+      : () => Alert.alert(state.label, `${failure.code}\n\n${failure.message}`);
   return (
-    <View
+    <Pressable
+      accessibilityHint={failure === null ? undefined : "Shows why sync stopped"}
       accessibilityLabel={spoken}
       accessibilityLiveRegion="polite"
-      accessibilityRole="text"
+      accessibilityRole={failure === null ? "text" : "button"}
       accessible
+      disabled={failure === null}
+      onLongPress={explain}
+      onPress={explain}
       style={[styles.pill, { backgroundColor: fill }]}
     >
       <Icon color={ink} medium name={state.glyph} size={icon.sm} />
@@ -91,14 +114,18 @@ export function StatusPill({ compact = false }: { compact?: boolean }) {
           </Text>
         </>
       )}
-    </View>
+    </Pressable>
   );
 }
 
-/** What the standing says in words: its label, the devices linked, and offline what waits to send. */
+/**
+ * What the standing says in words: its label, the code sync stopped by, the devices linked, and
+ * offline or stopped what waits to send.
+ */
 export function spoken(state: Standing): string {
   return [
     state.label,
+    state.failure?.code ?? null,
     state.links === 0 ? null : `Linked to ${state.links} device${state.links === 1 ? "" : "s"}`,
     state.unsent === null ? null : kept(state.unsent),
   ]

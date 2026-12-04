@@ -92,6 +92,11 @@ Beside `convex-swift`'s API the client has:
 - `watchProtocol()`, a publisher of `ProtocolState` (`.current` or `.mismatched`), the current value
   first: `.mismatched` while the deployment is of another wire contract, so the app can ask its user
   to [update](/guide/updates#asking-users-to-update).
+- `watchFailure()`, a publisher of `ClientError?`, the current value first: the
+  `.EmbeddedError` replication stopped by (`code` `.invariant` for a fault of the sync driver's
+  own, `.replication` for an answer of the deployment's the device cannot take), nil once the
+  network comes back up or the client starts again, never on a timer. Queries keep answering from
+  the store meanwhile ([connection state](/guide/client#connection-state)).
 
 The core runs on its own thread; the socket and file transfers are URLSession's.
 

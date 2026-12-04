@@ -66,7 +66,7 @@ import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
-import type { Protocol } from "../../../../docs/spec/sync/status.yaml";
+import type { Failed, Protocol } from "../../../../docs/spec/sync/status.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
 import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -203,6 +203,7 @@ export class EmbeddedClient implements QuerySource {
       replication: Object.freeze({ status: "disabled" } as const),
       session: IDLE_SESSION,
       protocol: "current",
+      failure: null,
     }),
     true,
   );
@@ -214,6 +215,7 @@ export class EmbeddedClient implements QuerySource {
   private readonly keys = new Signal<KeysReport | undefined>(undefined);
   private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
   private readonly protocolState = new Signal<ProtocolState>("current", true);
+  private readonly failureState = new Signal<EmbeddedConnectionError | null>(null, true);
   /** The token the provider set now last returned, as `getAuth` reads it. */
   private held: string | undefined;
   private readonly queries = new Queries(this);
@@ -313,6 +315,22 @@ export class EmbeddedClient implements QuerySource {
   /** Calls `cb` with each next {@link ProtocolState}; returns the unsubscriber. */
   subscribeToProtocol(cb: (protocol: ProtocolState) => void): () => void {
     return this.ended ? () => undefined : this.protocolState.subscribe(cb);
+  }
+
+  /**
+   * The failure replication ended by, or `null`: its typed code (`EMBEDDED_INVARIANT` for a fault
+   * of the driver's own, `EMBEDDED_REPLICATION` for an answer of the deployment's the device cannot
+   * take) and its words. It holds until the event that starts replication again, the network
+   * coming back up or the host's next start ({@link Failed}); `connectionState()` keeps Convex's
+   * shape, and local reads and writes go on meanwhile.
+   */
+  failure(): EmbeddedConnectionError | null {
+    return this.failureState.get();
+  }
+
+  /** Calls `cb` with each next {@link failure}; returns the unsubscriber. */
+  subscribeToFailure(cb: (failure: EmbeddedConnectionError | null) => void): () => void {
+    return this.ended ? () => undefined : this.failureState.subscribe(cb);
   }
 
   /** The deployment's URL; a device-only client has none and refuses `EMBEDDED_OFFLINE`. */
@@ -753,6 +771,7 @@ export class EmbeddedClient implements QuerySource {
       replication: { status: "closed" },
       session: IDLE_SESSION,
       protocol: "current",
+      failure: null,
     });
     for (const watch of this.watches) watch.end();
     // A runner whose open failed was never adopted, so nothing but this close reaches it.
@@ -1087,12 +1106,14 @@ export class EmbeddedClient implements QuerySource {
     const replication = frame.replication ?? current.replication;
     const session = frame.session ?? current.session;
     const protocol = frame.protocol ?? current.protocol;
+    const failure = frame.failure === undefined ? current.failure : frame.failure;
     if (this.ended && (local.status !== "closed" || replication.status !== "closed")) return;
     const next = Object.freeze({
       local: Object.freeze(local),
       replication: Object.freeze(replication),
       session: Object.freeze(session),
       protocol,
+      failure,
     });
     if (!RuntimeValue.equal(current, next)) this.state.write(next);
   }
@@ -1139,10 +1160,11 @@ export class EmbeddedClient implements QuerySource {
 
   /** Writes Convex's view of the connection where one of its facts moved. */
   private converge(): void {
-    const { session, protocol } = this.state.get();
+    const { session, protocol, failure } = this.state.get();
     const next = convexState(session);
     if (JSON.stringify(next) !== JSON.stringify(this.convex.get())) this.convex.write(next);
     if (protocol !== this.protocolState.get()) this.protocolState.write(protocol);
+    if (!RuntimeValue.equal(failure, this.failureState.get())) this.failureState.write(failure);
   }
 
   /**

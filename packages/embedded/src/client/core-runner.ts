@@ -8,6 +8,7 @@ import { Change, type Commit } from "./change";
 import {
   failed,
   protocolState,
+  failureState,
   replicationState,
   sessionState,
   type ConnectionFrame,
@@ -102,6 +103,7 @@ export class CoreRunner implements Runner {
           replication: replicationState(status),
           session: sessionState(status),
           protocol: protocolState(status),
+          failure: failureState(status),
         }),
       ),
       store.remote.turned((tick) => this.turn(tick)),

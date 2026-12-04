@@ -8,7 +8,7 @@ import {
 import type { KeysReport, Logged, Status } from "../storage/call";
 import type { Peers, Shared } from "../storage/peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
-import type { Facts, Protocol } from "../../../../docs/spec/sync/status.yaml";
+import type { Facts, Failed, Protocol } from "../../../../docs/spec/sync/status.yaml";
 
 /**
  * Current state of the device-local runtime and durable store.
@@ -48,6 +48,7 @@ export interface EmbeddedConnectionState {
   readonly replication: EmbeddedReplicationConnectionState;
   readonly session: SessionState;
   readonly protocol: ProtocolState;
+  readonly failure: EmbeddedConnectionError | null;
 }
 
 /** Whether the deployment speaks this build's wire contract ({@link Protocol}). */
@@ -119,6 +120,7 @@ export interface ConnectionFrame {
   readonly replication?: EmbeddedReplicationConnectionState;
   readonly session?: SessionState;
   readonly protocol?: ProtocolState;
+  readonly failure?: EmbeddedConnectionError | null;
   readonly refused?: readonly Refused[];
   readonly logs?: readonly Heard[];
   readonly shared?: Shared;
@@ -171,6 +173,13 @@ export function sessionState(status: Status): SessionState {
 /** The deployment's {@link ProtocolState} the core's `status` reports. */
 export function protocolState(status: Status): ProtocolState {
   return status.mismatched ? "mismatched" : "current";
+}
+
+/** The failure replication ended by, until the event that clears it ({@link Failed}). */
+export function failureState(status: Status): EmbeddedConnectionError | null {
+  return status.ended === undefined
+    ? null
+    : connectionError(embeddedFailure(status.ended), "EMBEDDED_REPLICATION");
 }
 
 export function connectionError(

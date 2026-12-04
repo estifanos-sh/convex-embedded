@@ -262,6 +262,7 @@ private actor Opening {
         var connected = false
         var state: ConnectionState?
         var protocolState = ProtocolState.current
+        var failure: ClientError?
         let connection = subscriber as? ConnectionStateSubscriber
         device.run {
           device.onStatus = { status in
@@ -275,6 +276,11 @@ private actor Opening {
               if protocolNext != protocolState {
                 protocolState = protocolNext
                 connection.onProtocolChange(state: protocolNext)
+              }
+              let failureNext = status.ended.map(MobileConvexClient.internalError)
+              if failureNext != failure {
+                failure = failureNext
+                connection.onFailureChange(failure: failureNext)
               }
             }
             if status.isWebSocketConnected != connected {

@@ -110,6 +110,7 @@ public protocol WebSocketStateSubscriber: AnyObject {
 protocol ConnectionStateSubscriber: WebSocketStateSubscriber {
   func onConnectionStateChange(state: ConnectionState)
   func onProtocolChange(state: ProtocolState)
+  func onFailureChange(failure: ClientError?)
 }
 
 /// The client ``ConvexClient`` marshals its calls to: JSON text in, JSON text out.
