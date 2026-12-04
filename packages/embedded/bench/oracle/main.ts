@@ -802,10 +802,11 @@ const asFound = async (): Promise<boolean> => {
 };
 
 /** `faulted`: a settle's write of a row showing a held field throwing a stale snapshot three times,
- * then an invariant, neither refusing the row's data ({@link Replay.faulted}). */
+ * then an invariant, then a bug in its render before the write, none refusing the row's data
+ * ({@link Replay.faulted}). */
 const faulted = async (): Promise<boolean> => {
   let held = true;
-  for (const fault of ["stale", "invariant"] as const) {
+  for (const fault of ["stale", "invariant", "bug"] as const) {
     const replay = new Replay(1);
     const ran = await replay.faulted(fault);
     held &&= ran.failure === undefined;

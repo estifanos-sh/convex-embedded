@@ -598,10 +598,12 @@ const loggedAnswerValidator = () =>
 const ensureDeferred = ({
   effects,
   fields,
-}: Pick<Infer<ReturnType<typeof pushedValidator>>, "effects" | "fields">): void => {
+  beyond,
+}: Pick<Infer<ReturnType<typeof pushedValidator>>, "effects" | "fields" | "beyond">): void => {
   const rows = new Set(fields.map(({ owner }) => `${owner.table}\u0000${owner.rowId}`));
   if (
     rows.size > 1 ||
+    beyond !== undefined ||
     (effects !== undefined &&
       (effects.inserts !== "" ||
         effects.schedules.length > 0 ||
@@ -1474,9 +1476,11 @@ const tried = (error: unknown, rows: number): unknown => {
 };
 
 /** {@link Slice}: a held field of the row folded through `cut` over `slice`, or, without one, over
- * the rows its own fold reads; under `refused` its record at the cut flipped with that code. */
+ * the rows its own fold reads; under `refused` its record at the cut flipped with that code. The
+ * `store` is the row's, shared by its held fields, so what it reads once a row (`narrowed`, which
+ * `Meter.NARROWED` charges once a row) it reads once. */
 const holding = async (
-  ctx: MutationCtx,
+  store: ConvexStore,
   { table, rowId }: { table: string; rowId: string },
   field: string,
   { name, kind, value, rest, entry }: Handed,
@@ -1484,7 +1488,7 @@ const holding = async (
   slice?: { rows: readonly Doc<"chunkRows">[]; more: boolean },
   refused?: string,
 ): Promise<Kept> => {
-  const folded = await new Folding(new ConvexStore(ctx)).run(
+  const folded = await new Folding(store).run(
     {
       field,
       table,
@@ -1692,6 +1696,7 @@ const settled = async (
   }
   const more = stopped || upTo < snapshot;
   const folded: Kept[] = [];
+  const store = new ConvexStore(ctx);
   for (const [ref, name] of held) {
     const hold = holds.get(name);
     if (hold === undefined)
@@ -1700,7 +1705,7 @@ const settled = async (
       Log.order(Log.past(a), Log.past(b)),
     );
     folded.push(
-      await holding(ctx, args, ref, hold, cut, { rows: read, more }).catch((error: unknown) => {
+      await holding(store, args, ref, hold, cut, { rows: read, more }).catch((error: unknown) => {
         throw tried(error, rows);
       }),
     );
@@ -1811,11 +1816,12 @@ export const flip = mutation({
     }
     const handed = new Map((holds ?? []).map((each) => [each.name, each]));
     const folded: Kept[] = [];
+    const store = new ConvexStore(ctx);
     for (const [field, name] of end === undefined ? [] : held) {
       const hold = handed.get(name);
       if (hold === undefined || end === undefined) continue;
       folded.push(
-        await holding(ctx, { table, rowId }, field, hold, end, undefined, refused).catch(
+        await holding(store, { table, rowId }, field, hold, end, undefined, refused).catch(
           (error: unknown) => {
             throw tried(error, 1);
           },

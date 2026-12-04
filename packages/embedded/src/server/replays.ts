@@ -10,6 +10,7 @@ import type {
 } from "convex/server";
 
 import { Meter, type Opened } from "../component/meter";
+import type { Beyond } from "../component/pushed";
 import { type Cut } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import { Tail, type Tailed } from "../component/sequenced/tail";
@@ -474,7 +475,9 @@ export class Replays {
     );
     const joined = run.joined;
     await run.close();
+    const beyond = Replays.#beyond(capture, run);
     const rendering =
+      beyond !== undefined ||
       this.#rendering(capture, verdicts, replay.heads ?? [], run, joined) ||
       unheld.length > 0 ||
       starts.length > 0;
@@ -548,6 +551,7 @@ export class Replays {
         }),
       ),
       rendering,
+      ...(beyond === undefined ? {} : { beyond }),
       fence: Paged.encode(
         rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
       ),
@@ -775,6 +779,19 @@ export class Replays {
     return new Map(merges.map((verdict, at) => [verdict, cuts[at] ?? []]));
   }
 
+  /** {@link Deferred}: what the record did beyond its collaborative fields that its push's effects
+   * do not carry, which the component's check of a deferred record reads; none where it did none. */
+  static #beyond(this: void, capture: Capture, run: Run): Beyond | undefined {
+    let plain = 0;
+    let deleted = 0;
+    for (const touched of capture.ledger.rows()) {
+      if (touched.deleted) deleted += 1;
+      else if (touched.plain && touched.changed && !touched.inserted) plain += 1;
+    }
+    const beyond = { plain, deleted, files: run.files.count, removed: run.removed };
+    return plain + deleted + beyond.files + beyond.removed === 0 ? undefined : beyond;
+  }
+
   /** {@link Deferred}: a record defers only where one row's collaborative fields are its whole
    * effect and it neither writes at head nor holds that row. */
   #rendering(
@@ -788,8 +805,7 @@ export class Replays {
       joined ||
       run.revisions.named().length > 0 ||
       run.schedules.count > 0 ||
-      run.uploads.count > 0 ||
-      run.files.count > 0
+      run.uploads.count > 0
     )
       return true;
     const rows = new Set<string>();
@@ -799,8 +815,7 @@ export class Replays {
     }
     for (const { table, rowId } of heads) rows.add(memberKey(table, rowId));
     if (rows.size > 1) return true;
-    for (const { inserted, deleted, plain, changed } of capture.ledger.rows())
-      if (inserted || deleted || (plain && changed)) return true;
+    for (const { inserted } of capture.ledger.rows()) if (inserted) return true;
     return false;
   }
 

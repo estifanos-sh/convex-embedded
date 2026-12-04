@@ -396,9 +396,8 @@ export class Settle {
               : [{ field, name, value: read.value, seen: read.seen, cuts }];
           }),
           shown,
-        ).catch((error: unknown) => {
-          throw Object.keys(shown).length === 0 ? error : Settle.#written(error, folded.rows);
-        });
+          folded.rows,
+        );
         return {
           kind: "folded",
           more: folded.more,
@@ -554,15 +553,16 @@ export class Settle {
   }
 
   /** {@link Wedged}: the row's write carrying a held field's value failed on its data, as the flip
-   * that narrows the row's slice: the application's validator or a Convex limit refusing the row,
-   * or a typed refusal of it. A stale snapshot goes on as it is, for its retry, and an invariant or
-   * any other code for the row's wedge. */
-  static #written(this: void, error: unknown, rows: number): unknown {
+   * that narrows the row's slice: a typed refusal of the row, or, `judged` where Convex's own write
+   * threw it, the application's validator or a Convex limit refusing it, which Convex throws as a
+   * plain `Error`. A plain `Error` thrown anywhere else is a bug, and goes on as it is with a stale
+   * snapshot, for its retry, and an invariant or any other code, for the row's wedge. */
+  static #written(this: void, error: unknown, rows: number, judged: boolean): unknown {
     const typed = error instanceof EmbeddedError || error instanceof ConvexError;
     const code = error instanceof EmbeddedError ? error.code : Settle.#code(error);
     const refused = typed
       ? code === LIMIT || code === "EMBEDDED_INVALID_ARGUMENT"
-      : error instanceof Error;
+      : judged && error instanceof Error;
     return refused ? new ConvexError({ code: LIMIT, embeddedFlip: true, rows }) : error;
   }
 
@@ -704,7 +704,9 @@ export class Settle {
   }
 
   /** {@link Settled}, {@link Shown}: the row written once for every field the fold moved; a fold
-   * that leaves a field's value as it is writes nothing of it ({@link Unmoved}). */
+   * that leaves a field's value as it is writes nothing of it ({@link Unmoved}). Where the write
+   * carries a held field's value, only the write and its measure may refuse the row's data over
+   * `rows` ({@link Wedged}). */
   static async #render(
     this: void,
     ctx: Ctx,
@@ -719,7 +721,8 @@ export class Settle {
       seen: string;
       cuts: readonly Cut[];
     }[],
-    shown: Readonly<Record<string, Value>> = {},
+    shown: Readonly<Record<string, Value>>,
+    rows: number,
   ): Promise<{ field: string; digest: string }[]> {
     const digests: { field: string; digest: string }[] = [];
     const patch: Record<string, Value | undefined> = { ...shown };
@@ -734,9 +737,16 @@ export class Settle {
       if (value === undefined) delete patched[name];
       else patched[name] = value;
     }
-    if (digests.length === 0 && Object.keys(shown).length === 0) return digests;
-    bounded(patched, id.length);
-    await ctx.db.patch(table, id, patch);
+    const holds = Object.keys(shown).length > 0;
+    if (digests.length === 0 && !holds) return digests;
+    try {
+      bounded(patched, id.length);
+    } catch (error) {
+      throw holds ? Settle.#written(error, rows, false) : error;
+    }
+    await ctx.db.patch(table, id, patch).catch((error: unknown) => {
+      throw holds ? Settle.#written(error, rows, true) : error;
+    });
     return digests;
   }
 }

@@ -1710,9 +1710,10 @@ export class Replay {
    * fault that refuses no data (docs/spec/fields/log.yaml, Wedged): a stale snapshot three times,
    * which the settle retries at its slice until the write lands, flipping nothing; or an
    * invariant, which wedges the row, its control recording `EMBEDDED_INVARIANT`, and flips nothing
-   * either, for no record's data was refused.
+   * either, for no record's data was refused; or a bug, a `TypeError` the render throws before the
+   * row's write, which wedges the row the same way.
    */
-  async faulted(fault: "stale" | "invariant"): Promise<Faulted> {
+  async faulted(fault: "stale" | "invariant" | "bug"): Promise<Faulted> {
     return await this.#quiet(async () => {
       let thrown = 0;
       let wedged: string | undefined;
@@ -1729,11 +1730,13 @@ export class Replay {
             key,
             () => {
               thrown += 1;
+              if (fault === "bug") return new TypeError(`${key}'s render read a missing value`);
               return fault === "stale"
                 ? hostedError(EMBEDDED_SNAPSHOT_STALE, `${key} moved since`)
                 : hostedError("EMBEDDED_INVARIANT", `${key}'s render broke`);
             },
             fault === "stale" ? 3 : 1,
+            fault === "bug" ? "render" : "write",
           );
           if (fault === "stale") {
             await this.#settle();
@@ -1742,7 +1745,7 @@ export class Replay {
             return;
           }
           const { runs } = await this.#registry.drain(JOBS);
-          this.#say(`after the invariant, ${runs} job(s)`);
+          this.#say(`after the ${fault}, ${runs} job(s)`);
           const control = this.#store
             .docs("rowControls")
             .find((each) => each.table === App.TABLE && each.rowId === id);
@@ -1750,9 +1753,9 @@ export class Replay {
           const code: unknown = Reflect.get(Object(failure), "code");
           wedged = typeof code === "string" ? code : undefined;
           if (flipped() > 0)
-            this.#fail("refused", `an invariant under ${key}'s render flipped a record`);
+            this.#fail("refused", `the ${fault} under ${key}'s render flipped a record`);
           if (wedged !== "EMBEDDED_INVARIANT")
-            this.#fail("threw", `an invariant under ${key}'s render left the row unwedged`);
+            this.#fail("threw", `the ${fault} under ${key}'s render left the row unwedged`);
         });
         return { thrown, flipped: flipped(), ...(wedged === undefined ? {} : { wedged }) };
       } catch (error) {
@@ -1770,12 +1773,13 @@ export class Replay {
 
   /** {@link lagged}'s row `key`: a device's insert settled and a hosted write of `props` to `x`;
    * then the device's view of `body` to write over it, and another device's blind write of `props`
-   * to `p` its push defers, whose settle's write of the row throws `refusal` `times` times, and
-   * its write of `z` over it. */
+   * to `p` its push defers, whose settle throws `refusal` `times` times, at its `site`: the row's
+   * write, or the render's measure of the row before it; and its write of `z` over it. */
   async #lag(
     key: string,
     refusal: () => string | Error = () => "Value does not match validator.",
     times = 1,
+    site: "write" | "render" = "write",
   ): Promise<{ id: string; ref: string; held: HeldSent[]; body: string }> {
     const local = this.#local();
     this.#counter += 1;
@@ -1823,22 +1827,38 @@ export class Replay {
     // its fold, and its settle narrows the slice (docs/spec/fields/log.yaml, Slice): until
     // the next fold, no fold holds a push's or hosted run's own row.
     let refused = 0;
-    this.#store.validator = (table, doc) => {
-      if (
-        table !== App.TABLE ||
-        doc.key !== key ||
-        Values.text(Values.get(Registry.value(doc.props ?? null), "a")) !== "p"
-      )
-        return undefined;
-      refused += 1;
-      return refusal();
-    };
-    for (let steps = 0; refused < times; steps += 1) {
-      if (steps >= JOBS_A_ROW) this.#fail("threw", `no settle of ${key}'s props failed`);
-      const failed = await this.#registry.step();
-      if (failed !== undefined) this.#fail("threw", `a settle failed whole: ${failed}`);
+    const poisoned = (doc: Record<string, unknown>): boolean =>
+      doc.key === key && Values.text(Values.get(Registry.value(doc.props ?? null), "a")) === "p";
+    const measure = DocumentSize.measure.bind(DocumentSize);
+    if (site === "write")
+      this.#store.validator = (table, doc) => {
+        if (table !== App.TABLE || !poisoned(doc)) return undefined;
+        refused += 1;
+        return refusal();
+      };
+    // The render's own code failing before the row's write, as a bug would: the settle's measure of
+    // the row it is about to write throws (docs/spec/fields/log.yaml, Wedged).
+    else
+      Reflect.set(
+        DocumentSize,
+        "measure",
+        (row: Record<string, unknown>, id: number, own?: number) => {
+          if (!poisoned(row)) return measure(row, id, own);
+          refused += 1;
+          const thrown = refusal();
+          throw typeof thrown === "string" ? new TypeError(thrown) : thrown;
+        },
+      );
+    try {
+      for (let steps = 0; refused < times; steps += 1) {
+        if (steps >= JOBS_A_ROW) this.#fail("threw", `no settle of ${key}'s props failed`);
+        const failed = await this.#registry.step();
+        if (failed !== undefined) this.#fail("threw", `a settle failed whole: ${failed}`);
+      }
+    } finally {
+      this.#store.validator = undefined;
+      Reflect.set(DocumentSize, "measure", measure);
     }
-    this.#store.validator = undefined;
     this.#say(`${key}'s props: its settle's write of the row threw ${refused} time(s)`);
     await this.#push(
       [

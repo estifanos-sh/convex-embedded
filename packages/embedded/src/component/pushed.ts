@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
 import { effectsValidator, epochValidator, settledValidator } from "./sequenced/answers";
 import { envelopeValidator } from "./sequenced/claim";
@@ -6,6 +6,7 @@ import { cutValidator } from "./sequenced/cut";
 import { positionsValidator } from "./sequenced/lineage";
 import { tailValidator } from "./sequenced/tail";
 import { pagedValidator } from "../server/paged";
+import type { Deferred } from "../../../../docs/spec/fields/log.yaml";
 
 export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
@@ -13,6 +14,13 @@ export const ownerValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), name: v.string() });
 
 export const stepValidator = () => v.object({ digest: v.string(), row: v.optional(v.bytes()) });
+
+/** {@link Deferred}: what a record did beyond its collaborative fields that its effects
+ * do not carry: the rows whose plain fields it changed, the rows it deleted, the files it stored,
+ * and the scheduled functions it cancelled and files it deleted. */
+export const beyondValidator = () =>
+  v.object({ plain: v.number(), deleted: v.number(), files: v.number(), removed: v.number() });
+export type Beyond = Infer<ReturnType<typeof beyondValidator>>;
 
 const writeValidator = () =>
   v.object({
@@ -78,6 +86,7 @@ export const pushedValidator = () =>
     seq: v.number(),
     fields: v.array(writeValidator()),
     rendering: v.boolean(),
+    beyond: v.optional(beyondValidator()),
     fence: pagedValidator(rowValidator()),
     bump: pagedValidator(rowValidator()),
     adopted: v.array(

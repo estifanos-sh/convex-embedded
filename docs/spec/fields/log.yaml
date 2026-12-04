@@ -100,7 +100,8 @@ Deferred:
   rule: >-
     A record defers the rows its collaborative fields name only when they are its whole effect and
     lie in one row: it writes no plain field and no collaborative field of another row, inserts or
-    deletes no row, schedules nothing and makes no upload or file; and even then not where it writes
+    deletes no row, schedules or cancels nothing, and makes no upload and stores or deletes no
+    file; and even then not where it writes
     at head, names a revision, or its transaction holds the row: read it, by a query that handed it,
     by a `get` the stale snapshot did not answer (Snapshot), or by a nested call in the transaction,
     whose reads the run never sees and Convex joins to its caller's, a nested query on the stale
@@ -2030,7 +2031,10 @@ Wedged:
     among them, so a throw there that refuses the row's data (the application's validator refusing the
     folded value, a Convex limit, a typed refusal) narrows the row's slice, while a stale snapshot
     there retries the settle as a fold's does and an invariant wedges the row, for neither is the
-    record's data and a narrowed slice would flip a write no data refused; the row's write failing
+    record's data and a narrowed slice would flip a write no data refused. Only the write itself,
+    and its measure against Convex's limits, refuses that data: a plain `Error` the render throws
+    before it is the code's own bug, never the record's, and wedges the row as an invariant does;
+    the row's write failing
     ends as a fold's failure does (sync/reset.md, Folded). A settle that reads the same pair exits, with no retry and no spin;
     what ends the wait is a deploy that changes either digest, after which the field's next write, a
     device's push or a hosted write, wakes a settle that folds again. A device's call waiting at its

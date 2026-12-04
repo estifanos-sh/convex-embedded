@@ -89,6 +89,7 @@ export class Run {
   readonly #checkpoints: Checkpoints;
   /** {@link Framed}: how many times the run called each application mutation. */
   readonly #counted = new Map<string, number>();
+  #removed = 0;
   /**
    * {@link Carried}: the record was pushed by another device than its author's, whose request
    * metadata is that device's, so the run answers it null ({@link Members}).
@@ -179,6 +180,11 @@ export class Run {
           ? EntropyStream.seeded(clock.randomSeed)
           : new EntropyStream(joining.entropy);
     if (joining !== undefined) this.#hold(joining.counters);
+  }
+
+  /** {@link Deferred}: how many scheduled functions the run cancelled and files it deleted. */
+  get removed(): number {
+    return this.#removed;
   }
 
   /** How far the run and its nested calls have counted what they wrote and made. */
@@ -409,7 +415,10 @@ export class Run {
           this.schedules.noted(turn.after(() => ctx.scheduler.runAfter(delay, reference, ...args))),
         runAt: (at, reference, ...args) =>
           this.schedules.noted(turn.after(() => ctx.scheduler.runAt(at, reference, ...args))),
-        cancel: (id) => turn.after(() => ctx.scheduler.cancel(id)),
+        cancel: (id) => {
+          this.#removed += 1;
+          return turn.after(() => ctx.scheduler.cancel(id));
+        },
       },
       storage: {
         generateUploadUrl: () =>
@@ -419,11 +428,13 @@ export class Run {
         get: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.get(id)),
         store: (blob: Blob, options?: { sha256?: string }) =>
           turn.after(() => this.files.store(blob, options)),
-        delete: (id: GenericId<"_storage">) =>
-          turn.after(async () => {
+        delete: (id: GenericId<"_storage">) => {
+          this.#removed += 1;
+          return turn.after(async () => {
             await ctx.storage.delete(id);
             await ctx.runMutation(installation.component.protocol.forget, { storageId: id });
-          }),
+          });
+        },
       },
     };
   }
