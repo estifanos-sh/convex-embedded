@@ -659,12 +659,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               reason?: string;
               refusal?: "limitExceeded";
             };
-            fields?: Array<{
-              carried?: Array<ArrayBuffer>;
-              field: string;
-              row?: ArrayBuffer;
-              spent?: Array<{ counter: number; writer: ArrayBuffer }>;
-            }>;
+            fields?: Array<{ field: string }>;
             held?: {
               code?: string;
               corrections?: Array<
@@ -1167,12 +1162,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               reason?: string;
               refusal?: "limitExceeded";
             };
-            fields?: Array<{
-              carried?: Array<ArrayBuffer>;
-              field: string;
-              row?: ArrayBuffer;
-              spent?: Array<{ counter: number; writer: ArrayBuffer }>;
-            }>;
+            fields?: Array<{ field: string }>;
             held?: {
               code?: string;
               corrections?: Array<
@@ -1373,12 +1363,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
-          fields?: Array<{
-            carried?: Array<ArrayBuffer>;
-            field: string;
-            row?: ArrayBuffer;
-            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
-          }>;
+          fields?: Array<{ field: string }>;
           held?: {
             code?: string;
             corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
@@ -1469,12 +1454,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
-          fields?: Array<{
-            carried?: Array<ArrayBuffer>;
-            field: string;
-            row?: ArrayBuffer;
-            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
-          }>;
+          fields?: Array<{ field: string }>;
           held?: {
             code?: string;
             corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
