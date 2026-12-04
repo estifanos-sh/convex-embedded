@@ -926,7 +926,8 @@ impl Session<'_, '_> {
         let size = match argument.get("pageSize") {
             Some(Value::Float64(size)) if *size < 0.0 => {
                 return Err(invalid(&format!(
-                    "`options.numItems` must be a positive number. Received `{size}`."
+                    "`options.numItems` must be a positive number. Received `{}`.",
+                    storage::json::numeral(*size)
                 )));
             }
             None => {

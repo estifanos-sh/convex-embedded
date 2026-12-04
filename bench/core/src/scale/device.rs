@@ -206,6 +206,16 @@ impl Driven {
         Ok(())
     }
 
+    /// The core ended with no close, as a host's crash ends it, and a fresh one opened over its
+    /// store that installs the same root and starts, as the host's relaunch does.
+    pub(super) fn crashed(self) -> Result<Self, String> {
+        let root = self.root.clone().ok_or("a core that installed no root")?;
+        self.core.crash();
+        let (db, plays, step) = (self.db.clone(), self.plays, self.step);
+        drop(self);
+        Self::after(&db, plays, 8, step + 2)?.started(root, Vec::new())
+    }
+
     /// As [`Self::reopen`], the fresh core drawing on an entropy no other open drew, and
     /// replicating only when `online`.
     pub(super) fn relaunch(&mut self, online: bool) -> Result<(), String> {

@@ -141,6 +141,7 @@ export class RefusedCheck {
 
     reads = 0;
     connects = 0;
+    owed = 0;
     evented = 0;
     phase = "idle";
     const side = `${run}:side`;
@@ -154,6 +155,7 @@ export class RefusedCheck {
 
     reads = 0;
     connects = 0;
+    owed = 0;
     phase = "change";
     const changed = new Promise<void>((resolve) => (read = resolve));
     await hosted.mutation(set, { run, n: 1, body: "changed" });
@@ -168,6 +170,7 @@ export class RefusedCheck {
 
     reads = 0;
     connects = 0;
+    owed = 0;
     read = () => {};
     phase = "fixed";
     const tampered = await device.tamper(null);
@@ -185,6 +188,7 @@ export class RefusedCheck {
 
     reads = 0;
     connects = 0;
+    owed = 0;
     phase = "unread";
     const errorsBeforeUnread = errors.length;
     const tamperedBeforeUnread = await device.tamper("prints");
@@ -220,6 +224,9 @@ export class RefusedCheck {
         : [
             `a refused page was read ${readsWhileIdle} times with no event (${reconnectsWhileIdle} reconnects, ${eventedWhileIdle} reads after one)`,
           ]),
+      ...(reconnectsWhileIdle === 0
+        ? []
+        : [`the device reconnected ${reconnectsWhileIdle} times while idle with a refused page`]),
       ...(readsAfterChange === 1
         ? []
         : [`a refused page was read ${readsAfterChange} times after a change, not once`]),

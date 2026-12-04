@@ -337,14 +337,27 @@ impl Keys<'_> {
         Ok(queued)
     }
 
-    /// The record counter of the first queued push by commit sequence.
-    pub(crate) fn remote_front(&mut self, identity: &str) -> Result<Option<u64>, StorageError> {
+    /// The record counter of the first push queued past commit sequence `after`.
+    pub(crate) fn remote_front(
+        &mut self,
+        identity: &str,
+        after: Option<i64>,
+    ) -> Result<Option<u64>, StorageError> {
         let queue = self.envelopes(identity)?;
+        let after = after
+            .map(|commit_seq| self.envelope_key(identity, commit_seq))
+            .transpose()?;
         let mut front = None;
-        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |_, value| {
-            front = Some(Header::decode(value)?.counter);
-            Ok(false)
-        })?;
+        self.queue_range(
+            &queue,
+            after.as_deref(),
+            lsm::Order::Asc,
+            1,
+            &mut |_, value| {
+                front = Some(Header::decode(value)?.counter);
+                Ok(false)
+            },
+        )?;
         Ok(front)
     }
 

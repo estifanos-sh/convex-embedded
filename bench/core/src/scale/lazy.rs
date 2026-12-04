@@ -14,7 +14,9 @@
 //! a device pushes once after an export, connects again so its identity read names the counter it
 //! holds, and the export is imported over the deployment, taking the device's admission whole: the
 //! connected, idle device must learn it through that read, which answers `diverged`, and meet it as
-//! another epoch with no push of its own (docs/spec/sync/drift.yaml, Diverged).
+//! another epoch with no push of its own (docs/spec/sync/drift.yaml, Diverged). And a device that
+//! crashed with a sent record unanswered reopens under a fresh writer, the retired writer's record
+//! queued, and meets no `diverged` and no reset (docs/spec/sync/reclaim.yaml, Fresh).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -114,6 +116,32 @@ impl Restore {
     }
 }
 
+/// What a device did once it reopened from a crash with a sent record unanswered: the identity
+/// read's runs that answered `diverged`, the resets and records it pushed, and whether a status
+/// read `starting` once it was online: its store reopened as another epoch.
+#[derive(Clone, Copy)]
+struct Fresh {
+    diverged: u64,
+    resets: u64,
+    records: u64,
+    reopened: bool,
+}
+
+impl Fresh {
+    const fn kept(self) -> bool {
+        self.diverged == 0 && self.resets == 0 && self.records > 0 && !self.reopened
+    }
+
+    fn line(self) -> serde_json::Value {
+        serde_json::json!({
+            "diverged": self.diverged,
+            "resets": self.resets,
+            "records": self.records,
+            "reopened": self.reopened,
+        })
+    }
+}
+
 /// Whether `heard` holds a status reading `starting`.
 fn reopened(heard: Option<Vec<CoreEffect>>) -> bool {
     heard
@@ -170,6 +198,65 @@ fn restored(pack: &str, program: &str, dir: &Path, rows: u64) -> Result<Restore,
             resets: sent("push reset"),
             records: sent("pushed records"),
             reopened: reopened(driven.heard.take()),
+        })
+    })();
+    socket.close();
+    ran
+}
+
+/// Whether `heard` holds a status reading `starting` after one reading `online`: a store that
+/// reopened as another epoch once it was online, not the first start of the core that heard it.
+fn restarted(heard: Option<Vec<CoreEffect>>) -> bool {
+    let mut online = false;
+    for effect in heard.into_iter().flatten() {
+        if let CoreEffect::Status { status } = effect {
+            match status.phase {
+                ReplicationPhase::Online => online = true,
+                ReplicationPhase::Starting if online => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// A device whose first push was answered and whose second went unanswered as its core ended with
+/// no close, reopened over its store under a fresh writer (docs/spec/sync/reclaim.yaml, Fresh)
+/// with the retired writer's record queued, and every exchange it starts answered: its identity
+/// read names no counter of a writer that authored nothing, so nothing diverged.
+fn fresh(pack: &str, program: &str, dir: &Path, rows: u64) -> Result<Fresh, String> {
+    let mut driven = Driven::opened(pack, &dir.join(format!("fresh-{rows}")), true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<Fresh, String> {
+        socket.answer(&mut driven)?;
+        socket.write(
+            "notes:seed",
+            &serde_json::json!({ "run": RUN, "count": rows }),
+        )?;
+        push(&mut driven, &mut socket, 0)?;
+        driven.call(
+            CallKind::Mutation,
+            "watch:seed",
+            &object(&[
+                ("run", Value::String(format!("{RUN}:fresh"))),
+                ("count", Value::Float64(1.0)),
+                ("bytes", Value::Float64(1.0)),
+                ("from", Value::Float64(1.0)),
+            ]),
+        )?;
+        socket.answering(&mut driven, &|kind| kind == "Mutation")?;
+        let diverged = socket.diverged()?;
+        socket.sent.clear();
+        let mut driven = driven.crashed()?;
+        driven.heard = Some(Vec::new());
+        socket.answer(&mut driven)?;
+        let diverged = socket.diverged()? - diverged;
+        let sent = |key: &str| socket.sent.get(key).copied().unwrap_or(0);
+        Ok(Fresh {
+            diverged,
+            resets: sent("push reset"),
+            records: sent("pushed records"),
+            reopened: restarted(driven.heard.take()),
         })
     })();
     socket.close();
@@ -330,9 +417,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             restored(pack, program, &dir, ROWS)?,
             restored(pack, program, &dir, 10 * ROWS)?,
         ];
-        for ((rows, rounds), restore) in [(ROWS, &small), (10 * ROWS, &large)]
+        let fresh = [
+            fresh(pack, program, &dir, ROWS)?,
+            fresh(pack, program, &dir, 10 * ROWS)?,
+        ];
+        for (((rows, rounds), restore), fresh) in [(ROWS, &small), (10 * ROWS, &large)]
             .into_iter()
             .zip(restores)
+            .zip(fresh)
         {
             println!(
                 "lazy {}",
@@ -344,6 +436,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                     "kinds": rounds.kinds,
                     "reset": rounds.reset.line(),
                     "restore": restore.line(),
+                    "fresh": fresh.line(),
                 })
             );
         }
@@ -379,6 +472,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ROWS,
             u64::from(restores[0].heard()),
             u64::from(restores[1].heard()),
+        );
+        pass &= bench_trace::one(
+            "core",
+            "lazy fresh writer",
+            "crashes with a sent record unanswered a device reopens from under a fresh writer with nothing diverged",
+            ROWS,
+            u64::from(fresh[0].kept()),
+            u64::from(fresh[1].kept()),
         );
         Ok(pass)
     })();

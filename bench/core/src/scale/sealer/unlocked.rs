@@ -403,7 +403,9 @@ fn offline(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let seed = entropy.draw();
     let fresh = Sealing::load(&seed, "owner", copied(&held))?;
     let loading = fresh.state_when(true) == Ok(None);
-    let refused = fresh.state_when(false) == Err("EMBEDDED_PENDING".to_owned());
+    let refused = fresh
+        .state_when(false)
+        .is_err_and(|failure| failure.code.as_deref() == Some("EMBEDDED_PENDING"));
     let mut own = KeyringsHeld::default();
     account.held(entropy, true, &mut own).map_err(fail)?;
     let device = Sealing::load(&account.seed, "owner", own)?;
@@ -412,6 +414,46 @@ fn offline(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         .is_ok_and(|state| state.is_some_and(|(unlocked, ..)| unlocked));
     Ok(Acted {
         ended: u64::from(loading && refused && holding),
+        ..Acted::default()
+    })
+}
+
+/// A fresh device whose account's `find` the deployment refused: with no code, `keys.state`
+/// answers `EMBEDDED_REPLICATION`, the deployment's own failure, as a hosted query's is; with a
+/// code and refusal, both whole (docs/spec/sync/keys.yaml, Unlocked).
+fn refused(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
+    let account = Account::with(entropy, "owner", others).map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    account.held(entropy, false, &mut held).map_err(fail)?;
+    let mut typed = true;
+    for (refusal, code, subtype) in [
+        (
+            remote::KeyringRefusal::plain("Server Error".to_owned()),
+            "EMBEDDED_REPLICATION",
+            None,
+        ),
+        (
+            remote::KeyringRefusal {
+                code: "EMBEDDED_INADMISSIBLE".to_owned(),
+                refusal: Some("limitExceeded".to_owned()),
+                message: "past a limit".to_owned(),
+            },
+            "EMBEDDED_INADMISSIBLE",
+            Some("limitExceeded"),
+        ),
+    ] {
+        let seed = entropy.draw();
+        let mut fresh = Sealing::load(&seed, "owner", copied(&held))?;
+        fresh.answer(vec![remote::KeyringAnswer::Read {
+            key: "find".to_owned(),
+            result: Err(refusal),
+        }]);
+        typed &= fresh.state_when(true).is_err_and(|failure| {
+            failure.code.as_deref() == Some(code) && failure.refusal.as_deref() == subtype
+        });
+    }
+    Ok(Acted {
+        ended: u64::from(typed),
         ..Acted::default()
     })
 }
@@ -681,6 +723,11 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "keys offline",
             offline as fn(&mut Entropy, usize) -> Result<Acted, String>,
             "flat: loading online and EMBEDDED_PENDING offline for a device holding no keys, answered offline for one holding them",
+        ),
+        (
+            "keys refused",
+            refused as fn(&mut Entropy, usize) -> Result<Acted, String>,
+            "flat: a refusal with no code answered EMBEDDED_REPLICATION, one with a code and refusal answered both",
         ),
         (
             "remove the current device",

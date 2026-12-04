@@ -61,8 +61,9 @@ Diverged:
     rendered document stands; a collection takes the field's live mark and its rendered document
     first (fields/log.yaml, Collected), so a field being collected answers nothing (mutations/delete.yaml, Gone), and a
     field the restore took whole answers nothing the same way, for nothing the deployment holds
-    tells the two apart. What it wrote is the newest counter whose answer it holds: an identity read
-    names it with the store's writer and answers `diverged` when that writer's admission
+    tells the two apart. What it wrote is the newest counter of the store's writer whose answer it
+    holds, none while that writer has none, for a retired writer's queued records keep their own
+    counters (sync/reclaim.yaml, Fresh) and name nothing of it: an identity read names it with the store's writer and answers `diverged` when that writer's admission
     (mutations/admission.yaml, Counter) stands below it or no first admitted push of the writer
     stands. It reads the admission only below the counter and the writer's ancestry row
     (mutations/admission.yaml, Bound), which its first admitted push files beside the admission

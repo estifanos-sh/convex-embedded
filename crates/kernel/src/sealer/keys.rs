@@ -6571,8 +6571,8 @@ impl Bench {
     /// and `EMBEDDED_PENDING` where nothing can answer it.
     ///
     /// # Errors
-    /// The refusal's code.
-    pub fn state_when(&self, answerable: bool) -> Result<Option<Stated>, String> {
+    /// The refusal, whole: its code, refusal and words.
+    pub fn state_when(&self, answerable: bool) -> Result<Option<Stated>, Failure> {
         match self.keys.status(answerable) {
             Read::Held(status) => Ok(Some((
                 status.unlocked,
@@ -6581,8 +6581,11 @@ impl Bench {
                 status.fingerprint,
             ))),
             Read::Loading => Ok(None),
-            Read::Pending => Err("EMBEDDED_PENDING".to_owned()),
-            Read::Refused(failure) => Err(failure.code.unwrap_or(failure.message)),
+            Read::Pending => Err(Failure::coded(
+                "EMBEDDED_PENDING",
+                "the device's keys, which only the deployment answers",
+            )),
+            Read::Refused(failure) => Err(failure),
         }
     }
 
@@ -6656,7 +6659,7 @@ impl Bench {
 #[inline(never)]
 fn refused(refusal: &remote::KeyringRefusal) -> Failure {
     Failure {
-        code: refusal.code.clone(),
+        code: Some(refusal.code.clone()),
         refusal: refusal.refusal.clone(),
         ..Failure::plain(refusal.message.clone())
     }

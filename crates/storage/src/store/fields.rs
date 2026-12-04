@@ -4072,10 +4072,17 @@ impl Txn<'_> {
         self.fields_row_left(table, row)
     }
 
-    /// The counter of the oldest queued record.
+    /// The counter of the oldest queued record of the current writer: a retired writer's queued
+    /// records, which a fresh writer at an unclean open leaves under their own counters
+    /// (docs/spec/sync/reclaim.yaml, Fresh), count none of its answers.
     pub(crate) fn fields_front(&self) -> Result<Option<u64>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| keys.remote_front(&identity))
+        self.driver.keys(&mut |keys| {
+            let after = keys
+                .replica_read(&identity)?
+                .and_then(|replica| replica.retired.iter().map(|retired| retired.through).max());
+            keys.remote_front(&identity, after)
+        })
     }
 
     /// The mutation id of every queued push, in order.

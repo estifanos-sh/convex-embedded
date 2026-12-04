@@ -481,7 +481,8 @@ impl Fields<'_> {
         })
     }
 
-    /// The newest counter whose answer the device holds: the one before its oldest queued record.
+    /// The newest counter of the current writer whose answer the device holds: the one before its
+    /// oldest queued record; none while the writer authored nothing answered.
     pub fn acked(&self) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| {
             let front = match txn.fields_front()? {

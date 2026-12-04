@@ -86,15 +86,18 @@ function token(answer: unknown): Tokens {
  *    sent and received.
  * 3. `both`: B, still cut off, types `operations` keystrokes, each awaited at A as in `peer`; B's
  *    records wait for its own lane ({@link Return}).
- * 4. `land`: once A is idle, every push of its keystrokes answered, B's socket comes back; once B
- *    is idle the deployment's name holds every keystroke of both, once, and each device's name is
- *    the deployment's: 0 writes lost. A's writes return before their pushes land, so a push of A's
- *    still on the wire as B returns commits after B's and leaves A's last name, as plain Convex's
- *    last commit does (`bench/core/src/scale/shared.rs`, `lazy`), not a write lost.
+ * 4. `land`: B's socket comes back at once, A's pushes still on the wire; once both are idle the
+ *    deployment's name holds every keystroke of both, once, and each device's name is the
+ *    deployment's: 0 writes lost. B typed over A's name as its link showed it, so B's writes
+ *    causally follow A's and land after them ({@link Return}); a late push of A's that overwrote
+ *    B's later name would be no plain Convex outcome.
  *
  * `plain` (`shared-plain`, its control) runs the same devices, writes, cut and return with no
  * session: no link, and a keystroke is awaited only on its own device, so its pushes and write
- * conflicts are the plain path's ({@link Return}).
+ * conflicts are the plain path's ({@link Return}). B's socket comes back only once A is idle,
+ * every push of its keystrokes answered: A's writes return before their pushes land, so a push
+ * of A's still on the wire as B returns commits after B's and leaves A's last name, as plain
+ * Convex's last commit does (`bench/core/src/scale/shared.rs`, `lazy`), not a write lost.
  */
 export class SharedCheck {
   constructor(
@@ -250,7 +253,7 @@ export class SharedCheck {
     console.error(`shared: ${stage}`);
     const beforeLandA = await peered(a);
     const beforeLandB = await peered(b);
-    await bounded(`${stage}: a idle`, a.idle());
+    if (this.plain) await bounded(`${stage}: a idle`, a.idle());
     b.network.raise();
     const landing = performance.now();
     await bounded(`${stage}: b idle`, b.idle());

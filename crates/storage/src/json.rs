@@ -1034,6 +1034,26 @@ fn quoted(text: &str) -> usize {
         + 2
 }
 
+/// A double as JavaScript's `String(number)` writes it: `NaN`, `Infinity` and `-Infinity` for a
+/// non-finite one, `0` for negative zero, and the rest as `Number.prototype.toString` does.
+#[must_use]
+pub fn numeral(value: f64) -> String {
+    let mut out = String::new();
+    if number(value, &mut out).is_none() {
+        out.clear();
+        out.push_str(if value.is_nan() {
+            "NaN"
+        } else if value == 0.0 {
+            "0"
+        } else if value > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        });
+    }
+    out
+}
+
 /// Writes a double as JavaScript's `Number.prototype.toString` writes it (ECMA-262
 /// `Number::toString`), which `JSON.stringify` writes: its shortest round-tripping digits, the
 /// closest where several are as short, in plain decimal from 1e-7 up to 1e21 and with an exponent

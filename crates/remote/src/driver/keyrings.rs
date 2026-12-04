@@ -41,11 +41,12 @@ pub enum KeyringAnswer {
 }
 
 /// A keyring read or append the deployment refused: the code and refusal its `ConvexError` data
-/// names, none for an error that names no code, and its words, so the keys answer it typed
-/// (docs/spec/sync/keys.yaml, Unlocked).
+/// names, and its words, so the keys answer it typed (docs/spec/sync/keys.yaml, Unlocked); an
+/// error that names no Embedded code is the deployment's own, `EMBEDDED_REPLICATION`, as a hosted
+/// query's refusal with no code is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringRefusal {
-    pub code: Option<String>,
+    pub code: String,
     pub refusal: Option<String>,
     pub message: String,
 }
@@ -56,9 +57,9 @@ impl KeyringRefusal {
     #[optimize(size)]
     #[inline(never)]
     #[must_use]
-    pub const fn plain(message: String) -> Self {
+    pub fn plain(message: String) -> Self {
         Self {
-            code: None,
+            code: "EMBEDDED_REPLICATION".to_owned(),
             refusal: None,
             message,
         }
@@ -69,10 +70,14 @@ impl KeyringRefusal {
     #[inline(never)]
     fn thrown(message: &str, data: &Value) -> Self {
         let text = |name: &str| data.get(name).and_then(Value::as_str).map(str::to_owned);
-        Self {
-            code: text("code"),
-            refusal: text("refusal"),
-            message: text("message").unwrap_or_else(|| message.to_owned()),
+        let message = text("message").unwrap_or_else(|| message.to_owned());
+        match text("code").filter(|code| code.starts_with("EMBEDDED_")) {
+            Some(code) => Self {
+                code,
+                refusal: text("refusal"),
+                message,
+            },
+            None => Self::plain(message),
         }
     }
 }

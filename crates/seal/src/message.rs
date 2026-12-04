@@ -2,8 +2,10 @@ use value::Writer;
 
 use crate::SealError;
 
-/// The longest message this crate signs, hashes or binds: a log entry's body, its root naming a
-/// table of Convex's longest identifier and two ids of Convex's longest id, is under 300 bytes.
+/// The longest message this crate signs, hashes or binds. An audience root's body, naming a table
+/// of Convex's longest identifier and two ids of Convex's longest id, fits within it; an account
+/// root's names a principal Convex does not bound, so this is the bound a signed entry holds it
+/// to (docs/spec/sync/keys.yaml, Rooted).
 pub(crate) const LONGEST: usize = 512;
 
 /// A domain and the layout written after it, on the stack: what a signature, a digest or an HPKE

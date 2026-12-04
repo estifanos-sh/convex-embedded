@@ -9,8 +9,9 @@ const VALUES: Walk = { check: convexToJson };
 
 /**
  * Convex's error for `value` when it is no Convex value, in `convexToJson`'s words, or `undefined`
- * when it is one. Only a refused write asks: the engine refuses an unencodable argument in words
- * of its own, and Convex's ctx refuses it before the syscall, in these.
+ * when it is one: Convex's ctx refuses such a value before its syscall, its builders as the call
+ * is made, and its runner a function's return, in these words, where the engine refuses it in
+ * words of its own.
  */
 export function refusal(value: unknown): Error | undefined {
   try {
