@@ -3,7 +3,7 @@
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
  * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
  * `papers`, `parts`, `settled`, `spreads`, `structured` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push` and
- * `embedded:pull`), each run by its registered handler over a
+ * `embedded:pull`) and the `straddle` stage's component calls (`straddle.ts`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
  * query set's change with a transition holding each added query's value, a mutation with its
@@ -102,6 +102,7 @@ import { components } from "../linear/convex/mount";
 import schema from "../linear/convex/schema";
 import { pull, push } from "../linear/convex/embedded";
 import { Registry } from "./registry";
+import * as straddle from "./straddle";
 import { type Read, Versions } from "./store";
 
 /** The most scheduled job runs one mutation's settle takes, each answered with a transition. */
@@ -209,6 +210,8 @@ class Socket {
       this.#registry.add(`raw:${name}`, registration);
     for (const [name, registration] of Object.entries(settledJobs))
       this.#registry.add(`settledJobs:${name}`, registration);
+    for (const [name, registration] of Object.entries(straddle))
+      this.#registry.add(`straddle:${name}`, registration);
   }
 
   static #stamp(this: void, ts: number): string {

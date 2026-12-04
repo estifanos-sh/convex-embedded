@@ -42,6 +42,13 @@
 //! deployment's scheduler held: each transaction fences the row once and starts one pass, and no
 //! pass conflicts with another (docs/spec/fields/log.yaml, Fence).
 //!
+//! Then the `straddle` stage: a writer's call files 10, then 1,000 receipts in one document while
+//! its acknowledgement stands halfway through it, a flip halves the document around its last
+//! record, and the device acknowledges every record: the retire its settle schedules leaves no
+//! receipt, each part of the halving filed under the document's own last counter, and a resend
+//! past the acknowledgement finds its own receipt in every part (docs/spec/mutations/admission.yaml,
+//! Retired, Resend).
+//!
 //! Then the `ends` stage: `ceilings:ends`, whose last call is a `rev.create` taking its checkpoint
 //! from the join, pushed at the ceiling the device's dry runs find, applies.
 
@@ -65,6 +72,8 @@ const FENCES: [u32; 2] = [1_000, 3_000];
 const KEPT: [u32; 3] = [10, 100, 1_000];
 /// The `same` and `twice` stages: how many records or transactions in turn write one row.
 const TURNS: [u32; 2] = [10, 100];
+/// The `straddle` stage: the receipts one call files in one document.
+const STRADDLE: [u32; 2] = [10, 1_000];
 
 /// How a `kept`-shaped stage writes its row: each record a new tag (`Kept`), the same with the
 /// scheduler held (`Hot`), each record one tag (`Same`), or each transaction two hosted runs
@@ -490,6 +499,92 @@ fn kept(pack: &str, program: &str, dir: &Path, records: u32, turn: Turn) -> Resu
     ran
 }
 
+/// What the `straddle` stage at `records` receipts came to: the receipt documents after the call,
+/// after the flip and after the retire, the counters past the acknowledgement a resend found its
+/// own receipt for, and the retire steps and the documents they read and wrote.
+struct Straddled {
+    filed: u64,
+    halved: u64,
+    found: u64,
+    left: u64,
+    retires: u64,
+    retired: (u64, u64),
+}
+
+fn straddled(program: &str, records: u32) -> Result<Straddled, String> {
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<Straddled, String> {
+        let writer = format!("straddle-{records}");
+        let acked = records / 2;
+        socket.write(
+            "straddle:file",
+            &serde_json::json!({ "writer": writer, "records": records, "acked": acked }),
+        )?;
+        let filed = socket.documents("receipts")?;
+        socket.write(
+            "straddle:flip",
+            &serde_json::json!({ "writer": writer, "counter": records - 1 }),
+        )?;
+        let halved = socket.documents("receipts")?;
+        let found = socket
+            .write(
+                "straddle:found",
+                &serde_json::json!({ "writer": writer, "records": records, "acked": acked }),
+            )?
+            .as_u64()
+            .ok_or("parity straddle: found answered no count")?;
+        socket.write(
+            "straddle:ack",
+            &serde_json::json!({ "writer": writer, "acked": records - 1 }),
+        )?;
+        Ok(Straddled {
+            filed,
+            halved,
+            found,
+            left: socket.documents("receipts")?,
+            retires: socket.ran()?.get("steps:retire").copied().unwrap_or(0),
+            retired: socket.spent("steps:retire")?,
+        })
+    })();
+    socket.close();
+    ran
+}
+
+/// The `straddle` stage's gate at each of its sizes: no receipt left once the retire ran, and every
+/// counter past the acknowledgement found.
+fn straddles(program: &str) -> bool {
+    let mut pass = true;
+    for records in STRADDLE {
+        match straddled(program, records) {
+            Ok(straddled) => {
+                let whole =
+                    straddled.left == 0 && straddled.found == u64::from(records - 1 - records / 2);
+                pass &= whole;
+                println!(
+                    "gate {}",
+                    serde_json::json!({
+                        "gate": format!(
+                            "a flip halving a document of {records} receipts its acknowledgement straddles leaves none once the device acknowledges them all (docs/spec/mutations/admission.yaml, Retired)"
+                        ),
+                        "filed": straddled.filed,
+                        "halved": straddled.halved,
+                        "found": straddled.found,
+                        "left": straddled.left,
+                        "retires": straddled.retires,
+                        "retired": { "read": straddled.retired.0, "written": straddled.retired.1 },
+                        "pass": whole,
+                    })
+                );
+            }
+            Err(error) => {
+                pass = false;
+                eprintln!("parity straddle {records}: {error}");
+            }
+        }
+    }
+    pass
+}
+
 /// What a run of `ceilings:ends` of `reads` reads came to: `fits`, `limit`, or the failure.
 fn ended(
     driven: &mut Driven,
@@ -689,7 +784,7 @@ fn keeps(pack: &str, program: &str, dir: &Path, turn: Turn) -> bool {
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: bench-core scale parity <pack> <socket.mjs> [dir] [collect|patches|fences|kept|hot|same|twice|ends]"
+            "usage: bench-core scale parity <pack> <socket.mjs> [dir] [collect|patches|fences|kept|hot|same|twice|straddle|ends]"
         );
         return ExitCode::FAILURE;
     };
@@ -764,6 +859,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         if wants(turn.name()) {
             pass &= keeps(pack, program, &dir, turn);
         }
+    }
+    if wants("straddle") {
+        pass &= straddles(program);
     }
     if wants("ends") {
         pass &= ending(pack, program, &dir);

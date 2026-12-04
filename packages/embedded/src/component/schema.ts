@@ -230,9 +230,10 @@ export default defineSchema({
   }).index("by_writer", ["writer", "readyThrough"]),
   /**
    * A writer's receipts its device has not acknowledged, one document a component call that
-   * settled records, holding each of its counters `from` through `through` in order ({@link Resend});
-   * a receipt past a document's bounds alone goes as `parts` documents of its counter, the first
-   * naming how many, each holding its lists' next slice.
+   * settled records, holding each of its counters from `from` in order under its last, `through`,
+   * which a document filed again in its place keeps ({@link Resend}, {@link Retired}); a receipt
+   * past a document's bounds alone goes as `parts` documents of its counter, the first naming how
+   * many, each holding its lists' next slice.
    */
   receipts: defineTable({
     writer: v.string(),
@@ -240,7 +241,7 @@ export default defineSchema({
     through: v.number(),
     entries: v.array(receiptValidator()),
     parts: v.optional(v.number()),
-  }).index("by_writer_and_through", ["writer", "through"]),
+  }).index("by_writer_and_through_and_from", ["writer", "through", "from"]),
   /** The component's secret (`Secret`). */
   keys: defineTable({ secret: v.bytes() }),
 

@@ -9,6 +9,7 @@ import { makeFunctionReference, type FunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { record } from "../src/lib/record";
+import { Code } from "./code";
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { GoneCheck } from "./gone";
 import { ReconnectCheck } from "./reconnect";
@@ -591,24 +592,6 @@ const BULK = 4096;
 /** Convex's code for a mutation every retry of which lost its OCC race (convex-backend `OCC_ERROR`). */
 const OCC_EXHAUSTED = "OptimisticConcurrencyControlFailure";
 
-/**
- * The code of a refusal Convex's HTTP API answered with a non-success status, whose body
- * `ConvexHttpClient` throws as the error's message: `{"code": ..., "message": ...}`.
- */
-const convexCode = (error: unknown): string | undefined => {
-  if (!(error instanceof Error)) return undefined;
-  try {
-    const body: unknown = JSON.parse(error.message);
-    return typeof body === "object" &&
-      body !== null &&
-      "code" in body &&
-      typeof body.code === "string"
-      ? body.code
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
 const KINDS = [
   "text",
   "rich",
@@ -1491,7 +1474,7 @@ async function parent(): Promise<void> {
           phases.read.push([asked, Array.from(read ?? "").flatMap((ch) => marker(ch) ?? [])]);
         }
       } catch (error) {
-        if (convexCode(error) === OCC_EXHAUSTED) hostedOcc += 1;
+        if (Code.decode(error) === OCC_EXHAUSTED) hostedOcc += 1;
         else errors.push(String(error).slice(0, 200));
         if (!back) born.pop();
       }
@@ -1543,7 +1526,7 @@ async function parent(): Promise<void> {
                 local.push(now() - arrived);
               },
               (error: unknown) => {
-                if (convexCode(error) === OCC_EXHAUSTED || String(error).includes(OCC_EXHAUSTED))
+                if (Code.decode(error) === OCC_EXHAUSTED || String(error).includes(OCC_EXHAUSTED))
                   failed += 1;
               },
             ),

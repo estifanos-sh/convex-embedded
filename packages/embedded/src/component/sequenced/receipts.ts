@@ -19,7 +19,10 @@ const CORRECTIONS_BYTES = "corrections".length + 1 + 2 + 2;
 /** What another page of corrections adds. */
 const PAGE_BYTES = 2;
 
-/** The receipts of a document as a call reads them: its documents, one or a receipt's parts. */
+const INDEX = "by_writer_and_through_and_from";
+
+/** The receipts of a document as a call reads them: its documents, one or a receipt's parts, and
+ * the `through` they are filed under. */
 interface Filed {
   readonly docs: readonly Doc<"receipts">[];
   readonly from: number;
@@ -29,20 +32,23 @@ interface Filed {
 
 /**
  * {@link Resend}: a writer's receipts, one document a component call that settled records, each
- * record's at its place from the document's `from` through its `through`; a counter's receipt is
- * found by the first document of the writer whose `through` is at or past it. A call files its
- * records' receipts as they settle and writes them at its close, starting another document only
- * where the next would carry one past Convex's document bounds.
+ * record's at its place from the document's `from`, filed under its last counter, `through`; a
+ * document a call files again keeps the `through` of the one it replaces ({@link Retired}), so a
+ * counter's receipt is the one at its place in the document of the least `through` at or past it
+ * whose `from` is the greatest at or below it. A call files its records' receipts as they settle
+ * and writes them at its close, starting another document only where the next would carry one
+ * past Convex's document bounds.
  */
 export class Receipts {
   #read: Filed | null = null;
   readonly #filed: Receipt[] = [];
   #bytes = 0;
-  #acked: Promise<number> | undefined;
 
+  /** `under`: the `through` every document it files keeps, where it files receipts again. */
   constructor(
     private readonly db: MutationCtx["db"],
     private readonly writer: string,
+    private readonly under?: number,
   ) {}
 
   /** The receipt document holding `receipt` alone, which a receipt must fit as Convex stores it. */
@@ -87,13 +93,16 @@ export class Receipts {
 
   async #holding(counter: number): Promise<Filed | null> {
     const read = this.#read;
-    if (read !== null && read.from <= counter && counter <= read.through) return read;
-    const doc = await this.db
+    if (read !== null && read.from <= counter && counter - read.from < read.entries.length)
+      return read;
+    const first = await this.db
       .query("receipts")
-      .withIndex("by_writer_and_through", (q) =>
-        q.eq("writer", this.writer).gte("through", counter),
-      )
+      .withIndex(INDEX, (q) => q.eq("writer", this.writer).gte("through", counter))
       .first();
+    const doc =
+      first === null || first.from > counter || counter - first.from < first.entries.length
+        ? first
+        : await this.#slice(first.through, counter);
     if (doc === null || doc.from > counter) {
       this.#read = null;
       return null;
@@ -103,8 +112,8 @@ export class Receipts {
         ? [doc]
         : await this.db
             .query("receipts")
-            .withIndex("by_writer_and_through", (q) =>
-              q.eq("writer", this.writer).eq("through", doc.through),
+            .withIndex(INDEX, (q) =>
+              q.eq("writer", this.writer).eq("through", doc.through).eq("from", doc.from),
             )
             .take(doc.parts ?? 1);
     const parts = docs.flatMap(({ entries }) => entries);
@@ -116,6 +125,25 @@ export class Receipts {
     };
     this.#read = filed;
     return filed;
+  }
+
+  /** Of the documents filed under `through`, the first of the one whose `from` is the greatest at
+   * or below `counter`: a document filed again, or the first of a receipt's parts. */
+  async #slice(through: number, counter: number): Promise<Doc<"receipts"> | null> {
+    const last = await this.db
+      .query("receipts")
+      .withIndex(INDEX, (q) =>
+        q.eq("writer", this.writer).eq("through", through).lte("from", counter),
+      )
+      .order("desc")
+      .first();
+    if (last === null) return null;
+    return await this.db
+      .query("receipts")
+      .withIndex(INDEX, (q) =>
+        q.eq("writer", this.writer).eq("through", through).eq("from", last.from),
+      )
+      .first();
   }
 
   /** Files a settled record's receipt, the next counter after the last filed. */
@@ -139,14 +167,15 @@ export class Receipts {
   }
 
   async close(): Promise<void> {
-    await this.#insert(this.#filed.splice(0));
+    await this.#insert(this.#filed.splice(0), this.under);
   }
 
-  async #insert(entries: Receipt[]): Promise<void> {
+  async #insert(entries: Receipt[], under?: number): Promise<void> {
     const first = entries[0];
     const last = entries.at(-1);
     if (first === undefined || last === undefined) return;
-    const doc = { writer: this.writer, from: first.counter, through: last.counter, entries };
+    const through = under ?? last.counter;
+    const doc = { writer: this.writer, from: first.counter, through, entries };
     if (entries.length > 1 || DocumentSize.measure(doc, LIMITS.longestId) <= LIMITS.documentBytes) {
       await this.db.insert("receipts", doc);
       return;
@@ -347,24 +376,9 @@ export class Receipts {
       return;
     }
     await this.#delete(filed);
-    const acked = await this.#retired();
-    const packed = new Receipts(this.db, this.writer);
-    for (const entry of entries) if (entry.counter > acked) await packed.file(entry);
+    const packed = new Receipts(this.db, this.writer, filed.through);
+    for (const entry of entries) await packed.file(entry);
     await packed.close();
-  }
-
-  /**
-   * {@link Retired}: the writer's acknowledgement, read once by a call that packs its receipts
-   * again: a receipt at or below it is retired by rule, and a document of them filed now would lie
-   * below every range a retire still reads, so none is.
-   */
-  async #retired(): Promise<number> {
-    this.#acked ??= this.db
-      .query("admissions")
-      .withIndex("by_writer", (q) => q.eq("writer", this.writer))
-      .unique()
-      .then((row) => row?.acked ?? -1);
-    return await this.#acked;
   }
 
   async #delete(filed: Filed): Promise<void> {
@@ -375,9 +389,9 @@ export class Receipts {
   /** Names `field` among the fields `counter`'s receipt answers, where it is held, moving that
    * receipt into a document of its own and halving the rest of its document around it, so the
    * receipts of a call whose records flip one by one are each written again at most a logarithmic
-   * number of times ({@link Resend}); the receipts its writer's acknowledgement passed are retired
-   * with the document, never filed again ({@link Retired}). The row the flip takes the ops of,
-   * `row`, is kept on the receipt where it named it logged. */
+   * number of times ({@link Resend}), each part under the document's own `through`, which the
+   * retire that would have taken the document takes with it ({@link Retired}). The row the flip
+   * takes the ops of, `row`, is kept on the receipt where it named it logged. */
   async refuse(counter: number, field: string, row: ArrayBuffer): Promise<void> {
     const filed = await this.#holding(counter);
     const at = filed === null ? -1 : counter - filed.from;
@@ -395,20 +409,19 @@ export class Receipts {
     };
     if (entries.length === 1) return await this.#patch(filed, entries);
     await this.#delete(filed);
-    let low = Math.min(entries.length, Math.max(0, (await this.#retired()) + 1 - filed.from));
+    let low = 0;
     let high = entries.length;
-    if (at < low) return await this.#insert(entries.slice(low));
     while (high - low > 1) {
       const middle = (low + high) >>> 1;
       if (at < middle) {
-        await this.#insert(entries.slice(middle, high));
+        await this.#insert(entries.slice(middle, high), filed.through);
         high = middle;
       } else {
-        await this.#insert(entries.slice(low, middle));
+        await this.#insert(entries.slice(low, middle), filed.through);
         low = middle;
       }
     }
-    await this.#insert(entries.slice(low, high));
+    await this.#insert(entries.slice(low, high), filed.through);
   }
 
   /**
@@ -429,9 +442,7 @@ export class Receipts {
     let stopped: number | undefined;
     for await (const { _id, through } of ctx.db
       .query("receipts")
-      .withIndex("by_writer_and_through", (q) =>
-        q.eq("writer", writer).gt("through", after).lte("through", acked),
-      )) {
+      .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", after).lte("through", acked))) {
       if (stopped !== undefined) return stopped - 1;
       await ctx.db.delete("receipts", _id);
       if ((await meter.shortfall(line)) !== undefined) stopped = through;

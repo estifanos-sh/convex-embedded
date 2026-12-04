@@ -2009,8 +2009,10 @@ impl Held {
                 && holding.answered.is_some()
                 && holding.deferred.is_none()
                 && !holding.ask
+                && holding.chunked != at
             {
                 holding.chunked = at;
+                mark(&mut self.dirty, name);
             }
         }
         for name in &touched {
@@ -2102,7 +2104,12 @@ impl Held {
     /// chunk answer it holds, in a transition after that answer landed, so its chunks are owed
     /// and its head trails the row it shows until they land (docs/spec/fields/base.yaml,
     /// Trailing), short of a field whose chunk read the deployment refused, which no answer
-    /// reaches. An answer newer than the page owes the page, not the chunks.
+    /// reaches. An answer newer than the page owes the page, not the chunks. `paged` and `chunked`
+    /// count arrivals, the transition or answer each landed in, not the deployment's versions: a
+    /// push's answer can land its commit's chunks before a transition read ahead of that commit
+    /// moves the page, which then reads past them though they are the newer, and trails until the
+    /// next transition, whose chunk read still current, or whose newer chunks, move `chunked` past
+    /// it.
     #[must_use]
     pub fn trails(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(|holding| {

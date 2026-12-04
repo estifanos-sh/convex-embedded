@@ -92,8 +92,9 @@ Resend:
     keeps their receipts in one document of their writer, each at its counter's place from the
     first through the last,
     and starts another only where the next would carry one past Convex's document bounds, so a call
-    writes one receipt document however many records it settles; a counter's receipt is the one at
-    its place in the first such document whose last counter is at or past it. A receipt keeps its
+    writes one receipt document however many records it settles, filed under its last counter; a
+    counter's receipt is the one at its place in the document of the least such counter at or past
+    it whose first counter is the greatest at or below it. A receipt keeps its
     inserted rows as one string, each insert's hosted id at its ordinal's place joined by `,`, and
     a record's held verdicts only up to the last that is not applied, as its answer names them
     (fields/merge.yaml, Verdicts), one letter each beside the one refusal code they share and the
@@ -110,7 +111,8 @@ Resend:
     (fields/log.yaml, Unshown) moves that receipt into a document of its own and halves the rest of
     its document around it, so it never passes the bounds the document stood in, and a call whose
     records flip one by one writes each of its receipts again at most a logarithmic number of
-    times, never its whole document a flip.
+    times, never its whole document a flip; a document filed again so, or packed again by held
+    verdicts, keeps the last counter the one it replaces was filed under (Retired).
   from: [Claim, principles.NoLoss, principles.Cost]
 
 Asked:
@@ -146,9 +148,11 @@ Retired:
     a replica's backlog drains in a bounded transaction each, one step an acknowledgement at the
     sizes a push writes, no push reads a receipt it retires, and a counter at or below `acked`
     answers `acked` before and after alike, its document retired or not. A call that files a
-    writer's receipts again (a flip's halving, a hold that outgrew its document) reads the row's
-    `acked` and files none at or below it, which no later job's range reaches: they are retired
-    with the document they leave. Every settle reads and writes the row, so
+    writer's receipts again (a flip's halving, a hold that outgrew its document) files each
+    document under the last counter of the one it replaces, which a job's range reaches exactly
+    when it would have reached that one, so no part of it lies below every range a retire still
+    reads, and the call reads no admission row: a flip, run once a refused record, never meets its
+    writer's push and settle, which write the row. Every settle reads and writes the row, so
     Convex commits a writer's acknowledgements one after another, each past the one before: the
     ranges of a writer's jobs never overlap, and jobs due together never conflict; a carried batch names no `acked` and retires none, so the receipts it
     filed wait for its author's own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no
