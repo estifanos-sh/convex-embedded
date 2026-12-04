@@ -63,6 +63,7 @@ import type * as reaper from "../reaper.js";
 import type * as receipts from "../receipts.js";
 import type * as replicaid from "../replicaid.js";
 import type * as replicas from "../replicas.js";
+import type * as replicawriter from "../replicawriter.js";
 import type * as reset from "../reset.js";
 import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
@@ -184,6 +185,7 @@ const fullApi: ApiFromModules<{
   receipts: typeof receipts;
   replicaid: typeof replicaid;
   replicas: typeof replicas;
+  replicawriter: typeof replicawriter;
   reset: typeof reset;
   rev: typeof rev;
   revision: typeof revision;
