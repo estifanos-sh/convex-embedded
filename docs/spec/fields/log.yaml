@@ -1044,7 +1044,12 @@ Spent:
     answers the row refused as a feed's refusal does, save that the log holds no row there: where
     it is its writer's last row the field holds, what the field knows and its document last
     rendered of that writer fall to the writer's row before it, as a dropped frame's do
-    (sync/peers.Closed), so no later write names a row the log never holds (Stated, Unrendered).
+    (sync/peers.Closed), so no later write names a row the log never holds (Stated, Unrendered);
+    where a later row of the writer stands in the field, both stay and the row is kept beside the
+    field's state with the writer's row before it, so a later fall of that writer passes it, and
+    every refused row before it, to the row before them all (`lean/Embedded/Snapshot.lean`,
+    `fall_unrefused`): falling to the later row's row before alone would name the refused row
+    (`chained_names`).
     The question is kept in the store by the row's dot until the row is answered, so a
     restart asks it again; and as a link opens, or an author whose frames the member holds leaves
     the link set or reaches it only after leaving (sync/peers.Return), the member asks it of every
@@ -2074,7 +2079,8 @@ Unrendered:
     field's document last rendered falls, for the record's writer, to its row before the record,
     as the known rows do, and a field with rows the round holds back renders at that frontier
     with the device's own rows, every other field at its fold's head, so the record shows in
-    every field or in none and nothing the round holds back shows. A row of that writer filed
+    every field or in none and nothing the round holds back shows. The frontier falls past every
+    row of that writer the log never holds (Spent), as the known rows do. A row of that writer filed
     again past it, a dropped frame's record the feed brings, waits for the round
     (`lean/Embedded/Snapshot.lean`, `removal_whole`, `removal_closed`, `meet_readmits_nothing`).
     Skipping the field with rows held back would show the record in one field and not the other

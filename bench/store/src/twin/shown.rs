@@ -460,6 +460,24 @@ impl Note {
     /// A record patching `shape`'s field of the note with each of `values` in turn, its row
     /// queued.
     pub(super) fn put_each(&mut self, shape: Shape, values: Vec<Value>) -> Out<Sent> {
+        let patches = values
+            .into_iter()
+            .map(|value| Object::from([(shape.field().to_owned(), value)]))
+            .collect();
+        let mut sent = self.patched(&[shape], patches)?;
+        sent.pop()
+            .ok_or_else(|| "shown: a record queued no row".to_owned())
+    }
+
+    /// One record writing both of `writes`' fields of the note in one patch, each field's row
+    /// queued: one `Sent` a field, the record's mutation, sequence and dot shared.
+    pub(super) fn put_both(&mut self, writes: [(Shape, Value); 2]) -> Out<Vec<Sent>> {
+        let shapes = [writes[0].0, writes[1].0];
+        let patch = Object::from(writes.map(|(shape, value)| (shape.field().to_owned(), value)));
+        self.patched(&shapes, vec![patch])
+    }
+
+    fn patched(&mut self, shapes: &[Shape], patches: Vec<Object>) -> Out<Vec<Sent>> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
         self.store
@@ -479,8 +497,7 @@ impl Note {
                 }),
             })
             .map_err(held)?;
-        for value in values {
-            let patch = Object::from([(shape.field().to_owned(), value)]);
+        for patch in patches {
             self.store
                 .run()
                 .write(
@@ -518,20 +535,24 @@ impl Note {
             .ok_or_else(|| format!("shown: {mutation} is not queued"))?;
         let push = queued.push;
         self.previous = Some((push.commit_seq, push.mutation_id.clone()));
-        let row = push
-            .fields
-            .iter()
-            .find(|field| field.field == shape.field())
-            .map(|field| Row::decode(&field.row))
-            .transpose()
-            .map_err(|_| format!("shown: {mutation}'s row does not decode"))?;
-        Ok(Sent {
-            mutation,
-            seq: push.commit_seq,
-            dot: push.counter + 1,
-            row,
-            shown: self.value_of(shape)?,
-        })
+        let mut sent = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            let row = push
+                .fields
+                .iter()
+                .find(|field| field.field == shape.field())
+                .map(|field| Row::decode(&field.row))
+                .transpose()
+                .map_err(|_| format!("shown: {mutation}'s row does not decode"))?;
+            sent.push(Sent {
+                mutation: mutation.clone(),
+                seq: push.commit_seq,
+                dot: push.counter + 1,
+                row,
+                shown: self.value_of(*shape)?,
+            });
+        }
+        Ok(sent)
     }
 
     fn settle(&self, sent: &Sent, outcome: RemoteSettlementOutcome, rows: SettledRows) -> Out<()> {
@@ -589,7 +610,7 @@ impl Note {
     }
 
     /// docs/spec/mutations/revisions.yaml, Origin
-    fn rejected(&self, sent: &Sent) -> Out<()> {
+    pub(super) fn rejected(&self, sent: &Sent) -> Out<()> {
         self.settle(
             sent,
             RemoteSettlementOutcome::Rejected {

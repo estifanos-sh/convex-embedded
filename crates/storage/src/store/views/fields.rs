@@ -48,6 +48,15 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
+    /// How many times a transaction read the replica's writers.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn writers(&self) -> u64 {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.replica_writers_count()))
+            .unwrap_or(0)
+    }
+
     /// How many log rows a fold's rebuild replayed.
     #[must_use]
     pub fn replayed(&self) -> u64 {

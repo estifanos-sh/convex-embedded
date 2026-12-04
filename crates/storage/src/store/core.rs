@@ -215,6 +215,8 @@ impl EmbeddedStore {
                 walked: super::AtomicU64::new(0),
                 #[cfg(feature = "counters")]
                 woken: super::AtomicU64::new(0),
+                #[cfg(feature = "counters")]
+                writers: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),
                 barrier: Guarded::new(None),

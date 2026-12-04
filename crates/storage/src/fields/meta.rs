@@ -51,6 +51,10 @@ pub(crate) struct Meta {
     pub(crate) passed: Option<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Spent: each spend's writer, counter and ordinal.
     pub(crate) spent: Vec<(Writer, u64, u64)>,
+    /// docs/spec/fields/log.yaml, Spent: each row the log never holds, refused while a later row
+    /// of its writer stood in the field, with the writer's row before it, which a fall passes it
+    /// to ([`Meta::fall`]).
+    pub(crate) unlogged: Vec<(Writer, u64, u64)>,
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub(crate) retired: Option<Retired>,
     /// docs/spec/fields/log.yaml, Born: the digest of the value a row this device inserted held,
@@ -136,11 +140,30 @@ impl Typed {
 }
 
 impl Meta {
-    /// docs/spec/fields/log.yaml, Unrendered: a record of `writer` left the fold, so the frontier
-    /// the document last rendered falls to `below`, the writer's row before it, and a row of it
-    /// filed again past that waits for the row's round (`lean/Embedded/Snapshot.lean`,
-    /// `meet_readmits_nothing`).
-    pub(crate) fn fall(&mut self, writer: Writer, below: u64) {
+    /// docs/spec/fields/log.yaml, Unrendered: the last row of `writer` the field holds left the
+    /// fold, so what the field knows and its document last rendered of the writer fall to
+    /// `below`, the writer's row before it, past each row before that the log never holds to the
+    /// row before that one (`lean/Embedded/Snapshot.lean`, `fall_unrefused`), so neither names a
+    /// row the log never holds (Stated); a row of the writer filed again past that waits for the
+    /// row's round (`meet_readmits_nothing`).
+    pub(crate) fn fall(&mut self, writer: Writer, mut below: u64) {
+        while let Some(at) = self
+            .unlogged
+            .iter()
+            .position(|(by, counter, _)| *by == writer && *counter == below)
+        {
+            below = self.unlogged.swap_remove(at).2;
+        }
+        self.unlogged
+            .retain(|(by, counter, _)| *by != writer || *counter < below);
+        self.known = Frontier::new(
+            self.known
+                .entries()
+                .iter()
+                .map(|(by, counter)| (*by, if *by == writer { below } else { *counter }))
+                .filter(|(_, counter)| *counter > 0)
+                .collect(),
+        );
         if let Some(rendered) = &mut self.rendered
             && rendered.get(&writer) > below
         {
@@ -249,6 +272,12 @@ impl Meta {
             out.u64(*counter);
             out.u64(*ordinal);
         }
+        out.count(self.unlogged.len());
+        for (writer, counter, below) in &self.unlogged {
+            out.raw(&writer.0);
+            out.u64(*counter);
+            out.u64(*below);
+        }
         out.option(self.retired.as_ref(), &mut |out, retired| {
             out.u64(retired.through);
             out.count(retired.writers.len());
@@ -311,6 +340,15 @@ impl Meta {
                 reader.u64()?,
             ));
         }
+        let count = reader.count()?;
+        let mut unlogged = Vec::with_capacity(count.min(16));
+        for _ in 0..count {
+            unlogged.push((
+                Writer(reader.array::<WRITER>()?),
+                reader.u64()?,
+                reader.u64()?,
+            ));
+        }
         let retired = reader.option(&mut |reader| {
             let through = reader.u64()?;
             let count = reader.count()?;
@@ -334,6 +372,7 @@ impl Meta {
             stood,
             passed,
             spent,
+            unlogged,
             retired,
             seed,
         })

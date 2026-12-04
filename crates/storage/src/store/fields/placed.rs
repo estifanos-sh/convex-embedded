@@ -399,15 +399,15 @@ impl Txn<'_> {
         Ok(needs)
     }
 
-    /// docs/spec/sync/peers.yaml, Closed: every other writer's pending row of `place` that
-    /// `dropped` names goes, with each pending row standing on one that goes, and the field's
-    /// known rows fall back below them, so its feed files them when it brings them. Answers
-    /// whether any went.
+    /// docs/spec/sync/peers.yaml, Closed: every other writer's pending row of `place` goes, for
+    /// the session's close takes every other member's frame, a set no row of another member's
+    /// stands outside (`lean/Embedded/Snapshot.lean`, `close_upward`), so a record goes from every
+    /// field it wrote (`cascade_whole`); the field's known rows fall back below them, so its feed
+    /// files them when it brings them. Answers whether any went.
     pub(super) fn fields_drop(
         &self,
         place: &FieldPlace,
         meta: &mut Meta,
-        dropped: &dyn Fn(&Writer, u64) -> bool,
     ) -> Result<bool, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -416,8 +416,6 @@ impl Txn<'_> {
         let own = self.replica_writers()?;
         let mut held = self.driver.keys(&mut |keys| keys.field_held_all(at))?;
         held.retain(|(writer, _, _)| !own.contains(writer));
-        held.sort_unstable_by_key(|(_, _, ordinal)| *ordinal);
-        let mut low: FxHashMap<Writer, u64> = FxHashMap::default();
         let mut fallen: FxHashMap<Writer, u64> = FxHashMap::default();
         for (writer, counter, ordinal) in held {
             let logged = self
@@ -426,15 +424,6 @@ impl Txn<'_> {
             let Some(Logged::Held(row)) = logged else {
                 return Err(corrupt("a held row's entry names no held row"));
             };
-            let stands = row
-                .frontier
-                .entries()
-                .iter()
-                .any(|(by, at_counter)| low.get(by).is_some_and(|low| at_counter >= low));
-            if !(stands || dropped(&writer, counter)) {
-                continue;
-            }
-            low.entry(writer).or_insert(counter);
             let below = row.frontier.get(&writer);
             fallen
                 .entry(writer)
@@ -451,16 +440,8 @@ impl Txn<'_> {
         if fallen.is_empty() {
             return Ok(false);
         }
-        meta.known = Frontier::new(
-            meta.known
-                .entries()
-                .iter()
-                .map(|(writer, counter)| (*writer, fallen.get(writer).copied().unwrap_or(*counter)))
-                .filter(|(_, counter)| *counter > 0)
-                .collect(),
-        );
-        for (writer, below) in &fallen {
-            meta.fall(*writer, *below);
+        for (writer, below) in fallen {
+            meta.fall(writer, below);
         }
         let key = self.fields_key(place)?;
         self.store().fields.lock().folds.remove(&key);
@@ -568,13 +549,15 @@ impl Txn<'_> {
                 Some(crate::types::Rejection::Rejected),
                 deferred.as_ref(),
             )?;
-            // docs/spec/fields/log.yaml, Stated: the log never holds the row, so what the field
-            // knows and shows of its writer falls below it, as a dropped frame's does (Closed),
-            // and no later write names it; a later row of the writer still held keeps both.
+            // docs/spec/fields/log.yaml, Spent: the log never holds the row, so what the field
+            // knows and shows of its writer falls below it, as a dropped frame's does
+            // (docs/spec/sync/peers.yaml, Closed); a later row of the writer still held keeps
+            // both, and the row is kept for that row's fall to pass.
+            let below = mine.frontier.get(&asked.dot);
             if meta.known.get(&asked.dot) == asked.counter {
-                let below = mine.frontier.get(&asked.dot);
-                meta.known = super::view(&meta.known, asked.dot, below);
                 meta.fall(asked.dot, below);
+            } else {
+                meta.unlogged.push((asked.dot, asked.counter, below));
             }
             self.fields_unstood(at, &mut meta, (&asked.dot, asked.counter))?;
             self.fields_unretire(at, own, &mut meta)?;
@@ -705,9 +688,9 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Closed: each other member's row `frames` carried that the
-    /// member still holds pending goes, with every other writer's row standing on it; each own
-    /// row standing on one is lowered first (docs/spec/fields/log.yaml, Lowered) and held out of
-    /// the fold until its answer.
+    /// member still holds pending goes, every field of its record with it; each own row standing
+    /// on one is lowered first (docs/spec/fields/log.yaml, Lowered) and held out of the fold until
+    /// its answer.
     pub(in crate::store) fn fields_closed(&self, frames: &[Frame]) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let mut places: FxHashMap<FieldPlace, FxHashSet<(Writer, u64)>> = FxHashMap::default();
@@ -746,10 +729,7 @@ impl Txn<'_> {
             }
             let kind = self.fields_kind(&place.0, &place.2)?;
             self.fields_lowered(&place, &kind, &low, true)?;
-            let dropped = self.fields_drop(&place, &mut meta, &|writer, counter| {
-                dots.contains(&(*writer, counter))
-            })?;
-            if dropped {
+            if self.fields_drop(&place, &mut meta)? {
                 self.driver
                     .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
                 self.fields_render(&place, &kind)?;

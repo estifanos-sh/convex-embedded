@@ -157,7 +157,18 @@ impl Txn<'_> {
 
     /// docs/spec/sync/reclaim.yaml, Fresh, Sealed: the store's own writers, the current one and
     /// each retired one, at an open or a rotation, the replica still names.
+    #[cfg(feature = "counters")]
+    pub(crate) fn replica_writers_count(&self) -> u64 {
+        self.store()
+            .writers
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(super) fn replica_writers(&self) -> Result<Vec<Writer>, StorageError> {
+        #[cfg(feature = "counters")]
+        self.store()
+            .writers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
             return Ok(Vec::new());
         };

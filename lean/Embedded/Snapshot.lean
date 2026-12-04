@@ -83,6 +83,12 @@ renders at once in every field it wrote, at the rendered frontier lowered below 
 (`removal_whole`, `removal_closed`, `meet_readmits_nothing`); skipping the unrendered field
 tears it (`skip_torn`), waiting for the round leaves the documents ahead of a write's lens
 (`wait_lens`), and a kept frontier reads a record filed again as shown (`kept_readmits`).
+
+**Removal cascades and chained refusals** (lane wrowcascade). A record leaves every field it
+wrote when any of its rows loses its base (`cascade_whole`, `cascade_closed`; one field at a time
+tears, `per_field_torn`), and the session's close, taking every other member's record, is such a
+set (`close_upward`). A refused last row's writer falls past every refused row
+(`fall_unrefused`; its row before alone can be refused, `chained_names`).
 -/
 
 namespace Embedded.Snapshot
@@ -1182,5 +1188,108 @@ theorem kept_readmits :
       shows (gone heldBefore removed) (meet roundR fun _ => 0) .a removed = false := by decide
 
 end Removal
+
+/-! ## Removal cascades and chained refusals (lane wrowcascade)
+
+A removal takes a set `G` of records out of every field (`left`). A record `q`'s row in field `f`
+stands on `p`'s where both wrote `f` and the frontier of `q`'s row there, `base q f`, names `p`.
+
+- `per_field_torn`: closing `G` under standing one field at a time takes a record standing on a
+  gone one in `a` and not in `b` out of `a` alone.
+- The rule taken: a record leaves every field it wrote when any of its rows loses its base, so `G`
+  is a set of records closed upward (`Upward`). `cascade_whole`: every record shows in every field
+  it wrote or in none; `cascade_closed`: no row left stands on a row that went.
+- `close_upward`: the session's close takes every other member's record the member holds, a set
+  closed upward among them whatever they stand on, so the close needs no walk of what stands on
+  what: dropping each such row in each field is the record-level cascade.
+
+A writer's refused rows (`refused`), each naming the writer's row before it (`prev c < c`): when
+the writer's last row the field holds is refused, what the field knows and last rendered of the
+writer falls to `fall`, its row before, past every refused row to the one before that.
+`fall_unrefused`: the frontier then names no refused row, or none of the writer;
+`chained_names`: falling to the row before alone names the earlier refused row.
+-/
+
+section Cascade
+
+/-- `q`'s row in `f` stands on `p`'s: both wrote `f` and the frontier of `q`'s row names `p`. -/
+def stands (base : Rec → Field → Nat → Nat) (q p : Rec) (f : Field) : Bool :=
+  q.wrote f && p.wrote f && decide (p.counter ≤ base q f p.writer) && decide (q ≠ p)
+
+/-- What field `f` shows of `q` once the records of `G` are taken out. -/
+def left (G : Rec → Bool) (f : Field) (q : Rec) : Bool := q.wrote f && !G q
+
+/-- A record standing in any field on a record of `G` is in `G`. -/
+def Upward (log : List Rec) (base : Rec → Field → Nat → Nat) (G : Rec → Bool) : Prop :=
+  ∀ q ∈ log, ∀ p ∈ log, ∀ f, G p = true → stands base q p f = true → G q = true
+
+theorem cascade_whole (G : Rec → Bool) (q : Rec) (ha : q.a = true) (hb : q.b = true) :
+    left G .a q = left G .b q := by
+  simp [left, Rec.wrote, ha, hb]
+
+theorem cascade_closed (log : List Rec) (base : Rec → Field → Nat → Nat) (G : Rec → Bool)
+    (up : Upward log base G) (q p : Rec) (hq : q ∈ log) (hp : p ∈ log) (f : Field)
+    (hl : left G f q = true) (hs : stands base q p f = true) : left G f p = true := by
+  have hw : p.wrote f = true := by
+    simp only [stands, Bool.and_eq_true] at hs
+    exact hs.1.1.2
+  cases hG : G p
+  · simp [left, hw, hG]
+  · have := up q hq p hp f hG hs
+    simp [left, this] at hl
+
+theorem close_upward (log : List Rec) (base : Rec → Field → Nat → Nat) (own : Nat) :
+    Upward (log.filter fun q => decide (q.writer ≠ own)) base
+      (fun q => decide (q.writer ≠ own)) := by
+  intro q hq _ _ _ _ _
+  simpa using (List.mem_filter.mp hq).2
+
+/-- The first member's record, and a second member's standing on it in `a` and not in `b`. -/
+def first : Rec := ⟨6, 1, true, true⟩
+def second : Rec := ⟨5, 1, true, true⟩
+def secondBase : Rec → Field → Nat → Nat := fun q f w =>
+  if q = second ∧ f = .a ∧ w = 6 then 1 else 0
+
+/-- The cascade one field at a time, from `first` alone: in `a` it takes `second`, in `b` not. -/
+def perField : Field → Rec → Bool := fun f q =>
+  q == first || (q == second && stands secondBase second first f)
+
+theorem per_field_torn :
+    left (perField .a) .a second = false ∧ left (perField .b) .b second = true := by decide
+
+end Cascade
+
+section Chained
+
+/-- The writer's frontier after its last row `c` the field holds is refused: its row before,
+past each refused row. -/
+def fall (prev : Nat → Nat) (refused : Nat → Bool) : Nat → Nat → Nat
+  | 0, c => c
+  | fuel + 1, c => if c ≠ 0 ∧ refused c = true then fall prev refused fuel (prev c) else c
+
+theorem fall_unrefused (prev : Nat → Nat) (refused : Nat → Bool)
+    (hprev : ∀ c, c ≠ 0 → prev c < c) :
+    ∀ fuel c, c ≤ fuel → fall prev refused fuel c = 0 ∨ refused (fall prev refused fuel c) = false
+  | 0, c, h => by simp [fall]; omega
+  | fuel + 1, c, h => by
+    by_cases hc : c ≠ 0 ∧ refused c = true
+    · have := hprev c hc.1
+      simpa [fall, hc] using fall_unrefused prev refused hprev fuel (prev c) (by omega)
+    · simp only [fall, hc, ite_false]
+      by_cases h0 : c = 0
+      · exact Or.inl h0
+      · right
+        cases hr : refused c
+        · rfl
+        · exact absurd ⟨h0, hr⟩ hc
+
+/-- Rows 1 and 2 of a writer, each naming the row before, both refused. -/
+def chainedRefused : Nat → Bool := fun c => c == 1 || c == 2
+
+theorem chained_names :
+    chainedRefused ((fun c => c - 1) 2) = true ∧ fall (fun c => c - 1) chainedRefused 2 2 = 0 := by
+  decide
+
+end Chained
 
 end Embedded.Snapshot

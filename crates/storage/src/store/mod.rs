@@ -171,6 +171,9 @@ pub struct EmbeddedStore {
     /// The frame rows a wait woke (docs/spec/sync/peers.yaml, Placed).
     #[cfg(feature = "counters")]
     woken: AtomicU64,
+    /// Reads of the replica's writers, which a removal's cost counts.
+    #[cfg(feature = "counters")]
+    writers: AtomicU64,
     /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,
     /// Every shape a page has named, by id (`Txn::shape_id`).

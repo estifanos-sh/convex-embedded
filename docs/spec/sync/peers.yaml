@@ -509,21 +509,27 @@ Moved:
 
 Closed:
   rule: >-
-    Closing a session drops every foreign cell and leaves the store as the deployment last answered
-    it, the member's own records untouched; it is the session's only end, and a member that vanishes
-    without it leaves its cells placed until each member's own close or its records settle. Another
-    member's pending field-log row goes too, with every other member's row standing on it; each own
-    row standing on one is lowered first (fields/log.Lowered), so it names none of what went and
-    sends its write as that view renders it, and what its ops name of the rows that went is held
-    out until its own answer. The field's known rows fall back below what went, so the feed files
-    it if it lands later, and the frontier the field's document last rendered falls with them, so
-    a field whose row waits renders what went gone with the row's other fields and the feed's
-    later row of it waits for the round (fields/log.yaml, Unrendered).
+    Closing a session drops every foreign cell and leaves the store as the deployment last
+    answered it, the member's own records untouched; it is the session's only end, and a member
+    that vanishes without it leaves its cells placed until each member's own close or its
+    records settle. Every other member's pending field-log row goes too, so a record goes from
+    every field it wrote and no other member's row stays standing on one that went, the set that
+    goes closed under standing record by record with no walk of what stands on what
+    (`lean/Embedded/Snapshot.lean`, `close_upward`, `cascade_whole`, `cascade_closed`; one field
+    at a time a record standing on one in one field alone would go from that field alone,
+    `per_field_torn`); each own row standing on one is lowered first (fields/log.Lowered), so it
+    names none of what went and sends its write as that view renders it, and what its ops name
+    of the rows that went is held out until its own answer. The field's known rows fall back
+    below what went, past every row of its writer the log never holds (fields/log.yaml, Spent),
+    so the feed files it if it lands later, and the frontier the field's document last rendered
+    falls with them, so a field whose row waits renders what went gone with the row's other
+    fields and the feed's later row of it waits for the round (fields/log.yaml, Unrendered).
   from:
     [
       Released,
       Return,
       fields/log.Lowered,
+      fields/log.Spent,
       fields/merge.Pending,
       principles.Events,
       principles.NoLoss,
