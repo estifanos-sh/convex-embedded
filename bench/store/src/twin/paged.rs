@@ -15,12 +15,18 @@ use value::Value;
 
 use super::Out;
 use super::history::Random;
-use super::shown::{Note, Shape, committed, engine, texted};
+use super::shown::{Note, Sent, Shape, committed, engine, texted};
 
 /// The other writer's marks, one a page; no drawn edit writes a capital.
 const MARKS: [&str; 4] = ["O", "P", "Q", "R"];
 /// The mint each of the other writer's rows starts from, apart from the device's.
 const MINT: u64 = 60_000;
+/// The window's first page carries an own record logged before its answer lands this often, the
+/// feed waiting on that answer with the page's earlier rows filed (`Fed::Wait`).
+const WAITED: f64 = 0.5;
+/// The store loses power after a write in the window this often, the next write its fresh
+/// writer's (docs/spec/sync/reclaim.yaml, Fresh).
+const CUT: f64 = 0.5;
 
 /// What the case drew and counted.
 #[derive(Default)]
@@ -29,6 +35,8 @@ pub(super) struct Paged {
     pub pages: u64,
     pub writes: u64,
     pub marks: u64,
+    pub waited: u64,
+    pub cut: u64,
 }
 
 impl Paged {
@@ -37,12 +45,14 @@ impl Paged {
         self.pages += other.pages;
         self.writes += other.writes;
         self.marks += other.marks;
+        self.waited += other.waited;
+        self.cut += other.cut;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} paged landings ({} feed pages, {} local writes between pages, {} other writer's marks kept) (log.yaml, Unrendered)",
-            self.cases, self.pages, self.writes, self.marks
+            "{} paged landings ({} feed pages, {} local writes between pages, {} beside a page waiting on an own answer, {} across a power cut, {} other writer's marks kept) (log.yaml, Unrendered)",
+            self.cases, self.pages, self.writes, self.waited, self.cut, self.marks
         )
     }
 }
@@ -60,10 +70,40 @@ fn holds(shape: Shape, value: &Value, mark: &str) -> bool {
     }
 }
 
+/// The value the document shows written back, which authors nothing
+/// (docs/spec/fields/base.yaml, Device), then a write of an edit of it: both queued in `sent`.
+fn typed(note: &mut Note, random: &mut Random, sent: &mut Vec<Sent>, between: usize) -> Out<()> {
+    let shape = note.shape();
+    let back = note.put(note.value()?)?;
+    if back.row.as_ref().is_some_and(|row| !row.ops.is_empty()) {
+        return Err(format!(
+            "paged: the value written back after page {between} authored {} op(s)",
+            back.row.as_ref().map_or(0, |row| row.ops.len())
+        ));
+    }
+    sent.push(back);
+    let written = shape.edited(random, &note.value()?);
+    let put = note.put(written.clone())?;
+    if shape.compared(&put.shown) != shape.compared(&written) {
+        return Err(format!(
+            "paged: a write after page {between} showed {:?}, it wrote {written:?}",
+            put.shown
+        ));
+    }
+    sent.push(put);
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one drawn case's steps, in the order the deployment logs them"
+)]
 fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
     let mut random = Random::new(seed ^ 0x7061_6765);
     let shape = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
     let pages = 2 + random.below(MARKS.len() - 1);
+    let waited = random.next() < WAITED;
+    let cut = random.next() < CUT;
     let mut note = Note::new(dir, seed, shape)?;
     let mut model = Fold::new(shape.kind(), Fold::TOP);
     let mut value = shape.empty();
@@ -83,26 +123,58 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
     note.feed(&[&base], false)?;
     let other = Writer([9; sequence::WRITER]);
     let mut stamp = 2;
-    let mut theirs = Vec::with_capacity(pages);
+    let early = if waited {
+        let shown = note.value()?;
+        Some(note.put(shape.edited(&mut random, &shown))?)
+    } else {
+        None
+    };
+    let mut log = Vec::with_capacity(pages);
     for (page, mark) in MARKS.iter().take(pages).enumerate() {
         let head = model.value(None).map_err(|error| engine(&error))?;
         let nth = u64::try_from(page).unwrap_or(u64::MAX) + 1;
-        theirs.push(committed(
+        let mut rows = vec![committed(
             &mut model,
             (&other, nth),
             MINT * nth,
             &shape.marked(&head, mark),
             stamp,
-        )?);
+        )?];
         stamp += 1;
+        if page == 0
+            && let Some(Some(row)) = early.as_ref().map(|early| &early.row)
+        {
+            let logged = Row {
+                stamp,
+                ..row.clone()
+            };
+            model.apply(&logged).map_err(|error| engine(&error))?;
+            rows.push(logged);
+            stamp += 1;
+        }
+        log.push(rows);
     }
-    let mut sent = Vec::with_capacity(pages);
-    for (page, row) in theirs.iter().enumerate() {
-        let last = page + 1 == pages;
-        let shown = note.value()?;
-        note.feed(&[row], !last)?;
+    let mut sent = Vec::with_capacity(4 * pages);
+    for (page, filed) in log.iter().enumerate() {
+        let more = page + 1 < pages;
+        let mut shown = note.value()?;
+        let rows: Vec<&Row> = filed.iter().collect();
+        note.feed(&rows, more)?;
         counted.pages += 1;
-        if last {
+        if let (0, Some(early)) = (page, &early) {
+            if shape.compared(&note.value()?) != shape.compared(&shown) {
+                return Err(format!(
+                    "paged: a page waiting on an own record's answer rendered: read {:?}, shown {shown:?}",
+                    note.value()?
+                ));
+            }
+            typed(&mut note, &mut random, &mut sent, page + 1)?;
+            counted.waited += 1;
+            shown = note.value()?;
+            note.merged(early, rows.last().map_or(0, |row| row.stamp))?;
+            note.feed(&rows, more)?;
+        }
+        if !more {
             break;
         }
         if shape.compared(&note.value()?) != shape.compared(&shown) {
@@ -112,22 +184,18 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
                 note.value()?
             ));
         }
-        let written = shape.edited(&mut random, &shown);
-        let put = note.put(written.clone())?;
-        if shape.compared(&put.shown) != shape.compared(&written) {
-            return Err(format!(
-                "paged: a write between pages {} and {} showed {:?}, it wrote {written:?}",
-                page + 1,
-                page + 2,
-                put.shown
-            ));
+        if cut && !sent.is_empty() && counted.cut == 0 {
+            note = note.cut()?;
+            counted.cut += 1;
         }
+        typed(&mut note, &mut random, &mut sent, page + 1)?;
         counted.writes += 1;
-        sent.push(put);
     }
     for put in &sent {
         let Some(row) = &put.row else {
-            return Err("paged: a write between pages carried no row".to_owned());
+            note.merged(put, stamp)?;
+            stamp += 1;
+            continue;
         };
         let logged = Row {
             stamp,
@@ -148,8 +216,18 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
     for mark in MARKS.iter().take(pages) {
         if !holds(shape, &read, mark) {
             return Err(format!(
-                "paged: the other writer's {mark} is lost: read {read:?} ({} writes between {pages} pages)",
-                sent.len()
+                "paged: the other writer's {mark} is lost: read {read:?} ({} writes between {pages} pages{}{})",
+                sent.len(),
+                if early.is_some() {
+                    ", a page waiting on an answer"
+                } else {
+                    ""
+                },
+                if counted.cut > 0 {
+                    ", across a power cut"
+                } else {
+                    ""
+                }
             ));
         }
         counted.marks += 1;
@@ -171,4 +249,142 @@ pub(super) fn paged(seed: u32) -> (Paged, Option<String>) {
     let failed = case(&dir, seed, &mut counted).err();
     std::fs::remove_dir_all(&dir).ok();
     (counted, failed)
+}
+
+/// The work units a fold counted.
+const fn units(work: &sequence::fold::Work) -> u64 {
+    work.compares
+        + work.steps
+        + work.passed
+        + work.walked
+        + work.undone
+        + work.redone
+        + work.replayed
+        + work.climbed
+        + work.sought
+        + work.corrected
+        + work.rendered
+        + work.excluded
+        + work.reheld
+        + work.reseated
+        + work.waited
+}
+
+/// One window's fold work a write: `writes` writes of one key of an object after `backlog` of
+/// another writer's rows, each writing another key again, filed in one page, waiting unrendered
+/// when `windowed` and rendered otherwise: the value stays one size, so only the backlog grows.
+/// Answers the work units and the register entries passed a write.
+fn window(dir: &Path, (backlog, writes): (usize, usize), windowed: bool) -> Out<(u64, u64)> {
+    let seed = u32::try_from(backlog * 2 + usize::from(windowed)).unwrap_or(u32::MAX);
+    let keyed = |pairs: &[(&str, f64)]| {
+        Value::Object(
+            pairs
+                .iter()
+                .map(|(key, at)| ((*key).to_owned(), Value::Float64(*at)))
+                .collect(),
+        )
+    };
+    let mut note = Note::new(dir, seed, Shape::Object)?;
+    let mut model = Fold::new(Shape::Object.kind(), Fold::TOP);
+    let first = note.put(keyed(&[("a", 0.0), ("b", 0.0)]))?;
+    note.merged(&first, 1)?;
+    let Some(row) = &first.row else {
+        return Err("paged growth: the first write carried no row".to_owned());
+    };
+    let base = Row {
+        stamp: 1,
+        ..row.clone()
+    };
+    model.apply(&base).map_err(|error| engine(&error))?;
+    note.feed(&[&base], false)?;
+    let other = Writer([9; sequence::WRITER]);
+    let mut theirs = Vec::with_capacity(backlog);
+    for at in 0..backlog {
+        let nth = u64::try_from(at).unwrap_or(u64::MAX) + 1;
+        #[expect(clippy::cast_precision_loss, reason = "a count below 2^52")]
+        let wrote = keyed(&[("a", nth as f64), ("b", 0.0)]);
+        theirs.push(committed(
+            &mut model,
+            (&other, nth),
+            MINT + nth,
+            &wrote,
+            nth + 1,
+        )?);
+    }
+    let rows: Vec<&Row> = theirs.iter().collect();
+    note.feed(&rows, windowed)?;
+    let place = note.place();
+    let (mut total, mut passed) = (0, 0);
+    for typed in 0..writes {
+        let Value::Object(mut keys) = note.value()? else {
+            return Err("paged growth: the object reads as no object".to_owned());
+        };
+        #[expect(clippy::cast_precision_loss, reason = "a count below 2^52")]
+        keys.insert("b".to_owned(), Value::Float64(typed as f64 + 1.0));
+        let before = note
+            .store
+            .fields()
+            .work(&place)
+            .map_err(super::deployment::held)?;
+        note.put(Value::Object(keys))?;
+        let after = note
+            .store
+            .fields()
+            .work(&place)
+            .map_err(super::deployment::held)?;
+        total += units(&after) - units(&before);
+        passed += after.corrected - before.corrected;
+    }
+    let writes = u64::try_from(writes.max(1)).unwrap_or(1);
+    Ok((total / writes, passed / writes))
+}
+
+/// `twin paged growth [writes] [backlog]`: a write's fold work while a backlog of another
+/// writer's rows waits unrendered, at the backlog and ten times it, beside the same writes once
+/// the backlog rendered (docs/spec/fields/log.yaml, Unrendered; principles.Cost). Red when a
+/// write's work grows more than twofold while the value it writes stays one size.
+pub(super) fn growth(writes: usize, backlog: usize) -> bool {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("twin-paged-growth-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        println!("paged growth: threw {error}");
+        return false;
+    }
+    let mut measured = Vec::with_capacity(4);
+    for backlog in [backlog, backlog * 10] {
+        for windowed in [false, true] {
+            match window(&dir, (backlog, writes), windowed) {
+                Ok(work) => measured.push(work),
+                Err(error) => {
+                    println!("paged growth: {error}");
+                    std::fs::remove_dir_all(&dir).ok();
+                    return false;
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    let [shown, unshown, shown10, unshown10] = measured[..] else {
+        return false;
+    };
+    #[expect(clippy::cast_precision_loss, reason = "a ratio of counts")]
+    let ratio = |small: u64, large: u64| large as f64 / small.max(1) as f64;
+    let (rendered, windowed) = (ratio(shown.0, shown10.0), ratio(unshown.0, unshown10.0));
+    let red = windowed > 2.0 || rendered > 2.0;
+    println!(
+        "paged growth: {writes} writes of an object's key; a write's fold work units (register entries passed) at backlog {backlog} and {}: rendered {} ({}) -> {} ({}), {rendered:.2}x; unrendered {} ({}) -> {} ({}), {windowed:.2}x{}",
+        backlog * 10,
+        shown.0,
+        shown.1,
+        shown10.0,
+        shown10.1,
+        unshown.0,
+        unshown.1,
+        unshown10.0,
+        unshown10.1,
+        if red { "; RED" } else { "" }
+    );
+    !red
 }

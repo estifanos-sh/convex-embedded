@@ -2010,10 +2010,13 @@ Unrendered:
     row renders part of a tail the log answered whole. A local write meanwhile is positioned at that
     frontier with the device's own rows, the state its handler read, never at the fold's head: a
     diff against rows the document does not show would author ops undoing them, another writer's
-    write lost (principles.NoLoss). Its own read shows that frontier with the write on top, and the
-    last page renders the head over it. The frontier is one stored a field, kept from the page that
-    left the field unrendered, and a write reads no filed row back from the store for it
-    (principles.Cost). Each page's answer names the cursor its rows end at, and the device reads
+    write lost (principles.NoLoss). The device's own rows are every writer of its replica's, a
+    writer retired meanwhile included (sync/reclaim.yaml, Fresh), each at the counter the device
+    holds of it. Its own read shows that frontier with the write on top, and the last page renders
+    the head over it. The frontier is one stored a field, kept from the page that left the field
+    unrendered, or from a page that stops at an own row whose answer has not landed, its earlier
+    rows filed, until the answer and the page read again render them; a write reads no filed row
+    back from the store for it (principles.Cost). Each page's answer names the cursor its rows end at, and the device reads
     past it at once, the answer that files a page being the event that asks the next, so a field reads to its
     last page whatever else moves or leaves.
   from: [Feed, Rendered, principles.Deterministic, principles.NoLoss, principles.Cost]

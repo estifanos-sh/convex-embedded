@@ -300,6 +300,12 @@ impl Fields<'_> {
         })
     }
 
+    /// The work the field's fold has counted since it was built.
+    #[cfg(feature = "counters")]
+    pub fn work(&self, place: &FieldPlace) -> Result<sequence::fold::Work, StorageError> {
+        self.store.read(|txn| txn.fields_work(place))
+    }
+
     /// The counter this partition's last record took and the clock its next one mints from.
     #[cfg(feature = "counters")]
     #[expect(

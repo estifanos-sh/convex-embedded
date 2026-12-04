@@ -75,7 +75,7 @@ fn schema() -> StoreSchema {
     }
 }
 
-fn rich(text: &str) -> Value {
+pub(super) fn rich(text: &str) -> Value {
     Value::Object(Object::from([
         ("text".to_owned(), Value::String(text.to_owned())),
         ("marks".to_owned(), Value::Array(Vec::new())),
@@ -315,7 +315,7 @@ pub(super) struct Sent {
 }
 
 pub(super) struct Note {
-    store: EmbeddedStore,
+    pub(super) store: EmbeddedStore,
     shape: Shape,
     db: String,
     opens: u8,
@@ -388,7 +388,7 @@ impl Note {
     }
 
     /// The store loses power after an arm and opens again under a fresh writer.
-    fn cut(self) -> Out<Self> {
+    pub(super) fn cut(self) -> Out<Self> {
         let before = self.store.replica().id().map_err(held)?;
         self.store.replica().arm().map_err(held)?;
         let Self { store, opens, .. } = self;
@@ -405,7 +405,11 @@ impl Note {
         })
     }
 
-    fn place(&self) -> (String, String, String) {
+    pub(super) const fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    pub(super) fn place(&self) -> (String, String, String) {
         (
             NOTES.to_owned(),
             self.id.clone(),

@@ -725,13 +725,25 @@ impl Txn<'_> {
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
             let (argument, handed) = declared(client, &value, meta.shown);
+            // docs/spec/fields/log.yaml, Unrendered: the document shows every row of the
+            // device's writers, a retired one's too (docs/spec/sync/reclaim.yaml, Fresh).
+            let shown = match &meta.rendered {
+                Some(stood) => {
+                    let mut shown = stood.clone();
+                    for mine in self.replica_writers()? {
+                        shown.raise(mine, meta.known.get(&mine));
+                    }
+                    Some(shown)
+                }
+                None => None,
+            };
             let (row, based) = self.fields_landed_row(
                 &place,
                 &kind,
                 (&writer, own, dot),
                 clock,
                 &value,
-                (handed, meta.rendered.as_ref()),
+                (handed, shown.as_ref()),
             )?;
             commands = counted(commands, row.ops.len())?;
             clock += row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
@@ -747,16 +759,15 @@ impl Txn<'_> {
                 keys.field_meta_write(at, &meta)
             })?;
             self.fields_flipped(&place)?;
-            let shows = meta.rendered.as_ref().map(|stood| {
-                let mut shows = stood.clone();
-                shows.raise(writer, dot);
-                shows
+            let written = shown.map(|mut written| {
+                written.raise(writer, dot);
+                written
             });
             rendered.extend(self.fields_landed_render(
                 &place,
                 &kind,
                 &value,
-                (based, shows.as_ref()),
+                (based, written.as_ref()),
             )?);
             let (table, row_id, field) = place;
             let digest = digest_of(&value);
@@ -1113,6 +1124,16 @@ impl Txn<'_> {
             };
             Ok((row, based))
         })
+    }
+
+    /// The work the field's fold has counted since it was built.
+    #[cfg(feature = "counters")]
+    pub(crate) fn fields_work(
+        &self,
+        place: &FieldPlace,
+    ) -> Result<sequence::fold::Work, StorageError> {
+        let kind = self.fields_kind(&place.0, &place.2)?;
+        self.fields_fold(place, &kind, &mut |fold| Ok(fold.work))
     }
 
     /// The counter the partition's last record took and the clock its next one mints from.
@@ -2571,6 +2592,9 @@ impl Txn<'_> {
                     && self.fields_authored(at, ordinal)?
                 {
                     let counter = row.counter;
+                    if meta.landed && moved {
+                        meta.rendered.get_or_insert_with(|| before.clone());
+                    }
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
                     self.fields_risen(place, &before, &meta, false)?;
@@ -2635,6 +2659,9 @@ impl Txn<'_> {
             if own {
                 if self.fields_ahead(at, row)? {
                     let counter = row.counter;
+                    if meta.landed && moved {
+                        meta.rendered.get_or_insert_with(|| before.clone());
+                    }
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
                     self.fields_risen(place, &before, &meta, false)?;
