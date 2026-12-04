@@ -2,7 +2,6 @@ import {
   EMBEDDED_CONNECTION_ERROR_CODES,
   EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
   EmbeddedError,
-  EmbeddedInvariantError,
   embeddedFailure,
   errorMessage,
 } from "../lib/error";
@@ -176,15 +175,21 @@ export function protocolState(status: Status): ProtocolState {
   return status.mismatched ? "mismatched" : "current";
 }
 
-/** The failure replication ended by, until the event that clears it ({@link Failed}). */
+/** The failure replication ended by, until the event that clears it ({@link Failed}); a code the
+ * core narrows to none of the connection's is an invariant of the failure alone, never of the
+ * status beside it. */
 export function failureState(status: Status): EmbeddedConnectionError | null {
   const { ended } = status;
   if (ended === undefined) return null;
   const code = EMBEDDED_CONNECTION_ERROR_CODES.find((candidate) => candidate === ended.code);
-  if (code === undefined) {
-    throw new EmbeddedInvariantError(`The core ended replication by ${String(ended.code)}.`);
-  }
-  return Object.freeze({ code, message: ended.message });
+  return Object.freeze(
+    code === undefined
+      ? {
+          code: "EMBEDDED_INVARIANT",
+          message: `The core ended replication by ${String(ended.code)}: ${ended.message}`,
+        }
+      : { code, message: ended.message },
+  );
 }
 
 export function connectionError(

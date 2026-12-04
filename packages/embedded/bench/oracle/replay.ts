@@ -48,7 +48,12 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../src/lib/error";
+import {
+  EMBEDDED_SNAPSHOT_STALE,
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+  hostedError,
+} from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
 import { DocumentSize } from "../../src/lib/size";
 import { Id, Writer } from "../../src/sequence/id";
@@ -387,6 +392,15 @@ export interface Lagged {
   readonly met: readonly string[];
 }
 
+/** What the `faulted` shape left ({@link Replay.faulted}): how often the settle's write threw, the
+ * records of the other device a fold flipped, and the code the row's control wedged on, if any. */
+export interface Faulted {
+  readonly failure?: Failure;
+  readonly thrown: number;
+  readonly flipped: number;
+  readonly wedged?: string;
+}
+
 /** What the `holds` shape spent ({@link Replay.holds}): each push's answers (or the error that
  * failed it whole), and over its pushes the calls by function and what their transactions wrote. */
 export interface Holds {
@@ -463,6 +477,8 @@ export class Replay {
   readonly #offs = { next: 0 };
   readonly #outcomes: Record<string, number> = {};
   readonly #flipped = new Set<number>();
+  /** The other device's last counter ({@link lagged}). */
+  #others = -1;
   /** The records plain Convex's run applied, by counter. */
   readonly #applied = new Set<number>();
   readonly #origins = new Map<number, string>();
@@ -1621,96 +1637,9 @@ export class Replay {
       let answer = "none";
       let logged = 0;
       let met: string[] = [];
-      let others = -1;
       const hosted = (ref: string): number =>
         this.#store.docs("chunkRows").filter((row) => row.field === ref && row.hosted !== undefined)
           .length;
-      const stage = async (
-        key: string,
-      ): Promise<{ id: string; ref: string; held: HeldSent[]; body: string }> => {
-        const local = this.#local();
-        this.#counter += 1;
-        await this.#push([
-          this.#sent("insert", { key }, this.#counter, key, false, [], local, (model) => {
-            model.set(key, { ...EMPTY, key });
-          }),
-        ]);
-        await this.#settle();
-        await this.#registry.mutation("notes:edit", { key, field: "props", value: { a: "x" } });
-        const row = this.#model.get(key);
-        if (row !== undefined) this.#model.set(key, { ...row, props: { a: "x" } });
-        this.#settled = false;
-        await this.#settle();
-        const id = this.#ids.get(key);
-        if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
-        const viewed = await this.#view(key, "body", new Map(), new Map());
-        const found = Values.text(await viewed.field.render());
-        const body = `${found}!`;
-        this.#counter += 1;
-        const held = [await this.#held(viewed, "body", body, this.#counter)];
-        const other = await this.#view(key, "props", new Map(), new Map(), OTHER);
-        // The other device's records stand on its own view: a blind write of `p` its push defers,
-        // then `z` over it.
-        others += 1;
-        const poison = this.#sent(
-          "blind",
-          { id, value: found, props: { a: "p" } },
-          others,
-          key,
-          false,
-          [{ ...(await this.#held(other, "props", { a: "p" }, others)), argument: "props" }],
-          undefined,
-          (model) => {
-            const was = model.get(key);
-            if (was !== undefined) model.set(key, { ...was, props: { a: "p" } });
-          },
-        );
-        const written = { a: "z" };
-        others += 1;
-        const props = [await this.#held(other, "props", written, others)];
-        await this.#push([poison], OTHER);
-        this.#settled = false;
-        // A settle whose write of the row a validator refuses (a deploy's, since reverted) fails
-        // its fold, and its settle narrows the slice (docs/spec/fields/log.yaml, Slice): until
-        // the next fold, no fold holds a push's or hosted run's own row.
-        let refused = 0;
-        this.#store.validator = (table, doc) => {
-          if (
-            table !== App.TABLE ||
-            doc.key !== key ||
-            Values.text(Values.get(Registry.value(doc.props ?? null), "a")) !== "p"
-          )
-            return undefined;
-          refused += 1;
-          return "Value does not match validator.";
-        };
-        for (let steps = 0; refused === 0; steps += 1) {
-          if (steps >= JOBS_A_ROW) this.#fail("threw", `no settle of ${key}'s props failed`);
-          const failed = await this.#registry.step();
-          if (failed !== undefined) this.#fail("threw", `a settle failed whole: ${failed}`);
-        }
-        this.#store.validator = undefined;
-        this.#say(`${key}'s props: a failed fold narrowed its settle`);
-        await this.#push(
-          [
-            this.#sent(
-              "edit",
-              { key, field: "props", value: written },
-              others,
-              key,
-              false,
-              props,
-              undefined,
-              (model) => {
-                const was = model.get(key);
-                if (was !== undefined) model.set(key, { ...was, props: written });
-              },
-            ),
-          ],
-          OTHER,
-        );
-        return { id, ref: other.ref, held, body };
-      };
       const blind = (key: string, id: string, held: HeldSent[], body: string): Sent =>
         this.#sent(
           "blind",
@@ -1728,7 +1657,7 @@ export class Replay {
       try {
         await this.#guard(async () => {
           const key = this.#key();
-          const { id, ref, held, body } = await stage(key);
+          const { id, ref, held, body } = await this.#lag(key);
           await this.#registry.mutation("notes:edit", { key, field: "props", value: { a: "y" } });
           const row = this.#model.get(key);
           if (row !== undefined) this.#model.set(key, { ...row, props: { a: "y" } });
@@ -1743,7 +1672,7 @@ export class Replay {
         });
         await this.#guard(async () => {
           const key = this.#key();
-          const { id, ref, held, body } = await stage(key);
+          const { id, ref, held, body } = await this.#lag(key);
           const record = blind(key, id, held, body);
           const at = this.#store.now;
           await this.#push([record]);
@@ -1766,6 +1695,162 @@ export class Replay {
         throw error;
       }
     });
+  }
+
+  /**
+   * {@link lagged}'s row, whose settle's write of the row showing the other device's write throws a
+   * fault that refuses no data (docs/spec/fields/log.yaml, Wedged): a stale snapshot three times,
+   * which the settle retries at its slice until the write lands, flipping nothing; or an
+   * invariant, which wedges the row, its control recording `EMBEDDED_INVARIANT`, and flips nothing
+   * either, for no record's data was refused.
+   */
+  async faulted(fault: "stale" | "invariant"): Promise<Faulted> {
+    return await this.#quiet(async () => {
+      let thrown = 0;
+      let wedged: string | undefined;
+      const other = Hex.encode(Writer.replica(OTHER).bytes);
+      const flipped = (): number =>
+        this.#store
+          .docs("chunkMarkers")
+          .filter((marker) => marker.writer === other)
+          .reduce((sum, marker) => sum + Values.items(Registry.value(marker.flipped)).length, 0);
+      try {
+        await this.#guard(async () => {
+          const key = this.#key();
+          const { id } = await this.#lag(
+            key,
+            () => {
+              thrown += 1;
+              return fault === "stale"
+                ? hostedError(EMBEDDED_SNAPSHOT_STALE, `${key} moved since`)
+                : hostedError("EMBEDDED_INVARIANT", `${key}'s render broke`);
+            },
+            fault === "stale" ? 3 : 1,
+          );
+          if (fault === "stale") {
+            await this.#settle();
+            if (flipped() > 0)
+              this.#fail("refused", `a stale snapshot under ${key}'s render flipped a record`);
+            return;
+          }
+          const { runs } = await this.#registry.drain(JOBS);
+          this.#say(`after the invariant, ${runs} job(s)`);
+          const control = this.#store
+            .docs("rowControls")
+            .find((each) => each.table === App.TABLE && each.rowId === id);
+          const failure: unknown = control?.failure;
+          const code: unknown = Reflect.get(Object(failure), "code");
+          wedged = typeof code === "string" ? code : undefined;
+          if (flipped() > 0)
+            this.#fail("refused", `an invariant under ${key}'s render flipped a record`);
+          if (wedged !== "EMBEDDED_INVARIANT")
+            this.#fail("threw", `an invariant under ${key}'s render left the row unwedged`);
+        });
+        return { thrown, flipped: flipped(), ...(wedged === undefined ? {} : { wedged }) };
+      } catch (error) {
+        if (error instanceof Stop)
+          return {
+            failure: error.failure,
+            thrown,
+            flipped: flipped(),
+            ...(wedged === undefined ? {} : { wedged }),
+          };
+        throw error;
+      }
+    });
+  }
+
+  /** {@link lagged}'s row `key`: a device's insert settled and a hosted write of `props` to `x`;
+   * then the device's view of `body` to write over it, and another device's blind write of `props`
+   * to `p` its push defers, whose settle's write of the row throws `refusal` `times` times, and
+   * its write of `z` over it. */
+  async #lag(
+    key: string,
+    refusal: () => string | Error = () => "Value does not match validator.",
+    times = 1,
+  ): Promise<{ id: string; ref: string; held: HeldSent[]; body: string }> {
+    const local = this.#local();
+    this.#counter += 1;
+    await this.#push([
+      this.#sent("insert", { key }, this.#counter, key, false, [], local, (model) => {
+        model.set(key, { ...EMPTY, key });
+      }),
+    ]);
+    await this.#settle();
+    await this.#registry.mutation("notes:edit", { key, field: "props", value: { a: "x" } });
+    const row = this.#model.get(key);
+    if (row !== undefined) this.#model.set(key, { ...row, props: { a: "x" } });
+    this.#settled = false;
+    await this.#settle();
+    const id = this.#ids.get(key);
+    if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+    const viewed = await this.#view(key, "body", new Map(), new Map());
+    const found = Values.text(await viewed.field.render());
+    const body = `${found}!`;
+    this.#counter += 1;
+    const held = [await this.#held(viewed, "body", body, this.#counter)];
+    const other = await this.#view(key, "props", new Map(), new Map(), OTHER);
+    // The other device's records stand on its own view: a blind write of `p` its push defers,
+    // then `z` over it.
+    this.#others += 1;
+    const poison = this.#sent(
+      "blind",
+      { id, value: found, props: { a: "p" } },
+      this.#others,
+      key,
+      false,
+      [{ ...(await this.#held(other, "props", { a: "p" }, this.#others)), argument: "props" }],
+      undefined,
+      (model) => {
+        const was = model.get(key);
+        if (was !== undefined) model.set(key, { ...was, props: { a: "p" } });
+      },
+    );
+    const written = { a: "z" };
+    this.#others += 1;
+    const props = [await this.#held(other, "props", written, this.#others)];
+    await this.#push([poison], OTHER);
+    this.#settled = false;
+    // A settle whose write of the row a validator refuses (a deploy's, since reverted) fails
+    // its fold, and its settle narrows the slice (docs/spec/fields/log.yaml, Slice): until
+    // the next fold, no fold holds a push's or hosted run's own row.
+    let refused = 0;
+    this.#store.validator = (table, doc) => {
+      if (
+        table !== App.TABLE ||
+        doc.key !== key ||
+        Values.text(Values.get(Registry.value(doc.props ?? null), "a")) !== "p"
+      )
+        return undefined;
+      refused += 1;
+      return refusal();
+    };
+    for (let steps = 0; refused < times; steps += 1) {
+      if (steps >= JOBS_A_ROW) this.#fail("threw", `no settle of ${key}'s props failed`);
+      const failed = await this.#registry.step();
+      if (failed !== undefined) this.#fail("threw", `a settle failed whole: ${failed}`);
+    }
+    this.#store.validator = undefined;
+    this.#say(`${key}'s props: its settle's write of the row threw ${refused} time(s)`);
+    await this.#push(
+      [
+        this.#sent(
+          "edit",
+          { key, field: "props", value: written },
+          this.#others,
+          key,
+          false,
+          props,
+          undefined,
+          (model) => {
+            const was = model.get(key);
+            if (was !== undefined) model.set(key, { ...was, props: written });
+          },
+        ),
+      ],
+      OTHER,
+    );
+    return { id, ref: other.ref, held, body };
   }
 
   /** The device's view of the block `rowId`'s `name`: settled, the field as the deployment holds

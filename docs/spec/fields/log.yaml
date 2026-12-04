@@ -35,8 +35,12 @@ Slice:
     so bounded over the whole row, a held field's at most 1,024 chunk rows, each field's rows judged
     by the field's own rule, ending only between two places of a transaction: the hosted rows of a
     transaction stand at one place below its records, and a record's rows in every field it wrote at
-    its own (Cursor); a row at or below its field's own cursor is passed unfolded. It folds each
-    field's rows of the slice in the one call, a held field's over the chunk rows the walk read, and
+    its own (Cursor); a row at or below its field's own cursor is passed unfolded. The slice's first
+    place is taken whole, past 1,024 chunk rows of a field where it holds more, for a slice ending
+    before it would fold nothing: a record's place holds at most two chunk rows of a field, the
+    call's and its run's hosted one (Hosted), and the hosted place of a transaction outside a push
+    one for each replicated run of it whose write of the field its own fold did not take, each
+    inserting its row, so Convex's 16,000 documents written bound it. It folds each field's rows of the slice in the one call, a held field's over the chunk rows the walk read, and
     sets `through` to the slice's last key, so a record is folded in every field it wrote or in none
     (fields/merge.yaml, Cut), and the rows past it wait for the next link. A fold that failed narrows the next slice by records, half the last one's,
     down to one (Settled), and a slice so narrowed may stop inside a row: the cursor then names the row
@@ -2008,8 +2012,11 @@ Wedged:
     `EMBEDDED_INVARIANT` on the row's control with the wedge pair, which stops every field-log field
     of the row past it, held or of the field log: the component's code digest and the
     application settle module's. A held field folds in that nested call too, its row's one write
-    among them, so a throw there (the application's validator refusing the folded value) narrows the
-    row's slice, and the row's write failing ends as a fold's failure does (sync/reset.md, Folded). A settle that reads the same pair exits, with no retry and no spin;
+    among them, so a throw there that refuses the row's data (the application's validator refusing the
+    folded value, a Convex limit, a typed refusal) narrows the row's slice, while a stale snapshot
+    there retries the settle as a fold's does and an invariant wedges the row, for neither is the
+    record's data and a narrowed slice would flip a write no data refused; the row's write failing
+    ends as a fold's failure does (sync/reset.md, Folded). A settle that reads the same pair exits, with no retry and no spin;
     what ends the wait is a deploy that changes either digest, after which the field's next write, a
     device's push or a hosted write, wakes a settle that folds again. A device's call waiting at its
     barrier for the field to be folded waits on nothing that ends it: `embedded:pull` `owed` answers

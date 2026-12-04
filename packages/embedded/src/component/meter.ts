@@ -349,9 +349,9 @@ export class Meter {
 
   /** {@link Replay}, {@link Holding}: what a hold folding its row's own records reads past its
    * field's, the row's control, whether the row's settle narrows or failed
-   * (`component/chunked/store.ts`, `narrowed`), a range a row. The device's meter holds it within
-   * a field's (`crates/kernel/src/handlers/meter.rs`, `RESUMED_FIELD`, `STARTS`), a field no fewer
-   * than a row. */
+   * (`component/chunked/store.ts`, `narrowed`), a range a row however many of its fields the hold
+   * folds, for the call's store reads it once a row. The device's meter holds the same on its row's
+   * first field (`crates/kernel/src/handlers/meter.rs`, `NARROWED`). */
   static readonly NARROWED = 1;
 
   /** {@link Replay}: of {@link chunks}, what the call's check of `read`'s fields reads in its

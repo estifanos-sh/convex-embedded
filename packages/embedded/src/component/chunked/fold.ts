@@ -600,7 +600,8 @@ export class Folding {
     throw new ConvexError({ code: FLIPS[flip], embeddedFlip: true });
   }
 
-  /** {@link Settled}: the flip a row's settle names by `code`, the one its narrowed fold threw. */
+  /** {@link Settled}: the flip a row's settle names by `code`, the one its narrowed fold threw; a
+   * code no flip carries is a settle that handed one it never threw, an invariant. */
   static flip(this: void, code: string | undefined): Flip | undefined {
     if (code === undefined) return undefined;
     const flips: readonly Flip[] = [
@@ -612,7 +613,9 @@ export class Folding {
       "raw",
       "invariant",
     ];
-    return flips.find((flip) => FLIPS[flip] === code) ?? "limit";
+    const flip = flips.find((each) => FLIPS[each] === code);
+    if (flip === undefined) throw new EmbeddedInvariantError(`chunked: a settle flips by ${code}`);
+    return flip;
   }
 
   /** {@link Settled}: the code a fold's flip threw, none for any other failure. */

@@ -361,6 +361,11 @@ const LOGGED: usize = 1;
 const RESUMED_FIELD: usize = 2;
 const RESUMED_KEYED: usize = 1;
 
+/// docs/spec/runtime/limits/transactions.yaml, Replay: what a hold folding its row's own records
+/// reads once a row past its fields', the row's control, whether the row's settle narrows or
+/// failed, held on the row's first field (`Meter.NARROWED`, `component/meter.ts`).
+const NARROWED: usize = 1;
+
 /// docs/spec/runtime/limits/transactions.yaml, Replay: what an unstarted field's hold reads past its
 /// log as it starts the field (docs/spec/fields/log.yaml, Started): its maps, the writer's
 /// dictionary entry and the writer's own rows, a range each (`Meter.STARTS`,
@@ -420,7 +425,12 @@ impl Hold {
             (
                 Metric::DatabaseQueries,
                 once * Limits::HELD_INDEX_RANGES
-                    + read * (LOGGED + RESUMED_FIELD + STARTS + self.keyed * RESUMED_KEYED),
+                    + read
+                        * (LOGGED
+                            + RESUMED_FIELD
+                            + STARTS
+                            + woke * NARROWED
+                            + self.keyed * RESUMED_KEYED),
             ),
             (
                 Metric::DocumentsWritten,

@@ -406,7 +406,10 @@ class Txn {
         else doc[key] = next;
       if (Value.equal(doc, held)) return;
       const refused = this.versions.validator?.(table, doc);
-      if (refused !== undefined) throw new EmbeddedInvariantError(refused);
+      // Convex's validator refuses a patch with a plain `Error`, which a settle tells from its own
+      // typed faults (docs/spec/fields/log.yaml, Wedged).
+      if (typeof refused === "string") throw new Error(refused);
+      if (refused !== undefined) throw refused;
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
       this.#wrote(table, doc);
@@ -510,8 +513,8 @@ export class Versions {
   unlimited = false;
   static readonly LOST = "TooManyReads";
   /** Where set, the application's schema as a patch meets it: Convex's words refusing `doc`, which
-   * the patch throws, or none. */
-  validator: ((table: string, doc: Doc) => string | undefined) | undefined;
+   * the patch throws, or none; or a fault the patch throws as it is. */
+  validator: ((table: string, doc: Doc) => string | Error | undefined) | undefined;
   /** What the last committed write spent. */
   spent: Readonly<Used> | undefined;
   footprint: { readonly reads: readonly Read[]; readonly writes: readonly Write[] } = {

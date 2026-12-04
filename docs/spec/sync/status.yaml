@@ -89,7 +89,9 @@ Failed:
     (`EMBEDDED_INVARIANT` for a fault of the driver's own) and `EMBEDDED_REPLICATION` for the rest,
     narrowed once by the core and taken as it comes by every host; the host narrows only the errors
     it raises itself (a runtime that failed to start) and the error phase's failure, which the core
-    does not, to the same codes. Every host publishes it beside `ConnectionState` (`failure`, `subscribeToFailure`;
+    does not, to the same codes. A code the core hands that no connection state names is the
+    core and host disagreeing: the host carries it as an `EMBEDDED_INVARIANT` failure naming it,
+    and the status beside it is published unchanged. Every host publishes it beside `ConnectionState` (`failure`, `subscribeToFailure`;
     `watchFailure`; `failureFlow`), the current value first and then each change, so the
     application can show its user that sync stopped; it is reported, never waited on or decided
     by, and the hosted watches still answer from the store (queries/watches.yaml, Faulted).

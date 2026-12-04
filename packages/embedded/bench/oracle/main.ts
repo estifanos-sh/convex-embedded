@@ -326,7 +326,7 @@ const carry = async (): Promise<boolean> => {
     text: `the transaction spent ${spent} ranges and gets, reserved ${(reserved / spent).toFixed(2)}x${by < 1000 || !holds ? "" : " (at most 1.60x)"}`,
   });
   for (const stand of ["unstarted", "started"] as const)
-    for (const fields of [1, 10, 100, 1000]) {
+    for (const fields of [1, 4, 8, 10, 100, 1000]) {
       const { check, view, admit, log, hold, reserved, unfolded, past, charged } = await new Carry(
         1,
         fields,
@@ -796,6 +796,23 @@ const asFound = async (): Promise<boolean> => {
   return ran.failure === undefined;
 };
 
+/** `faulted`: a settle's write of a row showing a held field throwing a stale snapshot three times,
+ * then an invariant, neither refusing the row's data ({@link Replay.faulted}). */
+const faulted = async (): Promise<boolean> => {
+  let held = true;
+  for (const fault of ["stale", "invariant"] as const) {
+    const replay = new Replay(1);
+    const ran = await replay.faulted(fault);
+    held &&= ran.failure === undefined;
+    process.stdout.write(
+      `faulted ${fault}: thrown ${ran.thrown} time(s), ${ran.flipped} record(s) flipped, the row ${ran.wedged === undefined ? "not wedged" : `wedged ${ran.wedged}`}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+    );
+    if (ran.failure !== undefined)
+      for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  }
+  return held;
+};
+
 /** `lagged`: a record leaving a held field it does not name as its row holds it, while a hosted
  * write of that field is logged and not folded, and past its snapshot ({@link Replay.lagged}). */
 const lagged = async (): Promise<boolean> => {
@@ -937,6 +954,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "child") return (await child()) ? 0 : 1;
   if (args[0] === "found") return (await asFound()) ? 0 : 1;
   if (args[0] === "lagged") return (await lagged()) ? 0 : 1;
+  if (args[0] === "faulted") return (await faulted()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
       args.includes("device") ? "device" : "hosted",
@@ -1132,6 +1150,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const skip = await asFound();
   const children = await child();
   const lags = await lagged();
+  const faults = await faulted();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
@@ -1152,6 +1171,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     skip &&
     children &&
     lags &&
+    faults &&
     grown
     ? 0
     : 1;

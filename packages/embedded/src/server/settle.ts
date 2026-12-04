@@ -25,7 +25,7 @@ import { Cuts, type Cut } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
 import { Rows } from "../component/sequenced/dropped";
 import { Domain } from "../lib/domain";
-import { EMBEDDED_SNAPSHOT_STALE, errorMessage, hostedError } from "../lib/error";
+import { EMBEDDED_SNAPSHOT_STALE, EmbeddedError, errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
@@ -131,7 +131,7 @@ const NARROWED = 1024;
 const FLIP = 0;
 /** {@link Settled}, {@link Wedged}: the code a held field's record takes when a narrowed fold that
  * named no flip narrows to it, a Convex limit it failed on, and the flip the row's write carrying a
- * held field's value throws where it fails, which narrows the row's slice. */
+ * held field's value throws where its data is refused, which narrows the row's slice. */
 const LIMIT = "EMBEDDED_INADMISSIBLE";
 /** {@link Wedged}: the wedge pair a failed settle records on its row's control, which every settle
  * under it exits on until a deploy changes it. */
@@ -397,9 +397,7 @@ export class Settle {
           }),
           shown,
         ).catch((error: unknown) => {
-          throw Object.keys(shown).length === 0
-            ? error
-            : new ConvexError({ code: LIMIT, embeddedFlip: true, rows: folded.rows });
+          throw Object.keys(shown).length === 0 ? error : Settle.#written(error, folded.rows);
         });
         return {
           kind: "folded",
@@ -553,6 +551,19 @@ export class Settle {
     return Reflect.get(data, "embeddedFlip") === true && typeof flip === "string"
       ? flip
       : undefined;
+  }
+
+  /** {@link Wedged}: the row's write carrying a held field's value failed on its data, as the flip
+   * that narrows the row's slice: the application's validator or a Convex limit refusing the row,
+   * or a typed refusal of it. A stale snapshot goes on as it is, for its retry, and an invariant or
+   * any other code for the row's wedge. */
+  static #written(this: void, error: unknown, rows: number): unknown {
+    const typed = error instanceof EmbeddedError || error instanceof ConvexError;
+    const code = error instanceof EmbeddedError ? error.code : Settle.#code(error);
+    const refused = typed
+      ? code === LIMIT || code === "EMBEDDED_INVALID_ARGUMENT"
+      : error instanceof Error;
+    return refused ? new ConvexError({ code: LIMIT, embeddedFlip: true, rows }) : error;
   }
 
   /** {@link Slice}: the logs `table` declares a field of, the only ones its row's walk reads. */
