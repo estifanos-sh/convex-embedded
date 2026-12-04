@@ -4,8 +4,8 @@ import type { Value } from "convex/values";
 
 /**
  * The deployment's mutations a check seeds or marks with, each run again while Convex refuses it
- * `TooManyWrites`: a cloud deployment writes at most 8 MiB a second, so a write past it waits out
- * the second, which is the limit's own window, and then runs.
+ * `TooManyWrites`: a cloud deployment writes at most 8 MiB a second, so a write past it is sent
+ * again on the refusal, whose round trip is the wait: no timer stands between the two.
  */
 export class Paced {
   constructor(private readonly hosted: ConvexHttpClient) {}
@@ -23,7 +23,6 @@ export class Paced {
         },
       );
       if (ran !== undefined) return ran.result;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }
 }

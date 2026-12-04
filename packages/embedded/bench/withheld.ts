@@ -7,6 +7,7 @@ import { jsonToConvex, type Value } from "convex/values";
 
 import { SignIn } from "../../../demos/notes/lib/signin";
 import { EmbeddedError } from "../src/lib/error";
+import { Paced } from "./paced";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
@@ -105,8 +106,9 @@ export class WithheldCheck {
     const over = `${run}-over`;
     const fats = Array.from({ length: 15 }, (_, n) => ({ name: `fat${n}`, from: n, count: 1 }));
     const last = { name: "last", from: 15, count: 2 };
+    const paced = new Paced(hosted);
     for (let n = 0; n < 17; n += 1)
-      await hosted.mutation(seed, { run: over, count: 1, from: n, size: 1_000_000 });
+      await paced.mutation(seed, { run: over, count: 1, from: n, size: 1_000_000 });
     taken();
     const heavyErrors: string[] = [];
     const heavyRows = new Map<string, number>();
