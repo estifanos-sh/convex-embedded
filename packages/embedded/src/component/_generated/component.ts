@@ -722,12 +722,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       driving: FunctionReference<
         "query",
         "internal",
-        { field: string },
+        { rowId: string; table: string },
         null | {
           bound?: bigint;
+          failure?: string;
           job?: string;
           next?: { ts: bigint; wake?: string };
-          owner: { name: string; rowId: string; table: string };
           stepping: boolean;
           term: number;
         },
@@ -736,7 +736,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       flip: FunctionReference<
         "mutation",
         "internal",
-        { field: string; kind: any; term: number },
+        {
+          fields: Array<{ kind: any; name: string }>;
+          rowId: string;
+          table: string;
+          term: number;
+        },
         boolean,
         Name
       >;
@@ -744,70 +749,78 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          field: string;
-          held: {
-            heads: Array<{
-              count?: number;
-              from?: number;
-              path: string;
-              table: string;
-            }>;
-            value?: any;
-          };
+          fields: Array<{
+            held: {
+              heads: Array<{
+                count?: number;
+                from?: number;
+                path: string;
+                table: string;
+              }>;
+              value?: any;
+            };
+            kind: any;
+            name: string;
+            seen: string;
+          }>;
           job?: string;
-          kind: any;
           limit?: number;
-          seen: string;
+          rowId: string;
+          table: string;
         },
         {
-          adopted?: true;
-          cuts: Array<
-            | {
-                after: string;
-                before: string;
-                kind: "text";
-                marks?: Array<{
-                  from: number;
+          fields: Array<{
+            adopted?: true;
+            cuts: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string | number>;
+                  removed: number;
+                  rich: boolean;
+                  unit: number;
+                }
+              | {
                   key: string;
-                  to: number;
-                  value: any;
-                }>;
-                offset: number;
-                path: Array<string | number>;
-                removed: number;
-                rich: boolean;
-                unit: number;
-              }
-            | {
-                key: string;
-                kind: "key";
-                path: Array<string | number>;
-                value?: any;
-              }
-            | {
-                kind: "member";
-                member: any;
-                path: Array<string | number>;
-                present: boolean;
-              }
-            | { kind: "value"; path: Array<string | number>; value?: any }
-            | {
-                at: number;
-                kind: "splice";
-                path: Array<string | number>;
-                placed: Array<any>;
-                removed: number;
-              }
-            | {
-                field: any;
-                kind: "presence";
-                path: Array<string | number>;
-                present: boolean;
-              }
-          >;
+                  kind: "key";
+                  path: Array<string | number>;
+                  value?: any;
+                }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string | number>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string | number>; value?: any }
+              | {
+                  at: number;
+                  kind: "splice";
+                  path: Array<string | number>;
+                  placed: Array<any>;
+                  removed: number;
+                }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string | number>;
+                  present: boolean;
+                }
+            >;
+            field: string;
+            name: string;
+            named: Array<{ id: string; lineage: string; table: string }>;
+            shows?: true;
+          }>;
           more: boolean;
-          named: Array<{ id: string; lineage: string; table: string }>;
-          shows?: true;
           term: number;
         },
         Name
@@ -815,7 +828,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       hand: FunctionReference<
         "mutation",
         "internal",
-        { digest?: string; field: string; job: string; term: number },
+        {
+          digests: Array<{ digest: string; field: string }>;
+          job: string;
+          rowId: string;
+          table: string;
+          term: number;
+        },
         null,
         Name
       >;
@@ -2084,7 +2103,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       wedge: FunctionReference<
         "mutation",
         "internal",
-        { field: string; message: string },
+        { message: string; rowId: string; table: string },
         null,
         Name
       >;

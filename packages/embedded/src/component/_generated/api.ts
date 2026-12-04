@@ -77,6 +77,7 @@ import type * as sequenced_capabilities from "../sequenced/capabilities.js";
 import type * as sequenced_claim from "../sequenced/claim.js";
 import type * as sequenced_collect from "../sequenced/collect.js";
 import type * as sequenced_compile from "../sequenced/compile.js";
+import type * as sequenced_controls from "../sequenced/controls.js";
 import type * as sequenced_cut from "../sequenced/cut.js";
 import type * as sequenced_dropped from "../sequenced/dropped.js";
 import type * as sequenced_fences from "../sequenced/fences.js";
@@ -199,6 +200,7 @@ const fullApi: ApiFromModules<{
   "sequenced/claim": typeof sequenced_claim;
   "sequenced/collect": typeof sequenced_collect;
   "sequenced/compile": typeof sequenced_compile;
+  "sequenced/controls": typeof sequenced_controls;
   "sequenced/cut": typeof sequenced_cut;
   "sequenced/dropped": typeof sequenced_dropped;
   "sequenced/fences": typeof sequenced_fences;
