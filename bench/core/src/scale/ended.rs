@@ -8,8 +8,9 @@
 //! and watches and queries a replicated query whose page has not landed. The push goes alone, then
 //! as its stub, which fails too, and the stub's failure ends replication (sync/push.yaml, Untyped).
 //! Judged: the status reads `error` with that failure, every call is answered and every watch is
-//! handed a failure; none is left waiting on a mapping, a page or a session that cannot come until
-//! the host starts replication again. The status's `ended` (sync/status.yaml, Failed), what a
+//! handed a failure, except that a replicated query call and watch answer from the store (a driver
+//! fault ends replication, docs/spec/queries/watches.yaml, Faulted); none is left waiting on a
+//! mapping, a page or a session that cannot come until the host starts replication again. The status's `ended` (sync/status.yaml, Failed), what a
 //! host's `failure()` publishes, moves once to the failure's connection code as replication ends,
 //! and once back to none when the network goes down and comes back up, the event that starts
 //! replication again, with the deployment no longer failing pushes.
@@ -182,10 +183,11 @@ fn ended(pack: &str, program: &str, dir: &Path) -> Result<Ended, String> {
                 1,
                 "sequencer:control",
                 object(&[("field", note)]),
+                false,
             ),
-            ("a replicated watch loading", 2, "reads:listed", run),
+            ("a replicated watch loading", 2, "reads:listed", run, true),
         ];
-        for (_, watch, name, args) in &watches {
+        for (_, watch, name, args, _) in &watches {
             inputs.push(CoreInput::Watch {
                 watch: *watch,
                 provider: 0,
@@ -207,7 +209,7 @@ fn ended(pack: &str, program: &str, dir: &Path) -> Result<Ended, String> {
             })
             .collect();
         let published = driven.published.take().unwrap_or_default();
-        for (what, watch, _, _) in &watches {
+        for (what, watch, _, _, from_store) in &watches {
             let last = published
                 .iter()
                 .rev()
@@ -215,7 +217,7 @@ fn ended(pack: &str, program: &str, dir: &Path) -> Result<Ended, String> {
             waits.push(Wait {
                 what,
                 ended: said(last.and_then(|publication| publication.answer.as_ref()))
-                    .filter(|ended| ended != "returned"),
+                    .filter(|ended| *from_store || ended != "returned"),
             });
         }
         let sent = socket.sent.get("Mutation").copied().unwrap_or(0);
