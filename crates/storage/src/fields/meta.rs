@@ -136,9 +136,22 @@ impl Typed {
 }
 
 impl Meta {
-    /// docs/spec/fields/log.yaml, Unrendered
-    pub(crate) const fn unrendered(&self) -> bool {
-        self.rendered.is_some()
+    /// docs/spec/fields/log.yaml, Unrendered: a record of `writer` left the fold, so the frontier
+    /// the document last rendered falls to `below`, the writer's row before it, and a row of it
+    /// filed again past that waits for the row's round (`lean/Embedded/Snapshot.lean`,
+    /// `meet_readmits_nothing`).
+    pub(crate) fn fall(&mut self, writer: Writer, below: u64) {
+        if let Some(rendered) = &mut self.rendered
+            && rendered.get(&writer) > below
+        {
+            *rendered = Frontier::new(
+                rendered
+                    .entries()
+                    .iter()
+                    .map(|(by, counter)| (*by, if *by == writer { below } else { *counter }))
+                    .collect(),
+            );
+        }
     }
 
     /// docs/spec/sync/reclaim.yaml, Filed

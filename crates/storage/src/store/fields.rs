@@ -3631,7 +3631,11 @@ impl Txn<'_> {
     }
 
     /// Moves the document's value of a landed field to what its fold renders, writing nothing
-    /// where it already holds that (docs/spec/fields/log.yaml, Unrendered).
+    /// where it already holds that. A field with rows its row's round holds back renders at the
+    /// frontier it last rendered, which a record leaving the fold took below it (`Meta::fall`),
+    /// with the device's own rows: the record leaves every field of the row at once and nothing
+    /// filed past that frontier shows (docs/spec/fields/log.yaml, Unrendered;
+    /// `lean/Embedded/Snapshot.lean`, `removal_whole`).
     fn fields_render(
         &self,
         place: &FieldPlace,
@@ -3640,19 +3644,22 @@ impl Txn<'_> {
         let (table, id, field) = place;
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let unrendered = self
-            .driver
-            .keys(&mut |keys| keys.field_meta_read(at))?
-            .is_some_and(|meta| meta.unrendered());
-        if unrendered {
-            return Ok(Vec::new());
+        let mut shows = None;
+        if let Some(meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))?
+            && let Some(mut shown) = meta.rendered
+        {
+            for mine in self.replica_writers()? {
+                shown.raise(mine, meta.known.get(&mine));
+            }
+            shows = Some(shown);
         }
         self.fields_rendering();
         let mut committed = Vec::new();
         #[cfg(feature = "counters")]
         let folded = crate::Phase::enter("render: the fold's value");
-        let mut value =
-            self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine))?;
+        let mut value = self.fields_fold(place, kind, &mut |fold| {
+            fold.value(shows.as_ref()).map_err(engine)
+        })?;
         let runtime = self.store().runtime(table)?;
         self.localize_ids(&runtime.def, field, &mut value)?;
         #[cfg(feature = "counters")]

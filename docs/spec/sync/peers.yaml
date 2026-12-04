@@ -97,7 +97,10 @@ Placed:
     rows file unrendered and render with their row (fields/log.yaml, Unrendered), whether the
     frame's arrival or a feed's page filed them: at once where the row waits at no bound, else with
     the page that ends its round, so a frame writing two fields of a waiting row shows in both or
-    in neither. A frame names
+    in neither; a placed record that goes, its record decided with no row logged
+    (fields/log.yaml, Spent) or its session closed (Closed), leaves every field of its row at
+    once, waiting or not, so it goes from both or from neither (fields/log.yaml, Unrendered;
+    `lean/Embedded/Snapshot.lean`, `removal_whole`). A frame names
     frontiers only for the fields it writes, so a frame writing only plain fields waits on nothing
     but that preceding frame and, where none waits, places on arrival, offline too
     (`plain_at_once`); a rejected frame's writes still waiting never place, and its author's next
@@ -513,7 +516,9 @@ Closed:
     row standing on one is lowered first (fields/log.Lowered), so it names none of what went and
     sends its write as that view renders it, and what its ops name of the rows that went is held
     out until its own answer. The field's known rows fall back below what went, so the feed files
-    it if it lands later.
+    it if it lands later, and the frontier the field's document last rendered falls with them, so
+    a field whose row waits renders what went gone with the row's other fields and the feed's
+    later row of it waits for the round (fields/log.yaml, Unrendered).
   from:
     [
       Released,

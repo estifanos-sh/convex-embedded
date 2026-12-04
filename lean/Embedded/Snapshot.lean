@@ -77,6 +77,12 @@ deployment's rendered set, a device's landed set with its own records on top.
   `placed_closed`: a record placed after its writer's earlier records keeps the row closed with no
   frontier for a field it did not write, so a plain-only frame places on arrival
   (`plain_at_once`); `alone_torn`: placed each on its own wait, they do not.
+
+**Removal under a waiting round** (lane wrowremove). A record leaving the folds of a waiting row
+renders at once in every field it wrote, at the rendered frontier lowered below it
+(`removal_whole`, `removal_closed`, `meet_readmits_nothing`); skipping the unrendered field
+tears it (`skip_torn`), waiting for the round leaves the documents ahead of a write's lens
+(`wait_lens`), and a kept frontier reads a record filed again as shown (`kept_readmits`).
 -/
 
 namespace Embedded.Snapshot
@@ -1073,5 +1079,108 @@ def revision5 : Seeks := ⟨3, 4, 0, 2, 1⟩
 theorem lane_over : lane.total = 19 ∧ lane.within 9 = false := by decide
 theorem spike_over : spike.total = 15 ∧ spike.within 9 = false := by decide
 theorem revision5_within : revision5.total = 13 ∧ revision5.within 9 = true := by decide
+
+/-! ## Removal under a waiting round (lane wrowremove)
+
+A record leaves a field's fold after it showed: a member's record the deployment refused unlogged,
+a device's own record refused, a member's frames dropped when its session closes. While the row
+waits, a field with rows filed past the row's rendered frontier `R` is unrendered and its
+document shows its fold through `R`; a field with none shows its fold's head. Each field `f`'s fold
+holds `K f`, complete through `R` (`Filed`). The removal takes `r` out of every fold it wrote
+(`gone`) and leaves `known'`, `r`'s writer at its row before `r` (`known' w < c r`): the known rows
+a dropped frame leaves, or the refused row's own frontier of its writer.
+
+- `skip_torn`: rendering each field as it stands (an unrendered one skipped, a rendered one shown
+  at its head) shows `r` in one field and not the other.
+- `wait_lens`: waiting for the round keeps `r` in every document, but the fold through `R` no
+  longer holds it, so a write positioned at `R` diffs the handler's value, which read `r`, against
+  a view without it, and authors `r`'s content again as its own.
+- `kept_readmits`: keeping `R` past `r`, `r` filed again (a dropped frame's record the feed brings)
+  reads as shown in the lens while no document shows it; and a write positioned at `R` names `r`,
+  a row the log never holds, so the deployment refuses it (`docs/spec/fields/log.yaml, Stated`).
+- The rule taken: the removal renders at once, in every field it wrote, at `R ⊓ known'`.
+  `removal_whole`: `r`, and every other record, shows in every field it wrote or in none;
+  `removal_closed`: the documents' set is closed per writer over the log without `r`;
+  `meet_readmits_nothing`: a record filed again past the meet stays unrendered, so the lens and
+  the documents agree until the round renders it.
+-/
+
+section Removal
+
+/-- A field's document at the row frontier `R`: the records of its fold that wrote it, at or below
+`R`. -/
+def shows (K : Field → Rec → Bool) (R : Nat → Nat) (f : Field) (q : Rec) : Bool :=
+  K f q && q.wrote f && decide (q.counter ≤ R q.writer)
+
+/-- Each field's fold holds every record that wrote it through the rendered frontier. -/
+def Filed (log : List Rec) (K : Field → Rec → Bool) (R : Nat → Nat) : Prop :=
+  ∀ q ∈ log, ∀ f, q.wrote f = true → q.counter ≤ R q.writer → K f q = true
+
+/-- The folds once `r` is removed from every field it wrote. -/
+def gone (K : Field → Rec → Bool) (r : Rec) : Field → Rec → Bool :=
+  fun f q => K f q && decide (q ≠ r)
+
+/-- The rendered frontier met with what the removal leaves known. -/
+def meet (R known : Nat → Nat) : Nat → Nat := fun w => min (R w) (known w)
+
+/-- The removal rendered at the meet: every record of the log shows in every field it wrote or in
+none, `r` in none. -/
+theorem removal_whole (log : List Rec) (K : Field → Rec → Bool) (R known : Nat → Nat) (r : Rec)
+    (filed : Filed log K R) (q : Rec) (hq : q ∈ log) (ha : q.a = true) (hb : q.b = true) :
+    (shows (gone K r) (meet R known) .a q = shows (gone K r) (meet R known) .b q) ∧
+      shows (gone K r) (meet R known) .a r = false := by
+  refine ⟨?_, by simp [shows, gone]⟩
+  by_cases hle : q.counter ≤ meet R known q.writer
+  · have hR : q.counter ≤ R q.writer := Nat.le_trans hle (Nat.min_le_left _ _)
+    have ka := filed q hq .a (by simpa [Rec.wrote] using ha) hR
+    have kb := filed q hq .b (by simpa [Rec.wrote] using hb) hR
+    simp [shows, gone, ka, kb, Rec.wrote, ha, hb]
+  · simp [shows, hle]
+
+/-- The documents' records after the removal, closed per writer over the log without `r`. -/
+theorem removal_closed (log : List Rec) (R known : Nat → Nat) (r : Rec) :
+    Closed (log.filter fun q => decide (q ≠ r)) Rec.writer Rec.counter
+      (fun q => decide (q.counter ≤ meet R known q.writer)) := by
+  intro p _ q _ hin hout hw
+  simp only [decide_eq_true_eq, decide_eq_false_iff_not] at hin hout
+  rw [hw] at hin
+  omega
+
+/-- A record filed again past what the folds knew of its writer lies past the meet: no document
+shows it and neither does the lens, until the round renders it. -/
+theorem meet_readmits_nothing (K : Field → Rec → Bool) (R known : Nat → Nat) (r : Rec) (f : Field)
+    (fallen : known r.writer < r.counter) : shows K (meet R known) f r = false := by
+  have : ¬ r.counter ≤ meet R known r.writer := fun h =>
+    absurd (Nat.le_trans h (Nat.min_le_right _ _)) (by omega)
+  simp [shows, this]
+
+/-- Writer 1's record 1 wrote both fields and shows in both at `R`; field `a` has writer 2's record
+1 filed past `R`, so it is unrendered, `b` is not. -/
+def removed : Rec := ⟨1, 1, true, true⟩
+def filedPast : Rec := ⟨2, 1, true, false⟩
+def heldBefore : Field → Rec → Bool := fun f q =>
+  (q == removed) || (f == .a && q == filedPast)
+def roundR : Nat → Nat := fun w => if w = 1 then 1 else 0
+def head : Nat → Nat := fun _ => 100
+
+/-- Each field rendered as it stands, `a` skipped as unrendered and `b` at its head: the removed
+record shows in `a` and not in `b`. -/
+theorem skip_torn :
+    shows heldBefore roundR .a removed = true ∧
+      shows (gone heldBefore removed) head .b removed = false := by decide
+
+/-- The removal waits for the round: `a`'s document shows the removed record, the fold through
+`R`, a write's lens, does not. -/
+theorem wait_lens :
+    shows heldBefore roundR .a removed = true ∧
+      shows (gone heldBefore removed) roundR .a removed = false := by decide
+
+/-- `R` kept past the removed record: once it is filed again (the folds as before the removal), the
+lens through `R` holds it, while the documents, rendered without it at the meet, do not. -/
+theorem kept_readmits :
+    shows heldBefore roundR .a removed = true ∧
+      shows (gone heldBefore removed) (meet roundR fun _ => 0) .a removed = false := by decide
+
+end Removal
 
 end Embedded.Snapshot

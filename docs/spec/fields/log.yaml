@@ -1041,7 +1041,11 @@ Spent:
     bring, and none with the writer's `readyThrough` at or past the record is final, the record's
     rows and its replica's `readyThrough` moving in one transaction
     (`packages/embedded/src/component/fields.ts`, the commit's append and settle), so the member
-    answers the row refused as a feed's refusal does. The question is kept in the store by the row's dot until the row is answered, so a
+    answers the row refused as a feed's refusal does, save that the log holds no row there: where
+    it is its writer's last row the field holds, what the field knows and its document last
+    rendered of that writer fall to the writer's row before it, as a dropped frame's do
+    (sync/peers.Closed), so no later write names a row the log never holds (Stated, Unrendered).
+    The question is kept in the store by the row's dot until the row is answered, so a
     restart asks it again; and as a link opens, or an author whose frames the member holds leaves
     the link set or reaches it only after leaving (sync/peers.Return), the member asks it of every
     row of another writer it filed since the last ask, for a verdict may have gone round while it
@@ -2063,7 +2067,21 @@ Unrendered:
     the page that brings the last one to it, then reads past it again. A page before that renders
     nothing, nor does an answer to a push of a field with rows the round holds back meanwhile, nor
     another member's row filed in any field of the row (sync/peers.yaml, Placed), which waits
-    unrendered as a page's rows do and renders with the row's last page; and
+    unrendered as a page's rows do and renders with the row's last page. A record that leaves the
+    folds meanwhile (another member's the deployment decided with no row logged, Spent; an own
+    record a push answer refuses; another member's dropped at its session's close,
+    sync/peers.yaml, Closed) leaves every field of the row it wrote at once: the frontier a
+    field's document last rendered falls, for the record's writer, to its row before the record,
+    as the known rows do, and a field with rows the round holds back renders at that frontier
+    with the device's own rows, every other field at its fold's head, so the record shows in
+    every field or in none and nothing the round holds back shows. A row of that writer filed
+    again past it, a dropped frame's record the feed brings, waits for the round
+    (`lean/Embedded/Snapshot.lean`, `removal_whole`, `removal_closed`, `meet_readmits_nothing`).
+    Skipping the field with rows held back would show the record in one field and not the other
+    (`skip_torn`); waiting for the round would leave the document showing a record the fold
+    through that frontier, a write's lens, no longer holds (`wait_lens`), so a write would author
+    its content again; and a frontier kept past the record would read it filed again as shown
+    and name it in a write's row, a row the log never holds (`kept_readmits`, Stated). And
     that the row waits, with its bound and how far each field read toward it, stands in each
     field's state, beside the frontier the field's document last rendered, so a reopen reads each
     through the bound again and renders the row with the last page. A field that lands while

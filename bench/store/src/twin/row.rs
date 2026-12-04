@@ -20,7 +20,13 @@
 //! the row waits with one field's tail having filed rows of the round and the other's none, another
 //! member's frame writing both fields, standing on rows the store holds, places: its rows file
 //! in both fields and show in both or in neither until the round renders them
-//! (docs/spec/sync/peers.yaml, Placed).
+//! (docs/spec/sync/peers.yaml, Placed). In a drawn share of the cases no such frame places in,
+//! drawn from a stream of its own, the store is a session member, another member's frame writing
+//! both fields places while the row waits at no bound and shows in both, and once the row waits
+//! with one field's tail having filed rows of the round and the other's none, the frame goes: its
+//! record refused with no row logged, or its session closed while the member still holds it. It
+//! shows in both fields or in neither after every read, and in neither once the row settles
+//! (docs/spec/fields/log.yaml, Unrendered; `lean/Embedded/Snapshot.lean`, `removal_whole`).
 
 use std::path::Path;
 
@@ -57,6 +63,31 @@ const PEERED: f64 = 0.5;
 const PEER: &str = "Z";
 /// The mint the other member's rows start from.
 const PEER_MINT: u64 = 90_000;
+/// Of the cases no frame places in, the store is a session member whose other member's frame
+/// shows in both fields and then goes this often.
+const GOES: f64 = 0.5;
+/// The mark of the member's frame that goes.
+const GONE: &str = "Y";
+/// The mint the rows of the frame that goes start from.
+const GONE_MINT: u64 = 95_000;
+
+/// How the member's frame goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    /// A verdict refuses its record and the deployment logs none of its rows
+    /// (docs/spec/fields/log.yaml, Spent).
+    Refused,
+    /// The session closes while the member still holds its rows (docs/spec/sync/peers.yaml,
+    /// Closed).
+    Closed,
+}
+
+/// The member's frame that shows in both fields and then goes.
+struct Going {
+    gone: Gone,
+    shown: bool,
+    went: bool,
+}
 
 /// The other writer's mark of its record `at`: one of `MARKS` for the first ten, then a bracketed
 /// number no other mark contains.
@@ -81,6 +112,8 @@ pub(super) struct Rowed {
     pub late: u64,
     pub rose: u64,
     pub placed: u64,
+    pub went: u64,
+    pub went_waiting: u64,
 }
 
 impl Rowed {
@@ -97,11 +130,13 @@ impl Rowed {
         self.late += other.late;
         self.rose += other.rose;
         self.placed += other.placed;
+        self.went += other.went;
+        self.went_waiting += other.went_waiting;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound; {} member frames writing both fields placed while the row waited) (log.yaml, Unrendered; merge.yaml, Cut; peers.yaml, Placed)",
+            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound; {} member frames writing both fields placed while the row waited; {} member frames writing both fields gone after showing, {} of them while the row waited) (log.yaml, Unrendered; merge.yaml, Cut; peers.yaml, Placed)",
             self.cases,
             self.reads,
             self.waited,
@@ -113,7 +148,9 @@ impl Rowed {
             self.both,
             self.late,
             self.rose,
-            self.placed
+            self.placed,
+            self.went,
+            self.went_waiting
         )
     }
 }
@@ -135,6 +172,8 @@ struct World {
     filed: [bool; 2],
     /// The other member's frame is still to place, or placed.
     peer: Option<bool>,
+    /// The member's frame that goes, where the case drew one.
+    going: Option<Going>,
 }
 
 impl World {
@@ -255,8 +294,17 @@ impl World {
     /// has read, placed in the store and then logged by the deployment
     /// (docs/spec/sync/peers.yaml, Placed). Answers whether both rows filed.
     fn peer(&mut self, note: &Note) -> Out<bool> {
+        let filed = self.frame(note, (PEER, PEER_MINT, 7), true)?;
+        self.peer = Some(true);
+        Ok(filed)
+    }
+
+    /// A member's frame writing both fields with `mark`, its rows minted from `mint` under the
+    /// writer `byte`, each standing on the rows of it the store has read, placed in the store and,
+    /// where `logs`, logged by the deployment. Answers whether both rows filed.
+    fn frame(&mut self, note: &Note, (mark, mint, byte): (&str, u64, u8), logs: bool) -> Out<bool> {
         let follows = note.follows()?;
-        let peer = Writer([7; sequence::WRITER]);
+        let peer = Writer([byte; sequence::WRITER]);
         let mut rows = Vec::with_capacity(2);
         for (field, shape) in self.shapes.iter().enumerate() {
             let read = follows
@@ -271,12 +319,12 @@ impl World {
                 }
             }
             let shown = fold.value(None).map_err(|error| engine(&error))?;
-            let mint = PEER_MINT + 500 * u64::try_from(field).unwrap_or(0);
+            let mint = mint + 500 * u64::try_from(field).unwrap_or(0);
             rows.push(committed(
                 &mut fold,
                 (&peer, 1),
                 mint,
-                &shape.marked(&shown, PEER),
+                &shape.marked(&shown, mark),
                 1,
             )?);
         }
@@ -318,6 +366,9 @@ impl World {
             .session()
             .place(&[frame], &[], &[])
             .map_err(super::deployment::held)?;
+        if !logs {
+            return Ok(offered.fields == 2);
+        }
         self.now += 1;
         for (field, row) in rows.into_iter().enumerate() {
             let logged = Row {
@@ -329,8 +380,43 @@ impl World {
                 .map_err(|error| engine(&error))?;
             self.logs[field].push((self.now, logged));
         }
-        self.peer = Some(true);
         Ok(offered.fields == 2)
+    }
+
+    /// The member's frame goes, as the case drew: its record refused with no row logged, or its
+    /// session closed.
+    fn remove(&mut self, note: &Note) -> Out<()> {
+        let Some(going) = self.going.as_mut() else {
+            return Ok(());
+        };
+        match going.gone {
+            Gone::Refused => {
+                note.store
+                    .session()
+                    .retract(1, storage::Turn::new(0, 1), None)
+                    .map_err(super::deployment::held)?;
+                let asked = note
+                    .store
+                    .fields()
+                    .asking(64)
+                    .map_err(super::deployment::held)?;
+                if asked.is_empty() {
+                    return Err("row: the refused frame's rows were not asked".to_owned());
+                }
+                note.store
+                    .fields()
+                    .unlogged(&asked)
+                    .map_err(super::deployment::held)?;
+            }
+            Gone::Closed => {
+                note.store
+                    .session()
+                    .close()
+                    .map_err(super::deployment::held)?;
+            }
+        }
+        going.went = true;
+        Ok(())
     }
 
     /// Whether every field read its log to the end and the row waits at no bound.
@@ -363,14 +449,20 @@ impl World {
             note.value_of(self.shapes[0])?,
             note.value_of(self.shapes[1])?,
         ];
-        if self.peer == Some(true) {
+        let framed = [
+            (self.peer == Some(true)).then_some(PEER),
+            self.going
+                .as_ref()
+                .and_then(|going| going.shown.then_some(GONE)),
+        ];
+        for mark in framed.into_iter().flatten() {
             let shown = [
-                holds(self.shapes[0], &values[0], PEER),
-                holds(self.shapes[1], &values[1], PEER),
+                holds(self.shapes[0], &values[0], mark),
+                holds(self.shapes[1], &values[1], mark),
             ];
             if shown[0] != shown[1] {
                 return Err(format!(
-                    "row: after read {read} the other member's frame {PEER} shows in one field \
+                    "row: after read {read} the other member's frame {mark} shows in one field \
                      of the row and not the other: `{}` reads {:?}, `{}` reads {:?}",
                     self.shapes[0].field(),
                     values[0],
@@ -468,10 +560,18 @@ fn drain(
             world.one(note, read)?;
             counted.placed += 1;
         }
+        goes(world, note, (waits, read), counted)?;
         if waits {
             counted.waited += 1;
             let ended: Vec<usize> = (0..2).filter(|field| !world.behind[*field]).collect();
+            // The device's write would stand on the frame that goes, and its row, lowered when the
+            // frame goes (docs/spec/fields/log.yaml, Lowered), is not the one the deployment logs.
+            let standing = world
+                .going
+                .as_ref()
+                .is_some_and(|going| going.shown && !going.went);
             if let Some(sent) = sent.as_deref_mut()
+                && !standing
                 && !ended.is_empty()
                 && random.next() < WRITES
             {
@@ -504,6 +604,51 @@ fn drain(
             .map(|follow| follow.bound)
             .collect::<Vec<_>>()
     ))
+}
+
+/// The member's frame that goes: placed while the row waits at no bound, where it shows in both
+/// fields, and gone once the row waits with one field having filed rows of the round and the other
+/// none.
+fn goes(
+    world: &mut World,
+    note: &Note,
+    (waits, read): (bool, usize),
+    counted: &mut Rowed,
+) -> Out<()> {
+    let Some(going) = &world.going else {
+        return Ok(());
+    };
+    if !waits && !going.shown {
+        if !world.frame(note, (GONE, GONE_MINT, 6), false)? {
+            return Err(format!(
+                "row: the member's frame that goes did not file both fields at read {read}"
+            ));
+        }
+        let shown = [
+            holds(world.shapes[0], &note.value_of(world.shapes[0])?, GONE),
+            holds(world.shapes[1], &note.value_of(world.shapes[1])?, GONE),
+        ];
+        if shown != [true, true] {
+            return Err(format!(
+                "row: the member's frame {GONE}, placed while the row waited at no bound, shows \
+                 in {shown:?} of its fields at read {read}"
+            ));
+        }
+        if let Some(going) = world.going.as_mut() {
+            going.shown = true;
+        }
+        world.one(note, read)?;
+    } else if waits
+        && going.shown
+        && !going.went
+        && world.filed.iter().filter(|filed| **filed).count() == 1
+    {
+        world.remove(note)?;
+        world.one(note, read)?;
+        counted.went += 1;
+        counted.went_waiting += 1;
+    }
+    Ok(())
 }
 
 /// The field `field`'s first record, its answer landing the field.
@@ -551,6 +696,10 @@ fn bound_of(note: &Note, shape: Shape) -> Out<Option<i64>> {
         .and_then(|follow| follow.bound))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case's draws, landings, drains and checks, in the order they run"
+)]
 fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
     let mut random = Random::new(seed ^ 0x726f_7773);
     let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
@@ -580,6 +729,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         waits: false,
         filed: [false; 2],
         peer: None,
+        going: None,
     };
     if Random::new(seed ^ 0x7065_6572).next() < PEERED {
         note.store
@@ -587,6 +737,23 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
             .open(0)
             .map_err(super::deployment::held)?;
         world.peer = Some(false);
+    } else {
+        let mut goes = Random::new(seed ^ 0x676f_6e65);
+        if goes.next() < GOES {
+            note.store
+                .session()
+                .open(0)
+                .map_err(super::deployment::held)?;
+            world.going = Some(Going {
+                gone: if goes.next() < 0.5 {
+                    Gone::Refused
+                } else {
+                    Gone::Closed
+                },
+                shown: false,
+                went: false,
+            });
+        }
     }
     let late_draw = random.next() < LATE;
     land(&mut world, &mut note, &mut random, 0)?;
@@ -607,6 +774,15 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         (counted, total),
         Some(&mut sent),
     )?;
+    if world
+        .going
+        .as_ref()
+        .is_some_and(|going| going.shown && !going.went)
+    {
+        world.remove(&note)?;
+        world.one(&note, READS)?;
+        counted.went += 1;
+    }
     for (field, put) in &sent {
         world.settle(&note, *field, put)?;
     }
@@ -619,6 +795,12 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         if shape.compared(&read) != shape.compared(&want) {
             return Err(format!(
                 "row: `{}` reads {read:?}, the deployment's head {want:?}",
+                shape.field()
+            ));
+        }
+        if world.going.as_ref().is_some_and(|going| going.shown) && holds(shape, &read, GONE) {
+            return Err(format!(
+                "row: the gone member's {GONE} stays in `{}`: reads {read:?}",
                 shape.field()
             ));
         }
@@ -795,6 +977,7 @@ fn bursted(
         waits: false,
         filed: [false; 2],
         peer: None,
+        going: None,
     };
     land(&mut world, &mut note, &mut random, 0)?;
     land(&mut world, &mut note, &mut random, 1)?;

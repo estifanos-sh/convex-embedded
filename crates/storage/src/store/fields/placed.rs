@@ -459,6 +459,9 @@ impl Txn<'_> {
                 .filter(|(_, counter)| *counter > 0)
                 .collect(),
         );
+        for (writer, below) in &fallen {
+            meta.fall(*writer, *below);
+        }
         let key = self.fields_key(place)?;
         self.store().fields.lock().folds.remove(&key);
         self.fields_unreplaced(place)?;
@@ -565,6 +568,14 @@ impl Txn<'_> {
                 Some(crate::types::Rejection::Rejected),
                 deferred.as_ref(),
             )?;
+            // docs/spec/fields/log.yaml, Stated: the log never holds the row, so what the field
+            // knows and shows of its writer falls below it, as a dropped frame's does (Closed),
+            // and no later write names it; a later row of the writer still held keeps both.
+            if meta.known.get(&asked.dot) == asked.counter {
+                let below = mine.frontier.get(&asked.dot);
+                meta.known = super::view(&meta.known, asked.dot, below);
+                meta.fall(asked.dot, below);
+            }
             self.fields_unstood(at, &mut meta, (&asked.dot, asked.counter))?;
             self.fields_unretire(at, own, &mut meta)?;
             self.driver
