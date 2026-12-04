@@ -23,6 +23,9 @@
  */
 import type { Value } from "convex/values";
 
+import type { Owner } from "../../../../docs/spec/fields/ids.yaml";
+import type { Indexed } from "../../../../docs/spec/sync/peers.yaml";
+
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING } from "../../src/component/chunked/field";
 import { Folding } from "../../src/component/chunked/fold";
@@ -47,7 +50,6 @@ import { entryOf } from "../../src/server/settles";
 import { Hosting } from "../../src/component/chunked/hosted";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
-import { ReplicaId } from "../../src/component/replicaid";
 import { Stamp } from "../../src/component/stamp";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
@@ -65,7 +67,7 @@ const PLACE = { table: "notes", rowId: "notes:1", name: "body" };
 const FIELD = Lineage.ref(PLACE.table, PLACE.rowId, PLACE.name);
 /** The rows a push's record names. */
 const ROWS: ReadonlySet<string> = new Set([`${PLACE.table}\u0000${PLACE.rowId}`]);
-const STARTER = "5e".repeat(16);
+const STARTER = `03${"5e".repeat(16)}`;
 const EPOCH = 1_700_000_000_000;
 const SHAPES: Record<Kind, Shape> = {
   text: { kind: "text" },
@@ -140,6 +142,10 @@ interface Entry {
 }
 
 interface Device {
+  /** What a failure names it by. */
+  readonly name: string;
+  /** Its replica's writer as the driver sends it on a push, a held call and a status read: the
+   * `0x03` namespace byte and a 16-byte author ({@link Owner}). */
   readonly writer: string;
   /** The version its view stands on. */
   at: number;
@@ -242,7 +248,8 @@ export class System {
     this.#deployment = new Deployment(this.#store, PLACE.table, [PLACE.name], this.#shape);
     this.#model = new Model(history.kind);
     this.#devices = Array.from({ length: history.devices }, (_, at) => ({
-      writer: `d${at + 1}`.repeat(16),
+      name: `d${at + 1}`,
+      writer: `03${`d${at + 1}`.repeat(16).slice(0, 32)}`,
       at: 0,
       online: true,
       counter: 0,
@@ -505,14 +512,11 @@ export class System {
       for (const record of device.records) {
         if (record.code === undefined) continue;
         if (record.code.includes("INVARIANT"))
-          this.#fail(
-            "invariant",
-            `record ${device.writer.slice(0, 2)}#${record.counter} refused ${record.code}`,
-          );
+          this.#fail("invariant", `record ${device.name}#${record.counter} refused ${record.code}`);
         if (!record.refused && record.flipped !== true)
           this.#fail(
             "refused",
-            `record ${device.writer.slice(0, 2)}#${record.counter} refused ${record.code}, which the model applies`,
+            `record ${device.name}#${record.counter} refused ${record.code}, which the model applies`,
           );
       }
     const row = this.#row.value;
@@ -524,11 +528,11 @@ export class System {
   /** `device`'s writer retired for a fresh one whose push 0 took over its pushes past its last,
    * filed in the root's ancestry as the fresh writer's first admitted push files it, then a status
    * read of its last placed record through `embedded:pull`, which names the successor
-   * (docs/spec/sync/peers.yaml, Moved). A device whose writer is no replica id, the growth
-   * sweep's past the ninth, is none a status read names. */
+   * (docs/spec/sync/peers.yaml, Moved), and its index in the field's dictionary as the device's
+   * own view finds it ({@link Indexed}). Its root is the replica id its author stands for. */
   async #rotated(device: Device): Promise<void> {
-    if (ReplicaId.decode(device.writer) === undefined) return;
-    const fresh = `e${device.writer.slice(1)}`;
+    const root = device.writer.slice(2);
+    const fresh = `03e${device.writer.slice(3)}`;
     const writers = [device.writer, fresh].map((hex) => {
       const bytes = Hex.decode(hex);
       if (bytes === undefined) throw new EmbeddedInvariantError(`oracle: writer ${hex} not hex`);
@@ -539,8 +543,8 @@ export class System {
     const from = device.counter + 1;
     await this.#store.write(async (ctx) => {
       const ancestry: Ancestry = Reflect.construct(Ancestry, [ctx.db]);
-      await ancestry.file(device.writer, retired, undefined, {});
-      await ancestry.file(device.writer, successor, undefined, { from });
+      await ancestry.file(root, retired, undefined, {});
+      await ancestry.file(root, successor, undefined, { from });
     });
     const now = this.#store.now;
     const answer = await this.#store.read(
@@ -557,7 +561,22 @@ export class System {
     if (Reflect.get(Object(next), "writer") !== fresh || Reflect.get(Object(next), "from") !== from)
       this.#fail(
         "read",
-        `status of ${device.writer.slice(0, 2)}'s record ${device.counter} after its rotation names no successor ${fresh.slice(0, 2)} from ${from}: ${JSON.stringify(answer)}`,
+        `status of ${device.name}'s record ${device.counter} after its rotation names no successor from ${from}: ${JSON.stringify(answer)}`,
+      );
+    const index: unknown = Reflect.get(Object(answer), "index");
+    const own = await this.#store.read(now, async (ctx) => await System.#own(ctx, device.writer));
+    const placed = device.records.some(
+      (record) =>
+        record.logged !== undefined &&
+        !record.refused &&
+        record.code === undefined &&
+        record.flipped !== true &&
+        record.retracted !== true,
+    );
+    if ((index ?? PENDING) !== own || (placed && index === undefined))
+      this.#fail(
+        "read",
+        `status of ${device.name}'s record ${device.counter} answers index ${String(index)}, its dictionary ${own}${placed ? ", a record of its placed" : ""}`,
       );
   }
 
@@ -756,7 +775,7 @@ export class System {
         if (outcome.retracted !== true && outcome.correction === undefined)
           this.#fail(
             "lost",
-            `record ${device.writer.slice(0, 2)}#${record.counter} keyed on a moved seed answered applied, its ops dropped`,
+            `record ${device.name}#${record.counter} keyed on a moved seed answered applied, its ops dropped`,
           );
       }
       const effect = outcome.effect;
@@ -1220,11 +1239,11 @@ export class System {
         record.code = typeof code === "string" ? code : JSON.stringify(code);
         record.flipped = true;
         moved = true;
-        this.#say(`fold flipped ${device.writer.slice(0, 2)}#${record.counter}: ${record.code}`);
+        this.#say(`fold flipped ${device.name}#${record.counter}: ${record.code}`);
         if (record.code.includes("INVARIANT"))
           this.#fail(
             "invariant",
-            `the fold flipped ${device.writer.slice(0, 2)}#${record.counter} ${record.code}`,
+            `the fold flipped ${device.name}#${record.counter} ${record.code}`,
           );
       }
     }
