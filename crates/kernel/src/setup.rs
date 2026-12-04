@@ -95,6 +95,11 @@ impl Setup {
         std::mem::replace(&mut self.checked, Checked::new(Sealer::new(None), None))
     }
 
+    /// Whether a generation the cutover replaced remains to delete.
+    pub(crate) fn replaced(&self) -> bool {
+        !self.deleted.is_empty()
+    }
+
     /// The candidate the store holds bound, which a failure must release.
     const fn bound(&self) -> bool {
         matches!(self.stage, Stage::Materialize(_) | Stage::Check(_))

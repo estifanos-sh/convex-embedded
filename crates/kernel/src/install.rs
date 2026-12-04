@@ -237,9 +237,17 @@ impl Core {
             Ok(Unit::Ready) => {
                 let checked = setup.delete();
                 let (call, root) = (setup.call, setup.root.clone());
+                if !setup.replaced() {
+                    self.setup = None;
+                }
                 self.installed(now, call, &root, checked);
             }
-            Ok(Unit::Done) => self.setup = None,
+            // A `Done` unit deletes nothing: the turn takes the maintenance's step instead, so no
+            // exchange comes back to find nothing (docs/spec/storage/maintenance.md, Unit).
+            Ok(Unit::Done) => {
+                self.setup = None;
+                return self.maintain();
+            }
             // The reopened instance answers the install the end interrupted
             // (docs/spec/storage/end.md, Reopen).
             Err(_) if self.store.ended() => {}

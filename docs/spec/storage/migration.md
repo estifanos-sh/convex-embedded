@@ -47,4 +47,5 @@ Any failure keeps the active generation and releases the candidate; a refused ro
 ## Replaced
 
 Replaced generations are deleted after `install` answers, a unit at a time; a failed deletion is traced
-and named again by the next preparation.
+and named again by the next preparation. With none replaced the setup ends with the answer, and the
+turn after the last deletion takes the maintenance's step (storage/maintenance.md, Unit).

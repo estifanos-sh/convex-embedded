@@ -234,7 +234,9 @@ impl Core {
 
     /// What the recovery slot is asked this turn, asked, and what it holds handed to the keys; a
     /// move of what `_embedded/keys` reads runs its watches and its waiting calls again, and owes
-    /// the next turn (docs/spec/sync/keys.yaml, Recovery, Unlocked).
+    /// the next turn when it queued one: a move nothing reads owes none, so no exchange comes back
+    /// to find nothing (docs/spec/sync/keys.yaml, Recovery, Unlocked;
+    /// docs/spec/storage/maintenance.md, Unit).
     #[inline(never)]
     pub(super) fn recovery(&mut self) -> bool {
         match self.outbox.sealer.recovery_wanted() {
@@ -263,7 +265,7 @@ impl Core {
         };
         self.watches.commit(&change, &mut self.outbox);
         self.calls.landed();
-        true
+        self.watches.owing() || self.calls.owed()
     }
 
     /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
