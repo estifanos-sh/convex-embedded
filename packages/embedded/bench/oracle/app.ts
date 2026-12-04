@@ -30,7 +30,9 @@
  * rich text and the optional `gloss` and {@link GLOSSES}, patched by its id unread, each the value
  * its argument names, fields the field log holds, a write that defers its fold (the `cut` shape and
  * the `seeks` probe), and `jot`: the row's held texts, `body`, {@link NOTE} and {@link TEXTS},
- * patched by its id unread, a write that defers its fold (the `seeks` probe's held fields). Each
+ * patched by its id unread, a write that defers its fold (the `seeks` probe's held fields), and
+ * `span`: a `parents` row inserted and two rows' rich texts patched by their ids unread, an effect
+ * beyond one row's collaborative fields (the `beyond` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -143,6 +145,7 @@ const NAMES = [
   "mirror",
   "twin",
   "jot",
+  "span",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -425,6 +428,15 @@ const notes = {
     },
     handler: async (ctx, { id, ...values }) => {
       await ctx.db.patch("notes", id, values);
+      return null;
+    },
+  }),
+  span: replicated.mutation({
+    args: { key: v.string(), a: v.id("notes"), b: v.id("notes"), ra: v.any(), rb: v.any() },
+    handler: async (ctx, { key, a, b, ra, rb }) => {
+      await ctx.db.insert("parents", { key, n: 0 });
+      await ctx.db.patch("notes", a, { rich: ra });
+      await ctx.db.patch("notes", b, { rich: rb });
       return null;
     },
   }),

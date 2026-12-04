@@ -456,7 +456,9 @@ export class Replays {
     const joined = run.joined;
     await run.close();
     const rendering =
-      this.#rendering(capture, verdicts, run, joined) || unheld.length > 0 || starts.length > 0;
+      this.#rendering(capture, verdicts, replay.heads ?? [], run, joined) ||
+      unheld.length > 0 ||
+      starts.length > 0;
     const named = run.source?.rows ?? [];
     if (rendering) await capture.again(named);
     const started = await this.#started(verdicts, run);
@@ -754,15 +756,33 @@ export class Replays {
     return new Map(merges.map((verdict, at) => [verdict, cuts[at] ?? []]));
   }
 
-  /** {@link Deferred} */
-  #rendering(capture: Capture, verdicts: readonly Verdict[], run: Run, joined: boolean): boolean {
-    return (
+  /** {@link Deferred}: a record defers only where one row's collaborative fields are its whole
+   * effect and it neither writes at head nor holds that row. */
+  #rendering(
+    capture: Capture,
+    verdicts: readonly Verdict[],
+    heads: readonly { table: string; rowId: string }[],
+    run: Run,
+    joined: boolean,
+  ): boolean {
+    if (
       joined ||
       run.revisions.named().length > 0 ||
-      verdicts.some(
-        ({ verdict, table, rowId }) => verdict === "head" || capture.transacted(table, rowId),
-      )
-    );
+      run.schedules.count > 0 ||
+      run.uploads.count > 0 ||
+      run.files.count > 0
+    )
+      return true;
+    const rows = new Set<string>();
+    for (const { verdict, table, rowId } of verdicts) {
+      if (verdict === "head" || capture.transacted(table, rowId)) return true;
+      rows.add(memberKey(table, rowId));
+    }
+    for (const { table, rowId } of heads) rows.add(memberKey(table, rowId));
+    if (rows.size > 1) return true;
+    for (const { inserted, deleted, plain, changed } of capture.ledger.rows())
+      if (inserted || deleted || (plain && changed)) return true;
+    return false;
   }
 
   async #started(verdicts: readonly Verdict[], run: Run): Promise<Set<string>> {

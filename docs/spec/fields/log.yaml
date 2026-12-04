@@ -98,24 +98,31 @@ Spliced:
 
 Deferred:
   rule: >-
-    A record defers the rows its collaborative fields name unless it writes at head, names a
-    revision, or its transaction holds one of them: read it, by a query that handed it, by a `get`
-    the stale snapshot did not answer (Snapshot), or by a nested call in the transaction, whose
-    reads the run never sees and Convex joins to its caller's, a nested query on the stale snapshot
-    reading none; or wrote it, plainly, by insert or delete, or by a seat (mutations/nested.yaml,
-    Seated). It inserts their log rows and leaves their rendering to the settle
-    (fields/sequencer.yaml, Lag), and its other effects, a plain write, insert or delete of another
-    row, a schedule, an upload or a file, commit in its push. Any other record renders into its
-    rows in its own transaction, which already holds them: Convex conflicts a read with every
-    later write of a document it read or whose index key lies in a range it read, and a patch of
-    an unindexed field writes the row's key under every index, so the settle's render would spare
-    the push nothing and conflict with the next push that reads the row the same way. A push reads
-    a row it defers on the snapshot, and the fence of a row a `get` handed it (Fence), so it holds
-    the row against the settle that renders it only by a range that passed over the row and did
-    not hand it, and what a call of deferred records spends is flat in how many it carries. For a
-    held field, rendering is folding: a record whose transaction holds the row folds in that
-    transaction (Holding).
-  from: [principles.Convex, principles.Cost]
+    A record defers the rows its collaborative fields name only when they are its whole effect and
+    lie in one row: it writes no plain field and no collaborative field of another row, inserts or
+    deletes no row, schedules nothing and makes no upload or file; and even then not where it writes
+    at head, names a revision, or its transaction holds the row: read it, by a query that handed it,
+    by a `get` the stale snapshot did not answer (Snapshot), or by a nested call in the transaction,
+    whose reads the run never sees and Convex joins to its caller's, a nested query on the stale
+    snapshot reading none; or wrote it, plainly, by insert or delete, or by a seat
+    (mutations/nested.yaml, Seated). It inserts their log rows and leaves their rendering to the
+    row's settle (fields/sequencer.yaml, Lag), which refuses the record, where it does, in every
+    field of the row (fields/merge.yaml, Cut), so whole. Any other record renders every row it
+    writes in its own transaction, so every limit its rows meet is judged in its push and a failure
+    refuses the record whole, as Convex refuses a mutation, and no settle refuses a record whose
+    push committed another effect (principles.NoLoss); the one exception is a held field's hold
+    that cannot finish in the push, which leaves its rows to the settle (Holding). Convex conflicts
+    such a push with every later write of the rows it renders, which plain Convex's mutation meets
+    alike. A record whose transaction holds its row renders there for a second reason: Convex
+    conflicts a read with every later write of a document it read or whose index key lies in a
+    range it read, and a patch of an unindexed field writes the row's key under every index, so the
+    settle's render would spare the push nothing and conflict with the next push that reads the
+    row the same way. A push reads a row it defers on the snapshot, and the fence of a row a `get`
+    handed it (Fence), so it holds the row against the settle that renders it only by a range that
+    passed over the row and did not hand it, and what a call of deferred records spends is flat in
+    how many it carries. For a held field, rendering is folding: a record whose transaction holds
+    the row folds in that transaction (Holding).
+  from: [principles.Convex, principles.Cost, principles.NoLoss]
   source:
     - name: convex-backend writes_overlap_by_index
       what: >-

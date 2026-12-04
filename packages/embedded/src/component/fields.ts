@@ -84,6 +84,7 @@ import type {
   Control,
   Cursor,
   Dead,
+  Deferred,
   Delta,
   Exit,
   Faithful,
@@ -592,6 +593,23 @@ const loggedAnswerValidator = () =>
     admission: admissionValidator(),
   });
 
+/** {@link Deferred}: a record the push defers has no effect beyond one row's collaborative fields. */
+const ensureDeferred = ({
+  effects,
+  fields,
+}: Pick<Infer<ReturnType<typeof pushedValidator>>, "effects" | "fields">): void => {
+  const rows = new Set(fields.map(({ owner }) => `${owner.table}\u0000${owner.rowId}`));
+  if (
+    rows.size > 1 ||
+    (effects !== undefined &&
+      (effects.inserts !== "" ||
+        effects.schedules.length > 0 ||
+        effects.uploads.length > 0 ||
+        effects.revisions.length > 0))
+  )
+    throw hostedError("EMBEDDED_INVARIANT", "a deferred record's effect lies beyond one row");
+};
+
 const logged = async (
   ctx: MutationCtx,
   args: Infer<ReturnType<typeof pushedValidator>>,
@@ -608,6 +626,7 @@ const logged = async (
   const counter = args.envelope.mutationId;
   if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
   const dot = counter + 1;
+  if (!args.rendering) ensureDeferred(args);
   await insertions.insert(
     args.envelope.inserts,
     args.effects?.inserts ?? "",

@@ -107,6 +107,10 @@ const OTHER = "e2".repeat(16);
  * over it: together past a document's 1 MiB, each alone within it. */
 const GROWN = 600_000;
 const ADDED = 500_000;
+/** The `beyond` shape's other device's rich text, which its row's settle has not folded, and its
+ * record's append over it. */
+const SPANNED = 300_000;
+const LAGGED = 200_000;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 /** Past {@link JOBS}, the most job runs a settle takes a row its pushes left logged: its row's
@@ -151,7 +155,8 @@ interface Sent {
     | "child"
     | "mirror"
     | "twin"
-    | "jot";
+    | "jot"
+    | "span";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -163,6 +168,8 @@ interface Sent {
   readonly logged?: readonly LoggedSent[];
   /** The ids it mints past its inserts' (`m`): a written text's characters. */
   readonly minted?: number;
+  /** Its clock (`k`) where it is not its counter: past every id its device minted before. */
+  readonly clock?: number;
   /** What plain Convex's run of it does to the model's rows. */
   readonly apply: (rows: Map<string, Row>) => void;
 }
@@ -3658,6 +3665,129 @@ export class Replay {
     });
   }
 
+  /**
+   * The `beyond` shape (docs/spec/fields/log.yaml, Deferred; docs/spec/principles.yaml, NoLoss):
+   * a `span` record inserts a row and appends {@link LAGGED} characters to the first of two rows'
+   * rich texts and one to the second's, by their ids unread, over the first row's held text grown
+   * and settled to {@link GROWN} characters and another device's {@link SPANNED} characters of its
+   * rich text the row's settle has not folded: the record's run, on the rendered row, fits a
+   * document's bytes, and the row with every record past them does not. Whether its push applies
+   * it or refuses it, the record is in all three rows or in none. The three rows are read after
+   * the push and after every settle job; a read where the inserted row, the first row's append and
+   * the second's are not all there or all absent counts under its class.
+   */
+  async beyond(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const [grown, other, inserted] = [this.#key(), this.#key(), this.#key()];
+      const rich = (key: string): string => {
+        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (doc === undefined) this.#fail("lost", `the beyond row ${key} is gone`);
+        return Values.text(Values.get(Registry.value(doc.rich ?? null), "text"));
+      };
+      const read = (where: string): void => {
+        const there = [
+          this.#store.docs(App.PARENTS).some((each) => each.key === inserted),
+          rich(grown).includes("b"),
+          rich(other).includes("b"),
+        ];
+        reads += 1;
+        if (there.every((each) => each) || there.every((each) => !each)) return;
+        torn.set(where, (torn.get(where) ?? 0) + 1);
+        if (!first.has(where))
+          first.set(
+            where,
+            `inserted ${there[0]}, grown row's append ${there[1]}, other row's append ${there[2]}`,
+          );
+      };
+      const settle = async (): Promise<void> => {
+        for (let runs = 0; ; runs += 1) {
+          if (runs >= JOBS) this.#fail("threw", `the beyond rows' settle ran ${JOBS} jobs`);
+          const before = this.#registry.job;
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+          if (this.#registry.job === before) break;
+          read(`deployment after job ${(this.#registry.last ?? "").split(":").pop() ?? ""}`);
+        }
+      };
+      try {
+        await this.#guard(async () => {
+          for (const key of [grown, other]) {
+            const local = this.#local();
+            this.#counter += 1;
+            await this.#push([
+              this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+                rows.set(key, { ...EMPTY, key });
+              }),
+            ]);
+          }
+          await this.#settle();
+          await this.#push([await this.#jot(grown, ["body"], "a".repeat(GROWN))]);
+          await this.#settle();
+          const record = this.#span(inserted, this.#counter + 1, [
+            {
+              device: new Typed(),
+              key: grown,
+              typing: "b".repeat(LAGGED),
+              text: "b".repeat(LAGGED),
+            },
+            { device: new Typed(), key: other, typing: "b", text: "b" },
+          ]);
+          const rowId = this.#ids.get(grown) ?? "";
+          const lagging = "c".repeat(SPANNED);
+          await this.#push(
+            [
+              {
+                ...this.#sent(
+                  "twin",
+                  { id: rowId, rich: mirrored(lagging) },
+                  0,
+                  grown,
+                  false,
+                  [],
+                  undefined,
+                  () => undefined,
+                ),
+                logged: [
+                  {
+                    ...this.#line(new Typed(), rowId, "rich", 0, lagging, 0, OTHER),
+                    argument: "rich",
+                  },
+                ],
+                minted: lagging.length,
+              },
+            ],
+            OTHER,
+          );
+          const at = { ...this.#store.metered };
+          try {
+            await this.#push([record]);
+          } catch (error) {
+            if (!(error instanceof Stop) || error.failure.check !== "refused") throw error;
+            this.#say(error.failure.message.slice(0, 600));
+          }
+          const now = this.#store.metered;
+          this.#say(
+            `span #${record.counter} answered ${this.#answers.get(record.counter) ?? "none"}; its push ${now.ranges - at.ranges} index ranges, ${now.read - at.read + now.gets - at.gets} documents read, ${now.written - at.written} written`,
+          );
+          read("deployment after push");
+          await settle();
+          read("deployment settled");
+          const held = rich(grown);
+          this.#say(
+            `settled: the grown row's rich text holds ${held.length} characters, the other device's ${held.includes("c") ? "applied" : "refused"}`,
+          );
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
   /** A `jot` record appending `typing` to each held text of `key`'s row that `written` names, each
    * viewed as the deployment settled it. */
   async #jot(key: string, written: readonly string[], typing: string): Promise<Sent> {
@@ -3688,41 +3818,13 @@ export class Replay {
    * texts, so it merges and defers.
    */
   #twin(device: Typed, key: string, typing: string, texts: ReadonlyMap<string, string>): Sent {
-    const writer = Writer.replica(REPLICA);
     const rowId = this.#ids.get(key) ?? "";
     this.#counter += 1;
     const counter = this.#counter;
-    const fields = [...texts.keys()];
-    const logged = fields.map((field) => {
-      const id = new Id(writer, counter);
-      const held = device.seen.get(field) ?? new Map<string, number>();
-      const ref = Lineage.ref(App.TABLE, rowId, field);
-      for (const doc of this.#store.docs("fieldLog"))
-        if (doc.field === ref && typeof doc.writer === "string" && typeof doc.counter === "number")
-          held.set(doc.writer, Math.max(held.get(doc.writer) ?? 0, doc.counter));
-      const frontier = new Frontier(
-        [...held].flatMap(([hex, at]) => {
-          const named = Hex.decode(hex);
-          return named === undefined ? [] : [[new Writer(named), at] as const];
-        }),
-      );
-      const op = {
-        path: [],
-        form: {
-          kind: "insert" as const,
-          left: device.last.get(field),
-          right: undefined,
-          side: "right" as const,
-          first: id,
-          text: typing,
-        },
-      };
-      const row = new LogRow(writer, counter + 1, 0, frontier, [op]);
-      device.last.set(field, id);
-      held.set(writer.hex, counter + 1);
-      device.seen.set(field, held);
-      return { table: App.TABLE, rowId, field, row: buffer(row.encode()), argument: field };
-    });
+    const logged = [...texts.keys()].map((field) => ({
+      ...this.#line(device, rowId, field, counter, typing),
+      argument: field,
+    }));
     const values = Object.fromEntries([...texts].map(([field, text]) => [field, mirrored(text)]));
     const rich = texts.get("rich");
     return {
@@ -3741,8 +3843,99 @@ export class Replay {
         },
       ),
       logged,
-      minted: 1,
+      minted: typing.length,
     };
+  }
+
+  /**
+   * A `span` record inserting `key`'s `parents` row and appending to the rich text of each row `typed`
+   * names, each by its id unread: an effect beyond one row's collaborative fields
+   * (docs/spec/fields/log.yaml, Deferred).
+   */
+  #span(
+    key: string,
+    clock: number,
+    typed: readonly { device: Typed; key: string; typing: string; text: string }[],
+  ): Sent {
+    const local = this.#local(App.PARENTS);
+    this.#counter += 1;
+    const counter = this.#counter;
+    let minted = clock;
+    const [a, b] = typed.map(({ device, key: row, typing, text }, at) => {
+      const first = minted;
+      minted += typing.length;
+      return {
+        key: row,
+        rowId: this.#ids.get(row) ?? "",
+        text,
+        argument: at === 0 ? "ra" : "rb",
+        logged: this.#line(device, this.#ids.get(row) ?? "", "rich", counter, typing, first),
+      };
+    });
+    if (a === undefined || b === undefined) this.#fail("threw", "a span names two rows");
+    return {
+      ...this.#sent(
+        "span",
+        { key, a: a.rowId, b: b.rowId, ra: mirrored(a.text), rb: mirrored(b.text) },
+        counter,
+        key,
+        false,
+        [],
+        local,
+        (rows) => {
+          for (const { key: row, text } of [a, b]) {
+            const was = rows.get(row);
+            if (was !== undefined) rows.set(row, { ...was, rich: mirrored(text) });
+          }
+        },
+      ),
+      logged: [a, b].map(({ logged, argument }) => ({ ...logged, argument })),
+      minted: minted - clock,
+      clock,
+    };
+  }
+
+  /** The device's row of `rowId`'s rich text `field` for record `counter`: `typing` inserted after
+   * the field's last character, its first id minted at `at` by `replica`, over every row its log
+   * holds. */
+  #line(
+    device: Typed,
+    rowId: string,
+    field: string,
+    counter: number,
+    typing: string,
+    at = counter,
+    replica = REPLICA,
+  ): Omit<LoggedSent, "argument"> {
+    const writer = Writer.replica(replica);
+    const id = new Id(writer, at);
+    const held = device.seen.get(field) ?? new Map<string, number>();
+    const ref = Lineage.ref(App.TABLE, rowId, field);
+    for (const doc of this.#store.docs("fieldLog"))
+      if (doc.field === ref && typeof doc.writer === "string" && typeof doc.counter === "number")
+        held.set(doc.writer, Math.max(held.get(doc.writer) ?? 0, doc.counter));
+    const frontier = new Frontier(
+      [...held].flatMap(([hex, at]) => {
+        const named = Hex.decode(hex);
+        return named === undefined ? [] : [[new Writer(named), at] as const];
+      }),
+    );
+    const op = {
+      path: [],
+      form: {
+        kind: "insert" as const,
+        left: device.last.get(field),
+        right: undefined,
+        side: "right" as const,
+        first: id,
+        text: typing,
+      },
+    };
+    const row = new LogRow(writer, counter + 1, 0, frontier, [op]);
+    device.last.set(field, id);
+    held.set(writer.hex, counter + 1);
+    device.seen.set(field, held);
+    return { table: App.TABLE, rowId, field, row: buffer(row.encode()) };
   }
 
   /**
@@ -4070,7 +4263,7 @@ export class Replay {
           n: `notes:${record.name}`,
           a: record.args,
           c: record.counter,
-          k: record.counter,
+          k: record.clock ?? record.counter,
           s: "0".repeat(32),
           t: EPOCH + record.counter,
           p: new ArrayBuffer(8),
@@ -4130,6 +4323,7 @@ export class Replay {
       record.name === "put" ||
       record.name === "twin" ||
       record.name === "jot" ||
+      record.name === "span" ||
       record.name === "parent"
     )
       return {};

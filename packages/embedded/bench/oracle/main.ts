@@ -15,7 +15,10 @@
  * seed's `cut` shape ({@link Replay.cut}), two field-log fields of one row read after each job,
  * drawn for each seed too (docs/spec/fields/log.yaml, Control); `pair [seed]` the `pair` shape
  * ({@link Replay.pair}), a held text and a held map of one row read after each job while a record
- * flips in one of them, drawn once a run (docs/spec/fields/log.yaml, Settled); `seeks` what a
+ * flips in one of them, drawn once a run (docs/spec/fields/log.yaml, Settled); `beyond [seed]` the
+ * `beyond` shape ({@link Replay.beyond}), a record inserting a row and writing two rows, one past a
+ * document's bytes, read after its push and each job, drawn once a run (docs/spec/fields/log.yaml,
+ * Deferred); `seeks` what a
  * row's settle spends at 1, 4 and 8 rich texts and at 1, 4 and 8 held texts ({@link Replay.seeks}).
  */
 import { performance } from "node:perf_hooks";
@@ -879,7 +882,7 @@ class Tears {
   reads = 0;
   readonly failed = new Map<string, number[]>();
 
-  constructor(private readonly name: "torn" | "cut" | "pair" = "torn") {}
+  constructor(private readonly name: "torn" | "cut" | "pair" | "beyond" = "torn") {}
 
   add(seed: number, ran: Torn): void {
     this.reads += ran.reads;
@@ -1003,7 +1006,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     );
     return ran.failure === undefined ? 0 : 1;
   }
-  if (args[0] === "torn" || args[0] === "cut" || args[0] === "pair") {
+  if (args[0] === "torn" || args[0] === "cut" || args[0] === "pair" || args[0] === "beyond") {
     const seed = Number(args[1] ?? 1);
     const replay = new Replay(seed);
     const ran =
@@ -1011,7 +1014,9 @@ const main = async (args: readonly string[]): Promise<number> => {
         ? await replay.cut()
         : args[0] === "pair"
           ? await replay.pair()
-          : await replay.torn();
+          : args[0] === "beyond"
+            ? await replay.beyond()
+            : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1076,6 +1081,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   const cuts = new Tears("cut");
   const pairs = new Tears("pair");
   pairs.add(from, await new Replay(from).pair());
+  const beyonds = new Tears("beyond");
+  beyonds.add(from, await new Replay(from).beyond());
   for (let seed = from; seed < from + count; seed += 1) {
     tears.add(seed, await new Replay(seed).torn());
     cuts.add(seed, await new Replay(seed).cut());
@@ -1131,7 +1138,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   process.stdout.write(
     `calls: ${runs} histories of application calls, ${seconds(played)} (${(played / Math.max(runs, 1)).toFixed(1)} ms a seed); ${flipped} record(s) answered applied a fold then flipped\n`,
   );
-  for (const line of [...tears.lines, ...cuts.lines, ...pairs.lines])
+  for (const line of [...tears.lines, ...cuts.lines, ...pairs.lines, ...beyonds.lines])
     process.stdout.write(`${line}\n`);
   const carried = await carry();
   const rerun = await reruns();
@@ -1158,6 +1165,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !tears.red &&
     !cuts.red &&
     !pairs.red &&
+    !beyonds.red &&
     carried &&
     rerun &&
     behinds &&
