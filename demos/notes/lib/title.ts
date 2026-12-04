@@ -1,43 +1,38 @@
-/**
- * One title edit: the text the draft showed (`base`), the next, and the title as the store holds
- * it (`view`), which the writer lays the edit onto.
- */
-export type TitleEdit = { readonly base?: string; readonly next: string; readonly view: string };
+/** One title edit: the text the input showed (`base`), and the next. */
+export type TitleEdit = { readonly base?: string; readonly next: string };
 
 /**
- * A title edited as a whole string: each write is one mutation of the title with the edit rebased
- * onto the title the device holds, so concurrent edits to the same title merge rather than
- * overwrite. It holds the draft an input shows: what was typed, and each read of the title once no
- * typed value is still to be authored. The edit resolves the string it wrote, which stands as the
- * device's title until a read newer than the write arrives.
+ * A title edited as a whole string: each keystroke is one write of the edit from what the input
+ * showed to what it shows, called as it is typed, never held: the client runs a device's writes
+ * in the order they were made and keeps each from its call (docs/spec/principles.yaml, NoLoss),
+ * and the write's handler lays the edit onto the title as it reads it, so concurrent edits merge
+ * rather than overwrite. It holds the draft an input shows: what was typed, and each read of the
+ * title once no write is still to resolve.
  */
 export class Title {
-  #desired: { next: string; base: string | undefined } | undefined;
-  #writing: Promise<void> | undefined;
-  /** The base of a write that failed: the draft it was typed over is still unauthored. */
+  #writes = 0;
+  #writing: Promise<void> = Promise.resolve();
+  /** The base of the first write that failed: the draft it was typed over is still unauthored. */
   #failed: { base: string | undefined } | undefined;
   #draft: string;
-  #view: string;
-  #reads = 0;
   readonly #listeners = new Set<() => void>();
   // Plain fields, not parameter properties: the deployment bundler evaluates this module, which
-  // `documents.ts` imports, with Node's strip-only TypeScript.
-  readonly #edit: (edit: TitleEdit) => Promise<string | undefined>;
+  // `lib/rich.ts` imports, with Node's strip-only TypeScript.
+  readonly #edit: (edit: TitleEdit) => Promise<unknown>;
 
-  constructor(edit: (edit: TitleEdit) => Promise<string | undefined>, draft = "") {
+  constructor(edit: (edit: TitleEdit) => Promise<unknown>, draft = "") {
     this.#edit = edit;
     this.#draft = draft;
-    this.#view = draft;
   }
 
-  /** Whether a written value is still to be authored. */
+  /** Whether a written value is still to resolve. */
   get pending(): boolean {
-    return this.#writing !== undefined;
+    return this.#writes > 0;
   }
 
-  /** Settles once every value written so far is authored, or with the failure that stopped it. */
+  /** Settles once every value written so far resolved, with the last one's outcome. */
   get settled(): Promise<void> {
-    return this.#writing ?? Promise.resolve();
+    return this.#writing;
   }
 
   /** The title the input shows. */
@@ -57,39 +52,48 @@ export class Title {
     return this.write(next, base);
   }
 
-  /** Whether the last write failed: the draft is typed text the deployment has not got. */
+  /** Whether a write failed: the draft is typed text the deployment has not got. */
   get failed(): boolean {
     return this.#failed !== undefined;
   }
 
   /**
-   * A read of the title, taken as the draft unless a typed value is still to be authored or its
-   * write failed: a failed draft is kept, never read over, until a write of it or of a newer one
-   * is sent. It must be called as the read arrives, never later: a read that arrived while a write
-   * was pending can predate that write, and taking it once the write is authored would drop what
-   * was typed.
+   * A read of the title, taken as the draft unless a write is still to resolve or one failed: a
+   * failed draft is kept, never read over, until a write of it or of a newer one is sent. A read
+   * that arrived while a write was pending can predate it; once the last resolves, the next read
+   * answers at or after it (docs/spec/mutations/settlement.yaml, Answered).
    */
   read(title: string): void {
-    this.#view = title;
-    this.#reads++;
     if (this.pending || this.#failed !== undefined) return;
     this.#show(title);
   }
 
   /**
-   * Writes `next`, superseding any write not yet authored; resolves once it is authored. `base` is
-   * the text the draft showed before this edit: the edit is what changed from it, applied where
-   * that text still stands, so an edit another writer made meanwhile is kept, not typed over. After
-   * a failed write the edit is from the text that write was typed over, so writing the draft
-   * again retries it.
+   * Writes `next` now; resolves once it is written. `base` is the text the draft showed before
+   * this edit: the edit is what changed from it, applied where that text still stands, so an edit
+   * another writer made meanwhile is kept, not typed over. After a failed write the edit is from
+   * the text that write was typed over, so writing the draft again retries it.
    */
   write(next: string, base?: string): Promise<void> {
     const from = this.#failed === undefined ? base : this.#failed.base;
     this.#failed = undefined;
-    this.#desired = { next, base: this.#desired === undefined ? from : this.#desired.base };
-    this.#writing ??= this.#drain().finally(() => {
-      this.#writing = undefined;
-    });
+    this.#writes++;
+    const written = this.#edit(from === undefined ? { next } : { base: from, next }).then(
+      () => {
+        this.#writes--;
+      },
+      (error: unknown) => {
+        this.#writes--;
+        this.#failed ??= { base: from };
+        throw error;
+      },
+    );
+    void written.catch(() => undefined);
+    const before = this.#writing;
+    this.#writing = before.then(
+      () => written,
+      () => written,
+    );
     return this.#writing;
   }
 
@@ -97,24 +101,6 @@ export class Title {
     if (draft === this.#draft) return;
     this.#draft = draft;
     for (const listener of this.#listeners) listener();
-  }
-
-  async #drain(): Promise<void> {
-    while (this.#desired !== undefined) {
-      const { next, base } = this.#desired;
-      this.#desired = undefined;
-      const reads = this.#reads;
-      try {
-        const written = await this.#edit(
-          base === undefined ? { next, view: this.#view } : { base, next, view: this.#view },
-        );
-        if (written !== undefined && this.#reads === reads) this.#view = written;
-      } catch (error) {
-        this.#desired = undefined;
-        this.#failed = { base };
-        throw error;
-      }
-    }
   }
 }
 

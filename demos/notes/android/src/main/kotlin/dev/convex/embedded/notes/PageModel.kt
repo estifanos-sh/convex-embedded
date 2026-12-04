@@ -19,14 +19,11 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
      * merged with every concurrent edit (`demos/notes/lib/title.ts`); a private page's sealed whole,
      * the head run deciding between two.
      */
-    val title = Title(scope) { base, next, view ->
+    val title = Title(scope) { base, next ->
         if (private) {
             client.mutation("pages:sealTitle", mapOf("space" to space, "id" to id, "sealed" to next))
-            next
         } else {
-            val written = rebase(view, base, next)
-            client.mutation("pages:editTitle", mapOf("id" to id, "title" to written))
-            written
+            client.mutation("pages:editTitle", mapOf("id" to id, "title" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
         }
     }
     val body = Body(scope, client, id, space, private)

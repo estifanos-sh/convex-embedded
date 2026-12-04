@@ -410,7 +410,7 @@ export const finish = replicated.internalMutation({
   handler: async (ctx, { page, marked }) => {
     for (const { id, content } of marked) {
       const block: Block | null = await ctx.db.get(id);
-      if (block !== null) await ctx.db.patch(id, written(block.children, content));
+      if (block !== null) await ctx.db.patch(id, written(block, content));
     }
     const created = await history.create(ctx, page);
     for await (const { _id: block, _creationTime: _, ...saved } of ctx.db
@@ -427,7 +427,7 @@ export const finish = replicated.internalMutation({
     const block = first === undefined ? null : await ctx.db.get(first);
     if (block !== null) {
       const text = `${block.content.text} Invites go out the week before.`;
-      await ctx.db.patch(block._id, written(block.children, { text, marks: block.content.marks }));
+      await ctx.db.patch(block._id, written(block, { text, marks: block.content.marks }));
     }
     return null;
   },

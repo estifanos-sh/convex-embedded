@@ -7,7 +7,7 @@ import type { Id } from "~convex/_generated/dataModel";
 import type { Blocks } from "./blocks";
 
 import { Pages } from "../../../lib/pages";
-import { mapped, scalarAt, utf16, type Mark } from "../../../lib/rich";
+import { utf16, type Mark } from "../../../lib/rich";
 import {
   lists,
   matching,
@@ -815,13 +815,16 @@ export class Body implements Holder {
     this.status.write({ saving, error: this.#error });
   }
 
-  /** Runs `intent` after every keystroke and intent before it, its failure shown if it fails. */
+  /**
+   * Runs `intent` after every intent before it, its failure shown if it fails. A keystroke before
+   * it needs no wait: its write was called as it was typed, and the client runs a device's writes
+   * in the order they were made.
+   */
   #run<T>(intent: () => Promise<T>): Promise<T | undefined> {
     this.#running++;
     this.#error = null;
     this.#status();
     const run = this.#intents.then(async () => {
-      await Promise.allSettled([...this.#writing].map((block) => block.title.settled));
       try {
         return await intent();
       } catch (error) {
@@ -1090,12 +1093,9 @@ export class Body implements Holder {
   mark(block: Block, caret: Caret, key: string, value: Value = true): void {
     if (caret.start === caret.end) return;
     const clear = value === true && this.marked(block, key, caret);
-    const view = block.view;
-    const [from, to] = [caret.start, caret.end].map((at) =>
-      scalarAt(view.text, mapped(view.text, block.text, at)),
-    );
+    const base = block.text;
     void this.#run(() =>
-      this.blocks.mark(block.id, view, from ?? 0, to ?? 0, key, clear ? null : value),
+      this.blocks.mark(block.id, base, caret.start, caret.end, key, clear ? null : value),
     );
   }
 
@@ -1122,7 +1122,10 @@ export class Body implements Holder {
     this.#layout();
   }
 
-  /** A paragraph at the end of the body, where a click below the last block writes. */
+  /**
+   * A paragraph at the end of the body, where a click below the last block or Enter in the title
+   * writes: the keys pressed until it lands play into it.
+   */
   append(): void {
     const last = this.#order?.at(-1);
     const tail = last === undefined ? undefined : this.#blocks.get(last);
@@ -1130,15 +1133,19 @@ export class Body implements Holder {
       this.focus(tail.id, { start: 0, end: 0 });
       return;
     }
-    void this.#run(async () => {
-      const created = this.#follow(
-        await this.blocks.insert({ parent: null, after: last ?? null }, "paragraph", paragraph, {
-          text: "",
-          marks: [],
-        }),
-      );
-      this.focus(created, { start: 0, end: 0 });
-    });
+    const clicks = this.#clicks;
+    this.#moving(
+      async () => {
+        const created = this.#follow(
+          await this.blocks.insert({ parent: null, after: last ?? null }, "paragraph", paragraph, {
+            text: "",
+            marks: [],
+          }),
+        );
+        this.#reach(clicks, created, { start: 0, end: 0 });
+      },
+      () => this.#placed,
+    );
   }
 
   /** Whether `target` is `id` or sits beneath it. */

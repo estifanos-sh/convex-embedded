@@ -26,12 +26,15 @@ export type Stored = {
  * (docs/spec/fields/sealed.yaml, Blind). Order, nesting and deletes are plain in both.
  */
 export interface Blocks {
-  /** A keystroke: `content` is the rich text it makes of the view, `base` the text shown before. */
-  edit(id: BlockId, content: Rich, base: string | undefined, next: string): Promise<unknown>;
-  /** `key` set to `value` over the scalars `from` to `to` of `view`, or cleared on `null`. */
+  /**
+   * A keystroke: the input changed from `base`, the text it showed, to `next`. Called as the key is
+   * typed, never held: the handler lays the change onto the text the device holds when it runs.
+   */
+  type(id: BlockId, base: string | undefined, next: string): Promise<unknown>;
+  /** `key` set to `value` over the UTF-16 offsets `from` to `to` of `base`, or cleared on `null`. */
   mark(
     id: BlockId,
-    view: Rich,
+    base: string,
     from: number,
     to: number,
     key: string,

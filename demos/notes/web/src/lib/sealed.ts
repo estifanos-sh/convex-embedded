@@ -35,31 +35,50 @@ function named(id: unknown): id is Id<"_storage"> {
  * head run decides, and the loser keeps a `rejected` revision.
  */
 export class SealedBlocks implements Blocks {
+  /**
+   * The last action called: each reads the block's plaintext and writes what it computed, so the
+   * next starts once it ends, or two would compute on one read and the later write drop the
+   * earlier's. A client orders mutations, not actions.
+   */
+  #last: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly client: ConvexEmbeddedClient,
     private readonly space: Id<"spaces">,
     private readonly page: Id<"pages">,
   ) {}
 
-  edit(id: BlockId, _content: Rich, base: string | undefined, next: string): Promise<unknown> {
-    return this.client.action(local.type, {
-      space: this.space,
-      id,
-      text: next,
-      ...(base === undefined ? {} : { base }),
-    });
+  #after<T>(call: () => Promise<T>): Promise<T> {
+    const run = this.#last.then(call, call);
+    this.#last = run;
+    return run;
   }
 
-  mark(id: BlockId, _view: Rich, from: number, to: number, key: string, value: Value) {
-    return this.client.action(local.mark, { space: this.space, id, from, to, key, value });
+  type(id: BlockId, base: string | undefined, next: string): Promise<unknown> {
+    return this.#after(() =>
+      this.client.action(local.type, {
+        space: this.space,
+        id,
+        text: next,
+        ...(base === undefined ? {} : { base }),
+      }),
+    );
+  }
+
+  mark(id: BlockId, base: string, from: number, to: number, key: string, value: Value) {
+    return this.#after(() =>
+      this.client.action(local.mark, { space: this.space, id, base, from, to, key, value }),
+    );
   }
 
   set(id: BlockId, type: string, props: Props): Promise<unknown> {
-    return this.client.action(local.set, { space: this.space, id, type, props });
+    return this.#after(() => this.client.action(local.set, { space: this.space, id, type, props }));
   }
 
   convert(id: BlockId, type: string, props: Props, strip: string): Promise<unknown> {
-    return this.client.action(local.convert, { space: this.space, id, type, props, strip });
+    return this.#after(() =>
+      this.client.action(local.convert, { space: this.space, id, type, props, strip }),
+    );
   }
 
   insert(place: Place, type: string, props: Props, content: Rich): Promise<BlockId> {
@@ -80,19 +99,15 @@ export class SealedBlocks implements Blocks {
     next: { type: string; props: Props },
     base: string,
   ): Promise<BlockId> {
-    const created = await this.client.action(local.split, {
-      space: this.space,
-      id,
-      at,
-      next,
-      base,
-    });
+    const created = await this.#after(() =>
+      this.client.action(local.split, { space: this.space, id, at, next, base }),
+    );
     if (!block(created)) throw new ConvexError({ code: "NOT_SPLIT", id });
     return created;
   }
 
   merge(id: BlockId, into: BlockId): Promise<unknown> {
-    return this.client.action(local.merge, { space: this.space, id, into });
+    return this.#after(() => this.client.action(local.merge, { space: this.space, id, into }));
   }
 
   indent(id: BlockId): Promise<unknown> {

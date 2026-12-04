@@ -10,6 +10,7 @@ import { replicated, type DataModel, type MutationCtx } from "./_embedded/blocks
 import { member } from "./lib/access";
 import { attach, attachmentPath } from "./lib/attachments";
 import { cut, joined, stripped, written } from "./lib/blocks";
+import { mapped, marked, scalarAt, typed } from "../lib/rich";
 import { blockRow } from "./lib/rows";
 import { sealedBlock, sealedFile } from "./schema";
 import { read as readTime } from "./time";
@@ -247,7 +248,49 @@ export const edit = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, content }) => {
     const block = await open(ctx, id);
-    await ctx.db.patch(id, written(block.children, content));
+    await ctx.db.patch(id, written(block, content));
+    return null;
+  },
+});
+
+/**
+ * A keystroke: the block's input changed from `base`, the text it showed, to `text`, laid onto the
+ * text as this run reads it. Each keystroke is its own call, made as it is typed: the client runs
+ * a device's calls in the order they were made, so each reads every keystroke before it, and the
+ * editor holds no text of its own to write.
+ */
+export const type = replicated.mutation({
+  args: { id: v.id("blocks"), text: v.string(), base: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { id, text, base }) => {
+    const block = await open(ctx, id);
+    await ctx.db.patch(id, written(block, typed(block.content, base, text)));
+    return null;
+  },
+});
+
+/**
+ * `key` set to `value` over the UTF-16 offsets `from` to `to` of `base`, the text the editor
+ * showed, or cleared there on `null`: the offsets follow any change made since.
+ */
+export const mark = replicated.mutation({
+  args: {
+    id: v.id("blocks"),
+    from: v.number(),
+    to: v.number(),
+    key: v.string(),
+    value: v.any(),
+    base: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { id, from, to, key, value, base }) => {
+    const block = await open(ctx, id);
+    const { text, marks } = block.content;
+    const [start, end] = [from, to].map((at) => scalarAt(text, mapped(text, base, at)));
+    await ctx.db.patch(
+      id,
+      written(block, { text, marks: marked(marks, start ?? 0, end ?? 0, key, value) }),
+    );
     return null;
   },
 });
@@ -276,7 +319,7 @@ export const convert = replicated.mutation({
     await ctx.db.patch(id, {
       type,
       props,
-      ...(content === undefined ? {} : written(block.children, content)),
+      ...(content === undefined ? {} : written(block, content)),
     });
     return null;
   },
@@ -429,7 +472,7 @@ export const split = replicated.mutation({
     seen(block);
     const order = await home(ctx, block);
     const { head, tail } = cut(block.content, at, base);
-    await ctx.db.patch(id, written(block.children, head));
+    await ctx.db.patch(id, written(block, head));
     const created = await ctx.db.insert("blocks", {
       space: block.space,
       page: block.page,
@@ -461,7 +504,7 @@ export const merge = replicated.mutation({
     const order = await home(ctx, block);
     const left = await orphans(ctx, block);
     const content = joined(target.content, block.content);
-    await ctx.db.patch(into, written(target.children, content, inherited(block, target, left)));
+    await ctx.db.patch(into, written(target, content, inherited(block, target, left)));
     if (block.parent !== into) await order.write(order.ids.filter((child) => child !== id));
     for (const child of left) await ctx.db.patch(child, { parent: into });
     await ctx.db.delete(id);

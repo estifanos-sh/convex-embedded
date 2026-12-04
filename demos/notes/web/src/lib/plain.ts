@@ -6,7 +6,7 @@ import type { Id } from "~convex/_generated/dataModel";
 import { image } from "~local/attachments";
 
 import type { Props } from "../../../lib/kinds";
-import { marked, type Mark, type Rich } from "../../../lib/rich";
+import type { Mark, Rich } from "../../../lib/rich";
 import type { Blocks, Place, Stored } from "./blocks";
 
 type BlockId = Id<"blocks">;
@@ -19,15 +19,20 @@ export class PlainBlocks implements Blocks {
     private readonly page: Id<"pages">,
   ) {}
 
-  edit(id: BlockId, content: Rich): Promise<unknown> {
-    return this.client.mutation(api.blocks.edit, { id, content });
+  type(id: BlockId, base: string | undefined, next: string): Promise<unknown> {
+    return this.client.mutation(api.blocks.type, {
+      id,
+      text: next,
+      ...(base === undefined ? {} : { base }),
+    });
   }
 
-  mark(id: BlockId, view: Rich, from: number, to: number, key: string, value: Value) {
-    return this.client.mutation(api.blocks.edit, {
-      id,
-      content: { text: view.text, marks: marked(view.marks, from, to, key, value) },
-    });
+  mark(id: BlockId, base: string, from: number, to: number, key: string, value: Value) {
+    return this.client.mutation(api.blocks.mark, { id, base, from, to, key, value });
+  }
+
+  #edit(id: BlockId, content: Rich): Promise<unknown> {
+    return this.client.mutation(api.blocks.edit, { id, content });
   }
 
   set(id: BlockId, type: string, props: Props): Promise<unknown> {
@@ -48,7 +53,7 @@ export class PlainBlocks implements Blocks {
       props,
       text: content.text,
     });
-    if (content.marks.length > 0) await this.edit(id, content);
+    if (content.marks.length > 0) await this.#edit(id, content);
     return id;
   }
 
@@ -60,7 +65,7 @@ export class PlainBlocks implements Blocks {
     rest: readonly Mark[],
   ): Promise<BlockId> {
     const created = await this.client.mutation(api.blocks.split, { id, at, next, base });
-    if (rest.length > 0) await this.edit(created, { text: base.slice(at), marks: [...rest] });
+    if (rest.length > 0) await this.#edit(created, { text: base.slice(at), marks: [...rest] });
     return created;
   }
 

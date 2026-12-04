@@ -28,6 +28,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       image: "mutation",
       indent: "mutation",
       insert: "mutation",
+      mark: "mutation",
       merge: "mutation",
       move: "mutation",
       outdent: "mutation",
@@ -39,6 +40,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       search: "query",
       set: "mutation",
       split: "mutation",
+      type: "mutation",
     },
   },
 });

@@ -1,4 +1,5 @@
 import { clipped, mapped, rewritten, scalarAt, scalars, typed, type Rich } from "../../lib/rich";
+import { rebase } from "../../lib/title";
 
 // The text math of the block editor, one implementation: `convex/blocks.ts` runs it on a shared
 // space's rich text inside its mutations, and `local/blocks.ts` on a private space's plaintext,
@@ -45,14 +46,22 @@ export function stripped(content: Rich, strip: string): Rich | undefined {
 }
 
 /**
- * The fields that write `content` to a block whose children are `children`: the rich text, its
- * stamp in both places (`lib/rich.ts`, `rewritten`), and `text`, the plain copy the block search
- * index reads, since a search index reads strings alone (docs/spec/search/text.yaml, Rich).
+ * The fields that write `content` to `block`, whose children `blocks` become: the rich text, its
+ * stamp in both places (`lib/rich.ts`, `rewritten`), and `text`, the copy the block search index
+ * reads, since a search index reads no rich text (docs/spec/search/text.yaml, Rich). `text` is a
+ * collaborative text, so its rendered value is the merged text (docs/spec/fields/log.yaml,
+ * Rendered); it takes the change from the content the run read to `content`, laid onto `text` as
+ * the run read it, never `content.text` itself: a replay reads the two at different states
+ * (docs/spec/fields/merge.yaml, Reads), and a copy of one written over the other would undo
+ * another writer's text there.
  */
 export function written<Id extends string>(
-  children: { blocks?: Id[]; stamp?: number },
+  block: { children: { blocks?: Id[]; stamp?: number }; content: Rich; text: string },
   content: Rich,
-  blocks: Id[] | undefined = children.blocks,
+  blocks: Id[] | undefined = block.children.blocks,
 ) {
-  return { ...rewritten(children, content, blocks), text: content.text };
+  return {
+    ...rewritten(block.children, content, blocks),
+    text: rebase(block.text, block.content.text, content.text),
+  };
 }

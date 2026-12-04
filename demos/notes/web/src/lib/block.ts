@@ -4,7 +4,7 @@ import type { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import type { Props } from "../../../lib/kinds";
-import { typed, type Rich } from "../../../lib/rich";
+import type { Rich } from "../../../lib/rich";
 import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
 import { Signal } from "../../../lib/signal";
@@ -67,10 +67,8 @@ function looks(left: Look, right: BlockRow): boolean {
 
 /**
  * One block: its row as last read, and the native input that shows and edits its text. A
- * keystroke is one {@link Blocks.edit} of the content it makes on this device's view of the row,
- * the latest text winning while one is in flight ({@link Title});
- * a row is laid into the input once no keystroke is still to be written, the caret kept on its
- * character.
+ * keystroke is one {@link Blocks.type}, called as it is typed ({@link Title}); a row is laid into
+ * the input once no keystroke is still to resolve, the caret kept on its character.
  */
 export class Block {
   readonly look: Signal<Look>;
@@ -80,9 +78,6 @@ export class Block {
   /** The id the block was read under before its last read. */
   #previous: Id<"blocks">;
   #row: BlockRow;
-  /** The content the device holds: the row as last read, or what this block last wrote since. */
-  #view: Rich;
-  #reads = 0;
   #element: HTMLElement | null = null;
   /** The content last laid into the input: a row equal to it is not news. */
   #shown: string | undefined;
@@ -99,17 +94,13 @@ export class Block {
   ) {
     const shown = opened(row);
     this.#row = row;
-    this.#view = shown.content;
     this.key = row._id;
     this.#previous = row._id;
     this.look = new Signal<Look>({ type: row.type, props: shown.props, table: row.table });
-    this.title = new Title(async (edit) => {
-      const reads = this.#reads;
-      const content = typed(this.#view, edit.base, edit.next);
-      await blocks.edit(this.id, content, edit.base, edit.next);
-      if (this.#reads === reads) this.#view = content;
-      return undefined;
-    }, shown.content.text);
+    this.title = new Title(
+      (edit) => blocks.type(this.id, edit.base, edit.next),
+      shown.content.text,
+    );
   }
 
   /** The text and marks of the row as last read. */
@@ -120,11 +111,6 @@ export class Block {
   /** The props of the row as last read. */
   get props(): Props {
     return opened(this.#row).props;
-  }
-
-  /** The content the device holds for the block. */
-  get view(): Rich {
-    return this.#view;
   }
 
   get id(): Id<"blocks"> {
@@ -171,8 +157,6 @@ export class Block {
     if (row !== this.#row) {
       this.#previous = this.#row._id;
       this.#row = row;
-      this.#view = this.content;
-      this.#reads++;
       if (!looks(this.look.get(), row))
         this.look.write({ type: row.type, props: this.props, table: row.table });
     }
@@ -196,17 +180,15 @@ export class Block {
 
   /** Writes `text` as what the input shows. */
   type(text: string): void {
-    const started = !this.title.pending;
-    const written = this.title.type(text);
-    if (!started) return;
-    this.holder.writing(this, true);
-    written.then(
+    if (!this.title.pending) this.holder.writing(this, true);
+    this.title.type(text).then(
       () => {
+        if (this.title.pending) return;
         this.holder.writing(this, false);
         if (this.#owed) this.#relay();
       },
       (error: unknown) => {
-        this.holder.writing(this, false);
+        if (!this.title.pending) this.holder.writing(this, false);
         this.holder.failed(error);
         this.#owed = false;
       },

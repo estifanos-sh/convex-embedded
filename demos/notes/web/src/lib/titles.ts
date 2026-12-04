@@ -3,14 +3,14 @@ import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
-import { rebase, Title } from "../../../lib/title";
+import { Title } from "../../../lib/title";
 import { title as named } from "../../../lib/workspace";
 
 /**
  * One title binding per page opened this session, kept across switches so a page switched back
- * to while its saves drain is still edited through the binding that holds them. A shared page's
- * title is `e.text`, each keystroke rebased onto the title the device holds and merged; a private
- * page's is sealed, written whole, the head run deciding between two.
+ * to while its writes resolve is still shown through the binding that knows them. A shared page's
+ * title is `e.text`, each keystroke rebased by `pages:editTitle` onto the title its run reads and
+ * merged; a private page's is sealed, written whole, the head run deciding between two.
  */
 export class Titles {
   readonly #held = new Map<Id<"pages">, Title>();
@@ -21,15 +21,17 @@ export class Titles {
   get(id: Id<"pages">, space: Id<"spaces">, sealed: boolean, seed: string): Title {
     const held = this.#held.get(id);
     if (held !== undefined) return held;
-    const created = new Title(async (edit) => {
-      if (sealed) {
-        await this.client.mutation(api.pages.sealTitle, { space, id, sealed: edit.next });
-        return edit.next;
-      }
-      const title = rebase(edit.view, edit.base, edit.next);
-      await this.client.mutation(api.pages.editTitle, { id, title });
-      return title;
-    }, seed);
+    const created = new Title(
+      (edit) =>
+        sealed
+          ? this.client.mutation(api.pages.sealTitle, { space, id, sealed: edit.next })
+          : this.client.mutation(api.pages.editTitle, {
+              id,
+              title: edit.next,
+              ...(edit.base === undefined ? {} : { base: edit.base }),
+            }),
+      seed,
+    );
     this.#held.set(id, created);
     return created;
   }

@@ -83,9 +83,10 @@ const schema = defineEmbeddedSchema({
     // seals both in `sealed`.
     content: e.rich(),
     props: v.record(v.string(), v.any()),
-    // The plain copy of `content.text` the block search reads, written with it by `blocks.ts`;
-    // `""` in a private space.
-    text: v.string(),
+    // The copy of `content.text` the block search reads, written with it by `blocks.ts`: a
+    // collaborative text, so it merges as `content` does and indexes the merged text; `""` in a
+    // private space.
+    text: e.text(),
     sealed: v.optional(sealedBlock),
     // `stamp` beside the order: the stamp of the text as this writer last saw it (see `stamp`).
     children: e.object({

@@ -21,7 +21,14 @@ import kotlinx.coroutines.flow.first
  * - `slash`, `format`, `share`, `history`, `comments` show those on the open page; `trash`,
  *   `settings`, `locked` and `search:<words>` those screens;
  * - `theme:dark|light|system` pins the theme for a screenshot; `state` logs what the reads hold;
- * - `type` types a sentence at the end of the open page, a keystroke at a time, and logs its span.
+ * - `type` types a sentence at the end of the open page, a keystroke at a time, and logs its span;
+ * - `write:<title>|<text>` makes a page of that title in the first shared space, writes `text` into
+ *   its one block a keystroke at a time, and opens it;
+ * - `focus` puts the cursor at the end of the open page's last block of text, so keys an
+ *   `adb shell input text` sends land there;
+ * - `dump` logs each shared space's pages, each as its title and its blocks' text in order.
+ *
+ * The activity is `singleTop`, so a drill sent to a running app arrives in `onNewIntent`.
  */
 object Drill {
     suspend fun run(app: AppModel, steps: String) {
@@ -89,6 +96,15 @@ object Drill {
             "settings" -> workspace.go(Route.Settings, replace = true)
             "locked" -> workspace.go(Route.Locked, replace = true)
             "type" -> type(workspace)
+            "write" -> write(workspace, rest)
+            "focus" -> page(workspace)?.let { page ->
+                until { page.loaded }
+                val body = page.body
+                val block = body.entries.asReversed().firstNotNullOfOrNull { entry -> body.block(entry.id)?.takeIf { it.text } } ?: return
+                body.focus = Body.Focus(block.id, TextRange(block.field.text.length))
+                until { body.focused == block.id }
+            }
+            "dump" -> dump(workspace)
         }
     }
 
@@ -165,6 +181,46 @@ object Drill {
         }
         val ms = (SystemClock.elapsedRealtimeNanos() - started) / 1e6
         Log.i(TAG, "drill type ${text.length} keystrokes ${"%.1f".format(ms)} ms")
+    }
+
+    /** A page titled [spec]'s part before `|` in the first shared space, its one block written the rest a keystroke at a time. */
+    private suspend fun write(workspace: Workspace, spec: String) {
+        val (title, text) = spec.split('|', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return
+        until { workspace.spaces.status != Pages.Status.LoadingFirstPage }
+        val space = workspace.spaces.results.firstOrNull { !it.space.private }?.space?.id ?: return
+        val client = workspace.client
+        val page = client.mutation<String>("pages:create", mapOf("space" to space, "parent" to null, "after" to null, "title" to title))
+        val block = client.mutation<String>(
+            "blocks:insert",
+            mapOf(
+                "space" to space, "page" to page, "parent" to null, "after" to null, "type" to "paragraph",
+                "props" to Body.defaults("paragraph"), "text" to "",
+            ),
+        )
+        var shown = ""
+        for (character in text) {
+            val next = shown + character
+            client.mutation<Unit?>("blocks:type", mapOf("id" to block, "text" to next, "base" to shown))
+            shown = next
+        }
+        open(workspace, title)
+    }
+
+    /** Logs each shared space's pages as `title => block / block`, in the order their pages hold them. */
+    private suspend fun dump(workspace: Workspace) {
+        until { workspace.spaces.status != Pages.Status.LoadingFirstPage }
+        val client = workspace.client
+        val all = mapOf("numItems" to 200.0, "cursor" to null)
+        for (entry in workspace.spaces.results.filter { !it.space.private }) {
+            val pages = client.subscribe<PageResult<PageRow>>("pages:list", mapOf("space" to entry.space.id, "paginationOpts" to all)).first().getOrNull() ?: continue
+            val shown = pages.page.map { page ->
+                val order = client.subscribe<List<String>>("pages:outline", mapOf("id" to page.id)).first().getOrNull().orEmpty()
+                val rows = client.subscribe<PageResult<BlockRow>>("pages:blocks", mapOf("id" to page.id, "paginationOpts" to all)).first().getOrNull()?.page.orEmpty()
+                val texts = rows.associate { it.id to it.content.text }
+                "${page.title} => ${order.joinToString(" / ") { texts[it] ?: "<missing $it>" }}"
+            }
+            Log.i(TAG, "dump ${entry.space.id}: ${shown.sorted().joinToString(" || ")}")
+        }
     }
 
     /** Returns once [condition] holds, rechecked each time a state it read changes. */

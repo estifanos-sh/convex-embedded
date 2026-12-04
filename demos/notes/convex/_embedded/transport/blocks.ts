@@ -14,6 +14,7 @@ const $transports = new Transports($app, "blocks").register([
   "image",
   "indent",
   "insert",
+  "mark",
   "merge",
   "move",
   "outdent",
@@ -25,6 +26,7 @@ const $transports = new Transports($app, "blocks").register([
   "search",
   "set",
   "split",
+  "type",
 ]);
 
 export const {
@@ -34,6 +36,7 @@ export const {
   image,
   indent,
   insert,
+  mark,
   merge,
   move,
   outdent,
@@ -45,6 +48,7 @@ export const {
   search,
   set,
   split,
+  type,
 } = $transports;
 
 export const embeddedRun = Runs.of($app, "blocks");

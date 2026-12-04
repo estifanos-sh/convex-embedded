@@ -33,7 +33,7 @@ import {
 import { Banner, Chip, Empty, IconButton, Loading } from "./ui";
 
 import { Signal } from "../../lib/signal";
-import { rebase, Title } from "../../lib/title";
+import { Title } from "../../lib/title";
 
 type Held = NonNullable<ReturnType<typeof useHeld>>;
 
@@ -369,7 +369,7 @@ function Head({ body, held }: { body: Body; held: Held }) {
 
 /**
  * The title, edited in place: a shared page's merges with every concurrent edit (`editTitle`
- * rebases onto the view), a private page's is sealed whole, and the head run decides.
+ * rebases onto the title its run reads), a private page's is sealed whole, and the head run decides.
  */
 function TitleField({ held, editable }: { held: Held; editable: boolean }) {
   const colors = usePalette();
@@ -381,18 +381,19 @@ function TitleField({ held, editable }: { held: Held; editable: boolean }) {
   const [title] = useState(
     () =>
       new Title(async (edit) => {
-        if (id === undefined) return undefined;
-        if (sealed) {
+        if (id === undefined) return;
+        if (sealed)
           await client.mutation(api.pages.sealTitle, {
             space: space.space._id,
             id,
             sealed: edit.next,
           });
-          return edit.next;
-        }
-        const next = rebase(edit.view, edit.base, edit.next);
-        await client.mutation(api.pages.editTitle, { id, title: next });
-        return next;
+        else
+          await client.mutation(api.pages.editTitle, {
+            id,
+            title: edit.next,
+            ...(edit.base === undefined ? {} : { base: edit.base }),
+          });
       }, shown),
   );
   const [failed] = useState(() => new Signal(false));

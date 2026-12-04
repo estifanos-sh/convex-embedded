@@ -16,6 +16,7 @@ const entries = {
     image: { kind: "mutation", placement: "replicated", visibility: "public" },
     indent: { kind: "mutation", placement: "replicated", visibility: "public" },
     insert: { kind: "mutation", placement: "replicated", visibility: "public" },
+    mark: { kind: "mutation", placement: "replicated", visibility: "public" },
     merge: { kind: "mutation", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     outdent: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -27,6 +28,7 @@ const entries = {
     search: { kind: "query", placement: "replicated", visibility: "public" },
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
     split: { kind: "mutation", placement: "replicated", visibility: "public" },
+    type: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   comments: {
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -98,9 +100,12 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "4e8d2737665492d6879f04a41bbd644968ec7c4c88fa655622d24dbf7713e506";
+export const moduleGraphHash = "54b90ee10ce2c80dd4548e2c5ec57faf58595c40daf03af2c3de17090ddf84be";
 
-export const schemaHash = "3616dbc222219f1ea8546b765b330793b04a9b5d1e79c0cf5b644daf7df4f6cb";
+export const schemaHash = "f8b16d9ce4028b97384251d5bf3d13ee1d5845bc9e3dbec4fe3c4d905278a46f";
+
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = "3f54268bb78adadc69f8d8bfcaf4369b4172dc4e31f3038f0a11c0b01d46767c";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

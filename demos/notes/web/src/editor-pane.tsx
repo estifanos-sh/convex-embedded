@@ -21,7 +21,7 @@ import styles from "./editor/editor.module.css";
 import type { Kind } from "../../lib/kinds";
 import { UploadView } from "./editor/media";
 import { caretOf } from "./editor/text";
-import { Body, blocksType, type EditorStatus, type UploadNotice } from "./lib/body";
+import { Body, blocksType, type EditorStatus, type Stroke, type UploadNotice } from "./lib/body";
 import { client } from "./lib/client";
 import { PlainBlocks } from "./lib/plain";
 import { SealedBlocks } from "./lib/sealed";
@@ -33,6 +33,8 @@ export interface EditorPaneHandle {
   close: () => Promise<void>;
   flush: () => Promise<void>;
   focus: () => void;
+  /** Takes a key pressed outside the body while the body is placing the caret. */
+  hold: (stroke: Stroke) => boolean;
   selectFile: () => void;
 }
 
@@ -199,6 +201,7 @@ const EditorPane = memo(
           if (block === undefined || block.element === null) body.append();
           else body.focus(block.id, { start: 0, end: 0 });
         },
+        hold: (stroke: Stroke) => body.hold(stroke),
         selectFile: () => editor.pick(body.entries.get().at(-1)?.id ?? null),
       }),
       [body, editor],

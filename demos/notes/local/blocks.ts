@@ -3,7 +3,7 @@ import { ConvexError, type GenericId, v, type Value } from "convex/values";
 import { api } from "../convex/_generated/api.js";
 import { local } from "../convex/_embedded/local.js";
 import { cut, joined, stripped } from "../convex/lib/blocks.js";
-import { marked, typed, type Mark, type Rich } from "../lib/rich.js";
+import { mapped, marked, scalarAt, typed, type Mark, type Rich } from "../lib/rich.js";
 
 // A private space's block editing: each action reads the block's plaintext, which only a member's
 // device opens, computes with the text math `convex/blocks.ts` runs on a shared block
@@ -116,7 +116,10 @@ export const type = local.action({
   },
 });
 
-/** A mark over the scalars `from` to `to`, or cleared there on `null`. */
+/**
+ * A mark over the UTF-16 offsets `from` to `to` of `base`, the text the editor showed, or cleared
+ * there on `null`: the offsets follow any change made since.
+ */
 export const mark = local.action({
   args: {
     space: v.id("spaces"),
@@ -125,16 +128,21 @@ export const mark = local.action({
     to: v.number(),
     key: v.string(),
     value: v.any(),
+    base: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { space, id, from, to, key, value: mark }) => {
+  handler: async (ctx, { space, id, from, to, key, value: mark, base }) => {
     const { type: kind, value } = await opened(ctx, space, id);
     const { text, marks } = value.content;
+    const [start, end] = [from, to].map((at) => scalarAt(text, mapped(text, base, at)));
     await ctx.runMutation(api.blocks.sealedWrite, {
       space,
       id,
       type: kind,
-      sealed: { ...value, content: { text, marks: marked(marks, from, to, key, mark) } },
+      sealed: {
+        ...value,
+        content: { text, marks: marked(marks, start ?? 0, end ?? 0, key, mark) },
+      },
     });
     return null;
   },

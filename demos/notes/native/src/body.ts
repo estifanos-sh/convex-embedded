@@ -22,7 +22,7 @@ export type DocumentSaveState = "saved" | "queued" | "error";
 
 import { lists, paragraph, shortcuts, solid, turned, type Kind, type Props } from "../../lib/kinds";
 import { Pages } from "../../lib/pages";
-import { clipped, marked, mapped, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
+import { clipped, mapped, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
 
@@ -185,9 +185,11 @@ export class Block {
   failed = false;
   readonly writer: Title;
   readonly view: Signal<View>;
-  /** The content the device holds: the row as last read, or what this block last wrote since. */
-  held: Rich;
-  #reads = 0;
+  /**
+   * The last private keystroke's action: each reads the plaintext and writes what it computed, so
+   * the next starts once it ends. A client orders mutations, not actions.
+   */
+  #last: Promise<unknown> = Promise.resolve();
 
   /**
    * @param sealed The private space the block's page is in, whose text the device seals through
@@ -201,14 +203,20 @@ export class Block {
     this.minted = row._id;
     this.row = row;
     this.view = new Signal<View>({ row, rich: row.content, epoch: 0 });
-    this.held = row.content;
-    this.writer = new Title(async ({ base, next }) => {
-      const reads = this.#reads;
-      const content = typed(this.held, base, next);
-      if (this.sealed === null) await client.mutation(api.blocks.edit, { id: this.id, content });
-      else await client.action(sealedType, { space: this.sealed, id: this.id, text: next, base });
-      if (this.#reads === reads) this.held = content;
-      return undefined;
+    this.writer = new Title(({ base, next }) => {
+      const id = this.id;
+      const sealed = this.sealed;
+      if (sealed === null)
+        return client.mutation(api.blocks.type, {
+          id,
+          text: next,
+          ...(base === undefined ? {} : { base }),
+        });
+      const typing = (): Promise<unknown> =>
+        client.action(sealedType, { space: sealed, id, text: next, base });
+      const run = this.#last.then(typing, typing);
+      this.#last = run;
+      return run;
     }, row.content.text);
   }
 
@@ -242,10 +250,6 @@ export class Block {
   read(row: Row, again = false): void {
     if (row === this.row && !again) return;
     if (row._id !== this.row._id) this.minted = this.row._id;
-    if (row !== this.row) {
-      this.held = row.content;
-      this.#reads++;
-    }
     this.row = row;
     this.writer.read(row.content.text);
     const view = this.view.get();
@@ -1085,22 +1089,23 @@ export class Body {
     const { start, end } = block.selection;
     if (start >= end) return;
     const clear = value === true && this.marked(block, key);
-    const { text, marks } = block.held;
-    const [from = 0, to = 0] = [start, end].map((at) =>
-      scalarAt(text, mapped(text, block.text, at)),
-    );
     const sealed = this.#sealed;
     void this.#intent(() =>
       sealed === null
-        ? client.mutation(api.blocks.edit, {
+        ? client.mutation(api.blocks.mark, {
             id: block.id,
-            content: { text, marks: marked(marks, from, to, key, clear ? null : value) },
+            base: block.text,
+            from: start,
+            to: end,
+            key,
+            value: clear ? null : value,
           })
         : client.action(sealedMark, {
             space: sealed,
             id: block.id,
-            from,
-            to,
+            base: block.text,
+            from: start,
+            to: end,
             key,
             value: clear ? null : value,
           }),

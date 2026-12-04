@@ -3,7 +3,6 @@ import {
   paginationResultValidator,
   type DocumentByName,
 } from "convex/server";
-import { e } from "@estifanos-sh/convex-embedded/values";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
@@ -13,6 +12,7 @@ import { blockRow, metaRow, pageRow } from "./lib/rows";
 import { added, beneath, dropped, moved } from "./lib/tree";
 import { sealedTitle } from "./schema";
 import { read as readTime } from "./time";
+import { rebase } from "../lib/title";
 
 type Page = DocumentByName<DataModel, "pages">;
 type PageId = GenericId<"pages">;
@@ -138,15 +138,16 @@ export const create = replicated.mutation({
 });
 
 /**
- * A shared page's title as the editor shows it, written whole: the engine writes what changed, and
- * merges it with every concurrent edit.
+ * A keystroke in a shared page's title: the title changed from `base`, the text the editor showed,
+ * to `title`, laid onto the title as this run reads it (`lib/title.ts`, `rebase`). The engine
+ * writes what changed, and merges it with every concurrent edit.
  */
 export const editTitle = replicated.mutation({
-  args: { id: v.id("pages"), title: e.text() },
+  args: { id: v.id("pages"), title: v.string(), base: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { id, title }) => {
-    await reach(ctx, id, "editor");
-    await ctx.db.patch(id, { title, updatedAt: readTime() });
+  handler: async (ctx, { id, title, base }) => {
+    const page = await reach(ctx, id, "editor");
+    await ctx.db.patch(id, { title: rebase(page.title, base, title), updatedAt: readTime() });
     return null;
   },
 });

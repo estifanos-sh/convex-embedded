@@ -28,7 +28,7 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History, reason } from "./history";
 import { Icon } from "./icon";
 import { Locked, useLock } from "./keys";
-import type { EditorStatus, UploadNotice } from "./lib/body";
+import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
 import { held, router, session, titles } from "./lib/client";
 import { FirstSpace } from "./new-space";
 import { Pill } from "./pill";
@@ -204,6 +204,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
                 id={id}
                 title={titles.get(id, page.space, sealed, named(page))}
                 onEnter={() => editor.current?.focus()}
+                onKey={(stroke) => editor.current?.hold(stroke) === true}
               />
             )}
             <Properties page={id} meta={meta} sealed={sealed} />
@@ -532,6 +533,8 @@ const TitleField = memo(function TitleField(props: {
   id: Id<"pages">;
   title: Title;
   onEnter: () => void;
+  /** A key pressed in the title: whether the body took it, as it does while Enter's block lands. */
+  onKey: (stroke: Stroke) => boolean;
 }): ReactElement {
   const shell = useShell();
   const { id, title } = props;
@@ -549,6 +552,16 @@ const TitleField = memo(function TitleField(props: {
         void title.type(event.currentTarget.value.replace(/\n/g, "")).catch(shell.report)
       }
       onKeyDown={(event) => {
+        if (
+          !event.nativeEvent.isComposing &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          props.onKey({ key: event.key, shift: event.shiftKey })
+        ) {
+          event.preventDefault();
+          return;
+        }
         if (event.key !== "Enter") return;
         event.preventDefault();
         props.onEnter();

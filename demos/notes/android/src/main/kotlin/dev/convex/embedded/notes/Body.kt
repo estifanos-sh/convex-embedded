@@ -37,7 +37,7 @@ import kotlinx.serialization.json.doubleOrNull
 
 /**
  * A page's body as its rows of blocks, each shown by its own text field and written by the block
- * functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:edit` of its block, and
+ * functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:type` of its block, and
  * Enter, Backspace at a block's start, indenting, moving and formatting are each one intent the
  * deployment's handler carries out on the rows. A private space's block is sealed, so its text math
  * runs in the device's `local/blocks.ts` actions instead, which read the plaintext and store what
@@ -178,24 +178,12 @@ class Body(
             private set
         val field = TextFieldState()
 
-        /** The content the device holds: the row as last read, or what this block last wrote since. */
-        var held = Content("", emptyList())
-            private set
-        private var reads = 0
-
-        /** The block's text as written: each keystroke one `blocks:edit` of the content it makes on [held], the latest text winning. */
-        val title = Title(scope) { base, next, _ ->
+        /** The block's text as written: each keystroke one `blocks:type` from what the field showed, the latest text winning. */
+        val title = Title(scope) { base, next ->
+            val args = mapOf("id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap())
             serial.withLock {
-                val seen = reads
-                val written = typed(held, base, next)
-                if (private) {
-                    call<Unit?>("local/blocks:type", mapOf("space" to space, "id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
-                } else {
-                    call<Unit?>("blocks:edit", mapOf("id" to id, "content" to written.wire()))
-                }
-                if (reads == seen) held = written
+                if (private) call<Unit?>("local/blocks:type", args + ("space" to space)) else call<Unit?>("blocks:type", args)
             }
-            null
         }
 
         /** What the field showed when the row was last laid into it: a row equal to it is not news. */
@@ -250,11 +238,7 @@ class Body(
         /** The row as read: shown unless a keystroke is still to be written, the cursor kept on its character. */
         @OptIn(ExperimentalFoundationApi::class)
         fun read(next: BlockRow) {
-            if (next != row) {
-                row = next
-                held = content(next.content)
-                reads++
-            }
+            if (next != row) row = next
             // A keystroke the field holds and has yet to hand to its writer: the row is older than it.
             if (field.text.toString() != title.draft) return
             title.read(next.content.text)
@@ -505,7 +489,7 @@ class Body(
     private suspend fun edit(id: String, text: String, marks: List<Mark>) {
         if (private) {
             intent<Unit?>("local/blocks:type", mapOf("space" to space, "id" to id, "text" to text))
-            for (mark in marks) intent<Unit?>("local/blocks:mark", mapOf("space" to space, "id" to id, "from" to mark.from.toDouble(), "to" to mark.to.toDouble(), "key" to mark.key, "value" to mark.value.plain()))
+            for (mark in marks) intent<Unit?>("local/blocks:mark", mapOf("space" to space, "id" to id, "base" to text, "from" to utf16(text, mark.from).toDouble(), "to" to utf16(text, mark.to).toDouble(), "key" to mark.key, "value" to mark.value.plain()))
         } else {
             intent<Unit?>("blocks:edit", mapOf("id" to id, "content" to Content(text, marks).wire()))
         }
@@ -558,23 +542,17 @@ class Body(
             value is String -> JsonPrimitive(value)
             else -> return
         }
+        val args = mapOf(
+            "id" to block.id,
+            "base" to block.field.text.toString(),
+            "from" to selection.min.toDouble(),
+            "to" to selection.max.toDouble(),
+            "key" to key,
+            "value" to set?.plain(),
+        )
         scope.launch {
-            if (private) {
-                val (text, _) = block.held
-                val base = block.field.text.toString()
-                val (from, to) = listOf(selection.min, selection.max).map { scalarAt(text, mapped(text, base, it)) }
-                intent<Unit?>("local/blocks:mark", mapOf("space" to space, "id" to block.id, "from" to from.toDouble(), "to" to to.toDouble(), "key" to key, "value" to set?.plain()))
-            } else {
-                intent<Unit?>("blocks:edit", mapOf("id" to block.id, "content" to restyled(block, selection, key, set).wire()))
-            }
+            if (private) intent<Unit?>("local/blocks:mark", args + ("space" to space)) else intent<Unit?>("blocks:mark", args)
         }
-    }
-
-    private fun restyled(block: Block, selection: TextRange, key: String, value: JsonElement?): Content {
-        val (text, marks) = block.held
-        val base = block.field.text.toString()
-        val (from, to) = listOf(selection.min, selection.max).map { scalarAt(text, mapped(text, base, it)) }
-        return Content(text, marked(marks, from, to, key, value))
     }
 
     /** Whether [key] covers every character of [selection] in the block's row. */
