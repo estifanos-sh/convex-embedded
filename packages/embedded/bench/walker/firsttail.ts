@@ -20,7 +20,7 @@ export class FirstTail {
       rowId: "notes:1",
       field: "text",
       ref: REF,
-      after: new ArrayBuffer(0),
+      row: new ArrayBuffer(0),
       ranged: false,
     };
     const ctx = { meta: { getSnapshotTs: () => 1n } };

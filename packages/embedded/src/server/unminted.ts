@@ -1,3 +1,5 @@
+import type { Value } from "convex/values";
+
 import { record } from "../lib/record";
 import type { Kind } from "../sequence/schema";
 import type { Prepared } from "../../../../docs/spec/fields/log.yaml";
@@ -23,6 +25,7 @@ export class Unminted {
 
   /** `expected` with each item `render(S)` does not hold written new; none where it holds none,
    * so a write is judged by one digest unless a record added an item. */
+  written<Held extends Value | undefined>(expected: Held): Held | undefined;
   written(expected: unknown): unknown {
     this.#taken = false;
     const written = this.#strip(this.kind, expected);

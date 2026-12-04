@@ -14,7 +14,6 @@ import type { Kind } from "../../src/sequence/schema";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { fold, view } from "../../src/component/fields";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
-import { View } from "../../src/component/sequenced/view";
 import { stamp, Writing } from "../../src/component/sequenced/writing";
 import { Counted, Store } from "./store";
 import type { Stated } from "../../../../docs/spec/fields/log.yaml";
@@ -169,7 +168,6 @@ export class ViewCost {
                 {
                   field,
                   kind: shape.kind,
-                  after: View.of(frontier).bytes,
                   row: authored.encode().slice().buffer,
                 },
               ],

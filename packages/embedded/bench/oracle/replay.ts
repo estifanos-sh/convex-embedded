@@ -62,6 +62,7 @@ import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
 import { Fold } from "../../src/sequence/fold/field";
 import { Frontier, Row as LogRow } from "../../src/sequence/fold/row";
+import { PENDING as UNLANDED } from "../../src/sequence/fold/rows";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { HeldKind } from "../../src/server/held";
@@ -4008,7 +4009,10 @@ export class Replay {
               : form.kind === "move"
                 ? 1
                 : 0;
-      return { row: buffer(new LogRow(writer, counter + 1, 0, frontier, ops).encode()), minted };
+      return {
+        row: buffer(new LogRow(writer, counter + 1, UNLANDED, frontier, ops).encode()),
+        minted,
+      };
     };
     const pin = (
       rowId: string,
@@ -4114,8 +4118,8 @@ export class Replay {
               Values.get(seen.find((item) => Values.get(item, "t") === "b") ?? null, "_id") ?? null,
           }
         : { t: "c" };
-      const twice = author(viewed, REPLICA, this.#counter + 1, clock, [...seen, added]);
       const argued = spelled([...seen, added], minted, hosted);
+      const twice = author(viewed, REPLICA, this.#counter + 1, clock, argued);
       this.#say(`${field} the device's second pin argues ${JSON.stringify(argued)}`);
       const pinnedTwice = `${key}:2`;
       const second = pin(rowId, pinnedTwice, argued, pick, twice, clock);
@@ -4124,13 +4128,14 @@ export class Replay {
       const shown = Values.items(other.value(undefined));
       this.#others += 1;
       const turn = this.#others;
-      const laid = author(other, OTHER, turn, turn * 1_000, [...shown, { t: "x" }]);
+      const laying = spelled([...shown, { t: "x" }], minted, hosted);
+      const laid = author(other, OTHER, turn, turn * 1_000, laying);
       await this.#push(
         [
           {
             ...this.#sent(
               "lay",
-              { id: rowId, field, value: spelled([...shown, { t: "x" }], minted, hosted) },
+              { id: rowId, field, value: laying },
               turn,
               key,
               false,
@@ -4145,7 +4150,6 @@ export class Replay {
         ],
         OTHER,
       );
-      await this.#settle();
       const before = { ...this.#store.metered };
       await this.#push([second]);
       const spent = this.#store.metered;

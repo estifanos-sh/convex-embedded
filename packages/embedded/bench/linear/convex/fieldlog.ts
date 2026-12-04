@@ -11,6 +11,8 @@ import { v } from "convex/values";
 
 import { components } from "./mount";
 import { Log } from "../../../src/component/sequenced/log";
+import { Writer } from "../../../src/sequence/id";
+import { Frontier, Row } from "../../../src/sequence/fold/row";
 import schema from "./schema";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;
@@ -56,7 +58,15 @@ export const below = query({
     (
       await ctx.runQuery(components.embedded.fields.view, {
         entered: true,
-        fields: [{ field, kind: { kind: "text" }, after: new ArrayBuffer(0) }],
+        fields: [
+          {
+            field,
+            kind: { kind: "text" },
+            row: new Row(Writer.replica("dd".repeat(16)), 1, 0, new Frontier([]), [])
+              .encode()
+              .slice().buffer,
+          },
+        ],
         inserting: [],
       })
     ).fields[0]?.below === true,

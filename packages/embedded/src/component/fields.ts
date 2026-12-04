@@ -125,9 +125,8 @@ const askValidator = () =>
   v.object({
     field: v.string(),
     kind: v.any(),
-    after: v.bytes(),
     tail: v.optional(tailValidator()),
-    row: v.optional(v.bytes()),
+    row: v.bytes(),
     at: v.optional(v.int64()),
     holds: v.optional(
       v.object({
@@ -182,7 +181,7 @@ const unseeding = async (
 export const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
   entered: boolean,
-  { field, kind, after, tail, row, at, holds }: Infer<ReturnType<typeof askValidator>>,
+  { field, kind, tail, row, at, holds }: Infer<ReturnType<typeof askValidator>>,
   inserting: ReadonlySet<string>,
 ): Promise<Infer<ReturnType<typeof seenValidator>>> => {
   const snapshot = ctx.meta.getSnapshotTs();
@@ -232,14 +231,11 @@ export const viewed = async (
     adopted === undefined
       ? opened
       : await Field.open(ctx.db, field, kind, snapshot, opened.tail, entered);
-  const decoded = row === undefined ? undefined : Row.decode(Bytes.of(row));
-  const prior =
-    decoded === undefined ? undefined : await Log.prior(ctx.db, field, decoded, held.tail.rows);
-  const pushed = decoded === undefined ? undefined : Log.closed(decoded, prior);
-  const stated = pushed === undefined ? View.decode(after) : View.of(pushed.frontier);
-  const lagged =
-    decoded !== undefined &&
-    View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
+  const decoded = Row.decode(Bytes.of(row));
+  const prior = await Log.prior(ctx.db, field, decoded, held.tail.rows);
+  const pushed = Log.closed(decoded, prior);
+  const stated = View.of(pushed.frontier);
+  const lagged = View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
   const base = {
     ...unseeded,
     lagged,
@@ -269,15 +265,12 @@ export const viewed = async (
       ...(rest.rendered === undefined ? {} : { rendered: rest.rendered }),
     };
   };
-  if (pushed !== undefined && (await held.unstated(stated, pushed.writer.hex)))
-    return answer([], { unstated: true });
-  if (held.below(stated, decoded !== undefined && Log.ranged(decoded)))
-    return answer([], { below: true });
+  if (await held.unstated(stated, pushed.writer.hex)) return answer([], { unstated: true });
+  if (held.below(stated, Log.ranged(decoded))) return answer([], { below: true });
   const head = held.shown;
-  if (pushed !== undefined) head.raise(pushed.writer.hex, stated.get(pushed.writer.hex));
-  const cuts = await held.through(head, undefined, pushed?.writer.hex);
+  head.raise(pushed.writer.hex, stated.get(pushed.writer.hex));
+  const cuts = await held.through(head, undefined, pushed.writer.hex);
   if (cuts === undefined) return answer([], { below: true });
-  if (pushed === undefined) return answer(cuts);
   const past = head.copy;
   past.raise(pushed.writer.hex, pushed.counter);
   const through = await held.through(past, pushed);

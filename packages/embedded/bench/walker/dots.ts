@@ -9,7 +9,7 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { hashValue } from "../../src/lib/hash";
 import { Writer } from "../../src/sequence/id";
 import type { Kind } from "../../src/sequence/schema";
-import { Ops, Row } from "../../src/sequence/fold/row";
+import { Frontier, Ops, Row } from "../../src/sequence/fold/row";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { compile, fold, hosted, view } from "../../src/component/fields";
 import schema from "../../src/component/schema";
@@ -18,13 +18,16 @@ import { Compile } from "../../src/component/sequenced/compile";
 import { Field } from "../../src/component/sequenced/field";
 import { Handed } from "../../src/component/sequenced/handed";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
-import { View } from "../../src/component/sequenced/view";
 import { Writing, type Step } from "../../src/component/sequenced/writing";
 import { Store } from "./store";
 import type { Adopted } from "../../../../docs/spec/fields/log.yaml";
 import type { Deployed } from "../../../../docs/spec/fields/ids.yaml";
 
 const KIND: Kind = { kind: "text" };
+/** The row a view of a field no record wrote stands on: no ops, no frontier. */
+const ROW = new Row(Writer.replica("dd".repeat(16)), 1, 0, new Frontier([]), [])
+  .encode()
+  .slice().buffer;
 const OWNER = { table: "rows", rowId: "rows:1", name: "f" };
 
 type Ctx = Parameters<Parameters<Store["run"]>[0]>[0];
@@ -136,7 +139,7 @@ export class DotReuse {
             {
               field,
               kind: KIND,
-              after: new View().bytes,
+              row: ROW,
               holds: { digest: named, ...(entered ? { carried: { value: held } } : {}) },
               ...(tail === undefined ? {} : { tail }),
             },

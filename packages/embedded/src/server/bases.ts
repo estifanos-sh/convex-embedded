@@ -18,13 +18,13 @@ import type { Tailed } from "../component/sequenced/tail";
 import { Lineage, type Named, type Positions } from "../component/sequenced/lineage";
 import { Log } from "../component/sequenced/log";
 import { Same } from "../component/sequenced/same";
-import { View } from "../component/sequenced/view";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
 import type { Viewed } from "../component/viewed";
 import { Settles } from "./settles";
 import { Transport } from "./transport";
+import { Unminted } from "./unminted";
 import type {
   Adopted,
   Delta,
@@ -67,8 +67,7 @@ export interface RecordField {
   readonly rowId: string;
   readonly field: string;
   readonly ref: string;
-  readonly after: ArrayBuffer;
-  readonly row?: ArrayBuffer | undefined;
+  readonly row: ArrayBuffer;
   readonly ranged: boolean;
   readonly tail?: Tailed | undefined;
   /** {@link Unlanded}: the digest of the value the device seeded the field from at its insert,
@@ -176,7 +175,6 @@ export class Bases {
         rowId,
         field,
         ref,
-        after: View.of(decoded.frontier).bytes,
         row,
         ranged: Log.ranged(decoded),
         ...(seed === undefined ? {} : { seed }),
@@ -429,20 +427,17 @@ export class Bases {
     }
     const unrendered = new Map(
       named.flatMap((entry) =>
-        entry?.row === undefined || this.#rendered.has(entry.ref)
-          ? []
-          : [[entry.ref, { ...entry, row: entry.row }] as const],
+        entry === undefined || this.#rendered.has(entry.ref) ? [] : [[entry.ref, entry] as const],
       ),
     );
     if (unrendered.size > 0) await this.#caught();
     const at = this.ctx.meta.getSnapshotTs();
     const viewing = new Map<string, Ask>();
-    for (const [ref, { table, field, after, row }] of unrendered) {
+    for (const [ref, { table, field, row }] of unrendered) {
       const tail = this.#tails.get(ref)?.wire;
       viewing.set(ref, {
         field: ref,
         kind: this.installation.kinds.get(table)?.get(field),
-        after,
         row,
         at,
         ...(tail === undefined ? {} : { tail }),
@@ -471,7 +466,7 @@ export class Bases {
       entered = true;
     }
     return named.map((entry) =>
-      entry?.row === undefined ? [] : (this.#rendered.get(entry.ref) ?? Bases.#missing()),
+      entry === undefined ? [] : (this.#rendered.get(entry.ref) ?? Bases.#missing()),
     );
   }
 
@@ -487,8 +482,9 @@ export class Bases {
     if (this.#named(table, rowId, field) === undefined) return undefined;
     const row = await this.row(table, rowId);
     if (row === null) return undefined;
-    const { through, below } = await this.based(table, rowId, field, row);
-    return below === true ? undefined : through;
+    const { value, through, below } = await this.based(table, rowId, field, row);
+    if (below === true) return undefined;
+    return this.#device(table, field, value, through);
   }
 
   /** {@link Faithful} */
@@ -502,11 +498,28 @@ export class Bases {
     const kind = this.installation.kinds.get(table)?.get(field);
     const named = this.#named(table, pushed.rowId, field);
     if (kind === undefined || named === undefined) return false;
-    const { through: lineaged, below } =
-      row === null ? await this.#absent(named) : await this.based(table, rowId, field, row);
+    const {
+      value,
+      through: lineaged,
+      below,
+    } = row === null ? await this.#absent(named) : await this.based(table, rowId, field, row);
     if (this.#unseeded.has(named.ref)) return false;
     const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
-    return below !== true && Same.present(kind, through, expected);
+    return (
+      below !== true && Same.present(kind, this.#device(table, field, value, through), expected)
+    );
+  }
+
+  /** {@link Reads}: `through` as the device's handler wrote it, each item the record's row
+   * placed written new, without an `_id` ({@link Reads}), over the render `value` holds. */
+  #device(
+    table: string,
+    field: string,
+    value: Value | undefined,
+    through: Value | undefined,
+  ): Value | undefined {
+    const kind = this.installation.kinds.get(table)?.get(field);
+    return kind === undefined ? through : (new Unminted(kind, value).written(through) ?? through);
   }
 
   async #view(named: RecordField, value: Value | undefined): Promise<Based> {
@@ -526,14 +539,13 @@ export class Bases {
   ): Promise<Based[]> {
     const ask = (entered: boolean, of: typeof asked) =>
       of.map(({ named, value }) => {
-        const { table, field, ref, after, row, seed } = named;
+        const { table, field, ref, row, seed } = named;
         const tail = this.#tails.get(ref)?.wire;
         const placed =
           !entered || value === undefined ? undefined : this.placed(table, field, value);
         return {
           field: ref,
           kind: this.installation.kinds.get(table)?.get(field),
-          after,
           holds: {
             digest: this.digest(ref, value),
             ...(seed === undefined ? {} : { seed }),
@@ -548,7 +560,7 @@ export class Bases {
           },
           ...(entered ? {} : { at: this.ctx.meta.getSnapshotTs() }),
           ...(tail === undefined ? {} : { tail }),
-          ...(row === undefined ? {} : { row }),
+          row,
         };
       });
     const answered = new Map<(typeof asked)[number], Seen>();

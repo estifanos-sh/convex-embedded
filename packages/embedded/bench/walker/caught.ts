@@ -34,7 +34,6 @@ export class CaughtCost {
       rowId: "0",
       field: "plain",
       ref: "notes:0:plain",
-      after: empty,
       row: empty,
       ranged: false,
     };
