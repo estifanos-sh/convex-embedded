@@ -205,8 +205,10 @@ pub struct Placed {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Placed>() == 64);
-#[cfg(target_pointer_width = "32")]
+#[cfg(all(target_pointer_width = "32", not(target_arch = "x86")))]
 const _: () = assert!(size_of::<Placed>() == 56);
+#[cfg(target_arch = "x86")]
+const _: () = assert!(size_of::<Placed>() == 52);
 
 /// A tree node's place in its tree: its parent, none for a root.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
