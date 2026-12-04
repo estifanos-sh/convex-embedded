@@ -105,6 +105,8 @@ export interface DeviceWorkerData {
   readonly taps?: { readonly sent?: boolean; readonly received?: boolean };
   /** Whether the network starts down: every dial fails until the main thread raises it. */
   readonly down?: boolean;
+  /** Whether the network starts held: every dial waits unsent until the main thread raises it. */
+  readonly held?: boolean;
   /** Whether uploads ride a paced uplink, each answer held until the main thread answers it. */
   readonly posts?: boolean;
   /** Whether every download is withheld, each told to the main thread, until it says otherwise. */
@@ -259,7 +261,7 @@ class DeviceHost implements ThreadHost {
     this.tamper.poison = data.poison ?? null;
     this.tamper.throws = data.throws === true;
     this.tamper.uploads = data.uploads ?? null;
-    this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
+    this.outage = new Outage(this.tap(new WsDialer()), data.down === true, data.held === true);
     this.performers = {
       dialer: this.outage,
       transfer:
@@ -427,7 +429,8 @@ class DeviceHost implements ThreadHost {
         return this.reply(asked.id, null);
       case "network":
         if (asked.cut === true) this.outage.cut();
-        else this.outage.down = asked.down;
+        else if (asked.down) this.outage.down = true;
+        else this.outage.raise();
         return;
       case "close":
         this.outage.close(asked.code, asked.reason);
@@ -700,6 +703,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
       ? {}
       : { taps: { sent: taps.sent === true, received: taps.received === true } }),
     ...(fields?.down === true ? { down: true } : {}),
+    ...(fields?.held === true ? { held: true } : {}),
     ...(fields?.posts === true ? { posts: true } : {}),
     ...(fields?.withhold === true ? { withhold: true } : {}),
     ...(fields?.late === true ? { late: true } : {}),

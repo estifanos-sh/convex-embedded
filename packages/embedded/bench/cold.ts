@@ -20,7 +20,11 @@ interface Counted {
   readonly undici: readonly string[];
 }
 
-/** {@link Start}: the counted parts of a device's cold start at 64 and at 640 held rows. */
+/**
+ * {@link Start}: the counted parts of a device's cold start at 64 and at 640 held rows. Its network
+ * is held until the opening is counted, so the opening's turns are the store's own: a socket event
+ * landing before the count would move a turn from showing into opening by timing alone.
+ */
 export class ColdCheck {
   constructor(private readonly setting: Setting) {}
 
@@ -47,9 +51,10 @@ export class ColdCheck {
       await first.hold<Page>(paged, list, (page) => page.page.length === rows);
       await first.idle();
       await first.close();
-      const device = new Replica(path, url);
+      const device = new Replica(path, url, { held: true });
       await device.open(true);
       const opened = await device.calls();
+      device.network.raise();
       await device.crossings(true);
       await device.hold<Page>(paged, list, (page) => page.page.length === rows);
       const crossed = await device.crossings(false);

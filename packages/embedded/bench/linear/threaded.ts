@@ -91,6 +91,11 @@ export interface Instruments {
   };
   /** Whether the network starts down. */
   readonly down?: boolean;
+  /**
+   * Whether the network starts held: every dial waits unsent until `network.raise`, so the core's
+   * turns before it are the store's own.
+   */
+  readonly held?: boolean;
   /** The side built against another wire contract from the first connection. */
   readonly speaks?: Speaks;
   /** Whether each refusal of a reset reaches the device late (`Tamper.late`). */
@@ -140,6 +145,7 @@ export class Threaded {
   private readonly waiting = new Map<number, (value: unknown) => void>();
   private next = 1;
   private down: boolean;
+  private held: boolean;
 
   constructor(
     path: string,
@@ -148,6 +154,7 @@ export class Threaded {
     private readonly build?: Build,
   ) {
     this.down = instruments.down === true;
+    this.held = instruments.held === true;
     const remote = url === undefined ? undefined : { url };
     const entry = process.argv[1];
     if (entry === undefined) throw new Error("the bench runs from an entry file");
@@ -328,7 +335,7 @@ export class Threaded {
     this.probe?.postMessage({ op: "untap" } satisfies Asked);
   }
 
-  /** The device's network: down fails every dial; `cut` takes it down and ends every socket. */
+  /** The device's network: down fails every dial; `cut` takes it down and ends every socket; `raise` brings it up and sends the dials a hold kept. */
   readonly network = {
     cut: (): void => {
       this.down = true;
@@ -336,6 +343,7 @@ export class Threaded {
     },
     raise: (): void => {
       this.down = false;
+      this.held = false;
       this.probe?.postMessage({ down: false, op: "network" } satisfies Asked);
     },
     close: (code: number, reason: string): void => {
@@ -374,6 +382,7 @@ export class Threaded {
         ? {}
         : { taps: { sent: taps.sent !== undefined, received: taps.received !== undefined } }),
       ...(this.down ? { down: true } : {}),
+      ...(this.held ? { held: true } : {}),
       ...(posts === undefined ? {} : { posts: true }),
       ...(withheld === undefined && sent === undefined ? {} : { withhold: true }),
       ...(speaks === undefined ? {} : { speaks }),
