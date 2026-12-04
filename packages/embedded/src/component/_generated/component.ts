@@ -940,6 +940,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               owner: { name: string; rowId: string; table: string };
               step: { digest: string; row?: ArrayBuffer };
             }>;
+            beyond?: {
+              deleted: number;
+              files: number;
+              plain: number;
+              removed: number;
+            };
             bump: Array<Array<{ rowId: string; table: string }>>;
             chain?: ArrayBuffer;
             clock: number;
