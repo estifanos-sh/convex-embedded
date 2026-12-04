@@ -1404,7 +1404,7 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s frame `frame`, sent with `stamp` and
     /// chained `chain`, its held writes `held` as `(table, row, field, counter, rows)`, placed in their fields over
     /// each view, a field this device holds no state of seeded from its row as it stands. Answers
-    /// the rows whose views moved, and each record placed as `(field, counter)`.
+    /// the commits that showed the views it moved, and each record placed as `(field, counter)`.
     pub(super) fn held_place(
         &self,
         me: u32,
@@ -1462,13 +1462,7 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        let rendered = written
-            .committed
-            .iter()
-            .flat_map(|commit| commit.rows.iter())
-            .map(|row| (row.table.clone(), row.document_id.clone()))
-            .collect();
-        Ok((rendered, placed))
+        Ok((written.committed, placed))
     }
 
     /// docs/spec/sync/peers.yaml, Released: the writer a frame carrying `held` names, the one its
@@ -1689,7 +1683,7 @@ impl Txn<'_> {
 }
 
 /// The rows a placement's views moved, and each record it placed as `(field, counter)`.
-type Placement = (Vec<(String, String)>, Vec<(String, crate::held::Dot)>);
+type Placement = (Vec<CommitResult>, Vec<(String, crate::held::Dot)>);
 
 fn own_writer(replica: &[u8; 16]) -> sequence::Writer {
     sequence::Writer::replica(&value::Hex::encode(replica))

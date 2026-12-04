@@ -1128,8 +1128,7 @@ impl Txn<'_> {
                 .iter()
                 .map(|given| ((given.author, given.turn), given.prior))
                 .collect();
-            let mut fielded = Vec::new();
-            let mut holding = Vec::new();
+            let mut readied = Vec::new();
             for (at, frame) in frames.iter().enumerate() {
                 let prior = priors.get(&(frame.author, frame.turn())).copied();
                 let signature = signatures.get(at).copied();
@@ -1140,51 +1139,23 @@ impl Txn<'_> {
                     frame,
                     (prior, signature),
                 )? {
-                    if !frame.fields.is_empty() {
-                        fielded.push((frame, ready));
-                    }
-                    if !frame.held.is_empty() {
-                        holding.push(frame);
-                    }
+                    readied.push((frame, ready));
                 }
             }
             self.session_head_write(head)?;
             placed.commit = self.session_commit(rows)?;
-            self.fields_place(&fielded, &mut placed)?;
-            for frame in holding {
-                let Some(writer) = frame
-                    .writer
-                    .as_deref()
-                    .and_then(|writer| <[u8; sequence::WRITER]>::try_from(writer).ok())
-                    .map(sequence::Writer)
-                else {
-                    continue;
-                };
-                let identity = self.identity_key.read();
-                self.driver.keys(&mut |keys| {
-                    keys.session_author_write(&identity, &writer, super::fields::authored(frame))
-                })?;
-                let chain = self
-                    .session_chain(frame.author, frame.turn())?
-                    .unwrap_or_default();
-                let (rendered, records) = self.held_place(
-                    head.me,
-                    (frame.author, writer),
-                    (frame.counter, frame.push, frame.stamp, chain),
-                    &held_writes(frame),
-                )?;
-                placed.rendered.extend(rendered);
-                placed
-                    .held
-                    .extend(records.into_iter().map(|(field, dot)| PlacedHeld {
-                        field,
-                        author: frame.author,
-                        dot,
-                        writer,
-                        record: frame.push,
-                        frame: frame.counter,
-                    }));
+            for (frame, ready) in &readied {
+                for commit in self.session_held_place(frame, ready, &mut placed.held)? {
+                    placed.rendered.extend(
+                        commit
+                            .rows
+                            .iter()
+                            .map(|row| (row.table.clone(), row.document_id.clone())),
+                    );
+                }
             }
+            readied.retain(|(frame, _)| !frame.fields.is_empty());
+            self.fields_place(&readied, &mut placed)?;
             Ok(placed)
         })
     }
@@ -1342,10 +1313,71 @@ impl Txn<'_> {
             woken.rows.push(owned.clone());
         }
         self.fields_row_file(frame, row, woken)?;
+        for commit in
+            self.session_held_place(frame, std::slice::from_ref(&owned), &mut woken.held)?
+        {
+            woken.rows.extend(
+                commit
+                    .rows
+                    .iter()
+                    .map(|row| (row.table.clone(), row.document_id.clone())),
+            );
+            woken.commits.push(commit);
+        }
         if let Some(next) = next {
             woken.parts.push_back(((author, next), owned));
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: `frame`'s held records of `rows`, whose writes place
+    /// now, placed in their fields, each pending on its author's push (Released) and added to
+    /// `held`; answers the commits that showed the views they moved.
+    fn session_held_place(
+        &self,
+        frame: &Frame,
+        rows: &[(String, String)],
+        held: &mut Vec<PlacedHeld>,
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let mut records = held_writes(frame);
+        records.retain(|(table, row, ..)| {
+            rows.iter().any(|(placed, id)| placed == table && id == row)
+        });
+        let Some(writer) = frame
+            .writer
+            .as_deref()
+            .and_then(|writer| <[u8; sequence::WRITER]>::try_from(writer).ok())
+            .map(sequence::Writer)
+        else {
+            return Ok(Vec::new());
+        };
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let me = self.session_head()?.ok_or_else(closed)?.me;
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.session_author_write(&identity, &writer, super::fields::authored(frame))
+        })?;
+        drop(identity);
+        let chain = self
+            .session_chain(frame.author, frame.turn())?
+            .unwrap_or_default();
+        let (committed, records) = self.held_place(
+            me,
+            (frame.author, writer),
+            (frame.counter, frame.push, frame.stamp, chain),
+            &records,
+        )?;
+        held.extend(records.into_iter().map(|(field, dot)| PlacedHeld {
+            field,
+            author: frame.author,
+            dot,
+            writer,
+            record: frame.push,
+            frame: frame.counter,
+        }));
+        Ok(committed)
     }
 
     /// docs/spec/sync/peers.yaml, Released: `frame`'s record was rejected, so its writes waiting
@@ -1783,6 +1815,7 @@ impl Txn<'_> {
             drop(identity);
             let commit = self.session_commit(rows)?;
             self.fields_woken(&mut woken)?;
+            self.fields_handed(&mut woken);
             Ok(commit.or_else(|| woken.commits.pop()))
         })
     }

@@ -633,6 +633,12 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// Whether a read follows `place`, whose tails a round's bound waits on.
+    fn fields_read(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+        let key = self.fields_key(place)?;
+        Ok(self.store().fields.lock().named.contains(&key))
+    }
+
     pub(crate) fn fields_unfollowed(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let key = self.fields_key(place)?;
         self.store().fields.lock().named.remove(&key);
@@ -2717,10 +2723,11 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/merge.yaml, Holds: whether `row` keeps its held fields' moved views
-    /// filed unrendered: a landed field of it holds a round, or chunk answers taken at the
-    /// transition `at`, past the one the row last rendered through, pin one there, every landed
-    /// field read through it before the row renders at one transition. A row with no landed
-    /// field, or rendered through `at`, renders them at once.
+    /// filed unrendered: a landed field of it a read follows holds a round, or chunk answers
+    /// taken at the transition `at`, past the one the row last rendered through, pin one there,
+    /// every such field read through it before the row renders at one transition. A row with no
+    /// landed field a read follows, or rendered through `at`, renders them at once: no tail would
+    /// end a round pinned for it (principles.Events).
     pub(super) fn fields_holding(
         &self,
         table: &str,
@@ -2736,7 +2743,7 @@ impl Txn<'_> {
             let Some(meta) = self.driver.keys(&mut |keys| keys.field_meta_read(key))? else {
                 continue;
             };
-            if !meta.landed {
+            if !meta.landed || !self.fields_read(&place)? {
                 continue;
             }
             if meta.round.is_some() {
@@ -2787,6 +2794,7 @@ impl Txn<'_> {
                 && meta
                     .round
                     .is_some_and(|round| round.bound.is_none_or(|bound| bound < ts))
+                && self.fields_read(&place)?
             {
                 return Ok(true);
             }

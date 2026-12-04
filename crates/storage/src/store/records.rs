@@ -1325,11 +1325,24 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 next: 1,
                 opened: true,
             }),
+            known: sequence::fold::Frontier::new(vec![(writer, 3)]),
+            landed: true,
+            rendered: Some(sequence::fold::Frontier::new(vec![(writer, 1)])),
+            round: Some(crate::fields::Round {
+                bound: Some(4),
+                reach: crate::fields::Reach::Short,
+            }),
+            read: Some(2),
+            shown: 1,
             stood: vec![(writer, 1)],
+            passed: Some((writer, 2)),
+            spent: vec![(writer, 1, 0)],
+            unlogged: vec![(writer, 2, 1)],
             retired: Some(crate::fields::Retired {
                 through: 1,
                 writers: vec![(writer, 1)],
             }),
+            seed: Some("seed".to_owned()),
             ..crate::fields::Meta::default()
         },
     )?;

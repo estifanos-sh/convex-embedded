@@ -22,6 +22,10 @@
 //!   plain-only frame (docs/spec/sync/peers.yaml, Placed; `lean/Embedded/Snapshot.lean`,
 //!   `chained_iff`, `plain_at_once`, `alone_torn`): held when the second shows only once the
 //!   first has and the other author's shows on arrival.
+//! - `behind [dir]`: offline, author 3's frame 1 writing a row's title beside a text row the
+//!   member cannot file yet, then its frame 2 writing the row's held set alone
+//!   (docs/spec/sync/peers.yaml, Placed): held when frame 2's set record is placed only once
+//!   frame 1 has, handed back then pending on its author's push.
 //! - `slots`: a held field's session writers and the device's own retired ones taking indexes
 //!   from the top of one space at 1,000 and 10,000 writers, one in three retired ones leaving
 //!   (docs/spec/sync/peers.yaml, Indexed): each takes the highest index none holds, found in one
@@ -657,6 +661,168 @@ fn placed(dir: &Path) -> Result<bool, StorageError> {
         && second.as_deref() == Some("zero")
         && at_once.as_deref() == Some("five")
         && last.as_deref() == Some("two"))
+}
+
+/// The fixture's schema with a set `tags` beside its text, a held field the frames of `behind`
+/// write (docs/spec/fields/merge.yaml, Holds).
+fn tagged() -> storage::StoreSchema {
+    let mut schema = bench_trace::fixture::device::schema();
+    for table in &mut schema.tables {
+        let mut def = (**table).clone();
+        def.merge_fields.push(storage::MergeFieldDef {
+            field: TAGS.to_owned(),
+            kind: storage::MergeFieldKind::Set,
+            optional: true,
+            validator: None,
+            shape: None,
+            member: None,
+        });
+        *table = std::sync::Arc::new(def);
+    }
+    schema
+}
+
+const TAGS: &str = "tags";
+
+/// Author `author`'s frame `counter` at `stamp` writing the fixture row's `tags` to `tags` alone:
+/// the record's rows as its writer keys them over the set the row's insert seeded and its frame
+/// carries them.
+fn tags_frame(
+    (author, counter, stamp): (u32, u64, u64),
+    tags: &[&str],
+) -> Result<storage::push::Frame, StorageError> {
+    use bench_trace::fixture::device::TABLE;
+    let writer = sequence::Writer(
+        [u8::try_from(author).map_err(|_| failed("an author"))?; sequence::WRITER],
+    );
+    let row_id = bench_trace::fixture::minted(TABLE, 0);
+    let mut field = storage::held::Field::seed(
+        &sequence::Kind::Set,
+        Some(&value::Value::Array(Vec::new())),
+        &storage::reference(TABLE, &row_id, TAGS),
+    )?;
+    field.name(Some(author))?;
+    field.frame_as(
+        sequence::chunk::rank::Rank::principal(&[]),
+        Some(writer),
+        stamp,
+    );
+    field.write_as(writer)?;
+    let version = field.sequence();
+    let written = value::Value::Array(
+        tags.iter()
+            .map(|tag| value::Value::String((*tag).to_owned()))
+            .collect(),
+    );
+    let record = field
+        .write(
+            &written,
+            version,
+            (0, storage::held::Mutation::default()),
+            &mut || Ok(true),
+        )?
+        .ok_or_else(|| failed("a set's record"))?;
+    let rows = field
+        .framed(record, author)?
+        .ok_or_else(|| failed("a set's framed rows"))?;
+    let mut frame = row_frame((author, counter, stamp), false, &[], None);
+    frame.images.push(storage::push::Image::Value {
+        table: TABLE.to_owned(),
+        row_id,
+        value: value::Value::Object(value::Object::new()),
+        collaborative: Vec::new(),
+        creation_time: 1.0,
+    });
+    frame.writer = Some(writer.0.to_vec());
+    frame.held.push(storage::push::HeldWrite {
+        image: 0,
+        name: TAGS.to_owned(),
+        counter: record,
+        argument: None,
+        rows,
+    });
+    Ok(frame)
+}
+
+/// The records of other members the fixture row's `tags` holds placed, by author, each held out
+/// of the view until its writer's status answers (docs/spec/sync/peers.yaml, Released).
+fn tags_placed(store: &EmbeddedStore) -> Result<Vec<u32>, StorageError> {
+    use bench_trace::fixture::device::TABLE;
+    let name = storage::reference(TABLE, &bench_trace::fixture::minted(TABLE, 0), TAGS);
+    Ok(store
+        .fields()
+        .held(std::slice::from_ref(&name), |holds| {
+            Ok(holds.fields.get(&name).map_or_else(Vec::new, |field| {
+                field
+                    .placed()
+                    .into_iter()
+                    .map(|(author, ..)| author)
+                    .collect()
+            }))
+        })?
+        .0)
+}
+
+/// docs/spec/sync/peers.yaml, Placed (`lean/Embedded/Snapshot.lean`, `chained_iff`,
+/// `alone_torn`): offline, member 2 places author 4's insert of the row with its text's row
+/// `(X, 1)` and its tags empty; author 3's frame 1 setting the title `one` beside a text row naming `(X, 2)`, which
+/// the member lacks; author 3's frame 2 writing the row's held `tags` alone; then author 4's frame
+/// carrying `(X, 2)`. Held when frame 2's record is placed in the tags only once frame 1 has, and
+/// handed back then as pending on its author's push (Released). The record stays out of the view
+/// until its writer's status answers, which no harness here gives, so the row is held by what the
+/// field holds placed, not by what the row shows.
+fn behind(dir: &Path) -> Result<bool, StorageError> {
+    let path = cleared(dir, "behind")?;
+    let inputs = Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", [2; 32], KEY, inputs.now)?;
+    store.migration().prepare(&tagged())?;
+    store.session().open(2)?;
+    let mut counts = Vec::new();
+    let mut place = |frame: storage::push::Frame| -> Result<(), StorageError> {
+        let placed = store.session().place(&[frame], &[], &[])?;
+        counts.push((placed.frames, placed.waits, placed.held.len()));
+        Ok(())
+    };
+    let mut inserted = row_frame(
+        (4, 1, 1),
+        true,
+        &[("title", "zero")],
+        Some((4, 1, Vec::new())),
+    );
+    for image in &mut inserted.images {
+        if let storage::push::Image::Value {
+            value: value::Value::Object(row),
+            ..
+        } = image
+        {
+            row.insert(TAGS, value::Value::Array(Vec::new()));
+        }
+    }
+    place(inserted)?;
+    place(row_frame(
+        (3, 1, 2),
+        false,
+        &[("title", "one")],
+        Some((3, 1, vec![(4, 2)])),
+    ))?;
+    place(tags_frame((3, 2, 3), &["a"])?)?;
+    let (title, tags) = (shown(&store, "title")?, tags_placed(&store)?);
+    place(row_frame((4, 2, 5), false, &[], Some((4, 2, vec![(4, 1)]))))?;
+    let (last, landed) = (shown(&store, "title")?, tags_placed(&store)?);
+    let handed: Vec<usize> = counts.iter().map(|(_, _, held)| *held).collect();
+    println!(
+        "link behind: title {title:?}, tags placed by {tags:?} after author 3's frame 2 writes tags behind its frame 1 waiting on (X, 2) ({}); title {last:?}, tags placed by {landed:?} once (X, 2) lands; (frames, waits, held records handed) a placement {counts:?} (\"zero\", [], \"one\", [3], handed [0, 0, 0, 1] is the law)",
+        if tags.is_empty() {
+            "behind frame 1"
+        } else {
+            "ahead: frame 2's held record placed before frame 1"
+        }
+    );
+    Ok(title.as_deref() == Some("zero")
+        && tags.is_empty()
+        && last.as_deref() == Some("one")
+        && landed == [3]
+        && handed == [0, 0, 0, 1])
 }
 
 /// docs/spec/sync/peers.yaml, Indexed: `n` writers taking indexes, member 2's later writers and
@@ -1327,12 +1493,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("lost") => lost(&dir(1)),
         Some("fresh") => fresh(&dir(1)),
         Some("placed") => placed(&dir(1)),
+        Some("behind") => behind(&dir(1)),
         Some("slots") => slots(),
         Some("spent") => spent(),
         Some("hostile") => hostile(&dir(1)),
         _ => {
             eprintln!(
-                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | slots | spent | hostile [dir]"
+                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir]"
             );
             return ExitCode::FAILURE;
         }

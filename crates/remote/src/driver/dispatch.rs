@@ -968,10 +968,13 @@ impl PushLane {
             return Ok(tick);
         };
         let writer = Writer::replica(replica.as_str());
+        let handed = session.store.read(|store| Ok(store.fields().placed()?))?;
         if self.held.as_ref().is_none_or(|held| held.writer != writer) {
             self.held = Some(Self::resumed(session, writer)?);
             self.gone.clear();
             self.placed.extend(Self::placed_held(session)?);
+        } else {
+            self.placed.extend(handed);
         }
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);

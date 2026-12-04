@@ -178,6 +178,12 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_answers())
     }
 
+    /// docs/spec/sync/peers.yaml, Released: the held records a feed's or a rejection's wake placed
+    /// since this was last asked, each pending on its author's push.
+    pub fn placed(&self) -> Result<Vec<crate::PlacedHeld>, StorageError> {
+        self.store.read(|txn| Ok(txn.fields_placed()))
+    }
+
     /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, turn)`, a held record
     /// of `held` stands on, one the deployment has not admitted; none where none is.
     pub fn held_resting(

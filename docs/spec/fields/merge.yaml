@@ -504,12 +504,13 @@ Holds:
     row's log fields last rendered through pin the row's next round there: their views are filed
     and kept unrendered, every landed log field is read through that transition, and the row
     renders its log and held fields together when the last one reaches it, so the row shows one
-    transition; a row with no landed log field, or already rendered through it, shows them at
-    once. A held view any other pass moves while the row's round is open (a push's answer, a
+    transition; a row with no landed log field a read follows, or already rendered through it,
+    shows them at once, for no tail would end a round pinned for it (principles.Events): a round
+    or bound a field no read follows still holds keeps no held answer back. A held view any other pass moves while the row's round is open (a push's answer, a
     member's placed record) is filed unrendered the same way and renders with the row. What waits
     is at most the field's whole state, replaced by each later answer and never added to (lane
     wspikem2 measured 1.23 MB, a 20,000-item list in 478 documents).
-  from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath]
+  from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath, principles.Events]
 
 Born:
   rule: >-

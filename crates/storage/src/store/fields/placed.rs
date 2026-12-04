@@ -15,7 +15,7 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::{Turn, Wait};
 use crate::push::Frame;
 use crate::store::Txn;
-use crate::store::session::Placed;
+use crate::store::session::{Placed, PlacedHeld};
 use crate::types::{CommitResult, RetainedRevision};
 
 /// What offering one frame's row to its field did.
@@ -38,15 +38,17 @@ enum Judged {
     Files(Box<Meta>, bool),
 }
 
-/// What the waits that moved placed: the commits of the plain values each frame's writes to a row
-/// placed, those rows, the fields its rows filed in, and how many; the wakes and the frames'
-/// writes to a row still to try (docs/spec/sync/peers.yaml, Placed).
+/// What the waits that moved placed: the commits of the plain values and held views each frame's
+/// writes to a row placed, those rows, the fields its rows filed in, and how many, the held
+/// records placed; the wakes and the frames' writes to a row still to try
+/// (docs/spec/sync/peers.yaml, Placed).
 #[derive(Default)]
 pub(in crate::store) struct Woken {
     pub(in crate::store) commits: Vec<CommitResult>,
     pub(in crate::store) rows: Vec<(String, String)>,
     pub(in crate::store) moved: Vec<FieldPlace>,
     pub(in crate::store) filed: usize,
+    pub(in crate::store) held: Vec<PlacedHeld>,
     wakes: Vec<(FieldPlace, Vec<Writer>, bool)>,
     pub(in crate::store) parts: VecDeque<((u32, Turn), (String, String))>,
 }
@@ -68,6 +70,7 @@ impl Txn<'_> {
         }
         self.fields_woken(&mut woken)?;
         placed.fields += woken.filed;
+        placed.held.append(&mut woken.held);
         placed.rendered.append(&mut woken.rows);
         for row in rows_of(&woken.moved, None) {
             if self
@@ -321,6 +324,7 @@ impl Txn<'_> {
         let mut woken = Woken::default();
         woken.wakes.push((place.clone(), risen, landing));
         self.fields_woken(&mut woken)?;
+        self.fields_handed(&mut woken);
         committed.append(&mut woken.commits);
         let own = woken.moved.contains(place);
         for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
@@ -329,6 +333,20 @@ impl Txn<'_> {
             }
         }
         Ok(own)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the held records a wait no placement answers placed
+    /// (a feed's or a rejection's), kept for the driver, which holds each pending on its author's
+    /// push ([`Txn::fields_placed`]).
+    pub(in crate::store) fn fields_handed(&self, woken: &mut Woken) {
+        if !woken.held.is_empty() {
+            self.store().placed.lock().append(&mut woken.held);
+        }
+    }
+
+    /// The held records [`Txn::fields_handed`] kept since this was last asked.
+    pub(in crate::store) fn fields_placed(&self) -> Vec<PlacedHeld> {
+        std::mem::take(&mut *self.store().placed.lock())
     }
 
     /// docs/spec/sync/peers.yaml, Return: `writer`'s row `counter` is answered here, so an own

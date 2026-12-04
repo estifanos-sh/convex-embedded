@@ -125,6 +125,10 @@ pub struct EmbeddedStore {
     /// session's link last asked, by writer and counter: an own record standing on one looks
     /// again, and no other does. An open starts with none, its links asking each record anew.
     answered: Guarded<Vec<(sequence::Writer, u64)>>,
+    /// docs/spec/sync/peers.yaml, Released: the held records a feed's or a rejection's wake placed
+    /// since the driver last asked. An open starts with none, the driver reading every placed
+    /// record from the held fields as its held state resumes.
+    placed: Guarded<Vec<session::PlacedHeld>>,
     driver: Driver,
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,

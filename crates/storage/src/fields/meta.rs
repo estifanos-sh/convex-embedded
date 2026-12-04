@@ -153,14 +153,16 @@ impl Meta {
         let below = self.below(&writer, below);
         self.unlogged
             .retain(|(by, counter, _)| *by != writer || *counter < below);
-        self.known = Frontier::new(
-            self.known
-                .entries()
-                .iter()
-                .map(|(by, counter)| (*by, if *by == writer { below } else { *counter }))
-                .filter(|(_, counter)| *counter > 0)
-                .collect(),
-        );
+        if self.known.get(&writer) > below {
+            self.known = Frontier::new(
+                self.known
+                    .entries()
+                    .iter()
+                    .map(|(by, counter)| (*by, if *by == writer { below } else { *counter }))
+                    .filter(|(_, counter)| *counter > 0)
+                    .collect(),
+            );
+        }
         if let Some(rendered) = &mut self.rendered
             && rendered.get(&writer) > below
         {
@@ -176,12 +178,12 @@ impl Meta {
 
     /// docs/spec/fields/log.yaml, Spent: `writer`'s row `below`, or past it and each row before it
     /// the log never holds to the row before them all: the highest row of the writer at or below
-    /// `below` the log holds (`fall_unrefused`).
+    /// `below` the log holds (`fall_unrefused`). Each step falls strictly, so the walk ends.
     pub(crate) fn below(&self, writer: &Writer, mut below: u64) -> u64 {
         while let Some((_, _, before)) = self
             .unlogged
             .iter()
-            .find(|(by, counter, _)| by == writer && *counter == below)
+            .find(|(by, counter, before)| by == writer && *counter == below && *before < below)
         {
             below = *before;
         }
@@ -191,8 +193,9 @@ impl Meta {
     /// docs/spec/fields/log.yaml, Spent: `writer`'s row `counter`, whose row before it is `below`,
     /// left the fold and the log never holds it: where it is the writer's last row the field
     /// knows, the field falls below it ([`Meta::fall`]); else it is kept for that row's fall to
-    /// pass.
+    /// pass. A row before it is below it, whatever a malformed frontier names.
     pub(crate) fn unlog(&mut self, writer: Writer, counter: u64, below: u64) {
+        let below = below.min(counter.saturating_sub(1));
         if self.known.get(&writer) == counter {
             self.fall(writer, below);
         } else {

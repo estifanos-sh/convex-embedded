@@ -190,7 +190,6 @@ impl Rowed {
         self.rounds += other.rounds;
         self.tails += other.tails;
         self.logged += other.logged;
-        self.late += other.late;
         self.rose += other.rose;
         self.placed += other.placed;
         self.went += other.went;
@@ -1323,6 +1322,7 @@ pub(super) struct Held {
     pub taken: u64,
     pub withheld: u64,
     pub pinned: u64,
+    pub closed: u64,
 }
 
 impl Held {
@@ -1334,18 +1334,20 @@ impl Held {
         self.taken += other.taken;
         self.withheld += other.withheld;
         self.pinned += other.pinned;
+        self.closed += other.closed;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them) (merge.yaml, Holds; log.yaml, Unrendered)",
+            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once) (merge.yaml, Holds; log.yaml, Unrendered)",
             self.cases,
             self.reads,
             self.rounds,
             self.records,
             self.taken,
             self.withheld,
-            self.pinned
+            self.pinned,
+            self.closed
         )
     }
 }
@@ -1433,8 +1435,10 @@ fn take(note: &Note, at: u64) -> Out<bool> {
 /// docs/spec/fields/merge.yaml, Holds: a note of two logged fields and a held title, the title's
 /// chunk read answering at every transition another writer's record commits, the logged fields
 /// read as `row` reads them. After every read the note shows one transition: the title's, every
-/// record committed by it in each logged field it wrote and none later; and every answer the
-/// note left untaken is taken once the note settles (principles.Events).
+/// record committed by it in each logged field it wrote and none later, so neither the title nor
+/// the logged fields stand ahead of the other; every answer the note left untaken is taken once
+/// the note settles (principles.Events); and once the note's page closes, a later answer shows at
+/// once ([`closed`]).
 fn held_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
     let mut random = Random::new(seed ^ 0x6865_6c64);
     let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
@@ -1500,7 +1504,7 @@ fn held_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
         {
             counted.records += u64::try_from(world.wrote.len()).unwrap_or(0);
             counted.cases += 1;
-            return Ok(());
+            return closed(&mut world, &mut note, &mut random, counted);
         }
     }
     Err(format!(
@@ -1512,6 +1516,30 @@ fn held_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
             .map(|follow| follow.bound)
             .collect::<Vec<_>>()
     ))
+}
+
+/// The settled note's page closed, so no read follows its logged fields, and the held title then
+/// answers at a later transition: it shows at once, for no read would ever end a round pinned
+/// for it (principles.Events; docs/spec/fields/merge.yaml, Holds).
+fn closed(world: &mut World, note: &mut Note, random: &mut Random, counted: &mut Held) -> Out<()> {
+    note.unfollowed(world.shapes[0])?;
+    note.unfollowed(world.shapes[1])?;
+    world.commit(random, false)?;
+    let at = world.now;
+    if !take(note, at)? {
+        return Err(format!(
+            "row held: the closed note left the title's answer at {at} untaken"
+        ));
+    }
+    let title = title_of(note)?;
+    if title != Some(at) {
+        return Err(format!(
+            "row held: the closed note's title shows {title:?} after its answer at {at}: no read \
+             follows the logged fields that would end a round pinned there"
+        ));
+    }
+    counted.closed += 1;
+    Ok(())
 }
 
 /// Seed `seed`'s note of two logged fields and a held one: what it counted, and its failure.

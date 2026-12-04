@@ -742,12 +742,21 @@ impl Note {
         Ok(())
     }
 
-    /// What the device's next `rows` read names of the note's fields (docs/spec/fields/feeds.yaml,
-    /// Tail).
+    /// What the device's next `rows` read names of the note's fields, each then read as the
+    /// driver reads what it follows (docs/spec/fields/feeds.yaml, Tail).
     pub(super) fn follows(&self) -> Out<Vec<Followed>> {
+        let fields = self.store.fields();
+        let followed = fields.follows(&[(NOTES, self.id.as_str())]).map_err(held)?;
+        let places: Vec<_> = followed.iter().map(|field| field.place.clone()).collect();
+        fields.reading(&places).map_err(held)?;
+        Ok(followed)
+    }
+
+    /// The page reading the note's field of `shape` closed: no read follows it.
+    pub(super) fn unfollowed(&self, shape: Shape) -> Out<()> {
         self.store
             .fields()
-            .follows(&[(NOTES, self.id.as_str())])
+            .unfollowed(&self.place_of(shape))
             .map_err(held)
     }
 

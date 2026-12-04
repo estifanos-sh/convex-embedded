@@ -123,7 +123,11 @@ Placed:
     writer its record pushes under, and each name past it a writer the row's table states by its
     author's place and its tie, the author's own retired writers under the author's place, so a
     member reads each name as the writer it is whichever index it holds that writer under
-    (Indexed). A placed record folds over the view as it arrives, its framed
+    (Indexed). A held record is one of its frame's writes to its row: it places with them, after
+    the author's frame before it on the row, whether the frame's arrival, another frame's or the
+    feed's wake, or a rejection's places them, and each record placed is held pending on its
+    author's push (Released) from the placement that placed it, a wake no placement answers handing
+    it to the replication driver at its next turn. A placed record folds over the view, its framed
     ops and the member's own, each at its stamp, standing against the floors the view carries
     (fields/conflicts.yaml, Framed), as the deployment's fold will, so no record folded is taken
     back: members are one principal, and framed ops of one principal land in rank order whatever
