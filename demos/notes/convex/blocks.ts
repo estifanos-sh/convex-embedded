@@ -33,8 +33,8 @@ type SpaceId = GenericId<"spaces">;
 // the text the editor showed, an offset follows any change made since.
 //
 // A private space's block holds its text and props in `sealed`, which a handler sees only as an
-// envelope (docs/spec/fields/sealed.yaml, Blind): the text math runs on the device, in
-// `local/blocks.ts`, and the `sealed*` mutations here store what it computed. Its order, tree and
+// envelope (docs/spec/fields/sealed.yaml, Blind): the text math runs on the device, in the web and
+// Expo editors or `local/blocks.ts`, and the `sealed*` mutations here store what it computed. Its order, tree and
 // type stay plain and merge as a shared block's do.
 
 const kindValidator = { type: v.string(), props: v.record(v.string(), v.any()) };
@@ -513,8 +513,8 @@ export const merge = replicated.mutation({
 });
 
 /**
- * A private block's text and props, as the device computed them from the plaintext it read
- * (`local/blocks.ts`), with its type: the head run decides between two concurrent writes, and the
+ * A private block's text and props, as the device computed them from the plaintext it shows
+ * (the web and Expo editors, `local/blocks.ts` for the Swift and Android ones), with its type: the head run decides between two concurrent writes, and the
  * loser's device keeps its write as a `rejected` revision.
  */
 export const sealedWrite = replicated.mutation({

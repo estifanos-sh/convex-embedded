@@ -97,10 +97,7 @@ export class Block {
     this.key = row._id;
     this.#previous = row._id;
     this.look = new Signal<Look>({ type: row.type, props: shown.props, table: row.table });
-    this.title = new Title(
-      (edit) => blocks.type(this.id, edit.base, edit.next),
-      shown.content.text,
-    );
+    this.title = new Title((edit) => blocks.type(this, edit.base, edit.next), shown.content.text);
   }
 
   /** The text and marks of the row as last read. */

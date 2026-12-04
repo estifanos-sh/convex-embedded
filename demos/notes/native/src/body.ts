@@ -1,14 +1,7 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { image as storeImage } from "$local/attachments";
-import {
-  convert as sealedConvert,
-  mark as sealedMark,
-  merge as sealedMerge,
-  set as sealedSet,
-  split as sealedSplit,
-  type as sealedType,
-} from "$local/blocks";
+import { cut, joined, stripped } from "$convex/lib/blocks";
 import type { FunctionReturnType, PaginationOptions, PaginationResult } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
 import type { ComponentRef } from "react";
@@ -22,9 +15,10 @@ export type DocumentSaveState = "saved" | "queued" | "error";
 
 import { lists, paragraph, shortcuts, solid, turned, type Kind, type Props } from "../../lib/kinds";
 import { Pages } from "../../lib/pages";
-import { clipped, mapped, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
+import { clipped, mapped, marked, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
+import { shown, Written, type Sealed } from "../../lib/written";
 
 export type Row = FunctionReturnType<typeof api.pages.blocks>["page"][number];
 export type BlockId = Id<"blocks">;
@@ -175,6 +169,9 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A private space, whose blocks the editor writes whole ({@link Written}). */
+type Private = { readonly space: Id<"spaces">; readonly written: Written };
+
 export class Block {
   readonly key: string;
   row: Row;
@@ -185,19 +182,14 @@ export class Block {
   failed = false;
   readonly writer: Title;
   readonly view: Signal<View>;
-  /**
-   * The last private keystroke's action: each reads the plaintext and writes what it computed, so
-   * the next starts once it ends. A client orders mutations, not actions.
-   */
-  #last: Promise<unknown> = Promise.resolve();
 
   /**
-   * @param sealed The private space the block's page is in, whose text the device seals through
-   * `local/blocks.ts`; `null` in a shared space, whose text merges per character.
+   * @param sealed The private space the block's page is in, whose blocks the editor writes whole;
+   * `null` in a shared space, whose text merges per character.
    */
   constructor(
     row: Row,
-    private readonly sealed: Id<"spaces"> | null,
+    private readonly sealed: Private | null,
   ) {
     this.key = row._id;
     this.minted = row._id;
@@ -212,11 +204,9 @@ export class Block {
           text: next,
           ...(base === undefined ? {} : { base }),
         });
-      const typing = (): Promise<unknown> =>
-        client.action(sealedType, { space: sealed, id, text: next, base });
-      const run = this.#last.then(typing, typing);
-      this.#last = run;
-      return run;
+      const { type, value } = this.value(base ?? next);
+      const content = typed(value.content, base, next);
+      return written(sealed, this, { type, value: { ...value, content } });
     }, row.content.text);
   }
 
@@ -230,6 +220,14 @@ export class Block {
 
   get rich(): Rich {
     return this.view.get().rich;
+  }
+
+  /** A private block's type and value, the latest this device wrote, its marks laid onto `text`. */
+  value(text: string): Sealed {
+    const { row } = this;
+    const read = { type: row.type, value: { content: row.content, props: row.props } };
+    const held = this.sealed === null ? read : this.sealed.written.value(this.key, read);
+    return { type: held.type, value: { ...held.value, content: shown(held.value.content, text) } };
   }
 
   type(next: string): Promise<void> {
@@ -283,6 +281,16 @@ export class Block {
     this.placing = undefined;
     this.input?.setSelection(start, end);
   }
+}
+
+/** Writes `sealed` to the private `block` whole, held as its value until the write returns. */
+function written(at: Private, block: Block, sealed: Sealed): Promise<null> {
+  const { type, value } = sealed;
+  return at.written.write(
+    block.key,
+    sealed,
+    client.mutation(api.blocks.sealedWrite, { space: at.space, id: block.id, type, sealed: value }),
+  );
 }
 
 export class Upload {
@@ -342,6 +350,8 @@ export class Body {
   readonly saving = new Signal<DocumentSaveState>("saved");
   readonly failure = new Signal<string | null>(null);
   readonly refused = new Signal<unknown>(undefined);
+  /** The keys typed in the title that Enter there is moving to a block, shown after its draft. */
+  readonly ahead = new Signal("");
   readonly previews = new Map<string, string>();
   readonly heights = new Map<string, number>();
   reveal: ((index: number) => void) | undefined;
@@ -362,21 +372,32 @@ export class Body {
   #serial: Promise<unknown> = Promise.resolve();
   #running = 0;
   #focusing: { id: BlockId; caret: Caret } | undefined;
-  /** Keys typed in the title since Enter there, until the block it moved the caret to takes it. */
-  #title: string | undefined;
+  /**
+   * Keys typed in the title since Enter there ({@link start}): held while the caret moves, typed at
+   * the start of the block that takes it, and the hold ends once that block has them and the title
+   * has let go of the caret, after which no key is still on its way to the title.
+   */
+  #title: { keys: string; block: Block | undefined; blurred: boolean } | undefined;
+  /**
+   * Keys a hold typed at the start of a block whose input may not show them yet: a change the
+   * input reports without them was made over its text before they were laid in.
+   */
+  #inserted: { block: Block; keys: string } | undefined;
+  /** Whether the title has the caret. */
+  #titled = false;
   #copied: Row[] = [];
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
 
   /** The private space this page is in, `null` when shared: see {@link Block}. */
-  readonly #sealed: Id<"spaces"> | null;
+  readonly #sealed: Private | null;
 
   private constructor(
     readonly space: Id<"spaces">,
     readonly page: Id<"pages">,
     sealed: boolean,
   ) {
-    this.#sealed = sealed ? space : null;
+    this.#sealed = sealed ? { space, written: new Written() } : null;
     this.#pages = new Pages(
       (paginationOpts: PaginationOptions) =>
         new Opening(client.watchQuery(api.pages.blocks, { id: page, paginationOpts })),
@@ -762,13 +783,15 @@ export class Body {
   }
 
   focusChanged(block: Block, focused: boolean): void {
-    const held = focused ? this.#title : undefined;
-    if (held !== undefined) {
-      this.#title = undefined;
-      if (held !== "") {
-        this.typed(block, held + block.text);
-        block.place(held.length);
+    const title = focused ? this.#title : undefined;
+    if (title !== undefined && title.block === undefined) {
+      title.block = block;
+      if (title.keys !== "") {
+        this.typed(block, title.keys + block.text);
+        block.place(title.keys.length);
+        this.#inserted = { block, keys: title.keys };
       }
+      if (title.blurred) this.#unhold();
     }
     if (focused) {
       this.focused.write(block.id);
@@ -815,7 +838,13 @@ export class Body {
       if (block.failed) void this.#track(block.type(block.text));
   }
 
-  typed(block: Block, next: string): void {
+  typed(block: Block, typed: string): void {
+    const inserted = this.#inserted;
+    let next = typed;
+    if (inserted?.block === block) {
+      if (typed.startsWith(inserted.keys)) this.#inserted = undefined;
+      else next = inserted.keys + typed;
+    }
     const base = block.text;
     if (next === base) return;
     const code = block.row.type === "codeBlock";
@@ -989,11 +1018,15 @@ export class Body {
   #convert(block: Block, type: string, props: Props, strip: string): void {
     const full = this.#props(block.id, type, props);
     const sealed = this.#sealed;
-    void this.#intent(() =>
-      sealed === null
-        ? client.mutation(api.blocks.convert, { id: block.id, type, props: full, strip })
-        : client.action(sealedConvert, { space: sealed, id: block.id, type, props: full, strip }),
-    );
+    void this.#intent(() => {
+      if (sealed === null)
+        return client.mutation(api.blocks.convert, { id: block.id, type, props: full, strip });
+      const { content } = block.value(block.text).value;
+      return written(sealed, block, {
+        type,
+        value: { content: stripped(content, strip) ?? content, props: full },
+      });
+    });
   }
 
   #setNow(id: BlockId, type: string, props: Props): Promise<null> {
@@ -1001,9 +1034,12 @@ export class Body {
   }
 
   #write(id: BlockId, type: string, props: Props): Promise<null> {
-    return this.#sealed === null
-      ? client.mutation(api.blocks.set, { id, type, props })
-      : client.action(sealedSet, { space: this.#sealed, id, type, props });
+    const sealed = this.#sealed;
+    const block = this.#blocks.get(id);
+    if (sealed === null || block === undefined)
+      return client.mutation(api.blocks.set, { id, type, props });
+    const { value } = block.value(block.text);
+    return written(sealed, block, { type, value: { ...value, props } });
   }
 
   set(id: BlockId, type: string, props: Props): void {
@@ -1043,7 +1079,7 @@ export class Body {
       const created = this.#follow(
         sealed === null
           ? await client.mutation(api.blocks.split, split)
-          : await this.#landed(await client.action(sealedSplit, { space: sealed, ...split })),
+          : await this.#landed(await this.#split(sealed, block, split)),
       );
       this.focus(created, 0);
       if (rest.length === 0 || sealed !== null) return;
@@ -1053,6 +1089,28 @@ export class Body {
         content: { text: tail, marks: rest },
       });
     });
+  }
+
+  /** Enter in a private block: it keeps the text before `at` of `base`, a new block the rest. */
+  #split(
+    sealed: Private,
+    block: Block,
+    { at, next, base }: { at: number; next: { type: string; props: Props }; base: string },
+  ): Promise<BlockId> {
+    const { type, value } = block.value(base);
+    const { head, tail } = cut(value.content, at, base);
+    const kept = { type, value: { ...value, content: head } };
+    return sealed.written.write(
+      block.key,
+      kept,
+      client.mutation(api.blocks.sealedSplit, {
+        space: sealed.space,
+        id: block.id,
+        type: next.type,
+        head: kept.value,
+        tail: { content: tail, props: next.props },
+      }),
+    );
   }
 
   backspace(block: Block): void {
@@ -1067,7 +1125,24 @@ export class Body {
     const sealed = this.#sealed;
     void this.#intent(async () => {
       if (sealed === null) await client.mutation(api.blocks.merge, { id: block.id, into: into.id });
-      else await client.action(sealedMerge, { space: sealed, id: block.id, into: into.id });
+      else {
+        const { content } = block.value(block.text).value;
+        const target = into.value(into.text);
+        const joins = {
+          type: target.type,
+          value: { ...target.value, content: joined(target.value.content, content) },
+        };
+        await sealed.written.write(
+          into.key,
+          joins,
+          client.mutation(api.blocks.sealedMerge, {
+            space: sealed.space,
+            id: block.id,
+            into: into.id,
+            sealed: joins.value,
+          }),
+        );
+      }
       this.focus(into.id, at);
     });
   }
@@ -1110,16 +1185,19 @@ export class Body {
             key,
             value: clear ? null : value,
           })
-        : client.action(sealedMark, {
-            space: sealed,
-            id: block.id,
-            base: block.text,
-            from: start,
-            to: end,
-            key,
-            value: clear ? null : value,
-          }),
+        : this.#mark(sealed, block, start, end, key, clear ? null : value),
     );
+  }
+
+  /** A mark over the UTF-16 offsets `from` to `to` of a private block's text, or cleared on `null`. */
+  #mark(sealed: Private, block: Block, from: number, to: number, key: string, mark: Value) {
+    const { type, value } = block.value(block.text);
+    const { text, marks } = value.content;
+    const [start = 0, end = 0] = [from, to].map((at) => scalarAt(text, at));
+    return written(sealed, block, {
+      type,
+      value: { ...value, content: { text, marks: marked(marks, start, end, key, mark) } },
+    });
   }
 
   /**
@@ -1128,7 +1206,7 @@ export class Body {
    */
   start(): void {
     if (this.#title !== undefined) return;
-    this.#title = "";
+    this.#title = { keys: "", block: undefined, blurred: !this.#titled };
     for (const entry of this.entries.get()) {
       if (entry.kind !== "block") continue;
       const block = this.#blocks.get(entry.id);
@@ -1139,16 +1217,53 @@ export class Body {
     this.append();
   }
 
-  /** Takes `text` typed in the title while Enter there is still moving the caret to a block. */
-  hold(text: string): boolean {
-    if (this.#title === undefined) return false;
-    this.#title += text;
+  /**
+   * Takes the title's text `next`, typed over its `draft` while Enter there moves the caret: the
+   * keys past the draft are held for the block that takes the caret, or typed into it after the
+   * keys it already took. Answers whether it took them.
+   */
+  hold(draft: string, next: string): boolean {
+    const title = this.#title;
+    if (title === undefined || !next.startsWith(draft)) return false;
+    const keys = next.slice(draft.length);
+    const { block } = title;
+    if (block !== undefined) {
+      if (!keys.startsWith(title.keys)) return false;
+      const at = title.keys.length;
+      const text = block.text;
+      const caret = block.selection.start;
+      this.typed(block, text.slice(0, at) + keys.slice(at) + text.slice(at));
+      this.#inserted = { block, keys };
+      if (caret === at) block.place(keys.length);
+    }
+    title.keys = keys;
+    this.ahead.write(keys);
     return true;
   }
 
-  /** Ends a {@link hold} whose block never took the caret: the title has it again. */
-  release(): void {
+  /** The title let go of the caret: no more keys reach it, so a hold whose block has them ends. */
+  blurred(): void {
+    this.#titled = false;
+    const title = this.#title;
+    if (title === undefined) return;
+    title.blurred = true;
+    if (title.block !== undefined) this.#unhold();
+  }
+
+  /**
+   * The title took the caret back: a hold ends, and answers the keys no block took, which the
+   * title keeps.
+   */
+  release(): string {
+    this.#titled = true;
+    const kept = this.#title?.block === undefined ? (this.#title?.keys ?? "") : "";
+    this.#unhold();
+    return kept;
+  }
+
+  #unhold(): void {
     this.#title = undefined;
+    this.ahead.write("");
   }
 
   append(): void {

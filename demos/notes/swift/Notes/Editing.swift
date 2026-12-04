@@ -6,19 +6,21 @@ import Observation
 /// showed before (`base`) to what it shows, which the write's handler lays onto the title as its
 /// run reads it (`pages:editTitle`), as the web, Expo and Android demos write it
 /// (`demos/notes/lib/title.ts`). The device holds no title of its own to lay an edit on: a read can
-/// predate a write still landing. A keystroke typed while a write runs is written once that write
-/// commits on the device, from the base the first unwritten keystroke was typed over, so writes
-/// never overlap and the latest text always lands.
+/// predate a write still landing. Each keystroke is handed to the client as it is typed, never
+/// held behind a write still running: the client runs a device's writes in the order they were
+/// made and keeps each from its call (docs/spec/principles.yaml, NoLoss).
 @MainActor @Observable
 final class Title {
   private(set) var draft = ""
   private(set) var saving = false
   private(set) var failure: String?
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
-  @ObservationIgnored private var desired: (next: String, base: String?, since: ContinuousClock.Instant)?
+  /// The writes still to resolve.
+  @ObservationIgnored private var writes = 0
+  /// Ends once every write handed over so far has resolved.
+  @ObservationIgnored private var written: Task<Void, Never>?
   /// The base of a write that failed: the draft it was typed over is still unwritten.
   @ObservationIgnored private var failedBase: String??
-  @ObservationIgnored private var drain: Task<Void, Never>?
   @ObservationIgnored private let edit: (_ base: String?, _ next: String) async throws -> Void
 
   init(edit: @escaping (_ base: String?, _ next: String) async throws -> Void) {
@@ -44,32 +46,30 @@ final class Title {
 
   /// Returns once every keystroke typed so far is committed or has failed.
   func settle() async {
-    await drain?.value
+    await written?.value
   }
 
   private func write(_ next: String, base: String?) {
     let from = failedBase ?? base
     failedBase = nil
     if failure != nil { failure = nil }
-    desired = (next, desired?.base ?? from, desired?.since ?? .now)
-    guard drain == nil else { return }
+    writes += 1
     saving = true
-    drain = Task { [weak self] in await self?.run() }
-  }
-
-  private func run() async {
-    while let job = desired {
-      desired = nil
-      do {
-        try await edit(job.base, job.next)
-        committed?(job.since)
-      } catch {
-        desired = nil
-        failedBase = .some(job.base)
+    let since = ContinuousClock.now
+    let call = Task { [edit] in try await edit(from, next) }
+    let before = written
+    written = Task { [weak self] in
+      let outcome = await call.result
+      await before?.value
+      guard let self else { return }
+      writes -= 1
+      switch outcome {
+      case .success: committed?(since)
+      case .failure(let error):
+        if failedBase == nil { failedBase = .some(from) }
         failure = describe(error)
       }
+      if writes == 0 { saving = false }
     }
-    drain = nil
-    saving = false
   }
 }

@@ -103,8 +103,11 @@ struct Line: Equatable {
 /// A keystroke is one `blocks:type` of the edit from the text the input showed (`base`) to what it
 /// shows, which the handler lays onto the text as its run reads it; a mark is one `blocks:mark`
 /// over a range of the text the input showed. The device holds no text of its own to lay an edit
-/// on: a read can predate a write still landing. Keystrokes into one block while a write runs are
-/// one write, the latest text with the base the first of them saw, as `Title` writes the title.
+/// on: a read can predate a write still landing. A keystroke into a shared block is handed to the
+/// client as it is typed, never held behind a write still running: the client runs a device's
+/// writes in the order they were made and keeps each from its call (docs/spec/principles.yaml,
+/// NoLoss); one typed while another intent is still to be sent waits behind it, joined with the
+/// keystrokes after it into one write, the latest text with the base the first of them saw.
 ///
 /// A private space's text is sealed, and a handler sees only its envelope
 /// (docs/spec/fields/sealed.yaml, Blind), so each intent that reads text goes to its device-run
@@ -144,6 +147,11 @@ final class Body {
   @ObservationIgnored private var queue: [Intent] = []
   @ObservationIgnored private var running: Intent?
   @ObservationIgnored private var drain: Task<Void, Never>?
+  /// The block of each keystroke handed to the client and still to resolve, by the order it was typed.
+  @ObservationIgnored private var keyed: [Int: String] = [:]
+  @ObservationIgnored private var strokes = 0
+  /// Ends once every keystroke handed to the client so far has resolved.
+  @ObservationIgnored private var keys: Task<Void, Never>?
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
   /// Whether the page is in a private space, its blocks' text sealed.
@@ -202,12 +210,14 @@ final class Body {
 
   /// Whether a keystroke into `id` is still to be written: its input is ahead of its row.
   func typing(_ id: String) -> Bool {
-    running?.typed == id || queue.contains { $0.typed == id }
+    keyed.values.contains(id) || running?.typed == id || queue.contains { $0.typed == id }
   }
 
   /// A keystroke: the block's input changed from `base` to `text`.
   func type(_ id: String, base: String, text: String) {
-    if let last = queue.indices.last, queue[last].typed == id {
+    if !sealed, drain == nil {
+      key(id, args: ["id": .string(id), "text": .string(text), "base": .string(base)])
+    } else if let last = queue.indices.last, queue[last].typed == id {
       queue[last].args["text"] = .string(text)
     } else {
       enqueue(
@@ -267,7 +277,41 @@ final class Body {
 
   /// Returns once every intent sent so far has landed or failed.
   func settle() async {
+    await keys?.value
     await drain?.value
+  }
+
+  /// Hands the keystroke `args` of `id` to the client now: its write's result is awaited after the
+  /// ones handed over before it.
+  private func key(_ id: String, args: [String: JSON]) {
+    let name = "blocks:type"
+    sent?(name, (try? JSON.object(args).convexEncode().utf8.count) ?? 0)
+    strokes += 1
+    let order = strokes
+    keyed[order] = id
+    saving = true
+    let since = ContinuousClock.now
+    let call = Task { [client] in try await client.mutation(name, with: args) }
+    let before = keys
+    keys = Task { [weak self] in
+      let outcome = await call.result
+      await before?.value
+      guard let self else { return }
+      keyed[order] = nil
+      switch outcome {
+      case .success:
+        if failure != nil { failure = nil }
+        committed?(since)
+      case .failure(let error):
+        let failed = Failure(error)
+        if failed.code == .rejected { refused?(failed.message) } else { failure = failed.message }
+      }
+      guard keyed.isEmpty, drain == nil else { return }
+      keys = nil
+      saving = false
+      drained = true
+      answer()
+    }
   }
 
   /// Shows a failure of an intent the editor could not send.
@@ -288,6 +332,7 @@ final class Body {
   }
 
   private func run() async {
+    await keys?.value
     while !queue.isEmpty {
       let intent = queue.removeFirst()
       running = intent
@@ -318,13 +363,15 @@ final class Body {
       intent.done?(made)
     }
     drain = nil
+    guard keyed.isEmpty else { return }
     saving = false
     drained = true
     answer()
   }
 
   /// A shared block's intent as a private block's: what reads the block's text runs on the device
-  /// (`local/blocks.ts`), and a new block's text and props are sealed, its plain ones left empty.
+  /// (`local/blocks.ts`), and a new block's text, marks and props are sealed, its plain ones left
+  /// empty: its whole value is the insert's, as a shared block's marks are a later `blocks:edit`.
   private static func sealed(_ name: String, _ args: [String: JSON], space: String) -> (String, [String: JSON]) {
     var send = args
     send["space"] = .string(space)
@@ -334,9 +381,11 @@ final class Body {
     case "blocks:insert":
       let text = args["text"] ?? .string("")
       let props = args["props"] ?? .object([:])
+      let marks = args["marks"] ?? .array([])
       send["text"] = .string("")
       send["props"] = .object([:])
-      send["sealed"] = .object(["content": .object(["text": text, "marks": .array([])]), "props": props])
+      send["marks"] = nil
+      send["sealed"] = .object(["content": .object(["text": text, "marks": marks]), "props": props])
       return (name, send)
     default:
       return (name, args)
@@ -385,6 +434,7 @@ final class Body {
       for (key, value) in intent.args where value == .string(old) { intent.args[key] = .string(new) }
     }
     for index in queue.indices { moved(&queue[index]) }
+    for (order, id) in keyed where id == old { keyed[order] = new }
     if var current = running {
       moved(&current)
       running = current

@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import { usePaginatedQuery } from "convex/react";
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useRef } from "react";
 import { Linking } from "react-native";
 
 import { Shelf } from "./bodies";
@@ -69,6 +69,7 @@ export function Links() {
   const ready = spaces.status !== "LoadingFirstPage";
   const held = spaces.results;
   const bodies = useContext(Shelf);
+  const opened = useRef(false);
   useEffect(() => {
     if (!ready) return;
     drill.spaces.write(held);
@@ -85,7 +86,10 @@ export function Links() {
       }
       navigator.reset(landed);
     };
-    void Linking.getInitialURL().then(follow);
+    if (!opened.current) {
+      opened.current = true;
+      void Linking.getInitialURL().then(follow);
+    }
     const subscription = Linking.addEventListener("url", ({ url }) => follow(url));
     return () => subscription.remove();
   }, [bodies, held, ready, wide]);

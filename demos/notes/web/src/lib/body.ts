@@ -918,12 +918,7 @@ export class Body implements Holder {
     block.show(text.slice(prefix.length), { start: 0, end: 0 });
     this.#moving(
       () =>
-        this.blocks.convert(
-          block.id,
-          kind.type,
-          turned(block.props, kind.type, kind.props),
-          prefix,
-        ),
+        this.blocks.convert(block, kind.type, turned(block.props, kind.type, kind.props), prefix),
       () => block.row.type === kind.type || this.#gone(block),
     );
     return true;
@@ -959,12 +954,7 @@ export class Body implements Holder {
       const strip = typed.slice(0, end);
       this.#moving(
         () =>
-          this.blocks.convert(
-            block.id,
-            kind.type,
-            turned(block.props, kind.type, kind.props),
-            strip,
-          ),
+          this.blocks.convert(block, kind.type, turned(block.props, kind.type, kind.props), strip),
         () => block.row.type === kind.type || this.#gone(block),
       );
       return;
@@ -1010,7 +1000,7 @@ export class Body implements Holder {
         const split = cut(text, now, at);
         const content = block.content;
         const marks = content.text === now ? rest(now, content.marks, split) : [];
-        const created = this.#follow(await this.blocks.split(block.id, split, next, now, marks));
+        const created = this.#follow(await this.blocks.split(block, split, next, now, marks));
         this.#reach(clicks, created, { start: 0, end: 0 });
       },
       () => this.#placed,
@@ -1029,7 +1019,7 @@ export class Body implements Holder {
     const clicks = this.#clicks;
     this.#moving(
       async () => {
-        await this.blocks.merge(block.id, into.id);
+        await this.blocks.merge(block, into);
         this.#left(block.id);
         this.#reach(clicks, into.id, { start: at, end: at });
       },
@@ -1045,7 +1035,7 @@ export class Body implements Holder {
     const clicks = this.#clicks;
     this.#moving(
       async () => {
-        await this.blocks.merge(next.id, block.id);
+        await this.blocks.merge(next, block);
         this.#left(next.id);
         this.#reach(clicks, block.id, { start: at, end: at });
       },
@@ -1095,7 +1085,7 @@ export class Body implements Holder {
     const clear = value === true && this.marked(block, key, caret);
     const base = block.text;
     void this.#run(() =>
-      this.blocks.mark(block.id, base, caret.start, caret.end, key, clear ? null : value),
+      this.blocks.mark(block, base, caret.start, caret.end, key, clear ? null : value),
     );
   }
 
@@ -1103,7 +1093,7 @@ export class Body implements Holder {
     const block = this.#blocks.get(id);
     if (block === undefined) return;
     this.#moving(
-      () => this.blocks.set(id, type, turned(block.props, type, props)),
+      () => this.blocks.set(block, type, turned(block.props, type, props)),
       () => block.row.type === type || this.#gone(block),
     );
   }
@@ -1113,7 +1103,7 @@ export class Body implements Holder {
     if (block === undefined) return;
     const { props } = block;
     void this.#run(() =>
-      this.blocks.set(id, block.row.type, { ...props, checked: props.checked !== true }),
+      this.blocks.set(block, block.row.type, { ...props, checked: props.checked !== true }),
     );
   }
 

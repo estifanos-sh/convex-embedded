@@ -7,6 +7,7 @@ import { image } from "~local/attachments";
 
 import type { Props } from "../../../lib/kinds";
 import type { Mark, Rich } from "../../../lib/rich";
+import type { Block } from "./block";
 import type { Blocks, Place, Stored } from "./blocks";
 
 type BlockId = Id<"blocks">;
@@ -19,28 +20,28 @@ export class PlainBlocks implements Blocks {
     private readonly page: Id<"pages">,
   ) {}
 
-  type(id: BlockId, base: string | undefined, next: string): Promise<unknown> {
+  type(block: Block, base: string | undefined, next: string): Promise<unknown> {
     return this.client.mutation(api.blocks.type, {
-      id,
+      id: block.id,
       text: next,
       ...(base === undefined ? {} : { base }),
     });
   }
 
-  mark(id: BlockId, base: string, from: number, to: number, key: string, value: Value) {
-    return this.client.mutation(api.blocks.mark, { id, base, from, to, key, value });
+  mark(block: Block, base: string, from: number, to: number, key: string, value: Value) {
+    return this.client.mutation(api.blocks.mark, { id: block.id, base, from, to, key, value });
   }
 
   #edit(id: BlockId, content: Rich): Promise<unknown> {
     return this.client.mutation(api.blocks.edit, { id, content });
   }
 
-  set(id: BlockId, type: string, props: Props): Promise<unknown> {
-    return this.client.mutation(api.blocks.set, { id, type, props });
+  set(block: Block, type: string, props: Props): Promise<unknown> {
+    return this.client.mutation(api.blocks.set, { id: block.id, type, props });
   }
 
-  convert(id: BlockId, type: string, props: Props, strip: string): Promise<unknown> {
-    return this.client.mutation(api.blocks.convert, { id, type, props, strip });
+  convert(block: Block, type: string, props: Props, strip: string): Promise<unknown> {
+    return this.client.mutation(api.blocks.convert, { id: block.id, type, props, strip });
   }
 
   /** An insert seeds characters alone, so the marks are the next write (kinds.yaml, Rich). */
@@ -58,19 +59,24 @@ export class PlainBlocks implements Blocks {
   }
 
   async split(
-    id: BlockId,
+    block: Block,
     at: number,
     next: { type: string; props: Props },
     base: string,
     rest: readonly Mark[],
   ): Promise<BlockId> {
-    const created = await this.client.mutation(api.blocks.split, { id, at, next, base });
+    const created = await this.client.mutation(api.blocks.split, {
+      id: block.id,
+      at,
+      next,
+      base,
+    });
     if (rest.length > 0) await this.#edit(created, { text: base.slice(at), marks: [...rest] });
     return created;
   }
 
-  merge(id: BlockId, into: BlockId): Promise<unknown> {
-    return this.client.mutation(api.blocks.merge, { id, into });
+  merge(block: Block, into: Block): Promise<unknown> {
+    return this.client.mutation(api.blocks.merge, { id: block.id, into: into.id });
   }
 
   indent(id: BlockId): Promise<unknown> {

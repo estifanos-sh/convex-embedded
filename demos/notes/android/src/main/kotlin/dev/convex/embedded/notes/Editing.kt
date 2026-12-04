@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerialName
@@ -17,16 +18,14 @@ import kotlinx.serialization.json.JsonElement
  * the field showed before (`base`) to what it shows, which the write's handler lays onto the text
  * as its run reads it (`pages:editTitle`, `blocks:type`), as the web and Expo demos write it
  * (`demos/notes/lib/title.ts`). The device holds no text of its own to lay an edit on: a read can
- * predate a write still landing. A keystroke typed while a write runs is written once that write
- * commits on the device, from the base the first unwritten keystroke was typed over, so writes
- * never overlap and the latest text always lands.
+ * predate a write still landing. Each keystroke's write starts as it is typed, never held behind
+ * one still running, so a mutation reaches the client at once: the client runs a device's writes
+ * in the order they were made and keeps each from its call (docs/spec/principles.yaml, NoLoss).
  */
 class Title(
     private val scope: CoroutineScope,
     private val edit: suspend (base: String?, next: String) -> Unit,
 ) {
-    private class Desired(val next: String, val base: String?, val since: Long)
-
     /** The base of a write that failed: the draft it was typed over is still unwritten. */
     private class Failed(val base: String?)
 
@@ -40,9 +39,11 @@ class Title(
 
     /** Told once every keystroke typed so far is committed or has failed. */
     var settled: (() -> Unit)? = null
-    private var desired: Desired? = null
     private var failed: Failed? = null
-    private var drain: Job? = null
+    private var writes = 0
+
+    /** Ends once every write started so far has resolved. */
+    private var last: Job? = null
 
     /** A keystroke: the field now shows [next]. */
     fun type(next: String) {
@@ -61,38 +62,41 @@ class Title(
 
     /** Returns once every keystroke typed so far is committed or has failed. */
     suspend fun settle() {
-        drain?.join()
+        last?.join()
     }
 
     private fun write(next: String, base: String?) {
         val from = failed?.base ?: base
         failed = null
         failure = null
-        val held = desired
-        desired = Desired(next, held?.base ?: from, held?.since ?: SystemClock.elapsedRealtimeNanos())
-        if (drain != null) return
+        writes++
         saving = true
-        drain = scope.launch { run() }
-    }
-
-    private suspend fun run() {
-        while (true) {
-            val job = desired ?: break
-            desired = null
-            try {
-                edit(job.base, job.next)
-                committed?.invoke(job.since)
+        val since = SystemClock.elapsedRealtimeNanos()
+        val before = last
+        // Undispatched, the edit runs on the caller's thread up to its first suspension, so writes
+        // reach the client in the order they were typed.
+        last = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val error = try {
+                edit(from, next)
+                null
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                desired = null
-                failed = Failed(job.base)
+                error
+            }
+            before?.join()
+            writes--
+            if (error == null) {
+                committed?.invoke(since)
+            } else {
+                if (failed == null) failed = Failed(from)
                 failure = describe(error)
             }
+            if (writes == 0) {
+                saving = false
+                settled?.invoke()
+            }
         }
-        drain = null
-        saving = false
-        settled?.invoke()
     }
 }
 

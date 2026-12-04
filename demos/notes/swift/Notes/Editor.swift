@@ -1160,14 +1160,16 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         let slot = parent ?? ""
         let after = last[slot] ?? (depth == 0 ? id : nil)
         let text = item["content"]?["text"]?.string ?? ""
-        guard
-          let made = await content.send("blocks:insert", [
-            "space": .string(content.space), "page": .string(content.page), "parent": parent.map(JSON.string) ?? .null,
-            "after": after.map(JSON.string) ?? .null, "type": .string(type),
-            "props": item["props"] ?? .object([:]), "text": .string(text),
-          ])
-        else { continue }
-        if case .array(let marks)? = item["content"]?["marks"], !marks.isEmpty {
+        var insert: [String: JSON] = [
+          "space": .string(content.space), "page": .string(content.page), "parent": parent.map(JSON.string) ?? .null,
+          "after": after.map(JSON.string) ?? .null, "type": .string(type),
+          "props": item["props"] ?? .object([:]), "text": .string(text),
+        ]
+        let marks: [JSON]
+        if case .array(let held)? = item["content"]?["marks"] { marks = held } else { marks = [] }
+        if content.sealed { insert["marks"] = .array(marks) }
+        guard let made = await content.send("blocks:insert", insert) else { continue }
+        if !content.sealed, !marks.isEmpty {
           content.post("blocks:edit", ["id": .string(made), "content": .object(["text": .string(text), "marks": .array(marks)])])
         }
         last[slot] = made

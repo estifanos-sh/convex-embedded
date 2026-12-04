@@ -3,10 +3,12 @@ import { ConvexError, type Value } from "convex/values";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
-import * as local from "~local/blocks";
+import { cut, joined, stripped } from "~convex/lib/blocks";
 
 import type { Props } from "../../../lib/kinds";
-import type { Rich } from "../../../lib/rich";
+import { marked, scalarAt, typed, type Rich } from "../../../lib/rich";
+import { shown, Written, type Sealed } from "../../../lib/written";
+import { opened, type Block } from "./block";
 import type { Blocks, Place, Stored } from "./blocks";
 import { filePath } from "./upload";
 
@@ -19,28 +21,19 @@ function decodeUploaded(input: unknown): Id<"_storage"> | undefined {
   return named(storageId) ? storageId : undefined;
 }
 
-/** `local:split` answers the new block's id as a string, the one its `sealedSplit` wrote. */
-function block(id: string): id is BlockId {
-  return id !== "";
-}
-
 function named(id: unknown): id is Id<"_storage"> {
   return typeof id === "string" && id !== "";
 }
 
 /**
- * A private space's blocks: the text math runs in a `local/blocks.ts` action over the plaintext
- * only a member's device opens, which writes the result through a `blocks:sealed*` mutation whose
- * call seals it (docs/spec/fields/sealed.yaml, Call). Two writers of one private block race: the
- * head run decides, and the loser keeps a `rejected` revision.
+ * A private space's blocks: the editor runs the text math over the plaintext it shows, and each
+ * intent writes what it computed through one `blocks:sealed*` mutation, whose call seals it
+ * (docs/spec/fields/sealed.yaml, Call), so the client orders and keeps every write from its call,
+ * as a shared block's keystroke is kept ({@link Written}). Two writers of one private block race:
+ * the head run decides, and the loser keeps a `rejected` revision.
  */
 export class SealedBlocks implements Blocks {
-  /**
-   * The last action called: each reads the block's plaintext and writes what it computed, so the
-   * next starts once it ends, or two would compute on one read and the later write drop the
-   * earlier's. A client orders mutations, not actions.
-   */
-  #last: Promise<unknown> = Promise.resolve();
+  readonly #written = new Written();
 
   constructor(
     private readonly client: ConvexEmbeddedClient,
@@ -48,37 +41,52 @@ export class SealedBlocks implements Blocks {
     private readonly page: Id<"pages">,
   ) {}
 
-  #after<T>(call: () => Promise<T>): Promise<T> {
-    const run = this.#last.then(call, call);
-    this.#last = run;
-    return run;
+  /** `block`'s type and value, its marks laid onto `text`. */
+  #value(block: Block, text: string): Sealed {
+    const { row } = block;
+    const read = this.#written.value(block.key, { type: row.type, value: opened(row) });
+    return { type: read.type, value: { ...read.value, content: shown(read.value.content, text) } };
   }
 
-  type(id: BlockId, base: string | undefined, next: string): Promise<unknown> {
-    return this.#after(() =>
-      this.client.action(local.type, {
-        space: this.space,
-        id,
-        text: next,
-        ...(base === undefined ? {} : { base }),
-      }),
+  #write(block: Block, sealed: Sealed): Promise<unknown> {
+    const { space } = this;
+    const { type, value } = sealed;
+    return this.#written.write(
+      block.key,
+      sealed,
+      this.client.mutation(api.blocks.sealedWrite, { space, id: block.id, type, sealed: value }),
     );
   }
 
-  mark(id: BlockId, base: string, from: number, to: number, key: string, value: Value) {
-    return this.#after(() =>
-      this.client.action(local.mark, { space: this.space, id, base, from, to, key, value }),
-    );
+  type(block: Block, base: string | undefined, next: string): Promise<unknown> {
+    const { type, value } = this.#value(block, base ?? next);
+    return this.#write(block, {
+      type,
+      value: { ...value, content: typed(value.content, base, next) },
+    });
   }
 
-  set(id: BlockId, type: string, props: Props): Promise<unknown> {
-    return this.#after(() => this.client.action(local.set, { space: this.space, id, type, props }));
+  mark(block: Block, base: string, from: number, to: number, key: string, mark: Value) {
+    const { type, value } = this.#value(block, base);
+    const { text, marks } = value.content;
+    const [start = 0, end = 0] = [from, to].map((at) => scalarAt(text, at));
+    return this.#write(block, {
+      type,
+      value: { ...value, content: { text, marks: marked(marks, start, end, key, mark) } },
+    });
   }
 
-  convert(id: BlockId, type: string, props: Props, strip: string): Promise<unknown> {
-    return this.#after(() =>
-      this.client.action(local.convert, { space: this.space, id, type, props, strip }),
-    );
+  set(block: Block, type: string, props: Props): Promise<unknown> {
+    const { value } = this.#value(block, block.text);
+    return this.#write(block, { type, value: { ...value, props } });
+  }
+
+  convert(block: Block, type: string, props: Props, strip: string): Promise<unknown> {
+    const { content } = this.#value(block, block.text).value;
+    return this.#write(block, {
+      type,
+      value: { content: stripped(content, strip) ?? content, props },
+    });
   }
 
   insert(place: Place, type: string, props: Props, content: Rich): Promise<BlockId> {
@@ -94,20 +102,46 @@ export class SealedBlocks implements Blocks {
   }
 
   async split(
-    id: BlockId,
+    block: Block,
     at: number,
     next: { type: string; props: Props },
     base: string,
   ): Promise<BlockId> {
-    const created = await this.#after(() =>
-      this.client.action(local.split, { space: this.space, id, at, next, base }),
+    const { space } = this;
+    const { type, value } = this.#value(block, base);
+    const { head, tail } = cut(value.content, at, base);
+    const kept = { type, value: { ...value, content: head } };
+    return await this.#written.write(
+      block.key,
+      kept,
+      this.client.mutation(api.blocks.sealedSplit, {
+        space,
+        id: block.id,
+        type: next.type,
+        head: kept.value,
+        tail: { content: tail, props: next.props },
+      }),
     );
-    if (!block(created)) throw new ConvexError({ code: "NOT_SPLIT", id });
-    return created;
   }
 
-  merge(id: BlockId, into: BlockId): Promise<unknown> {
-    return this.#after(() => this.client.action(local.merge, { space: this.space, id, into }));
+  merge(block: Block, into: Block): Promise<unknown> {
+    const { space } = this;
+    const { content } = this.#value(block, block.text).value;
+    const target = this.#value(into, into.text);
+    const joins = {
+      type: target.type,
+      value: { ...target.value, content: joined(target.value.content, content) },
+    };
+    return this.#written.write(
+      into.key,
+      joins,
+      this.client.mutation(api.blocks.sealedMerge, {
+        space,
+        id: block.id,
+        into: into.id,
+        sealed: joins.value,
+      }),
+    );
   }
 
   indent(id: BlockId): Promise<unknown> {

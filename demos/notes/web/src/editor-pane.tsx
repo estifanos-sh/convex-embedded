@@ -40,7 +40,7 @@ export interface EditorPaneHandle {
 
 interface EditorPaneProps {
   space: Id<"spaces">;
-  /** A private space's blocks are sealed: they are written through `local/blocks.ts`. */
+  /** A private space's blocks are sealed: the editor writes each value whole ({@link SealedBlocks}). */
   sealed: boolean;
   documentId: Id<"pages">;
   empty: ReactElement;

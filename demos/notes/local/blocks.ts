@@ -5,11 +5,13 @@ import { local } from "../convex/_embedded/local.js";
 import { cut, joined, stripped } from "../convex/lib/blocks.js";
 import { mapped, marked, scalarAt, typed, type Mark, type Rich } from "../lib/rich.js";
 
-// A private space's block editing: each action reads the block's plaintext, which only a member's
-// device opens, computes with the text math `convex/blocks.ts` runs on a shared block
-// (`convex/lib/blocks.ts`), and stores the result through a `blocks:sealed*` mutation, whose call
-// seals it (docs/spec/fields/sealed.yaml, Call). A shared block's keystroke is one mutation; a
-// private one's is this action's read and that mutation, which the head run decides.
+// A private space's block editing in the Swift and Android demos: each action reads the block's
+// plaintext, which only a member's device opens, computes with the text math `convex/blocks.ts`
+// runs on a shared block (`convex/lib/blocks.ts`), and stores the result through a `blocks:sealed*`
+// mutation, whose call seals it (docs/spec/fields/sealed.yaml, Call). A shared block's keystroke
+// is one mutation; a private one's is this action's read and that mutation, which the head run
+// decides. The web and Expo editors compute the value over the plaintext they show and call the
+// mutation themselves, so the client keeps each write from its call.
 
 type Plain = { content: Rich; props: Record<string, Value> };
 

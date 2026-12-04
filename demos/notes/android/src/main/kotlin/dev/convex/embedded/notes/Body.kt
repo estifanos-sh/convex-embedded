@@ -178,12 +178,14 @@ class Body(
             private set
         val field = TextFieldState()
 
-        /** The block's text as written: each keystroke one `blocks:type` from what the field showed, the latest text winning. */
+        /**
+         * The block's text as written: each keystroke one `blocks:type` from what the field showed,
+         * handed to the client as it is typed; a private block's one `local/blocks:type` action,
+         * which reads the plaintext and writes what it computes, so it runs after the intents before it.
+         */
         val title = Title(scope) { base, next ->
             val args = mapOf("id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap())
-            serial.withLock {
-                if (private) call<Unit?>("local/blocks:type", args + ("space" to space)) else call<Unit?>("blocks:type", args)
-            }
+            if (private) serial.withLock { call<Unit?>("local/blocks:type", args + ("space" to space)) } else call<Unit?>("blocks:type", args)
         }
 
         /** What the field showed when the row was last laid into it: a row equal to it is not news. */

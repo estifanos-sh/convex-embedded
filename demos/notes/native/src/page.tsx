@@ -403,6 +403,7 @@ function TitleField({ body, held, editable }: { body: Body; held: Held; editable
     () => title.draft,
   );
   const failing = useSyncExternalStore(failed.subscribe, failed.get);
+  const ahead = useSyncExternalStore(body.ahead.subscribe, body.ahead.get);
   return (
     <>
       <TextInput
@@ -411,12 +412,16 @@ function TitleField({ body, held, editable }: { body: Body; held: Held; editable
         cursorColor={colors.accent.base}
         editable={editable}
         multiline
+        onBlur={() => body.blurred()}
         onChangeText={(next) => {
-          if (next.startsWith(title.draft) && body.hold(next.slice(title.draft.length))) return;
+          if (body.hold(title.draft, next)) return;
           failed.write(false);
           title.type(next).catch(() => failed.write(true));
         }}
-        onFocus={() => body.release()}
+        onFocus={() => {
+          const kept = body.release();
+          if (kept !== "") title.type(title.draft + kept).catch(() => failed.write(true));
+        }}
         onSubmitEditing={() => body.start()}
         placeholder="Untitled"
         placeholderTextColor={colors.content.tertiary}
@@ -425,7 +430,7 @@ function TitleField({ body, held, editable }: { body: Body; held: Held; editable
         submitBehavior="submit"
         style={styles.title}
         underlineColorAndroid="transparent"
-        value={draft}
+        value={draft + ahead}
       />
       {failing ? (
         <Banner
