@@ -87,6 +87,16 @@ impl Core {
         Ok(counts)
     }
 
+    /// Hands the store to `work` between turns, for a gate that plays a session's links itself
+    /// (frames sent and placed) as the link machine would.
+    #[cfg(feature = "counters")]
+    pub fn store_held(
+        &self,
+        work: &mut dyn FnMut(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
+    ) -> Result<(), storage::StorageError> {
+        work(&self.store)
+    }
+
     /// The key buffers the store keeps between operations, and the bytes they hold, which the
     /// scale gates count.
     #[cfg(feature = "counters")]
