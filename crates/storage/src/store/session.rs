@@ -1133,7 +1133,7 @@ impl Txn<'_> {
             for (at, frame) in frames.iter().enumerate() {
                 let prior = priors.get(&(frame.author, frame.turn())).copied();
                 let signature = signatures.get(at).copied();
-                if self.session_frame_place(
+                if let Some(ready) = self.session_frame_place(
                     &mut head,
                     &mut rows,
                     &mut placed,
@@ -1141,7 +1141,7 @@ impl Txn<'_> {
                     (prior, signature),
                 )? {
                     if !frame.fields.is_empty() {
-                        fielded.push(frame);
+                        fielded.push((frame, ready));
                     }
                     if !frame.held.is_empty() {
                         holding.push(frame);
@@ -1192,7 +1192,8 @@ impl Txn<'_> {
     /// Skips a frame only where the member holds it, so an author's frames reaching it out of
     /// counter order each place; one held whose chain differs from the arriving one's is forked,
     /// unless this member authored the one it holds (docs/spec/sync/peers.yaml, Signed). Answers
-    /// whether it placed the frame, with the author's signature beside it.
+    /// the rows its writes placed on now, the frame held with the author's signature beside it,
+    /// or none where it skipped the frame.
     fn session_frame_place(
         &self,
         head: &mut Head,
@@ -1200,7 +1201,7 @@ impl Txn<'_> {
         placed: &mut Placed,
         frame: &Frame,
         (given, signature): (Option<Prior>, Option<Signature>),
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let identity = self.identity_key.read();
         let prior = match given {
             Some(prior) => Some(prior),
@@ -1229,11 +1230,11 @@ impl Txn<'_> {
             if forked && frame.author != head.me {
                 placed.forked.push((frame.author, frame.turn()));
             }
-            return Ok(false);
+            return Ok(None);
         }
         if frame.author == head.me {
             placed.skipped += 1;
-            return Ok(false);
+            return Ok(None);
         }
         self.driver.keys(&mut |keys| {
             keys.session_frame_write(&identity, frame, None, prior, &mut |_| signature)
@@ -1241,6 +1242,147 @@ impl Txn<'_> {
         })?;
         head.stamp = head.stamp.max(frame.stamp);
         placed.frames += 1;
+        drop(identity);
+        let mut ready = Vec::new();
+        for row in touched(frame) {
+            if self.session_row_ready(frame, (&row.0, &row.1))? {
+                ready.push(row);
+            } else {
+                placed.waits += 1;
+            }
+        }
+        self.session_images_place(rows, placed, frame, &ready)?;
+        Ok(Some(ready))
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: whether `frame`'s writes to `row` place now: its
+    /// author's frame before it on the row placed, one seek (`lean/Embedded/Snapshot.lean`,
+    /// `chained_iff`), and each field row it writes there files. Else the frame waits on the row,
+    /// on the first field row it cannot file where its author's frame before it placed, so a
+    /// frame writing only plain fields waits on nothing but that frame (`plain_at_once`).
+    fn session_row_ready(&self, frame: &Frame, row: (&str, &str)) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        let (author, turn) = (frame.author, frame.turn());
+        let behind = self.driver.keys(&mut |keys| {
+            keys.session_row_next(&identity, author, row, (turn, lsm::Order::Desc))
+        })?;
+        drop(identity);
+        let lacks = match behind {
+            Some(_) => None,
+            None => match self.fields_lacks(frame, row)? {
+                None => return Ok(true),
+                lacks => lacks,
+            },
+        };
+        if let Some((place, wait)) = lacks {
+            self.fields_waits(&place, wait, (author, turn))?;
+        }
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.session_row_wait_write(&identity, author, row, turn))?;
+        Ok(false)
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: a wait `frame`'s writes to `row` stood on moved, so they
+    /// place, in their own commit, where they still wait, their author's frame before them on the
+    /// row placed and each field row they write there files; their author's next frame waiting on
+    /// the row is tried in turn (`lean/Embedded/Snapshot.lean`, `turned_prefix`).
+    pub(in crate::store) fn session_row_retry(
+        &self,
+        (author, turn): (u32, Turn),
+        row: (&str, &str),
+        woken: &mut super::fields::Woken,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let (waits, behind) = self.driver.keys(&mut |keys| {
+            Ok((
+                keys.session_row_waits(&identity, author, row, turn)?,
+                keys.session_row_next(&identity, author, row, (turn, lsm::Order::Desc))?,
+            ))
+        })?;
+        if !waits || behind.is_some() {
+            return Ok(());
+        }
+        let Some(frame) = self
+            .driver
+            .keys(&mut |keys| keys.session_frame(&identity, author, turn))?
+        else {
+            return self
+                .driver
+                .keys(&mut |keys| keys.session_row_wait_delete(&identity, author, row, turn));
+        };
+        drop(identity);
+        if let Some((place, wait)) = self.fields_lacks(&frame, row)? {
+            return self.fields_waits(&place, wait, (author, turn));
+        }
+        self.session_row_placed(&frame, row, woken)
+    }
+
+    /// `frame`'s writes to `row`, which waited, placed: its plain values in a commit of their own
+    /// and its field rows filed, and its author's next frame waiting on the row tried.
+    fn session_row_placed(
+        &self,
+        frame: &Frame,
+        row: (&str, &str),
+        woken: &mut super::fields::Woken,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let (author, turn) = (frame.author, frame.turn());
+        let next = self.driver.keys(&mut |keys| {
+            keys.session_row_wait_delete(&identity, author, row, turn)?;
+            keys.session_row_next(&identity, author, row, (turn, lsm::Order::Asc))
+        })?;
+        drop(identity);
+        let owned = (row.0.to_owned(), row.1.to_owned());
+        let mut rows = Rows::default();
+        let mut placed = Placed::default();
+        self.session_images_place(&mut rows, &mut placed, frame, std::slice::from_ref(&owned))?;
+        if let Some(commit) = self.session_commit(rows)? {
+            woken.commits.push(commit);
+            woken.rows.push(owned.clone());
+        }
+        self.fields_row_file(frame, row, woken)?;
+        if let Some(next) = next {
+            woken.parts.push_back(((author, next), owned));
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: `frame`'s record was rejected, so its writes waiting
+    /// on each row never place, and its author's next frame waiting there is tried.
+    fn session_row_dropped(
+        &self,
+        frame: &Frame,
+        woken: &mut super::fields::Woken,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let (author, turn) = (frame.author, frame.turn());
+        for row in touched(frame) {
+            let next = self.driver.keys(&mut |keys| {
+                if !keys.session_row_waits(&identity, author, (&row.0, &row.1), turn)? {
+                    return Ok(None);
+                }
+                keys.session_row_wait_delete(&identity, author, (&row.0, &row.1), turn)?;
+                keys.session_row_next(&identity, author, (&row.0, &row.1), (turn, lsm::Order::Asc))
+            })?;
+            if let Some(next) = next {
+                woken.parts.push_back(((author, next), row));
+            }
+        }
+        Ok(())
+    }
+
+    /// `frame`'s plain writes to each of `ready`, staged in `rows`.
+    fn session_images_place(
+        &self,
+        rows: &mut Rows,
+        placed: &mut Placed,
+        frame: &Frame,
+        ready: &[(String, String)],
+    ) -> Result<(), StorageError> {
+        if ready.is_empty() {
+            return Ok(());
+        }
         let order = Rank {
             stamp: frame.stamp,
             author: frame.author,
@@ -1248,6 +1390,13 @@ impl Txn<'_> {
         };
         let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
         for (at, image) in frame.images.iter().enumerate() {
+            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+            if !ready
+                .iter()
+                .any(|(ready_table, ready_row)| ready_table == table && ready_row == row_id)
+            {
+                continue;
+            }
             match image {
                 Image::Deleted { table, row_id } => {
                     self.session_delete_place(rows, order, table, row_id)?;
@@ -1272,7 +1421,7 @@ impl Txn<'_> {
                 }
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// A delete is final: the row's cell names it, and what the row held before the session's
@@ -1580,6 +1729,8 @@ impl Txn<'_> {
                 return self.session_reverted(&frame);
             }
             self.fields_rejected(&frame)?;
+            let mut woken = super::fields::Woken::default();
+            self.session_row_dropped(&frame, &mut woken)?;
             let identity = self.identity_key.read();
             let mut rows = Rows::default();
             let mut seen = BTreeSet::new();
@@ -1629,7 +1780,10 @@ impl Txn<'_> {
                     })?;
                 }
             }
-            self.session_commit(rows)
+            drop(identity);
+            let commit = self.session_commit(rows)?;
+            self.fields_woken(&mut woken)?;
+            Ok(commit.or_else(|| woken.commits.pop()))
         })
     }
 
@@ -2125,4 +2279,23 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.session_cell(&identity, table, id, ROW))?;
         Ok(cell.is_some_and(|cell| cell.did == Did::Deleted))
     }
+}
+
+/// The rows `frame` writes, plain or field-log, each once, in the order it first names them.
+fn touched(frame: &Frame) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let images = frame.images.iter().map(|image| {
+        let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+        (table, row_id)
+    });
+    let fields = frame
+        .fields
+        .iter()
+        .map(|field| (&field.table, &field.row_id));
+    for (table, row) in images.chain(fields) {
+        if !rows.iter().any(|(named, id)| named == table && id == row) {
+            rows.push((table.clone(), row.clone()));
+        }
+    }
+    rows
 }

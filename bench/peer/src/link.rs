@@ -17,6 +17,11 @@
 //!   more under its fresh writer (docs/spec/sync/reclaim.yaml, Fresh): the row holds when the
 //!   session's walk of the queue names each record by the frame its commit wrote, the retired
 //!   writer's under its own draw (docs/spec/sync/peers.yaml, Stamp).
+//! - `placed [dir]`: offline, author 3's frame writing a row's title beside a text row the member
+//!   cannot file yet, then its plain-only frame writing the title again, and another author's
+//!   plain-only frame (docs/spec/sync/peers.yaml, Placed; `lean/Embedded/Snapshot.lean`,
+//!   `chained_iff`, `plain_at_once`, `alone_torn`): held when the second shows only once the
+//!   first has and the other author's shows on arrival.
 //! - `slots`: a held field's session writers and the device's own retired ones taking indexes
 //!   from the top of one space at 1,000 and 10,000 writers, one in three retired ones leaving
 //!   (docs/spec/sync/peers.yaml, Indexed): each takes the highest index none holds, found in one
@@ -517,6 +522,156 @@ fn fresh(dir: &Path) -> Result<bool, StorageError> {
         "link fresh: {walked} queued records walked, {misframed} named by another record's frame, {frames} frames held (4 walked, 0 named by another's, 4 held is the law)"
     );
     Ok(walked == 4 && misframed == 0 && frames == 4)
+}
+
+/// A text row: its writer's byte, its counter and its frontier's `(writer, counter)` entries.
+type Body = (u8, u64, Vec<(u8, u64)>);
+
+/// A frame of `author` at `counter`, stamped `stamp`, writing the fixture's row: `plain` its plain fields, `body`
+/// its field-log row of the text `body` (its writer, counter and frontier), inserting the row
+/// where `insert`.
+fn row_frame(
+    (author, counter, stamp): (u32, u64, u64),
+    insert: bool,
+    plain: &[(&str, &str)],
+    body: Option<Body>,
+) -> storage::push::Frame {
+    use bench_trace::fixture::device::{FIELD, TABLE};
+    let row_id = bench_trace::fixture::minted(TABLE, 0);
+    let mut value = value::Object::new();
+    for (name, text) in plain {
+        value.insert(*name, value::Value::String((*text).to_owned()));
+    }
+    let fields = body
+        .map(|(writer, at, frontier)| {
+            let row = sequence::fold::Row {
+                writer: sequence::Writer([writer; sequence::WRITER]),
+                counter: at,
+                stamp: 0,
+                frontier: sequence::fold::Frontier::new(
+                    frontier
+                        .into_iter()
+                        .map(|(by, at)| (sequence::Writer([by; sequence::WRITER]), at))
+                        .collect(),
+                ),
+                ops: Vec::new(),
+            };
+            storage::push::FieldRow {
+                table: TABLE.to_owned(),
+                row_id: row_id.clone(),
+                field: FIELD.to_owned(),
+                row: row.encode(),
+                digest: String::new(),
+                argument: None,
+                expected: None,
+            }
+        })
+        .into_iter()
+        .collect();
+    storage::push::Frame {
+        author,
+        draw: 0,
+        counter,
+        push: counter - 1,
+        stamp,
+        needs: Vec::new(),
+        inserts: if insert {
+            vec![storage::push::Insert {
+                table: TABLE.to_owned(),
+                local_id: row_id.clone(),
+            }]
+        } else {
+            Vec::new()
+        },
+        fields,
+        held: Vec::new(),
+        writer: None,
+        succeeds: None,
+        images: if plain.is_empty() {
+            Vec::new()
+        } else {
+            vec![storage::push::Image::Value {
+                table: TABLE.to_owned(),
+                row_id,
+                value: value::Value::Object(value),
+                collaborative: Vec::new(),
+                creation_time: 1.0,
+            }]
+        },
+        unset: Vec::new(),
+    }
+}
+
+/// The fixture row's plain field `name` as member 2 shows it.
+fn shown(store: &EmbeddedStore, name: &str) -> Result<Option<String>, StorageError> {
+    use bench_trace::fixture::device::TABLE;
+    let row_id = bench_trace::fixture::minted(TABLE, 0);
+    Ok(match store.doc().image(TABLE, &row_id)? {
+        Some(value::Value::Object(row)) => match row.get(name) {
+            Some(value::Value::String(text)) => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// docs/spec/sync/peers.yaml, Placed (`lean/Embedded/Snapshot.lean`, `chained_iff`,
+/// `placed_closed`, `plain_at_once`, `alone_torn`): offline, member 2 places author 4's insert
+/// of the row with its text's row `(X, 1)`; author 3's frame 1 setting the title `one` beside a
+/// text row naming `(X, 2)`, which the member lacks; author 3's frame 2 setting the title `two`
+/// alone; author 5's plain-only frame setting `status`; then author 4's frame carrying `(X, 2)`.
+/// Held when frame 2 shows only once frame 1 has, each step one state per writer, and author 5's
+/// frame shows on arrival.
+fn placed(dir: &Path) -> Result<bool, StorageError> {
+    let path = dir.join("placed");
+    std::fs::remove_dir_all(&path).ok();
+    std::fs::create_dir_all(dir).map_err(|error| failed(&error.to_string()))?;
+    let path = path.to_string_lossy().into_owned();
+    let inputs = Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", [2; 32], KEY, inputs.now)?;
+    store
+        .migration()
+        .prepare(&bench_trace::fixture::device::schema())?;
+    store.session().open(2)?;
+    let mut counts = Vec::new();
+    let mut place = |frame: storage::push::Frame| -> Result<(), StorageError> {
+        let placed = store.session().place(&[frame], &[], &[])?;
+        counts.push((placed.frames, placed.waits, placed.fields));
+        Ok(())
+    };
+    place(row_frame(
+        (4, 1, 1),
+        true,
+        &[("title", "zero")],
+        Some((4, 1, Vec::new())),
+    ))?;
+    place(row_frame(
+        (3, 1, 2),
+        false,
+        &[("title", "one")],
+        Some((3, 1, vec![(4, 2)])),
+    ))?;
+    let first = shown(&store, "title")?;
+    place(row_frame((3, 2, 3), false, &[("title", "two")], None))?;
+    let second = shown(&store, "title")?;
+    place(row_frame((5, 1, 4), false, &[("status", "five")], None))?;
+    let at_once = shown(&store, "status")?;
+    place(row_frame((4, 2, 5), false, &[], Some((4, 2, vec![(4, 1)]))))?;
+    let last = shown(&store, "title")?;
+    let torn = first.as_deref() == Some("one") || second.as_deref() == Some("two");
+    println!(
+        "link placed: title {first:?} after author 3's frame 1 waits on (X, 2), {second:?} after its plain-only frame 2 ({}), status {at_once:?} on author 5's plain-only frame's arrival, title {last:?} once (X, 2) lands; (frames, waits, field rows filed) a placement {counts:?} (\"zero\", \"zero\", \"five\", \"two\" is the law)",
+        if torn {
+            "torn: author 3's title shows while frame 1's text row waits"
+        } else {
+            "behind frame 1"
+        }
+    );
+    Ok(first.as_deref() == Some("zero")
+        && !torn
+        && second.as_deref() == Some("zero")
+        && at_once.as_deref() == Some("five")
+        && last.as_deref() == Some("two"))
 }
 
 /// docs/spec/sync/peers.yaml, Indexed: `n` writers taking indexes, member 2's later writers and
@@ -1186,6 +1341,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("waiting") => waiting(&dir(1)),
         Some("lost") => lost(&dir(1)),
         Some("fresh") => fresh(&dir(1)),
+        Some("placed") => placed(&dir(1)),
         Some("slots") => slots(),
         Some("spent") => spent(),
         Some("hostile") => hostile(&dir(1)),

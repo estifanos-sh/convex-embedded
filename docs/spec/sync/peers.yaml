@@ -87,7 +87,17 @@ Placed:
     any order cost what they file. A field the member has not landed waits for its landing, unless
     the frame inserts its row or the member's row holds none of it (fields/disclosure.yaml, Absent);
     a dot the member holds placed, fed, settled or spent is skipped, and the feed's later rows of it
-    settle, replace or refuse it as they do an own pending row. A frame is
+    settle, replace or refuse it as they do an own pending row. A frame's writes to one row, its
+    plain fields and its field-log rows there, place whole in one commit, once each of those rows
+    files and once the author's immediately preceding frame touching the row has placed, been
+    released by the feed's landing, rejected or dropped as superseded: one lookup of the author's
+    last frame waiting on the row, so an author's frames place on a row in turn order and the row
+    holds one state per writer whatever each waits on (`lean/Embedded/Snapshot.lean`,
+    `chained_iff`, `turned_prefix`, `turned_ends`, `placed_closed`, `alone_torn`). A frame names
+    frontiers only for the fields it writes, so a frame writing only plain fields waits on nothing
+    but that preceding frame and, where none waits, places on arrival, offline too
+    (`plain_at_once`); a rejected frame's writes still waiting never place, and its author's next
+    frame on the row is tried. A frame is
     skipped only where the member holds it, so an author's frames reaching it in any order each
     place; a row several members deleted keeps every delete on its row's own cell, ordered by rank,
     and stays deleted until each is retracted. An insert's row is filed under the id its author

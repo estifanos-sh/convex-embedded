@@ -30,46 +30,46 @@ enum Offered {
     Known,
 }
 
+/// What judging one frame row of a field found.
+enum Judged {
+    Waits(Wait),
+    Known,
+    /// It files over `meta`, the field started by it where `started`.
+    Files(Box<Meta>, bool),
+}
+
+/// What the waits that moved placed: the commits of the plain values each frame's writes to a row
+/// placed, those rows, the fields its rows filed in, and how many; the wakes and the frames'
+/// writes to a row still to try (docs/spec/sync/peers.yaml, Placed).
+#[derive(Default)]
+pub(in crate::store) struct Woken {
+    pub(in crate::store) commits: Vec<CommitResult>,
+    pub(in crate::store) rows: Vec<(String, String)>,
+    pub(in crate::store) moved: Vec<FieldPlace>,
+    pub(in crate::store) filed: usize,
+    wakes: Vec<(FieldPlace, Vec<Writer>, bool)>,
+    pub(in crate::store) parts: VecDeque<((u32, Turn), (String, String))>,
+}
+
 impl Txn<'_> {
-    /// docs/spec/sync/peers.yaml, Placed: files the field rows of `frames`, which this placement
-    /// placed, and renders each field it moved once.
+    /// docs/spec/sync/peers.yaml, Placed: files the field rows each of `frames` writes to the rows
+    /// its placement placed now, then everything the rows filed woke, and renders each field
+    /// that moved once.
     pub(in crate::store) fn fields_place(
         &self,
-        frames: &[&Frame],
+        frames: &[(&Frame, Vec<(String, String)>)],
         placed: &mut Placed,
     ) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        let mut moved: Vec<FieldPlace> = Vec::new();
-        for frame in frames {
-            for field in &frame.fields {
-                let place = (
-                    field.table.clone(),
-                    field.row_id.clone(),
-                    field.field.clone(),
-                );
-                let inserted = inserts(frame, &place);
-                match self.fields_offer(
-                    &place,
-                    (frame.author, frame.turn()),
-                    &field.row,
-                    inserted,
-                )? {
-                    Offered::Filed { writer, started } => {
-                        self.driver.keys(&mut |keys| {
-                            keys.session_author_write(&identity, &writer, authored(frame))
-                        })?;
-                        placed.fields += 1;
-                        placed.fields += self.fields_wake(&place, vec![writer], started)?;
-                        if !moved.contains(&place) {
-                            moved.push(place);
-                        }
-                    }
-                    Offered::Waits => placed.waits += 1,
-                    Offered::Known => {}
-                }
+        let mut woken = Woken::default();
+        for (frame, rows) in frames {
+            for row in rows {
+                self.fields_row_file(frame, (&row.0, &row.1), &mut woken)?;
             }
         }
-        for place in moved {
+        self.fields_woken(&mut woken)?;
+        placed.fields += woken.filed;
+        placed.rendered.append(&mut woken.rows);
+        for place in woken.moved {
             let kind = self.fields_kind(&place.0, &place.2)?;
             if !self.fields_render(&place, &kind)?.is_empty() {
                 placed.rendered.push((place.0, place.1));
@@ -79,25 +79,83 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// One frame's row of `place`, from `(author, counter)`: filed as its writer's pending row,
-    /// as an own pending row is (docs/spec/fields/merge.yaml, Pending), once every entry of its
-    /// frontier is known, its own writer's among them (Ready); else waiting on the first it
-    /// lacks. A field the member has not landed waits for its landing, unless the frame inserts
-    /// its row or the member's row holds none of it (docs/spec/fields/disclosure.yaml, Absent);
-    /// one it does not follow it follows from here on, as a write waiting on it does.
-    fn fields_offer(
+    /// Files each field row `frame` writes to `row`, which waits on nothing: a row that still
+    /// lacks one waits on it alone.
+    pub(in crate::store) fn fields_row_file(
+        &self,
+        frame: &Frame,
+        row: (&str, &str),
+        woken: &mut Woken,
+    ) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        for field in &frame.fields {
+            if (field.table.as_str(), field.row_id.as_str()) != row {
+                continue;
+            }
+            let place = (
+                field.table.clone(),
+                field.row_id.clone(),
+                field.field.clone(),
+            );
+            let inserted = inserts(frame, &place);
+            if let Offered::Filed { writer, started } =
+                self.fields_offer(&place, (frame.author, frame.turn()), &field.row, inserted)?
+            {
+                self.driver.keys(&mut |keys| {
+                    keys.session_author_write(&identity, &writer, authored(frame))
+                })?;
+                woken.filed += 1;
+                if !woken.moved.contains(&place) {
+                    woken.moved.push(place.clone());
+                }
+                woken.wakes.push((place, vec![writer], started));
+            }
+        }
+        Ok(())
+    }
+
+    /// The first field row `frame` writes to `row` that cannot file yet, with what it waits on.
+    pub(in crate::store) fn fields_lacks(
+        &self,
+        frame: &Frame,
+        row: (&str, &str),
+    ) -> Result<Option<(FieldPlace, Wait)>, StorageError> {
+        for field in &frame.fields {
+            if (field.table.as_str(), field.row_id.as_str()) != row {
+                continue;
+            }
+            let place = (
+                field.table.clone(),
+                field.row_id.clone(),
+                field.field.clone(),
+            );
+            let decoded = Row::decode(&field.row).map_err(|_| corrupt("a frame's field row"))?;
+            if let Judged::Waits(wait) =
+                self.fields_judge(&place, &decoded, inserts(frame, &place))?
+            {
+                return Ok(Some((place, wait)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// One frame's row of `place`: it files as its writer's pending row, as an own pending row
+    /// is (docs/spec/fields/merge.yaml, Pending), once every entry of its frontier is known, its
+    /// own writer's among them (Ready); else it waits on the first it lacks. A field the member
+    /// has not landed waits for its landing, unless the frame inserts its row or the member's row
+    /// holds none of it (docs/spec/fields/disclosure.yaml, Absent); one it does not follow it
+    /// follows from here on, as a write waiting on it does.
+    fn fields_judge(
         &self,
         place: &FieldPlace,
-        (author, counter): (u32, Turn),
-        bytes: &[u8],
+        row: &Row,
         inserted: bool,
-    ) -> Result<Offered, StorageError> {
+    ) -> Result<Judged, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let row = Row::decode(bytes).map_err(|_| corrupt("a frame's field row"))?;
         let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
         let started = stored.is_none();
-        let mut meta = match stored {
+        let meta = match stored {
             Some(meta) if meta.landed => meta,
             None if inserted || self.fields_held_absent(place)? => Meta {
                 landed: true,
@@ -107,7 +165,7 @@ impl Txn<'_> {
                 if stored.is_none() {
                     self.store().fields.lock().wanted.insert(place.clone());
                 }
-                return self.fields_waits(place, Wait::Landing, (author, counter));
+                return Ok(Judged::Waits(Wait::Landing));
             }
         };
         let (writer, dot) = (row.writer, row.counter);
@@ -115,11 +173,35 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.field_own_read(at, &writer, dot))?;
         if meta.known.get(&writer) >= dot || held.is_some() {
-            return Ok(Offered::Known);
+            return Ok(Judged::Known);
         }
-        if let Some((by, at_counter)) = lacked(&meta.known, &row) {
-            return self.fields_waits(place, Wait::Dot(by, at_counter), (author, counter));
-        }
+        Ok(match lacked(&meta.known, row) {
+            Some((by, at_counter)) => Judged::Waits(Wait::Dot(by, at_counter)),
+            None => Judged::Files(Box::new(meta), started),
+        })
+    }
+
+    /// One frame's row of `place`, from `(author, counter)`, filed as [`Self::fields_judge`]
+    /// finds it may be, or waiting on what it lacks.
+    fn fields_offer(
+        &self,
+        place: &FieldPlace,
+        (author, counter): (u32, Turn),
+        bytes: &[u8],
+        inserted: bool,
+    ) -> Result<Offered, StorageError> {
+        let row = Row::decode(bytes).map_err(|_| corrupt("a frame's field row"))?;
+        let (mut meta, started) = match self.fields_judge(place, &row, inserted)? {
+            Judged::Waits(wait) => {
+                self.fields_waits(place, wait, (author, counter))?;
+                return Ok(Offered::Waits);
+            }
+            Judged::Known => return Ok(Offered::Known),
+            Judged::Files(meta, started) => (*meta, started),
+        };
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let (writer, dot) = (row.writer, row.counter);
         let kind = self.fields_kind(&place.0, &place.2)?;
         self.fields_file(place, &kind, &mut meta, &Logged::Held(row), writer, dot)?;
         self.driver.keys(&mut |keys| {
@@ -129,17 +211,16 @@ impl Txn<'_> {
         Ok(Offered::Filed { writer, started })
     }
 
-    fn fields_waits(
+    pub(in crate::store) fn fields_waits(
         &self,
         place: &FieldPlace,
         wait: Wait,
         (author, counter): (u32, Turn),
-    ) -> Result<Offered, StorageError> {
+    ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         self.driver
-            .keys(&mut |keys| keys.session_wait_write(at, wait, author, counter))?;
-        Ok(Offered::Waits)
+            .keys(&mut |keys| keys.session_wait_write(at, wait, author, counter))
     }
 
     /// The member's row holds none of the optional field `place` names.
@@ -156,77 +237,59 @@ impl Txn<'_> {
                 .is_some_and(|doc| doc.get(place.2.as_str()).is_none()))
     }
 
-    /// Files each frame row of `place` that waited on what moved: its landing, or a dot of one
-    /// of `writers` it now knows. A row filed wakes the rows waiting on it in turn; one that
-    /// still lacks a row waits again on that one. Answers how many it filed.
-    pub(super) fn fields_wake(
-        &self,
-        place: &FieldPlace,
-        mut writers: Vec<Writer>,
-        landing: bool,
-    ) -> Result<usize, StorageError> {
+    /// Tries each frame whose wait moved: on a field's landing, or on a dot of a writer the field
+    /// now knows. A frame's writes to the row place whole once each of its field rows there files
+    /// and its author's frame before it on the row placed; one that still lacks a row waits again
+    /// on that one, and its rows filed wake the frames waiting on them in turn.
+    pub(in crate::store) fn fields_woken(&self, woken: &mut Woken) -> Result<(), StorageError> {
         let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        let mut queue: VecDeque<(u32, Turn)> = VecDeque::new();
-        if landing {
-            queue.extend(self.driver.keys(&mut |keys| keys.session_wake(at, None))?);
-        }
-        let mut filed = 0;
         loop {
-            let Some((author, counter)) = queue.pop_front() else {
-                let Some(writer) = writers.pop() else {
-                    return Ok(filed);
-                };
+            if let Some((frame, row)) = woken.parts.pop_front() {
+                self.session_row_retry(frame, (&row.0, &row.1), woken)?;
+                continue;
+            }
+            let Some((place, writers, landing)) = woken.wakes.pop() else {
+                return Ok(());
+            };
+            let at = at_place(&identity, &place);
+            let mut frames = Vec::new();
+            if landing {
+                frames.extend(self.driver.keys(&mut |keys| keys.session_wake(at, None))?);
+            }
+            for writer in writers {
                 let known = self
                     .driver
                     .keys(&mut |keys| keys.field_meta_read(at))?
                     .map_or_default(|meta| meta.known.get(&writer));
-                queue.extend(
+                frames.extend(
                     self.driver
                         .keys(&mut |keys| keys.session_wake(at, Some((writer, known))))?,
                 );
-                continue;
-            };
-            #[cfg(feature = "counters")]
-            self.store()
-                .woken
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let Some(frame) = self
-                .driver
-                .keys(&mut |keys| keys.session_frame(&identity, author, counter))?
-            else {
-                continue;
-            };
-            let Some(field) = frame.fields.iter().find(|field| {
-                field.table == place.0 && field.row_id == place.1 && field.field == place.2
-            }) else {
-                continue;
-            };
-            let inserted = inserts(&frame, place);
-            if let Offered::Filed { writer, started } =
-                self.fields_offer(place, (author, counter), &field.row, inserted)?
-            {
-                self.driver.keys(&mut |keys| {
-                    keys.session_author_write(&identity, &writer, authored(&frame))
-                })?;
-                filed += 1;
-                writers.push(writer);
-                if started {
-                    queue.extend(self.driver.keys(&mut |keys| keys.session_wake(at, None))?);
-                }
+            }
+            for frame in frames {
+                #[cfg(feature = "counters")]
+                self.store()
+                    .woken
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                woken
+                    .parts
+                    .push_back((frame, (place.0.clone(), place.1.clone())));
             }
         }
     }
 
     /// docs/spec/sync/peers.yaml, Placed: a feed moved `place` from `before` to `meta`, landing it
-    /// where `landing`; the frame rows waiting on what it brought are filed. Answers whether any
-    /// was, `meta` then written and read again by the caller.
+    /// where `landing`; the frames waiting on what it brought are tried, each one's writes to a row
+    /// placing whole, their commits joining `committed` and every other field they filed in
+    /// rendered. Answers whether any row of `place` filed, `meta` then written and read again by
+    /// the caller.
     pub(super) fn fields_risen(
         &self,
         place: &FieldPlace,
         before: &Frontier,
         meta: &Meta,
         landing: bool,
+        committed: &mut Vec<CommitResult>,
     ) -> Result<bool, StorageError> {
         if self.session_member()?.is_none() {
             return Ok(false);
@@ -245,7 +308,20 @@ impl Txn<'_> {
         let at = at_place(&identity, place);
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, meta))?;
-        Ok(self.fields_wake(place, risen, landing)? > 0)
+        let mut woken = Woken::default();
+        woken.wakes.push((place.clone(), risen, landing));
+        self.fields_woken(&mut woken)?;
+        committed.append(&mut woken.commits);
+        let mut own = false;
+        for moved in woken.moved {
+            if moved == *place {
+                own = true;
+                continue;
+            }
+            let kind = self.fields_kind(&moved.0, &moved.2)?;
+            committed.extend(self.fields_render(&moved, &kind)?);
+        }
+        Ok(own)
     }
 
     /// docs/spec/sync/peers.yaml, Return: `writer`'s row `counter` is answered here, so an own

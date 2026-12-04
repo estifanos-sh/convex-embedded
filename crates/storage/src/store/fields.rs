@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod placed;
 
+pub(in crate::store) use placed::Woken;
 pub(super) use placed::authored;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -2773,7 +2774,7 @@ impl Txn<'_> {
                     }
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                    self.fields_risen(place, &before, &meta, false)?;
+                    self.fields_risen(place, &before, &meta, false, &mut committed)?;
                     return Ok((Fed::Wait(counter), committed));
                 }
                 if !held.refused && !known_covers(&meta.known, row) {
@@ -2840,7 +2841,7 @@ impl Txn<'_> {
                     }
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                    self.fields_risen(place, &before, &meta, false)?;
+                    self.fields_risen(place, &before, &meta, false, &mut committed)?;
                     return Ok((Fed::Wait(counter), committed));
                 }
                 let logged = if held.refused {
@@ -2912,7 +2913,7 @@ impl Txn<'_> {
                 self.store().fields.lock().changed.insert(place.clone());
             }
         }
-        if meta.landed && self.fields_risen(place, &before, &meta, landing)? {
+        if meta.landed && self.fields_risen(place, &before, &meta, landing, &mut committed)? {
             moved = true;
             if let Some(risen) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? {
                 meta = risen;

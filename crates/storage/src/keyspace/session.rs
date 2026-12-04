@@ -33,6 +33,10 @@
 //!   writer's row filed pending since the last ask, asked of the log at the next link's open or
 //!   author's leaving the link set, so an ask costs the rows placed since the one before
 //!   (Principle 7).
+//! - rows: `[SessionRows][identity][table][row][author][draw][counter]` → nothing: a frame whose
+//!   writes to the row wait to place, on a field row it cannot file yet or on its author's
+//!   earlier frame on the row still waiting, so a frame looks up only the one before it
+//!   (docs/spec/sync/peers.yaml, Placed);
 //! - landed: `[SessionLanded][identity][field]` → nothing: a held field whose chunks landed in a
 //!   query set at or past the store's registration, so its gate stays open across a close and a
 //!   reopen (docs/spec/fields/conflicts.yaml, Front).
@@ -1019,6 +1023,89 @@ impl Keys<'_> {
             frames.push((author, turn));
         }
         Ok(frames)
+    }
+
+    fn row_key(
+        &self,
+        identity: &str,
+        author: u32,
+        (table, row): (&str, &str),
+    ) -> Result<Key, StorageError> {
+        Ok(self
+            .rowed(Table::SessionRows, identity, table, row)?
+            .ordinal(u64::from(author)))
+    }
+
+    /// Files `author`'s frame `turn` as waiting to place on the row (docs/spec/sync/peers.yaml,
+    /// Placed).
+    pub(crate) fn session_row_wait_write(
+        &mut self,
+        identity: &str,
+        author: u32,
+        row: (&str, &str),
+        turn: Turn,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .row_key(identity, author, row)?
+            .ordinal(turn.draw)
+            .ordinal(turn.counter)
+            .into_bytes();
+        self.write(key, Vec::new());
+        Ok(())
+    }
+
+    pub(crate) fn session_row_wait_delete(
+        &mut self,
+        identity: &str,
+        author: u32,
+        row: (&str, &str),
+        turn: Turn,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .row_key(identity, author, row)?
+            .ordinal(turn.draw)
+            .ordinal(turn.counter)
+            .into_bytes();
+        self.delete(key);
+        Ok(())
+    }
+
+    /// Whether `author`'s frame `turn` waits to place on the row.
+    pub(crate) fn session_row_waits(
+        &self,
+        identity: &str,
+        author: u32,
+        row: (&str, &str),
+        turn: Turn,
+    ) -> Result<bool, StorageError> {
+        let key = self
+            .row_key(identity, author, row)?
+            .ordinal(turn.draw)
+            .ordinal(turn.counter);
+        self.read_with(key, &mut |_| {})
+    }
+
+    /// `author`'s frame waiting to place on the row nearest `turn` in `order`, strictly past it:
+    /// one seek (`lean/Embedded/Snapshot.lean`, `chained_iff`).
+    pub(crate) fn session_row_next(
+        &self,
+        identity: &str,
+        author: u32,
+        row: (&str, &str),
+        (turn, order): (Turn, lsm::Order),
+    ) -> Result<Option<Turn>, StorageError> {
+        let prefix = self.row_key(identity, author, row)?;
+        let from = prefix
+            .clone()
+            .ordinal(turn.draw)
+            .ordinal(turn.counter)
+            .into_bytes();
+        let mut out = None;
+        self.range(prefix, Some(&from), order, 1, &mut |mut fields, _| {
+            out = Some(Turn::new(fields.ordinal()?, fields.ordinal()?));
+            Ok(false)
+        })?;
+        Ok(out)
     }
 
     fn ask_key(
