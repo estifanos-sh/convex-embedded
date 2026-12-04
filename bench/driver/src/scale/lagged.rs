@@ -239,7 +239,7 @@ fn pull(deployment: &mut Deployment) -> Result<(), String> {
     clippy::arc_with_non_send_sync,
     reason = "the store's held fields share their runs by `Rc`; a gate reaches its store on one thread"
 )]
-fn reopened(
+pub(super) fn reopened(
     deployment: Deployment,
     dir: &Path,
     name: &str,

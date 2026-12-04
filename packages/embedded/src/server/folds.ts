@@ -28,6 +28,7 @@ import type { Owned } from "../component/chunked/fold";
 import { type Framed, Patched } from "../component/chunked/patched";
 import type { Snap } from "../component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../component/chunked/version";
+import { ensureKind } from "../component/chunked/kind";
 import type { Doc } from "../component/server";
 import { hostedError } from "../lib/error";
 import { Trial } from "../component/chunked/trial";
@@ -82,6 +83,19 @@ interface Reading extends Omit<Holds, "seat"> {
 }
 
 type Query = GenericQueryCtx<GenericDataModel>;
+
+type HoldArgs = FunctionArgs<EmbeddedComponent["chunks"]["hold"]>;
+type Tried = HoldArgs["fields"][number][number];
+/** A row a call hands its run, as the run reads it ({@link Stale}). */
+interface HandedRow {
+  readonly table: string;
+  readonly rowId: string;
+  readonly row: GenericDocument | null;
+}
+/** {@link Holding}: a run's trial as it crosses from its call ({@link Folds.crossing}). */
+type Handoff = Omit<HoldArgs, "fields"> & {
+  fields: (Omit<Tried, "value"> & { value?: Value; handed?: true })[][];
+};
 
 const MODULE = `${Transport.MODULE}/_settle`;
 /** A version entry as the fold writes one, by its size: a counter and 8 random bytes in hex. */
@@ -755,6 +769,50 @@ export class Folds {
         ? thrown
         : hostedError("EMBEDDED_INVARIANT", "a held field's trial answered no trial");
     return tried;
+  }
+
+  /** {@link Holding}: `trial` as a call hands it to the run of `rows`: a field whose value the row
+   * the run is handed holds already is named `handed`, its value crossing once, in that row. */
+  static crossing(this: void, trial: HoldArgs, rows: readonly HandedRow[]): Handoff {
+    const handed = Folds.#handed(rows);
+    return {
+      ...trial,
+      fields: trial.fields.map((page) =>
+        page.map(({ value, ...field }) => {
+          const row = handed.get(`${field.table}\u0000${field.rowId}`);
+          return row !== undefined &&
+            row !== null &&
+            digest(valueOf(row, field.name, ensureKind(field.kind))) === digest(value)
+            ? { ...field, handed: true as const }
+            : { ...field, value };
+        }),
+      ),
+    };
+  }
+
+  /** {@link Holding}: the trial a run was handed beside `rows`, each `handed` field's value read
+   * from its row there ({@link Folds.crossing}). */
+  static crossed(this: void, trial: Handoff, rows: readonly HandedRow[]): HoldArgs {
+    const handed = Folds.#handed(rows);
+    return {
+      ...trial,
+      fields: trial.fields.map((page) =>
+        page.map(({ handed: named, value, ...field }) => {
+          if (named !== true) return { ...field, value };
+          const row = handed.get(`${field.table}\u0000${field.rowId}`);
+          if (row === undefined || row === null)
+            throw hostedError("EMBEDDED_INVARIANT", "a trial named a row its run was not handed");
+          return { ...field, value: valueOf(row, field.name, ensureKind(field.kind)) };
+        }),
+      ),
+    };
+  }
+
+  static #handed(
+    this: void,
+    rows: readonly HandedRow[],
+  ): ReadonlyMap<string, GenericDocument | null> {
+    return new Map(rows.map(({ table, rowId, row }) => [`${table}\u0000${rowId}`, row]));
   }
 
   /** {@link Replay}: how each of `holding`'s rows stands before the push patches it

@@ -823,7 +823,8 @@ Holding:
     (`lean/Embedded/Snapshot.lean`, `call_holds`, `rendered_tried`; untried, `untried_torn`;
     tried with more than commit, `parted_torn`). The trial is the hold of each such row, every
     held field of it with the call's records of it and the run's own as authored, in a nested call
-    that throws what it found so it rolls back whole. A run of several records makes it once, after
+    that throws what it found so it rolls back whole; a field's value crosses from the call to the
+    run once, in the row the run is handed where that row holds it, the trial naming it there. A run of several records makes it once, after
     its records ran and before it ends, with the records it commits, and a trial that does not
     hold throws the run back whole, the call running half as many again; so a call's records share
     its runs and its trials, one a run (`per_run_applies`; a trial a record, re-folding the call's
@@ -848,11 +849,16 @@ Holding:
     each round's backlog is only what other writers logged since the last, and a row written
     faster than its settle folds refuses the record, a refusal plain Convex does not make, which the
     common case (a backlog within one slice and no narrowing) never takes. The device holds the
-    wait in memory: a driver restarted sends the record at once and is answered `held` afresh. Two
-    gaps stand: the trial holds back none of what the record's run writes after it (`keep` 0), so
-    the hold at the call's end, holding that back, can find less room than the trial did and log
-    the record's rows for the settle; and a record whose judge corrects it folds at the end other
-    ops than the trial folded. The push writes the row's value and version
+    wait in memory: a driver restarted sends the record at once and is answered `held` afresh. The
+    trial holds back none of what the call writes after it (`keep` 0), so the hold at the call's
+    end, holding that back, can find less room than the trial did and log the call's rows for the
+    settle, which folds the same rows in the same order: room decides where a fold commits, never a
+    record's verdict (`lean/Embedded/Snapshot.lean`, `room_never_flips`). A record whose judge
+    corrects it folds at the end other ops than the trial folded, whose verdict does not carry over
+    (`authored_apart`); its ops render, on the state the fold reaches before it, the value its run
+    wrote (fields/merge.yaml, Merged, Head), whose checks Convex made of it as a document where the
+    run wrote it, so the fold reaches each run's value in turn and flips none (`judged_holds`).
+    The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
     Versioned); the hold answers a field's folded value only where its digest differs from what the
     row holds, the value the hold was handed or, for a seat, the digest of what the call's runs left
@@ -883,6 +889,8 @@ Holding:
       Settled,
       fields/merge.Versioned,
       fields/merge.Last,
+      fields/merge.Merged,
+      fields/merge.Head,
       principles.Cost,
       principles.Deterministic,
     ]

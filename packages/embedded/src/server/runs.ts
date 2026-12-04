@@ -100,6 +100,7 @@ export class Runs {
     trial,
     ...common
   }: RunRequest): Promise<Ran> {
+    const trying = trial === undefined ? undefined : Folds.crossed(trial, rows);
     const room = common.room === undefined || trial === undefined ? common.room : common.room - 1;
     const opened: Opened = { count: 1, ...(lone === true || room === undefined ? {} : { room }) };
     const first =
@@ -412,10 +413,10 @@ export class Runs {
         [Transport.RUN]: { at: refused?.at ?? ran - 1, error: Runs.limited(short), limit: short },
       });
     await log();
-    if (trial !== undefined && ran > 0 && first !== undefined) {
+    if (trying !== undefined && ran > 0 && first !== undefined) {
       const tried = Folds.tried(
         await guarded
-          .runMutation(first.installation.component.chunks.hold, { ...trial, through: ran })
+          .runMutation(first.installation.component.chunks.hold, { ...trying, through: ran })
           .then(
             () => undefined,
             (error: unknown) => error,

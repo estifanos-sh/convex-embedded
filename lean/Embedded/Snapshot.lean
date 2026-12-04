@@ -1457,4 +1457,96 @@ theorem per_run_applies : perRun 8 1 = 8 ∧ perRun 80 1 = 80 ∧ perRun 8 10 = 
 
 end Trial
 
+/-! ## The hold at the call's end: room and corrections (lane wheldwait4)
+
+`fields/log.yaml, Holding` stated two gaps between a run's trial and the hold at the call's end.
+
+**Room.** The trial holds back none of what the call writes after it (`keep` 0), so the hold at
+the end, which does, can find less room and log the call's rows for the settle. Room decides only
+where a fold commits, never a record's verdict: a fold is a step a record (`foldOps`), answering the
+state it reaches or none where it flips that record, and the end hold commits that fold where its
+room holds it and leaves the rows to the settle otherwise (`endHold`), which folds the same rows
+in the same order in a transaction of its own (`settleOps`). So a fold that holds every record is
+committed by the hold or by the settle, and flips none (`room_never_flips`); a hold left for room
+is no tear.
+
+**Corrections.** A record its judge corrects folds at the end other ops than the trial folded (its
+ops as authored), so the trial's verdict does not carry over by itself (`authored_apart`). What
+carries it is the judge: a record's ops at the end render, on the state the fold reaches before
+it, the value its run wrote (`fields/merge.yaml, Merged`: its edits render it; `Head`: its ops are
+the compile of that value), and a step's checks are the checks of the value it reaches, which
+Convex made of that value as a document where the run wrote it. Where every record of the call
+agrees so (`Judges`), the fold reaches each run's value in turn and flips none, corrected or not
+(`judged_holds`).
+-/
+
+section Ends
+
+variable {St Op : Type}
+
+/-- A fold of `ops` from `s`: each step answers the state it reaches, or none where it flips. -/
+def foldOps (step : St → Op → Option St) : St → List Op → Option St
+  | s, [] => some s
+  | s, o :: os => (step s o).bind (fun t => foldOps step t os)
+
+/-- What the hold at the call's end does with a row: folds it, flips a record, or, its room
+short, leaves the rows to the settle. -/
+inductive HoldEnd (St : Type) where
+  | folded (t : St)
+  | flipped
+  | left
+
+def endHold (room : Bool) (step : St → Op → Option St) (s : St) (ops : List Op) : HoldEnd St :=
+  if room then
+    match foldOps step s ops with
+    | some t => .folded t
+    | none => .flipped
+  else .left
+
+/-- The settle folds the rows the hold left, the same rows in the same order. -/
+def settleOps (step : St → Op → Option St) (s : St) (ops : List Op) : Option St :=
+  foldOps step s ops
+
+theorem room_never_flips (room : Bool) (step : St → Op → Option St) (s t : St) (ops : List Op)
+    (held : foldOps step s ops = some t) :
+    endHold room step s ops = .folded t ∨
+      (endHold room step s ops = .left ∧ settleOps step s ops = some t) := by
+  cases room with
+  | false => exact Or.inr ⟨rfl, held⟩
+  | true => left; simp [endHold, held]
+
+/-- The judge's law over a call's records of a row: each record's ops, stepped from the value the
+record before it left (`s` first), reach the value its run wrote. -/
+def Judges (step : St → Op → Option St) : St → List (Op × St) → Prop
+  | _, [] => True
+  | s, (o, v) :: rest => step s o = some v ∧ Judges step v rest
+
+/-- The last value a call's records of a row wrote, `s` where none did. -/
+def lastWritten : St → List (Op × St) → St
+  | s, [] => s
+  | _, (_, v) :: rest => lastWritten v rest
+
+theorem judged_holds (step : St → Op → Option St) (s : St) (records : List (Op × St))
+    (agrees : Judges step s records) :
+    foldOps step s (records.map (·.1)) = some (lastWritten s records) := by
+  induction records generalizing s with
+  | nil => rfl
+  | cons r rest ih =>
+    obtain ⟨o, v⟩ := r
+    obtain ⟨stepped, tail⟩ := agrees
+    simp [foldOps, stepped, lastWritten, ih v tail]
+
+/-- A text of `n` characters past a bound of 2: an op appends its count, and a step past the bound
+flips. -/
+def capped (s : Nat) (o : Nat) : Option Nat := if s + o ≤ 2 then some (s + o) else none
+
+/-- A record authored as two characters on a device's view and corrected to one by its judge:
+the trial's fold of the authored ops flips where the end's fold of the correction holds, and the
+end holds by the judge's law, not by the trial. -/
+theorem authored_apart :
+    foldOps capped 1 [2] = none ∧ foldOps capped 1 [1] = some 2 ∧ Judges capped 1 [(1, 2)] :=
+  ⟨by decide, by decide, by simp [Judges, capped]⟩
+
+end Ends
+
 end Embedded.Snapshot

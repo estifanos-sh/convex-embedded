@@ -46,7 +46,7 @@ import { Inserts } from "./inserts";
 import { Paged } from "./paged";
 import { Chain } from "./chain";
 import { Heads, type Prepared, type Preparing } from "./heads";
-import type { Place } from "./folds";
+import { Folds, type Place } from "./folds";
 import { Lineages } from "./lineage";
 import { type Miss, Missed } from "./missed";
 import { Overtaken } from "./overtaken";
@@ -743,9 +743,9 @@ export class Call {
       tails: tailed(),
       chain: carrying(),
       records,
-      ...(trial === undefined ? {} : { trial }),
       ...(this.#admission === undefined ? {} : { admission: this.#admission }),
     };
+    if (trial !== undefined) run.trial = Folds.crossing(trial, run.rows);
     run.named = lineages.given([records, run.rows]);
     const sizes = new Map([
       ...run.rows.map(
@@ -774,6 +774,7 @@ export class Call {
     run.written = wrote();
     run.woken = woke();
     run.rows = named();
+    if (trial !== undefined) run.trial = Folds.crossing(trial, run.rows);
     run.named = lineages.given([records, run.rows]);
     run.tails = tailed();
     run.chain = carrying();

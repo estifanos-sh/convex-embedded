@@ -677,7 +677,8 @@ export const runValidator = () =>
     first: v.optional(v.literal(true)),
     /** `chunks.hold`'s trial of the rows the run's records render or its call tried, which the run
      * makes with the records it commits before it ends, thrown out whole where it does not hold
-     * (docs/spec/fields/log.yaml, Holding). The component checks it. */
+     * (docs/spec/fields/log.yaml, Holding), a field's value crossing in the row `rows` hands where
+     * that row holds it (`Folds.crossing`). The component checks it. */
     trial: v.optional(v.any()),
     bytes: v.number(),
     rows: preparedValidator().fields.rows,

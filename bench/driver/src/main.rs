@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use bench_driver::scale::{
     behind, cleared, counter, created, driver, edge, fielded, fold, lagged, listed, peered,
-    printed, read, stranded, turns, written,
+    printed, read, stranded, turns, waited, written,
 };
 use bench_driver::{pages, trace};
 use bench_trace::{stores, verdict};
@@ -21,7 +21,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | read | written | created | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -50,6 +50,12 @@ fn scale(args: &[String]) -> ExitCode {
             verdict(
                 lagged::run(dir).map_err(storage::StorageError::Invariant),
                 "a pushed held record its settle had not folded read idle, or its refusal was lost",
+            )
+        }),
+        Some("waited") => stores(args, &|dir| {
+            verdict(
+                waited::run(dir).map_err(storage::StorageError::Invariant),
+                "a record answered held went again before its row's key was answered, or was lost",
             )
         }),
         Some("read") => stores(args, &|dir| {
@@ -102,7 +108,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | read | written | created | stranded | behind | turns | cleared"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | stranded | behind | turns | cleared"
             );
             ExitCode::FAILURE
         }

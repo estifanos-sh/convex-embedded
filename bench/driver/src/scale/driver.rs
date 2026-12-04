@@ -2213,7 +2213,7 @@ impl Deployment {
                             self.held.insert(query, request.clone());
                             updates.push((query, r#"{"markers":[]}"#.to_owned()));
                         }
-                        Some("chunks" | "status") => {
+                        Some("chunks" | "status" | "owed") => {
                             self.held.insert(query, request.clone());
                         }
                         _ => updates.extend(Self::keyring(add, query)),

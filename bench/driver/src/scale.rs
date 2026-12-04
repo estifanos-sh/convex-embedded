@@ -63,6 +63,8 @@ pub mod stranded;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod turns;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod waited;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod written;
 
 pub use bench_store::scale::{refs, store};
