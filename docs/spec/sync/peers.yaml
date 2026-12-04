@@ -93,7 +93,11 @@ Placed:
     released by the feed's landing, rejected or dropped as superseded: one lookup of the author's
     last frame waiting on the row, so an author's frames place on a row in turn order and the row
     holds one state per writer whatever each waits on (`lean/Embedded/Snapshot.lean`,
-    `chained_iff`, `turned_prefix`, `turned_ends`, `placed_closed`, `alone_torn`). A frame names
+    `chained_iff`, `turned_prefix`, `turned_ends`, `placed_closed`, `alone_torn`). Its field-log
+    rows file unrendered and render with their row (fields/log.yaml, Unrendered), whether the
+    frame's arrival or a feed's page filed them: at once where the row waits at no bound, else with
+    the page that ends its round, so a frame writing two fields of a waiting row shows in both or
+    in neither. A frame names
     frontiers only for the fields it writes, so a frame writing only plain fields waits on nothing
     but that preceding frame and, where none waits, places on arrival, offline too
     (`plain_at_once`); a rejected frame's writes still waiting never place, and its author's next
@@ -132,9 +136,11 @@ Placed:
       fields/merge.Pending,
       fields/merge.Ready,
       fields/disclosure.Absent,
+      fields/log.Unrendered,
       principles.Deterministic,
       principles.Cost,
     ]
+  checked: [row, paged]
   source:
     - name: Conflict-free replicated data types
       what: a last-writer-wins register per field under a total order, a delete the top of the semilattice

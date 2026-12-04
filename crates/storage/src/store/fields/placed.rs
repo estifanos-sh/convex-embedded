@@ -69,10 +69,13 @@ impl Txn<'_> {
         self.fields_woken(&mut woken)?;
         placed.fields += woken.filed;
         placed.rendered.append(&mut woken.rows);
-        for place in woken.moved {
-            let kind = self.fields_kind(&place.0, &place.2)?;
-            if !self.fields_render(&place, &kind)?.is_empty() {
-                placed.rendered.push((place.0, place.1));
+        for row in rows_of(&woken.moved, None) {
+            if self
+                .fields_row((&row.0, &row.1), Vec::new())?
+                .iter()
+                .any(|(_, committed)| !committed.is_empty())
+            {
+                placed.rendered.push(row);
             }
         }
         self.fields_settled();
@@ -203,6 +206,8 @@ impl Txn<'_> {
         let at = at_place(&identity, place);
         let (writer, dot) = (row.writer, row.counter);
         let kind = self.fields_kind(&place.0, &place.2)?;
+        // docs/spec/sync/peers.yaml, Placed: it shows only when the application row renders.
+        meta.rendered.get_or_insert_with(|| meta.known.clone());
         self.fields_file(place, &kind, &mut meta, &Logged::Held(row), writer, dot)?;
         self.driver.keys(&mut |keys| {
             keys.field_meta_write(at, &meta)?;
@@ -280,9 +285,10 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Placed: a feed moved `place` from `before` to `meta`, landing it
     /// where `landing`; the frames waiting on what it brought are tried, each one's writes to a row
-    /// placing whole, their commits joining `committed` and every other field they filed in
-    /// rendered. Answers whether any row of `place` filed, `meta` then written and read again by
-    /// the caller.
+    /// placing whole, their commits joining `committed`, and every other row they filed in
+    /// renders as its round allows (docs/spec/fields/log.yaml, Unrendered); `place`'s own row
+    /// renders with the feed's answer. Answers whether any row of `place` filed, `meta` then
+    /// written and read again by the caller.
     pub(super) fn fields_risen(
         &self,
         place: &FieldPlace,
@@ -306,20 +312,21 @@ impl Txn<'_> {
         }
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
+        let mut shown = meta.clone();
+        if shown.landed {
+            shown.rendered.get_or_insert_with(|| before.clone());
+        }
         self.driver
-            .keys(&mut |keys| keys.field_meta_write(at, meta))?;
+            .keys(&mut |keys| keys.field_meta_write(at, &shown))?;
         let mut woken = Woken::default();
         woken.wakes.push((place.clone(), risen, landing));
         self.fields_woken(&mut woken)?;
         committed.append(&mut woken.commits);
-        let mut own = false;
-        for moved in woken.moved {
-            if moved == *place {
-                own = true;
-                continue;
+        let own = woken.moved.contains(place);
+        for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
+            for (_, mut rendered) in self.fields_row((&row.0, &row.1), Vec::new())? {
+                committed.append(&mut rendered);
             }
-            let kind = self.fields_kind(&moved.0, &moved.2)?;
-            committed.extend(self.fields_render(&moved, &kind)?);
         }
         Ok(own)
     }
@@ -739,6 +746,17 @@ impl Txn<'_> {
         }
         Ok(())
     }
+}
+
+/// The rows `moved` names, each once, but `but`.
+fn rows_of(moved: &[FieldPlace], but: Option<(&str, &str)>) -> Vec<(String, String)> {
+    let mut seen: FxHashSet<(&str, &str)> = FxHashSet::default();
+    moved
+        .iter()
+        .map(|(table, row, _)| (table.as_str(), row.as_str()))
+        .filter(|row| but != Some(*row) && seen.insert(*row))
+        .map(|(table, row)| (table.to_owned(), row.to_owned()))
+        .collect()
 }
 
 fn inserts(frame: &Frame, place: &FieldPlace) -> bool {

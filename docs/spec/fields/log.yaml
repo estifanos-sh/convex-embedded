@@ -2034,7 +2034,9 @@ Unrendered:
     `more`, a stop at an own row whose answer has not landed, a row naming a counter the field
     lacks) or read past it leaving the field short, and the row renders every field at once with
     the page that brings the last one to it, then reads past it again. A page before that renders
-    nothing, nor does an answer to a push of a field with rows the round holds back meanwhile, and
+    nothing, nor does an answer to a push of a field with rows the round holds back meanwhile, nor
+    another member's row filed in any field of the row (sync/peers.yaml, Placed), which waits
+    unrendered as a page's rows do and renders with the row's last page; and
     that the row waits, with its bound and how far each field read toward it, stands in each
     field's state, beside the frontier the field's document last rendered, so a reopen reads each
     through the bound again and renders the row with the last page. A field that lands while

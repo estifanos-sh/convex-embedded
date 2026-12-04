@@ -34,6 +34,9 @@ const CUT: f64 = 0.5;
 const RISEN: f64 = 0.5;
 /// The other member's mark.
 const PEERED: &str = "S";
+/// A write between two pages is one mutation patching the field twice this often, the second
+/// patch an edit of the first, while the field waits unrendered.
+const TWICE: f64 = 0.5;
 
 /// What the case drew and counted.
 #[derive(Default)]
@@ -45,6 +48,7 @@ pub(super) struct Paged {
     pub waited: u64,
     pub cut: u64,
     pub risen: u64,
+    pub twice: u64,
 }
 
 impl Paged {
@@ -56,12 +60,20 @@ impl Paged {
         self.waited += other.waited;
         self.cut += other.cut;
         self.risen += other.risen;
+        self.twice += other.twice;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} paged landings ({} feed pages, {} local writes between pages, {} beside a page waiting on an own answer, {} across a power cut, {} with a member's placed row risen in the window, {} other writer's marks kept) (log.yaml, Unrendered)",
-            self.cases, self.pages, self.writes, self.waited, self.cut, self.risen, self.marks
+            "{} paged landings ({} feed pages, {} local writes between pages, {} beside a page waiting on an own answer, {} across a power cut, {} with a member's placed row risen in the window, {} mutations patching the field twice between pages, {} other writer's marks kept) (log.yaml, Unrendered)",
+            self.cases,
+            self.pages,
+            self.writes,
+            self.waited,
+            self.cut,
+            self.risen,
+            self.twice,
+            self.marks
         )
     }
 }
@@ -80,8 +92,14 @@ pub(super) fn holds(shape: Shape, value: &Value, mark: &str) -> bool {
 }
 
 /// The value the document shows written back, which authors nothing
-/// (docs/spec/fields/base.yaml, Device), then a write of an edit of it: both queued in `sent`.
-fn typed(note: &mut Note, random: &mut Random, sent: &mut Vec<Sent>, between: usize) -> Out<()> {
+/// (docs/spec/fields/base.yaml, Device), then a write of an edit of it, where `twice` one
+/// mutation patching an edit and then an edit of that: both queued in `sent`.
+fn typed(
+    note: &mut Note,
+    random: &mut Random,
+    sent: &mut Vec<Sent>,
+    (between, twice): (usize, bool),
+) -> Out<()> {
     let shape = note.shape();
     let back = note.put(note.value()?)?;
     if back.row.as_ref().is_some_and(|row| !row.ops.is_empty()) {
@@ -91,8 +109,13 @@ fn typed(note: &mut Note, random: &mut Random, sent: &mut Vec<Sent>, between: us
         ));
     }
     sent.push(back);
-    let written = shape.edited(random, &note.value()?);
-    let put = note.put(written.clone())?;
+    let mut patches = vec![shape.edited(random, &note.value()?)];
+    if twice && let Some(first) = patches.first() {
+        let second = shape.edited(random, first);
+        patches.push(second);
+    }
+    let written = patches.last().cloned().unwrap_or(Value::Null);
+    let put = note.put_each(shape, patches)?;
     if shape.compared(&put.shown) != shape.compared(&written) {
         return Err(format!(
             "paged: a write after page {between} showed {:?}, it wrote {written:?}",
@@ -114,6 +137,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
     let waited = random.next() < WAITED;
     let cut = random.next() < CUT;
     let risen = !waited && Random::new(seed ^ 0x7269_7365).next() < RISEN;
+    let mut doubled = Random::new(seed ^ 0x7477_6963);
     let mut note = Note::new(dir, seed, shape)?;
     let mut model = Fold::new(shape.kind(), Fold::TOP);
     let mut value = shape.empty();
@@ -257,7 +281,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
                     note.value()?
                 ));
             }
-            typed(&mut note, &mut random, &mut sent, page + 1)?;
+            typed(&mut note, &mut random, &mut sent, (page + 1, false))?;
             counted.waited += 1;
             shown = note.value()?;
             note.merged(early, rows.last().map_or(0, |row| row.stamp))?;
@@ -277,8 +301,10 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
             note = note.cut()?;
             counted.cut += 1;
         }
-        typed(&mut note, &mut random, &mut sent, page + 1)?;
+        let twice = doubled.next() < TWICE;
+        typed(&mut note, &mut random, &mut sent, (page + 1, twice))?;
         counted.writes += 1;
+        counted.twice += u64::from(twice);
     }
     for put in &sent {
         let Some(row) = &put.row else {

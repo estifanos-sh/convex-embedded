@@ -16,7 +16,11 @@
 //! lands only once the row waits on the first's backlog, by its own record's answer at a later
 //! stamp than the pinned bound, after another writer's record writing both fields past that
 //! bound, so it joins the round past the bound holding that record and the bound rises to it, the
-//! first field read on to it.
+//! first field read on to it. In a drawn share of cases the store is a session member, and once
+//! the row waits with one field's tail having filed rows of the round and the other's none, another
+//! member's frame writing both fields, standing on rows the store holds, places: its rows file
+//! in both fields and show in both or in neither until the round renders them
+//! (docs/spec/sync/peers.yaml, Placed).
 
 use std::path::Path;
 
@@ -46,6 +50,13 @@ const WRITES: f64 = 0.5;
 const READS: usize = 400;
 /// The second field lands while the row waits this often.
 const LATE: f64 = 0.3;
+/// The store is a session member and another member's frame writes both fields while the row
+/// waits this often.
+const PEERED: f64 = 0.5;
+/// The other member's mark.
+const PEER: &str = "Z";
+/// The mint the other member's rows start from.
+const PEER_MINT: u64 = 90_000;
 
 /// The other writer's mark of its record `at`: one of `MARKS` for the first ten, then a bracketed
 /// number no other mark contains.
@@ -69,6 +80,7 @@ pub(super) struct Rowed {
     pub logged: u64,
     pub late: u64,
     pub rose: u64,
+    pub placed: u64,
 }
 
 impl Rowed {
@@ -84,11 +96,12 @@ impl Rowed {
         self.logged += other.logged;
         self.late += other.late;
         self.rose += other.rose;
+        self.placed += other.placed;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound) (log.yaml, Unrendered; merge.yaml, Cut)",
+            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound; {} member frames writing both fields placed while the row waited) (log.yaml, Unrendered; merge.yaml, Cut; peers.yaml, Placed)",
             self.cases,
             self.reads,
             self.waited,
@@ -99,7 +112,8 @@ impl Rowed {
             self.records,
             self.both,
             self.late,
-            self.rose
+            self.rose,
+            self.placed
         )
     }
 }
@@ -116,6 +130,11 @@ struct World {
     now: u64,
     tails: u64,
     logged: u64,
+    /// The row waited after the last read, and which fields filed rows since it began waiting.
+    waits: bool,
+    filed: [bool; 2],
+    /// The other member's frame is still to place, or placed.
+    peer: Option<bool>,
 }
 
 impl World {
@@ -177,6 +196,9 @@ impl World {
     fn read(&mut self, note: &mut Note, random: &mut Random, first: bool) -> Out<bool> {
         let follows = note.follows()?;
         let now = i64::try_from(self.now).unwrap_or(i64::MAX);
+        if !self.waits {
+            self.filed = [false; 2];
+        }
         let mut answered = Vec::with_capacity(2);
         for (field, bases) in self.bases.iter_mut().enumerate() {
             let shape = self.shapes[field];
@@ -212,6 +234,7 @@ impl World {
                 })
             });
             self.behind[field] = more;
+            self.filed[field] |= !taken.is_empty();
             answered.push(Answered {
                 shape,
                 bases,
@@ -224,7 +247,90 @@ impl World {
         if !answered.is_empty() {
             note.tails(answered)?;
         }
-        Ok(note.follows()?.iter().any(|follow| follow.bound.is_some()))
+        self.waits = note.follows()?.iter().any(|follow| follow.bound.is_some());
+        Ok(self.waits)
+    }
+
+    /// Another member's frame writing both fields, each row standing on the rows of it the store
+    /// has read, placed in the store and then logged by the deployment
+    /// (docs/spec/sync/peers.yaml, Placed). Answers whether both rows filed.
+    fn peer(&mut self, note: &Note) -> Out<bool> {
+        let follows = note.follows()?;
+        let peer = Writer([7; sequence::WRITER]);
+        let mut rows = Vec::with_capacity(2);
+        for (field, shape) in self.shapes.iter().enumerate() {
+            let read = follows
+                .iter()
+                .find(|follow| follow.place.2 == shape.field())
+                .and_then(|follow| follow.cursor)
+                .map_or(i64::MIN, |cursor| cursor.ts);
+            let mut fold = Fold::new(shape.kind(), Fold::TOP);
+            for (ts, row) in &self.logs[field] {
+                if i64::try_from(*ts).unwrap_or(i64::MAX) <= read {
+                    fold.apply(row).map_err(|error| engine(&error))?;
+                }
+            }
+            let shown = fold.value(None).map_err(|error| engine(&error))?;
+            let mint = PEER_MINT + 500 * u64::try_from(field).unwrap_or(0);
+            rows.push(committed(
+                &mut fold,
+                (&peer, 1),
+                mint,
+                &shape.marked(&shown, PEER),
+                1,
+            )?);
+        }
+        let (table, row_id, _) = note.place();
+        let frame = storage::push::Frame {
+            author: 1,
+            draw: 0,
+            counter: 1,
+            push: 0,
+            stamp: 1,
+            needs: Vec::new(),
+            inserts: Vec::new(),
+            fields: self
+                .shapes
+                .iter()
+                .zip(&rows)
+                .map(|(shape, row)| storage::push::FieldRow {
+                    table: table.clone(),
+                    row_id: row_id.clone(),
+                    field: shape.field().to_owned(),
+                    row: Row {
+                        stamp: sequence::fold::PENDING,
+                        ..row.clone()
+                    }
+                    .encode(),
+                    digest: String::new(),
+                    argument: None,
+                    expected: None,
+                })
+                .collect(),
+            held: Vec::new(),
+            writer: Some(peer.0.to_vec()),
+            succeeds: None,
+            images: Vec::new(),
+            unset: Vec::new(),
+        };
+        let offered = note
+            .store
+            .session()
+            .place(&[frame], &[], &[])
+            .map_err(super::deployment::held)?;
+        self.now += 1;
+        for (field, row) in rows.into_iter().enumerate() {
+            let logged = Row {
+                stamp: self.now,
+                ..row
+            };
+            self.models[field]
+                .apply(&logged)
+                .map_err(|error| engine(&error))?;
+            self.logs[field].push((self.now, logged));
+        }
+        self.peer = Some(true);
+        Ok(offered.fields == 2)
     }
 
     /// Whether every field read its log to the end and the row waits at no bound.
@@ -257,6 +363,22 @@ impl World {
             note.value_of(self.shapes[0])?,
             note.value_of(self.shapes[1])?,
         ];
+        if self.peer == Some(true) {
+            let shown = [
+                holds(self.shapes[0], &values[0], PEER),
+                holds(self.shapes[1], &values[1], PEER),
+            ];
+            if shown[0] != shown[1] {
+                return Err(format!(
+                    "row: after read {read} the other member's frame {PEER} shows in one field \
+                     of the row and not the other: `{}` reads {:?}, `{}` reads {:?}",
+                    self.shapes[0].field(),
+                    values[0],
+                    self.shapes[1].field(),
+                    values[1]
+                ));
+            }
+        }
         let mut earlier_out: Option<String> = None;
         for (at, wrote) in self.wrote.iter().enumerate() {
             let mark = mark_of(at);
@@ -333,6 +455,19 @@ fn drain(
         counted.rounds += u64::from(waits && !waited);
         waited = waits;
         world.one(note, read)?;
+        if waits
+            && world.peer == Some(false)
+            && world.filed.iter().filter(|filed| **filed).count() == 1
+        {
+            if !world.peer(note)? {
+                return Err(format!(
+                    "row: the other member's frame, standing on rows the store holds, did not \
+                     file both fields at read {read}"
+                ));
+            }
+            world.one(note, read)?;
+            counted.placed += 1;
+        }
         if waits {
             counted.waited += 1;
             let ended: Vec<usize> = (0..2).filter(|field| !world.behind[*field]).collect();
@@ -442,7 +577,17 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         now: 0,
         tails: 0,
         logged: 0,
+        waits: false,
+        filed: [false; 2],
+        peer: None,
     };
+    if Random::new(seed ^ 0x7065_6572).next() < PEERED {
+        note.store
+            .session()
+            .open(0)
+            .map_err(super::deployment::held)?;
+        world.peer = Some(false);
+    }
     let late_draw = random.next() < LATE;
     land(&mut world, &mut note, &mut random, 0)?;
     if late_draw {
@@ -474,6 +619,12 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         if shape.compared(&read) != shape.compared(&want) {
             return Err(format!(
                 "row: `{}` reads {read:?}, the deployment's head {want:?}",
+                shape.field()
+            ));
+        }
+        if world.peer == Some(true) && !holds(shape, &read, PEER) {
+            return Err(format!(
+                "row: the other member's {PEER} is lost from `{}`: reads {read:?}",
                 shape.field()
             ));
         }
@@ -641,6 +792,9 @@ fn bursted(
         now: 0,
         tails: 0,
         logged: 0,
+        waits: false,
+        filed: [false; 2],
+        peer: None,
     };
     land(&mut world, &mut note, &mut random, 0)?;
     land(&mut world, &mut note, &mut random, 1)?;

@@ -454,6 +454,12 @@ impl Note {
 
     /// A record writing `shape`'s field of the note `value`, its row queued.
     pub(super) fn put_to(&mut self, shape: Shape, value: Value) -> Out<Sent> {
+        self.put_each(shape, vec![value])
+    }
+
+    /// A record patching `shape`'s field of the note with each of `values` in turn, its row
+    /// queued.
+    pub(super) fn put_each(&mut self, shape: Shape, values: Vec<Value>) -> Out<Sent> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
         self.store
@@ -473,21 +479,23 @@ impl Note {
                 }),
             })
             .map_err(held)?;
-        let patch = Object::from([(shape.field().to_owned(), value)]);
-        self.store
-            .run()
-            .write(
-                &RunWrite::Patch {
-                    table: NOTES.to_owned(),
-                    id: self.id.clone(),
-                    unset: Vec::new(),
-                    time: None,
-                    root: true,
-                },
-                ROOM,
-                &Value::Object(patch).encode(),
-            )
-            .map_err(held)?;
+        for value in values {
+            let patch = Object::from([(shape.field().to_owned(), value)]);
+            self.store
+                .run()
+                .write(
+                    &RunWrite::Patch {
+                        table: NOTES.to_owned(),
+                        id: self.id.clone(),
+                        unset: Vec::new(),
+                        time: None,
+                        root: true,
+                    },
+                    ROOM,
+                    &Value::Object(patch).encode(),
+                )
+                .map_err(held)?;
+        }
         self.store
             .run()
             .finish(RunFinish::Returned {

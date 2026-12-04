@@ -2596,11 +2596,19 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let runtime = self.store().runtime(table)?;
         let mut landed = Vec::with_capacity(runtime.def.merge_fields.len());
+        // A later tail of the row can file another member's rows in a field tailed before it
+        // (docs/spec/sync/peers.yaml, Placed), so only the last tail's state is current.
+        let last = tailed.len().saturating_sub(1);
         for def in &runtime.def.merge_fields {
-            let tail = tailed.iter_mut().find(|tail| tail.field == def.field);
-            let fed = tail.as_ref().map(|tail| (tail.up_to, tail.ended));
+            let tail = tailed
+                .iter_mut()
+                .enumerate()
+                .find(|(_, tail)| tail.field == def.field);
+            let fed = tail.as_ref().map(|(_, tail)| (tail.up_to, tail.ended));
             let place = (table.to_owned(), row.to_owned(), def.field.clone());
-            let mut meta = tail.and_then(|tail| tail.meta.take());
+            let mut meta = tail
+                .filter(|(at, _)| *at == last)
+                .and_then(|(_, tail)| tail.meta.take());
             if meta.is_none() {
                 let at = at_place(&identity, &place);
                 meta = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
