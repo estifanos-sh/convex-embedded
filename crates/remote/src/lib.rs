@@ -33,8 +33,8 @@ pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, CarriedAnswer, Carry, CarryCounts, Command, Effect,
-    Input, KeyringAnswer, KeyringAppend, KeyringRead, Lent, Listing, Operations, RemoteCursor,
-    RemoteDriver, RemoteScope, RemoteSubscription, Route,
+    Input, KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Listing, Operations,
+    RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route,
 };
 pub use error::{Ending, RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;

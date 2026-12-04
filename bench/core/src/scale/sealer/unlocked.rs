@@ -134,7 +134,9 @@ fn ordered(deployment: &mut Deployment, keys: &mut Sealing, appends: Vec<remote:
         .into_iter()
         .map(|append| remote::KeyringAnswer::Appended {
             id: append.id,
-            result: deployment.append(&append.args),
+            result: deployment
+                .append(&append.args)
+                .map_err(remote::KeyringRefusal::plain),
         })
         .collect();
     keys.answer(answers);
@@ -251,7 +253,7 @@ fn reset(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let wrap = super::linked::wrap_to(append, &rescue.key())?;
     first.answer(vec![remote::KeyringAnswer::Appended {
         id: append.id,
-        result: deployment.answer(),
+        result: deployment.answer().map_err(remote::KeyringRefusal::plain),
     }]);
     let device = Device::new(&seed).map_err(fail)?;
     for _ in 0..others {
@@ -427,7 +429,7 @@ fn confirm(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let root = deployment.root;
     keys.answer(vec![remote::KeyringAnswer::Appended {
         id: append.id,
-        result: deployment.answer(),
+        result: deployment.answer().map_err(remote::KeyringRefusal::plain),
     }]);
     let device = Device::new(&seed).map_err(fail)?;
     for _ in 0..others {

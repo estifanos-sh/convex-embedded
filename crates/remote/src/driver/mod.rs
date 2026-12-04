@@ -67,7 +67,7 @@ pub use directory::Listing;
 use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
-pub use keyrings::{KeyringAnswer, KeyringAppend, KeyringRead};
+pub use keyrings::{KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal};
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use owed::Owed;

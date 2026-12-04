@@ -97,6 +97,11 @@ impl Chain {
         Ok(root)
     }
 
+    /// [`Self::append`] as the driver hands its answer to the keys.
+    fn admitted(&mut self, args: &value::Object) -> Result<Value, remote::KeyringRefusal> {
+        self.append(args).map_err(remote::KeyringRefusal::plain)
+    }
+
     /// One append as the component admits it: a row's second root only as the successor of its
     /// newest, a successor of one already succeeded answered the newest head, and nothing more
     /// appended to a log succeeded (docs/spec/sync/keys.yaml, Appended, Succeeded).
@@ -282,7 +287,7 @@ impl Chain {
                 appended += 1;
                 answers.push(remote::KeyringAnswer::Appended {
                     id: append.id,
-                    result: self.append(&append.args),
+                    result: self.admitted(&append.args),
                 });
             }
             let sent = !answers.is_empty();
@@ -462,7 +467,7 @@ fn race(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
         sent.iter()
             .map(|append| remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: chain.append(&append.args),
+                result: chain.admitted(&append.args),
             })
             .collect::<Vec<_>>()
     };

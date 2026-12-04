@@ -80,7 +80,9 @@ fn opened(seed: Digest, dir: &Path, wrote: Wrote<'_>) -> Result<Moved, String> {
             }
             answers.push(remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: deployment.append(&append.args),
+                result: deployment
+                    .append(&append.args)
+                    .map_err(remote::KeyringRefusal::plain),
             });
         }
         device.answer(answers);
@@ -125,7 +127,9 @@ fn drained(
             }
             answers.push(remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: deployment.append(&append.args),
+                result: deployment
+                    .append(&append.args)
+                    .map_err(remote::KeyringRefusal::plain),
             });
         }
         device.answer(answers);

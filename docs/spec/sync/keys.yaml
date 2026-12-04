@@ -491,7 +491,12 @@ Unlocked:
     `locked`, with the fingerprint of the account its user's log roots and the request it shows
     for that root (Texts, Approved), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
     refused `EMBEDDED_PENDING` once neither can, a device that holds no keys of its account being
-    offline. Keys that stand unloaded hold no read the deployment answers, so they load only while
+    offline. Online, keys left with no root of their account and nothing to come that would give
+    one answer the refusal that ended the wait, typed, never loading: a principal whose root entry
+    is past a signed entry's bound `EMBEDDED_INADMISSIBLE` `limitExceeded` (Rooted), a root this
+    device signed that does not verify `EMBEDDED_INVARIANT`, and the deployment's refusal of the
+    account's `find` or log read, or of its root's append, with that refusal's own code, until an
+    answer of that read moves it. Keys that stand unloaded hold no read the deployment answers, so they load only while
     their slot is still to answer, the store moved partition since they last stood, or, online, the
     session's identity read is still to answer the partition the store stands in; once it answered,
     a device signed out, whose identity names no user, refuses `EMBEDDED_PENDING`, as one whose

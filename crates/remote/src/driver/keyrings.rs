@@ -32,12 +32,49 @@ pub struct KeyringAppend {
 pub enum KeyringAnswer {
     Read {
         key: String,
-        result: Result<Value, String>,
+        result: Result<Value, KeyringRefusal>,
     },
     Appended {
         id: u64,
-        result: Result<Value, String>,
+        result: Result<Value, KeyringRefusal>,
     },
+}
+
+/// A keyring read or append the deployment refused: the code and refusal its `ConvexError` data
+/// names, none for an error that names no code, and its words, so the keys answer it typed
+/// (docs/spec/sync/keys.yaml, Unlocked).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringRefusal {
+    pub code: Option<String>,
+    pub refusal: Option<String>,
+    pub message: String,
+}
+
+impl KeyringRefusal {
+    /// A refusal that names no code.
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub const fn plain(message: String) -> Self {
+        Self {
+            code: None,
+            refusal: None,
+            message,
+        }
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn thrown(message: &str, data: &Value) -> Self {
+        let text = |name: &str| data.get(name).and_then(Value::as_str).map(str::to_owned);
+        Self {
+            code: text("code"),
+            refusal: text("refusal"),
+            message: text("message").unwrap_or_else(|| message.to_owned()),
+        }
+    }
 }
 
 const APPEND: &str = "_embedded/keyrings:append";
@@ -56,11 +93,15 @@ pub(crate) struct Keyrings {
     answers: Vec<KeyringAnswer>,
 }
 
-fn result(result: &FunctionResult) -> Result<Value, String> {
+fn result(result: &FunctionResult) -> Result<Value, KeyringRefusal> {
     match result {
-        FunctionResult::Value(value) => value.value().map_err(|error| error.to_string()),
-        FunctionResult::ErrorMessage(message) => Err(message.clone()),
-        FunctionResult::ConvexError(error) => Err(error.message.clone()),
+        FunctionResult::Value(value) => value
+            .value()
+            .map_err(|error| KeyringRefusal::plain(error.to_string())),
+        FunctionResult::ErrorMessage(message) => Err(KeyringRefusal::plain(message.clone())),
+        FunctionResult::ConvexError(error) => {
+            Err(KeyringRefusal::thrown(&error.message, &error.data))
+        }
     }
 }
 

@@ -411,7 +411,10 @@ impl Driven {
                     effect @ (CoreEffect::Connect { .. } | CoreEffect::Send { .. }) if plays => {
                         wire.push(effect);
                     }
-                    effect @ (CoreEffect::Slot { .. } | CoreEffect::Browse { .. }) => {
+                    effect @ (CoreEffect::Slot { .. }
+                    | CoreEffect::Fill { .. }
+                    | CoreEffect::Empty { .. }
+                    | CoreEffect::Browse { .. }) => {
                         if let Some(peered) = peered.as_mut() {
                             peered.push(effect);
                         }

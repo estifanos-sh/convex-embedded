@@ -99,7 +99,9 @@ fn removed(
         .iter()
         .map(|append| remote::KeyringAnswer::Appended {
             id: append.id,
-            result: deployment.append(&append.args),
+            result: deployment
+                .append(&append.args)
+                .map_err(remote::KeyringRefusal::plain),
         })
         .collect();
     owner.answer(answers);

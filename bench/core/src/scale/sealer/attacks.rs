@@ -426,7 +426,7 @@ fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String
             .iter()
             .map(|append| remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: Err("refused".to_owned()),
+                result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
             })
             .collect(),
     );
@@ -457,7 +457,10 @@ fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String
         }
         answers.push(remote::KeyringAnswer::Appended {
             id: append.id,
-            result: vault.deployment.append(&append.args),
+            result: vault
+                .deployment
+                .append(&append.args)
+                .map_err(remote::KeyringRefusal::plain),
         });
     }
     device.answer(answers);
@@ -633,7 +636,7 @@ fn dropped(seed: Digest, n: usize) -> Result<u64, String> {
             .iter()
             .map(|append| remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: Err("expired".to_owned()),
+                result: Err(remote::KeyringRefusal::plain("expired".to_owned())),
             })
             .collect(),
     );

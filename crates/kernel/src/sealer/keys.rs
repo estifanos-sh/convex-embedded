@@ -9,7 +9,7 @@ mod tips;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use binding::KeysRing;
+use binding::{Failure, KeysRing};
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
@@ -697,11 +697,15 @@ pub(crate) struct Keys {
     /// This device's sender records an append answered with an error, sent again at the next
     /// answer the deployment gives (docs/spec/sync/keys.yaml, Ordered).
     resending: Vec<KeyringUnsent>,
-    /// The deployment refused this device's account root: it roots none until `find` moves.
-    unrooted: bool,
-    /// The deployment refused a read of this device's own account: none is rooted until an answer
-    /// of it ends the refusal.
-    blind: bool,
+    /// The deployment refused this device's account root, with that refusal: it roots none until
+    /// `find` moves.
+    unrooted: Option<Failure>,
+    /// The deployment refused a read of this device's own account, with that refusal: none is
+    /// rooted until an answer of it ends the refusal.
+    blind: Option<Failure>,
+    /// This device cannot sign its account's root: its principal is past a signed entry's bound
+    /// (docs/spec/sync/keys.yaml, Rooted), or the root it signed does not verify.
+    unrootable: Option<Failure>,
     /// The wraps to this device of its account's newest generation the deployment answered, by
     /// account root, and whether it answered one for the account held.
     account_wraps: BTreeMap<Digest, Vec<KeyringWrap>>,
@@ -976,8 +980,9 @@ impl Keys {
             recovery: None,
             unsent: BTreeMap::new(),
             resending: Vec::new(),
-            unrooted: false,
-            blind: false,
+            unrooted: None,
+            blind: None,
+            unrootable: None,
             account_wraps: BTreeMap::new(),
             account_wrapped: false,
             unkept: KeyringsHeld::default(),
@@ -2707,7 +2712,7 @@ impl Keys {
             Some(_) => Some(self.account_wrapped),
             None => Some(match &self.found {
                 None => false,
-                Some(roots) if roots.is_empty() => self.unrooted || self.blind,
+                Some(roots) if roots.is_empty() => self.halted().is_some(),
                 Some(roots) => roots
                     .iter()
                     .all(|root| self.holdings.accounts.contains_key(root)),
@@ -3212,6 +3217,15 @@ impl Keys {
     /// signature is deterministic (docs/spec/sync/keys.yaml, Recovery).
     fn account_root(&self) -> Result<Digest, seal::SealError> {
         Entry::signed(&self.device, [0; 32], None, self.account_op())?.digest()
+    }
+
+    /// docs/spec/sync/keys.yaml, Unlocked: the refusal that ended this device's wait on its own
+    /// account's root while it holds none, with nothing left to come that would root it.
+    fn halted(&self) -> Option<&Failure> {
+        self.unrootable
+            .as_ref()
+            .or(self.unrooted.as_ref())
+            .or(self.blind.as_ref())
     }
 
     /// The recovery code the slot answered for the account root `root` this device owes.
@@ -4858,8 +4872,8 @@ impl Keys {
                 }
                 remote::KeyringAnswer::Read {
                     key,
-                    result: Err(_),
-                } => moved |= self.read_refused(&key),
+                    result: Err(refusal),
+                } => moved |= self.read_refused(&key, &refusal),
             }
         }
         // docs/spec/sync/keys.yaml, Ordered: a sender record an append errored on is sent again
@@ -5007,12 +5021,13 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Held: a read the deployment refused ends the wait on it, so what
-    /// it held back refuses `EMBEDDED_PENDING` rather than loading.
-    fn read_refused(&mut self, key: &str) -> bool {
+    /// it held back refuses rather than loading: an audience's `EMBEDDED_PENDING`, this device's
+    /// own account's with that refusal (docs/spec/sync/keys.yaml, Unlocked).
+    fn read_refused(&mut self, key: &str, refusal: &remote::KeyringRefusal) -> bool {
         let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
         match kind {
             "find" if rest.is_empty() => {
-                self.blind = true;
+                self.blind = Some(refused(refusal));
                 self.found.get_or_insert_with(Vec::new);
                 true
             }
@@ -5041,7 +5056,7 @@ impl Keys {
                         .is_some_and(|found| found.contains(&root))
                 {
                     self.account_wrapped = true;
-                    self.blind = true;
+                    self.blind = Some(refused(refusal));
                     return true;
                 }
                 let Some(audience) = self.audience(&root) else {
@@ -5076,7 +5091,7 @@ impl Keys {
         };
         // docs/spec/sync/keys.yaml, Held: an answer of this device's own account ends a refused
         // read of it.
-        let seen = own && std::mem::take(&mut self.blind);
+        let seen = own && self.blind.take().is_some();
         self.read_taken(key, value) || recovered || seen
     }
 
@@ -5105,7 +5120,9 @@ impl Keys {
             "find" if rest.is_empty() => {
                 let roots = roots_of(value);
                 let moved = self.found.as_ref() != Some(&roots);
-                self.unrooted &= !moved;
+                if moved {
+                    self.unrooted = None;
+                }
                 self.found = Some(roots);
                 moved
             }
@@ -5178,7 +5195,11 @@ impl Keys {
         clippy::too_many_lines,
         reason = "one answer, a staged page's or a proposal's, ordered or not, as the deployment returns it"
     )]
-    fn append_answered(&mut self, id: u64, result: Result<&Value, &String>) -> bool {
+    fn append_answered(
+        &mut self,
+        id: u64,
+        result: Result<&Value, &remote::KeyringRefusal>,
+    ) -> bool {
         let answered = result.ok().and_then(|value| {
             Some((
                 fixed::<32>(value.get("head")?.as_str()?)?,
@@ -5195,10 +5216,15 @@ impl Keys {
         if let Some(rooting) = self.rootings.remove(&id) {
             let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
             if answered == Some((rooting.tip, length)) {
-                return self.rooted(rooting).is_ok();
+                if let Err(error) = self.rooted(rooting) {
+                    self.unrootable = Some(unrootable(&error));
+                }
+                return true;
             }
             match &rooting.name {
-                None => self.unrooted = true,
+                None => {
+                    self.unrooted = Some(result.map_or_else(refused, |_| unordered()));
+                }
                 Some(name) => {
                     if let Some(audience) = self.audiences.get_mut(name) {
                         audience.refused = true;
@@ -5628,18 +5654,24 @@ impl Keys {
         let mut moved = false;
         let rooting = self.rootings.values().any(|rooting| rooting.name.is_none());
         if self.account.is_none()
-            && !self.unrooted
-            && !self.blind
+            && self.halted().is_none()
             && !rooting
             && self.found.as_ref().is_some_and(Vec::is_empty)
         {
-            match self.recovery.take() {
+            let signed = match self.recovery.take() {
                 Some(code) => {
-                    moved |= self.root_account(entropy, &code).is_ok();
                     self.recovering = None;
+                    self.root_account(entropy, &code)
                 }
-                None => self.recovering = self.account_root().ok(),
+                None => self.account_root().map(|root| {
+                    self.recovering = Some(root);
+                }),
+            };
+            if let Err(error) = &signed {
+                self.unrootable = Some(unrootable(error));
             }
+            moved |= signed.is_ok() && self.recovering.is_none();
+            moved |= self.unrootable.is_some();
         }
         self.prune();
         moved |= self.add(store, entropy);
@@ -6338,7 +6370,7 @@ impl Bench {
     pub fn request(&self) -> Option<String> {
         match self.keys.status(true) {
             Read::Held(status) => status.request,
-            Read::Loading | Read::Pending => None,
+            Read::Loading | Read::Pending | Read::Refused(_) => None,
         }
     }
 
@@ -6550,6 +6582,7 @@ impl Bench {
             ))),
             Read::Loading => Ok(None),
             Read::Pending => Err("EMBEDDED_PENDING".to_owned()),
+            Read::Refused(failure) => Err(failure.code.unwrap_or(failure.message)),
         }
     }
 
@@ -6615,4 +6648,48 @@ impl Bench {
                     .collect()
             })
     }
+}
+
+/// The failure a keyring read or append the deployment refused answers, as its data typed it.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn refused(refusal: &remote::KeyringRefusal) -> Failure {
+    Failure {
+        code: refusal.code.clone(),
+        refusal: refusal.refusal.clone(),
+        ..Failure::plain(refusal.message.clone())
+    }
+}
+
+/// The deployment answered this device's account root with a head other than the root's own,
+/// which an honest deployment never does (docs/spec/errors/codes.yaml, Invariant).
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unordered() -> Failure {
+    Failure::coded(
+        "EMBEDDED_INVARIANT",
+        "the deployment answered this account's root with another head",
+    )
+}
+
+/// A root this device could not sign: its principal past a signed entry's bound
+/// (docs/spec/sync/keys.yaml, Rooted), or a root that does not verify.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unrootable(error: &seal::SealError) -> Failure {
+    if matches!(error, seal::SealError::Limit(_)) {
+        let mut failure = Failure::coded(
+            "EMBEDDED_INADMISSIBLE",
+            "this user's principal is longer than a signed keyring entry holds",
+        );
+        failure.refusal = Some("limitExceeded".to_owned());
+        return failure;
+    }
+    Failure::coded(
+        "EMBEDDED_INVARIANT",
+        format!("this device's account root did not sign: {error}"),
+    )
 }

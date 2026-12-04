@@ -136,7 +136,7 @@ fn first(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     }));
     keys.answer(vec![remote::KeyringAnswer::Appended {
         id: append.id,
-        result: head(append),
+        result: head(append).map_err(remote::KeyringRefusal::plain),
     }]);
     linked.shown = u64::from(code.is_some_and(|code| keys.shown() == Some(*code.bytes())));
     Ok(())

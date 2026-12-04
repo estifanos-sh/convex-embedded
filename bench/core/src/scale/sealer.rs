@@ -725,7 +725,9 @@ impl Deployment {
         for append in appends {
             answers.push(remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: self.append(&append.args),
+                result: self
+                    .append(&append.args)
+                    .map_err(remote::KeyringRefusal::plain),
             });
         }
         keys.answer(answers);
@@ -1150,7 +1152,7 @@ fn lost(seed: Digest, dir: &Path) -> Result<Lost, String> {
     let id = appends.first().ok_or("no account root appended")?.id;
     device.answer(vec![remote::KeyringAnswer::Appended {
         id,
-        result: Err("keyring exists".to_owned()),
+        result: Err(remote::KeyringRefusal::plain("keyring exists".to_owned())),
     }]);
     lost.refused = u64::from(device.account());
     let mut device = Sealing::load(&solo, "solo", KeyringsHeld::default())?;
@@ -1159,7 +1161,7 @@ fn lost(seed: Digest, dir: &Path) -> Result<Lost, String> {
     let append = appends.first().ok_or("no account root appended")?;
     device.answer(vec![remote::KeyringAnswer::Appended {
         id: append.id,
-        result: head(append),
+        result: head(append).map_err(remote::KeyringRefusal::plain),
     }]);
     lost.answered = u64::from(!device.account());
 
@@ -1294,7 +1296,7 @@ fn removal(seed: Digest, n: usize) -> Result<Removal, String> {
         let result = deployment.append(&append.args);
         device.answer(vec![remote::KeyringAnswer::Appended {
             id: append.id,
-            result,
+            result: result.map_err(remote::KeyringRefusal::plain),
         }]);
     }
     let envelope = device.seal((TABLE, "removal"), FIELD, &Value::Null.encode())?;
@@ -1638,7 +1640,9 @@ fn crashed(seed: Digest, dir: &Path) -> Result<Crashed, String> {
     for append in &appends {
         answers.push(remote::KeyringAnswer::Appended {
             id: append.id,
-            result: deployment.append(&append.args),
+            result: deployment
+                .append(&append.args)
+                .map_err(remote::KeyringRefusal::plain),
         });
     }
     device.answer(answers);
@@ -1878,7 +1882,9 @@ fn created(seed: Digest, dir: &Path, late: usize) -> Result<(u64, u64), String> 
         for append in device.appends() {
             let answer = remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: filed.append(&append.args),
+                result: filed
+                    .append(&append.args)
+                    .map_err(remote::KeyringRefusal::plain),
             };
             held.push((round + late, answer));
         }
@@ -2803,7 +2809,9 @@ impl Rotated {
             let log = self.logs.get_mut(&root).ok_or("an append to no held log")?;
             answers.push(remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: log.append(&append.args),
+                result: log
+                    .append(&append.args)
+                    .map_err(remote::KeyringRefusal::plain),
             });
         }
         keys.answer(answers);
@@ -3275,7 +3283,7 @@ fn ended(seed: Digest) -> Result<Ended, String> {
         .ok();
     unheld_owner.answer(vec![remote::KeyringAnswer::Read {
         key: format!("find:{TABLE}:elsewhere"),
-        result: Err("refused".to_owned()),
+        result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
     }]);
     ended.refused = u64::from(
         unheld_owner.open_online((TABLE, "elsewhere"), FIELD, &envelope)

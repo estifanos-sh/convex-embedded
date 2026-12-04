@@ -1126,6 +1126,7 @@ impl Sealer {
             Read::Pending => Err(pending(
                 "the device's keys, which only the deployment answers",
             )),
+            Read::Refused(failure) => Err(failure),
         }
     }
 

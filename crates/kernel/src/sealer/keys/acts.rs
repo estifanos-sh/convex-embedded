@@ -4,6 +4,7 @@
 //! shows, and its devices; and the one act a call of `unlock` or `remove` starts, which that call
 //! waits on until the deployment answers it.
 
+use binding::Failure;
 use seal::layout::{Entry, Kind, Member, Op, Wrap};
 use seal::{Code, Device, Entropy, Fingerprint, Holder, Key, Log, Recipient, Request};
 use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
@@ -22,20 +23,22 @@ pub(crate) struct Status {
 }
 
 /// What a read of the keys answers: held, loading while the deployment or the host may still
-/// answer what decides it, or, with neither to come, refused `EMBEDDED_PENDING`
-/// (docs/spec/sync/keys.yaml, Unlocked).
+/// answer what decides it, refused as the deployment refused what it waited on, or, with neither
+/// to come, refused `EMBEDDED_PENDING` (docs/spec/sync/keys.yaml, Unlocked).
 pub(crate) enum Read<T> {
     Held(T),
     Loading,
     Pending,
+    Refused(Failure),
 }
 
 impl<T> Read<T> {
-    pub(crate) fn of(held: Option<T>, answerable: bool) -> Self {
-        match held {
-            Some(held) => Self::Held(held),
-            None if answerable => Self::Loading,
-            None => Self::Pending,
+    pub(crate) fn of(held: Option<T>, answerable: bool, halted: Option<&Failure>) -> Self {
+        match (held, halted) {
+            (Some(held), _) => Self::Held(held),
+            (None, Some(halted)) if answerable => Self::Refused(halted.clone()),
+            (None, _) if answerable => Self::Loading,
+            (None, _) => Self::Pending,
         }
     }
 }
@@ -178,7 +181,12 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Unlocked: none while the keys still wait on an answer that
     /// decides it.
     pub(crate) fn status(&self, answerable: bool) -> Read<Status> {
-        Read::of(self.stated(), answerable)
+        Read::of(self.stated(), answerable, self.refusal())
+    }
+
+    /// The refusal that ended the wait on this device's own account root, while it holds none.
+    fn refusal(&self) -> Option<&Failure> {
+        self.own_root().is_none().then(|| self.halted()).flatten()
     }
 
     fn stated(&self) -> Option<Status> {
@@ -246,7 +254,8 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Labeled: the devices of this account's verified log, each named
     /// by its label opened, the empty string while it holds none this device opens.
     pub(crate) fn devices(&mut self, answerable: bool) -> Read<Vec<Listed>> {
-        Read::of(self.listed(), answerable)
+        let listed = self.listed();
+        Read::of(listed, answerable, self.refusal())
     }
 
     fn listed(&mut self) -> Option<Vec<Listed>> {
@@ -463,7 +472,7 @@ impl Keys {
                 .iter()
                 .all(|root| self.holdings.accounts.contains_key(root))
         });
-        Err(if answered || self.blind {
+        Err(if answered || self.blind.is_some() {
             unknown()
         } else {
             Moved::Waits

@@ -40,7 +40,9 @@ fn ordered(deployment: &mut Deployment, device: &mut Sealing) -> Vec<Value> {
         }
         answers.push(remote::KeyringAnswer::Appended {
             id: append.id,
-            result: deployment.append(&append.args),
+            result: deployment
+                .append(&append.args)
+                .map_err(remote::KeyringRefusal::plain),
         });
     }
     device.answer(answers);

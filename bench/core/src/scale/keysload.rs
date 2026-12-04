@@ -16,8 +16,17 @@
 //! - `signed in at once`: the provider's first token names the user, as a page that remembers its
 //!   sign-in sets it.
 //!
+//! Three sessions signed in at once whose keys can never root the account, each answered typed
+//! rather than loading online (docs/spec/sync/keys.yaml, Unlocked):
+//!
+//! - `principal past its bound`: the token names a subject so long its account's root entry is
+//!   past a signed entry's 512 bytes, `EMBEDDED_INADMISSIBLE` `limitExceeded` (Rooted).
+//! - `find refused`: the deployment refuses `_embedded/keyrings:find` signed in, the refusal's code.
+//! - `root refused`: the deployment refuses the account root's append, the refusal's code.
+//!
 //! Held: signed out, the keys end `pending`; once signed in, either way, they reach the recovery
-//! slot and never report `pending` on the way.
+//! slot and never report `pending` on the way; each refused session's `_embedded/keys:state`
+//! answers its typed failure, never loading.
 //!
 //! Counted: the sessions, the `find` reads the deployment answered, the slots the core asked and
 //! whether one was asked after the first `find` answer (the recovery slot), and each state the
@@ -27,23 +36,42 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use serde_json::Value as Json;
+use value::{Object, Value};
 
-use super::device::{Driven, remote_options};
-use super::driver::timestamp;
+use super::device::{Driven, remote_options, request};
+use super::driver::{base64, timestamp};
 
 /// A provider's user, as Clerk names one: the identity read names no Convex Auth user, so the
 /// principal is the `tokenIdentifier` (docs/spec/sync/auth/partitions.yaml, Principal), longer
 /// than any Convex id.
 const SUBJECT: &str = "user_2NNEqL2nrIRdJ194ndJqAHwEfxC";
-/// A JWT whose payload claims `iss` `https://i` and `sub` `{SUBJECT}|s1`, as the device reads a
+/// A JWT whose payload claims `iss` `https://i` and `sub` `{subject}|s1`, as the device reads a
 /// token's subject; only the played deployment would verify it.
-const TOKEN: &str =
-    "e30.eyJpc3MiOiJodHRwczovL2kiLCJzdWIiOiJ1c2VyXzJOTkVxTDJucklSZEoxOTRuZEpxQUh3RWZ4Q3xzMSJ9.c2ln";
+fn token(subject: &str) -> String {
+    let payload = base64(format!(r#"{{"iss":"https://i","sub":"{subject}|s1"}}"#).as_bytes())
+        .replace('+', "-")
+        .replace('/', "_");
+    format!("e30.{}.c2ln", payload.trim_end_matches('='))
+}
+
+/// What the played deployment refuses a signed-in session, as `_embedded/keyrings` throws.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Refuse {
+    #[default]
+    Nothing,
+    Find,
+    Root,
+}
+
+const REFUSAL: &str =
+    r#"{"code":"EMBEDDED_INVALID_ARGUMENT","message":"the played deployment refuses it"}"#;
 
 #[derive(Default)]
 struct Played {
+    subject: String,
+    refuse: Refuse,
     /// The current socket sent a token, which its identity reads answer the user for.
     authenticated: bool,
     socket: u32,
@@ -53,6 +81,8 @@ struct Played {
     sessions: u64,
     /// The `find` queries the current socket holds, which an authentication reruns.
     held: Vec<u64>,
+    /// The account root appends refused.
+    roots: u64,
 }
 
 impl Played {
@@ -61,14 +91,19 @@ impl Played {
             return super::driver::signed_out();
         }
         format!(
-            r#"{{"contractId":"{}","identityKey":"ik_{SUBJECT}","identity":{{"tokenIdentifier":"https://i|{SUBJECT}|s1","issuer":"https://i","subject":"{SUBJECT}|s1"}},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
-            storage::CURRENT_WIRE_CONTRACT_ID
+            r#"{{"contractId":"{}","identityKey":"ik_{SUBJECT}","identity":{{"tokenIdentifier":"https://i|{subject}|s1","issuer":"https://i","subject":"{subject}|s1"}},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+            storage::CURRENT_WIRE_CONTRACT_ID,
+            subject = self.subject
         )
     }
 
     /// `find` as the deployment answers it: refused signed out, as `Keyrings.#principal` throws.
     fn found(&self, query: u64) -> String {
-        if self.authenticated {
+        if self.authenticated && self.refuse == Refuse::Find {
+            format!(
+                r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"refused","logLines":[],"errorData":{REFUSAL}}}"#
+            )
+        } else if self.authenticated {
             format!(r#"{{"type":"QueryUpdated","queryId":{query},"value":[],"logLines":[]}}"#)
         } else {
             format!(
@@ -131,6 +166,16 @@ impl Played {
                 let rerun: Vec<String> = self.held.iter().map(|query| self.found(*query)).collect();
                 Ok(vec![self.moved(set, identity, &rerun)])
             }
+            Some("Mutation")
+                if self.refuse == Refuse::Root
+                    && frame["udfPath"] == "_embedded/keyrings:append" =>
+            {
+                self.roots += 1;
+                Ok(vec![format!(
+                    r#"{{"type":"MutationResponse","requestId":{},"success":false,"result":"refused","errorData":{REFUSAL},"logLines":[]}}"#,
+                    frame["requestId"].as_u64().unwrap_or(0)
+                )])
+            }
             _ => Ok(Vec::new()),
         }
     }
@@ -145,6 +190,11 @@ struct Counted {
     /// provider signed in.
     before: Vec<String>,
     states: Vec<String>,
+    /// The root appends the deployment refused.
+    roots: u64,
+    /// What `_embedded/keys:state` answered once the core idled: `loading` while it holds the
+    /// call, `returned`, or the failure's code and refusal.
+    answered: String,
 }
 
 /// The core, the played deployment, and what the host saw: the slots asked, and those asked
@@ -157,6 +207,8 @@ struct Device {
     before: Option<BTreeSet<String>>,
     minted: bool,
     states: Vec<String>,
+    /// Driven past the recovery slot until the core idles, so the root it appends is answered.
+    through: bool,
 }
 
 impl Device {
@@ -199,18 +251,24 @@ impl Device {
                 .as_mut()
                 .map_or_else(Vec::new, std::mem::take);
             for effect in peered {
-                if let CoreEffect::Slot { op, name } = effect {
-                    let recovery = self
-                        .before
-                        .as_ref()
-                        .is_some_and(|held| !held.contains(&name));
-                    self.minted |= recovery;
-                    self.asked.push(name);
-                    inputs.push(CoreInput::Slotted {
-                        op,
-                        secret: (!recovery).then(|| vec![5; 32]),
-                        failure: None,
-                    });
+                match effect {
+                    CoreEffect::Slot { op, name } => {
+                        let recovery = self
+                            .before
+                            .as_ref()
+                            .is_some_and(|held| !held.contains(&name));
+                        self.minted |= recovery;
+                        self.asked.push(name);
+                        inputs.push(CoreInput::Slotted {
+                            op,
+                            secret: (!recovery).then(|| vec![5; 32]),
+                            failure: None,
+                        });
+                    }
+                    CoreEffect::Fill { op, .. } if self.through => {
+                        inputs.push(CoreInput::Filled { op, failure: None });
+                    }
+                    _ => {}
                 }
             }
             let heard = self
@@ -238,11 +296,41 @@ impl Device {
                     _ => {}
                 }
             }
-            if self.minted || inputs.is_empty() {
+            if (self.minted && !self.through) || inputs.is_empty() {
                 return Ok(());
             }
         }
         Err("the core never idled".to_owned())
+    }
+
+    /// `_embedded/keys:state` as an application holds it, watched once the core idled: `loading`
+    /// while the core publishes nothing for it.
+    fn state(&mut self, provider: u32) -> Result<String, String> {
+        self.driven.published = Some(Vec::new());
+        self.drive(vec![CoreInput::Watch {
+            watch: 1,
+            provider,
+            request: request(
+                CallKind::Query,
+                "_embedded/keys:state",
+                &Value::Object(Object::new()),
+            ),
+            hosted: false,
+        }])?;
+        let published = self.driven.published.take().unwrap_or_default();
+        Ok(
+            match published.into_iter().last().and_then(|last| last.answer) {
+                None => "loading".to_owned(),
+                Some(CoreAnswer::Returned { .. }) => "returned".to_owned(),
+                Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                    let code = failure.code.unwrap_or_else(|| "uncoded".to_owned());
+                    failure
+                        .refusal
+                        .map_or_else(|| code.clone(), |refusal| format!("{code} {refusal}"))
+                }
+                Some(_) => "unanswered".to_owned(),
+            },
+        )
     }
 
     /// The client's provider sets its source, its token read answered with `token`.
@@ -267,7 +355,13 @@ enum Sign {
     Ready,
 }
 
-fn first_session(pack: &str, dir: &Path, sign: Sign) -> Result<Counted, String> {
+fn first_session(
+    pack: &str,
+    dir: &Path,
+    sign: Sign,
+    subject: &str,
+    refuse: Refuse,
+) -> Result<Counted, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     driven.peered = Some(Vec::new());
     driven.heard = Some(Vec::new());
@@ -277,16 +371,22 @@ fn first_session(pack: &str, dir: &Path, sign: Sign) -> Result<Counted, String> 
     }
     let mut device = Device {
         driven,
-        played: Played::default(),
+        played: Played {
+            subject: subject.to_owned(),
+            refuse,
+            ..Played::default()
+        },
         token: None,
         asked: Vec::new(),
         before: None,
         minted: false,
         states: Vec::new(),
+        through: refuse == Refuse::Root,
     };
     let start = device.driven.next_call();
     let arrive = device.driven.next_call();
     device.drive(vec![
+        CoreInput::Jobs { local: true },
         CoreInput::Network { online: true },
         CoreInput::Observe {
             peers: false,
@@ -304,11 +404,17 @@ fn first_session(pack: &str, dir: &Path, sign: Sign) -> Result<Counted, String> 
     let Some(CoreAnswer::Provider { provider }) = device.driven.settled(arrive) else {
         return Err("arrive numbered no provider".to_owned());
     };
-    device.set(provider, (sign == Sign::Ready).then_some(TOKEN))?;
+    let token = token(subject);
+    device.set(provider, (sign == Sign::Ready).then_some(token.as_str()))?;
     let before = std::mem::take(&mut device.states);
     if sign == Sign::Later {
-        device.set(provider, Some(TOKEN))?;
+        device.set(provider, Some(&token))?;
     }
+    let answered = if refuse == Refuse::Nothing && subject == SUBJECT {
+        String::new()
+    } else {
+        device.state(provider)?
+    };
     Ok(Counted {
         finds: device.played.finds,
         sessions: device.played.sessions,
@@ -316,6 +422,8 @@ fn first_session(pack: &str, dir: &Path, sign: Sign) -> Result<Counted, String> 
         minted: device.minted,
         before,
         states: device.states,
+        roots: device.played.roots,
+        answered,
     })
 }
 
@@ -328,32 +436,48 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness"),
         PathBuf::from,
     );
-    let counted =
-        first_session(pack, &dir.join("keysload-in"), Sign::Later).and_then(|signed_in| {
-            Ok((
-                signed_in,
-                first_session(pack, &dir.join("keysload-out"), Sign::Out)?,
-                first_session(pack, &dir.join("keysload-ready"), Sign::Ready)?,
-            ))
-        });
+    let long = SUBJECT.repeat(20);
+    let session = |name: &str, sign: Sign, subject: &str, refuse: Refuse| {
+        first_session(pack, &dir.join(name), sign, subject, refuse)
+    };
+    let counted = session("keysload-in", Sign::Later, SUBJECT, Refuse::Nothing).and_then(|in_| {
+        Ok([
+            in_,
+            session("keysload-out", Sign::Out, SUBJECT, Refuse::Nothing)?,
+            session("keysload-ready", Sign::Ready, SUBJECT, Refuse::Nothing)?,
+            session("keysload-long", Sign::Ready, &long, Refuse::Nothing)?,
+            session("keysload-find", Sign::Ready, SUBJECT, Refuse::Find)?,
+            session("keysload-root", Sign::Ready, SUBJECT, Refuse::Root)?,
+        ])
+    });
     match counted {
-        Ok((signed_in, signed_out, ready)) => {
+        Ok([signed_in, signed_out, ready, long, find, root]) => {
             for (case, counted) in [
                 ("signed in", &signed_in),
                 ("signed out", &signed_out),
                 ("signed in at once", &ready),
+                ("principal past its bound", &long),
+                ("find refused", &find),
+                ("root refused", &root),
             ] {
                 println!(
-                    "keysload {case}: sessions {}, find answered {}, slots asked {}, recovery slot asked {}, keys reported {} signed out, then {}",
+                    "keysload {case}: sessions {}, find answered {}, slots asked {}, recovery slot asked {}, roots refused {}, keys reported {} signed out, then {}, keys.state {}",
                     counted.sessions,
                     counted.finds,
                     counted.slots,
                     counted.minted,
+                    counted.roots,
                     counted.before.join(" > "),
-                    counted.states.join(" > ")
+                    counted.states.join(" > "),
+                    if counted.answered.is_empty() {
+                        "not read"
+                    } else {
+                        counted.answered.as_str()
+                    }
                 );
             }
             let pending = |counted: &Counted| counted.states.iter().any(|state| state == "pending");
+            let typed = |counted: &Counted, answer: &str| counted.answered == answer;
             if signed_in.minted
                 && !pending(&signed_in)
                 && ready.minted
@@ -362,6 +486,10 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                     .before
                     .last()
                     .is_some_and(|state| state == "pending")
+                && typed(&long, "EMBEDDED_INADMISSIBLE limitExceeded")
+                && typed(&find, "EMBEDDED_INVALID_ARGUMENT")
+                && root.roots > 0
+                && typed(&root, "EMBEDDED_INVALID_ARGUMENT")
             {
                 ExitCode::SUCCESS
             } else {
