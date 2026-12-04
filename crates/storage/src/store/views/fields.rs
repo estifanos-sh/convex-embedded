@@ -476,6 +476,31 @@ impl Fields<'_> {
         Ok((out, committed))
     }
 
+    /// [`Self::held`] for the chunk answers a transition at `ts` took up: a moved view of a row
+    /// with a landed field pins the row's round at `ts` and renders with the row
+    /// (docs/spec/fields/merge.yaml, Holds).
+    pub fn transition<T>(
+        &self,
+        names: &[String],
+        ts: i64,
+        work: impl FnOnce(&mut crate::store::Holds) -> Result<T, StorageError>,
+    ) -> Result<(T, crate::store::Written), StorageError> {
+        let mut work = Some(work);
+        let mut out = None;
+        let committed = self.store.read(|txn| {
+            txn.atomic(|| {
+                txn.held_taken(names, ts, &mut |holds| {
+                    if let Some(work) = work.take() {
+                        out = Some(work(holds)?);
+                    }
+                    Ok(())
+                })
+            })
+        })?;
+        let out = out.ok_or_else(unran)?;
+        Ok((out, committed))
+    }
+
     /// `work` over the held field `name` where it moves no view: a mint keys the records a call
     /// carries, and its store keeps them as minted, sent again byte for byte after a reopen.
     pub fn minted<T>(

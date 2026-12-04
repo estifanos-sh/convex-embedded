@@ -514,11 +514,12 @@ impl Watch {
         let touched = held.moving(&transition);
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         let ahead = Self::ahead(held.heard, &transition, ahead.map(|own| (held.writer, own)));
+        let ts = i64::try_from(transition.ts).unwrap_or(i64::MAX);
         session.store.write(|store| {
             if let Some((ready, clock)) = ahead {
                 store.fields().ahead(ready, clock)?;
             }
-            Ok(store.fields().held(&touched, |holds| {
+            Ok(store.fields().transition(&touched, ts, |holds| {
                 let settled = held
                     .transition(&mut holds.fields, transition)
                     .map_err(storage::StorageError::from)?;

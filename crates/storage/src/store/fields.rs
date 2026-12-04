@@ -2648,13 +2648,21 @@ impl Txn<'_> {
             })
             .collect();
         let all = reach.iter().all(|reach| *reach == Reach::Reached);
+        let ended = all && pinned.is_some();
         let mut shown = Vec::new();
-        for ((place, mut meta, _), reach) in landed.into_iter().zip(reach) {
+        let first = landed.first().map(|(place, ..)| place.clone());
+        for ((place, mut meta, fed), reach) in landed.into_iter().zip(reach) {
             let round = (!all).then_some(Round { bound, reach });
             let render = all && meta.rendered.is_some();
-            if meta.round == round && !render {
+            let read = match (all, fed, meta.round) {
+                (true, Some((up_to, _)), _) => up_to.or(bound).max(meta.read),
+                (true, None, Some(_)) => bound.max(meta.read),
+                _ => meta.read,
+            };
+            if meta.round == round && !render && meta.read == read {
                 continue;
             }
+            meta.read = read;
             if meta.round.is_some() != round.is_some() {
                 self.store().fields.lock().changed.insert(place.clone());
             }
@@ -2671,7 +2679,91 @@ impl Txn<'_> {
                 shown.push((place, committed));
             }
         }
+        if ended && let Some(first) = first {
+            let mut released = self.fields_unpinned(table, row)?;
+            if !released.is_empty() {
+                match shown.last_mut() {
+                    Some((_, committed)) => committed.append(&mut released),
+                    None => shown.push((first, released)),
+                }
+            }
+        }
         Ok(shown)
+    }
+
+    /// docs/spec/fields/merge.yaml, Holds: the round of `row` ended, so its held fields, whose
+    /// views the round kept filed unrendered, render with it. Answers the commits that showed
+    /// them.
+    fn fields_unpinned(&self, table: &str, row: &str) -> Result<Vec<CommitResult>, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let mut names = Vec::new();
+        for def in &runtime.def.merge_fields {
+            if def.held()? {
+                names.push(super::reference(table, row, &def.field));
+            }
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let written = self.held_with(&names, &mut |holds| {
+            for name in &names {
+                if let Some(field) = holds.fields.get(name) {
+                    field.stale();
+                }
+            }
+            Ok(())
+        })?;
+        Ok(written.committed)
+    }
+
+    /// docs/spec/fields/merge.yaml, Holds: whether `row` keeps its held fields' moved views
+    /// filed unrendered: a landed field of it holds a round, or chunk answers taken at the
+    /// transition `at`, past the one the row last rendered through, pin one there, every landed
+    /// field read through it before the row renders at one transition. A row with no landed
+    /// field, or rendered through `at`, renders them at once.
+    pub(super) fn fields_holding(
+        &self,
+        table: &str,
+        row: &str,
+        at: Option<i64>,
+    ) -> Result<bool, StorageError> {
+        let identity = self.fields_identity();
+        let runtime = self.store().runtime(table)?;
+        let mut landed = Vec::new();
+        for def in &runtime.def.merge_fields {
+            let place = (table.to_owned(), row.to_owned(), def.field.clone());
+            let key = at_place(&identity, &place);
+            let Some(meta) = self.driver.keys(&mut |keys| keys.field_meta_read(key))? else {
+                continue;
+            };
+            if !meta.landed {
+                continue;
+            }
+            if meta.round.is_some() {
+                return Ok(true);
+            }
+            landed.push((place, meta));
+        }
+        let Some(ts) = at else {
+            return Ok(false);
+        };
+        if landed
+            .iter()
+            .all(|(_, meta)| meta.read.is_some_and(|read| read >= ts))
+        {
+            return Ok(false);
+        }
+        for (place, mut meta) in landed {
+            meta.round = Some(Round {
+                bound: Some(ts),
+                reach: Reach::Unread,
+            });
+            let key = at_place(&identity, &place);
+            self.driver
+                .keys(&mut |keys| keys.field_meta_write(key, &meta))?;
+            self.store().fields.lock().changed.insert(place);
+        }
+        Ok(true)
     }
 
     /// docs/spec/fields/log.yaml, Unrendered: whether `row` waits at a bound below `ts`: a landed

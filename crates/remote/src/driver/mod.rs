@@ -1754,6 +1754,9 @@ impl RemoteDriver {
             if std::mem::take(&mut self.pushes.keyed) && !self.fenced {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
+            if self.fields_turn()? {
+                self.settle_and_dispatch(tick)?;
+            }
         }
         if !mismatched && !self.authenticating {
             self.directory.turn(&mut self.session)?;

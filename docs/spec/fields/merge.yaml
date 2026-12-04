@@ -500,9 +500,15 @@ Holds:
     at one state. While the row waits at a bound below that transition (fields/log.yaml,
     Unrendered), its held fields' answers stay untaken, the Convex client keeping each read's
     latest result, so a held field never shows the row past the state its log fields render at;
-    the turn that renders the row takes them up. What waits is at most the field's whole state,
-    replaced by each later answer and never added to (lane wspikem2 measured 1.23 MB, a 20,000-item
-    list in 478 documents).
+    the turn that renders the row takes them up. Answers taken at a transition past the one the
+    row's log fields last rendered through pin the row's next round there: their views are filed
+    and kept unrendered, every landed log field is read through that transition, and the row
+    renders its log and held fields together when the last one reaches it, so the row shows one
+    transition; a row with no landed log field, or already rendered through it, shows them at
+    once. A held view any other pass moves while the row's round is open (a push's answer, a
+    member's placed record) is filed unrendered the same way and renders with the row. What waits
+    is at most the field's whole state, replaced by each later answer and never added to (lane
+    wspikem2 measured 1.23 MB, a 20,000-item list in 478 documents).
   from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath]
 
 Born:

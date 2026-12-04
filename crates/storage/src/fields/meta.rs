@@ -42,6 +42,9 @@ pub(crate) struct Meta {
     /// docs/spec/fields/log.yaml, Unrendered: while the field's row waits, the bound its fields
     /// render at and how far this field's tail has read toward it.
     pub(crate) round: Option<Round>,
+    /// docs/spec/fields/merge.yaml, Holds: the transition the row last rendered through, which a
+    /// held field's chunk answer at a later one waits for the row to reach.
+    pub(crate) read: Option<i64>,
     /// docs/spec/fields/base.yaml, Landed: the landing the store stood at when the document last
     /// showed what the fold renders.
     pub(crate) shown: u64,
@@ -287,6 +290,7 @@ impl Meta {
             }
         });
         out.option(self.seed.as_ref(), &mut |out, seed| out.str(seed));
+        out.option(self.read.as_ref(), &mut |out, read| out.i64(*read));
         out.finish()
     }
 
@@ -359,6 +363,7 @@ impl Meta {
             Ok(Retired { through, writers })
         })?;
         let seed = reader.option(&mut |reader| reader.str())?;
+        let read = reader.option(&mut |reader| reader.i64())?;
         reader.finish()?;
         Ok(Self {
             next,
@@ -368,6 +373,7 @@ impl Meta {
             unlanded,
             rendered,
             round,
+            read,
             shown,
             stood,
             passed,

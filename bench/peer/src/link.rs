@@ -82,31 +82,22 @@ fn seed(me: u32) -> Result<seal::Seed, StorageError> {
     seal::Seed::take(bytes).ok_or_else(|| failed("a seed"))
 }
 
+/// A fresh store path under `dir`: the store and the files it keeps beside itself (its outbox
+/// among them) live in a directory of their own, emptied whole, so a rerun opens a clean store.
+fn cleared(dir: &Path, label: &str) -> Result<String, StorageError> {
+    let home = dir.join(label);
+    std::fs::remove_dir_all(&home).ok();
+    std::fs::create_dir_all(&home).map_err(|error| failed(&error.to_string()))?;
+    Ok(home.join("store").to_string_lossy().into_owned())
+}
+
 fn member(
     dir: &Path,
     label: &str,
     me: u32,
     signers: &[(u32, Key)],
 ) -> Result<Member, StorageError> {
-    let path = dir.join(label);
-    std::fs::create_dir_all(dir).map_err(|error| failed(&error.to_string()))?;
-    let siblings = format!("{label}-");
-    for entry in std::fs::read_dir(dir)
-        .map_err(|error| failed(&error.to_string()))?
-        .flatten()
-    {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == label || name.starts_with(&siblings) {
-            let path = entry.path();
-            if path.is_dir() {
-                std::fs::remove_dir_all(path).ok();
-            } else {
-                std::fs::remove_file(path).ok();
-            }
-        }
-    }
-    let path = path.to_string_lossy().into_owned();
+    let path = cleared(dir, label)?;
     let inputs = Inputs::open(&path)?;
     let store = EmbeddedStore::open(
         &path,
@@ -486,10 +477,7 @@ fn insert(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
 /// it queues two more; each queued record the walk of the queue names by a frame that is not the
 /// one its commit wrote.
 fn fresh(dir: &Path) -> Result<bool, StorageError> {
-    let path = dir.join("fresh");
-    std::fs::remove_dir_all(&path).ok();
-    std::fs::create_dir_all(dir).map_err(|error| failed(&error.to_string()))?;
-    let path = path.to_string_lossy().into_owned();
+    let path = cleared(dir, "fresh")?;
     let store = plain(&path, 1)?;
     for at in 0..2 {
         insert(&store, at)?;
@@ -623,10 +611,7 @@ fn shown(store: &EmbeddedStore, name: &str) -> Result<Option<String>, StorageErr
 /// Held when frame 2 shows only once frame 1 has, each step one state per writer, and author 5's
 /// frame shows on arrival.
 fn placed(dir: &Path) -> Result<bool, StorageError> {
-    let path = dir.join("placed");
-    std::fs::remove_dir_all(&path).ok();
-    std::fs::create_dir_all(dir).map_err(|error| failed(&error.to_string()))?;
-    let path = path.to_string_lossy().into_owned();
+    let path = cleared(dir, "placed")?;
     let inputs = Inputs::open(&path)?;
     let store = EmbeddedStore::open(&path, "selector", "identity", [2; 32], KEY, inputs.now)?;
     store

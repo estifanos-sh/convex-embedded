@@ -688,7 +688,22 @@ impl Txn<'_> {
         names: &[String],
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
     ) -> Result<Written, StorageError> {
-        self.held_pass(names, &mut |holds| {
+        self.held_pass(names, None, &mut |holds| {
+            work(holds)?;
+            Ok(None)
+        })
+    }
+
+    /// [`Self::held_with`] for the chunk answers a transition at `ts` took up: a moved view of a
+    /// row with a landed field pins the row's round at `ts` and stays filed unrendered until the
+    /// row renders (docs/spec/fields/merge.yaml, Holds).
+    pub(crate) fn held_taken(
+        &self,
+        names: &[String],
+        ts: i64,
+        work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
+    ) -> Result<Written, StorageError> {
+        self.held_pass(names, Some(ts), &mut |holds| {
             work(holds)?;
             Ok(None)
         })
@@ -700,6 +715,7 @@ impl Txn<'_> {
     fn held_pass(
         &self,
         names: &[String],
+        at: Option<i64>,
         work: &mut dyn FnMut(&mut Holds) -> Result<Shown, StorageError>,
     ) -> Result<Written, StorageError> {
         let mut holds = self.holds()?;
@@ -748,11 +764,20 @@ impl Txn<'_> {
             )?);
         }
         let committed = &mut written.committed;
+        let mut rows: BTreeMap<(String, String), bool> = BTreeMap::new();
+        let mut filed = Vec::new();
         for Moved {
-            place, view, keyed, ..
+            field,
+            place,
+            view,
+            keyed,
         } in moved
         {
             if keyed.is_none() && self.held_unkeyed(&place)? {
+                continue;
+            }
+            if self.held_holding(&mut rows, &place, at)? {
+                filed.push(field);
                 continue;
             }
             #[cfg(feature = "counters")]
@@ -783,11 +808,44 @@ impl Txn<'_> {
                 },
             )?);
         }
+        self.held_filed(&filed)?;
         #[cfg(feature = "counters")]
         if refused && crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Err(crate::keyspace::engine(lsm::Error::Withdrawn));
         }
         Ok(written)
+    }
+
+    /// The held fields `filed`, whose views moved while their row kept them unrendered, render
+    /// at the next pass that names them.
+    fn held_filed(&self, filed: &[String]) -> Result<(), StorageError> {
+        if filed.is_empty() {
+            return Ok(());
+        }
+        let holds = self.holds()?;
+        for name in filed {
+            if let Some(field) = holds.fields.get(name) {
+                field.stale();
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the row of `place` keeps its held views filed unrendered
+    /// ([`Self::fields_holding`]), asked once a row a pass.
+    fn held_holding(
+        &self,
+        rows: &mut BTreeMap<(String, String), bool>,
+        place: &HeldPlace,
+        at: Option<i64>,
+    ) -> Result<bool, StorageError> {
+        let row = (place.table.clone(), place.row.clone());
+        if let Some(holding) = rows.get(&row) {
+            return Ok(*holding);
+        }
+        let holding = self.fields_holding(&row.0, &row.1, at)?;
+        rows.insert(row, holding);
+        Ok(holding)
     }
 }
 
@@ -1044,7 +1102,7 @@ impl Txn<'_> {
             taken
         };
         let names = verdicts.names(taken);
-        self.held_pass(&names, &mut |holds| verdicts.answer(holds).map(Some))
+        self.held_pass(&names, None, &mut |holds| verdicts.answer(holds).map(Some))
     }
 
     /// docs/spec/fields/merge.yaml, Assigned: each unsent record a respelling refused since this

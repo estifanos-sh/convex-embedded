@@ -2955,6 +2955,28 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("row")
+        && args.get(1).map(String::as_str) == Some("held")
+    {
+        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let (from, count) = (number(2, 1), number(3, 1));
+        let mut counted = row::Held::default();
+        let mut failed = 0;
+        for seed in from..from.saturating_add(count) {
+            let (case, failure) = row::held(seed);
+            counted.add(&case);
+            if let Some(failure) = failure {
+                failed += 1;
+                println!("seed {seed}: {failure}");
+            }
+        }
+        println!("row held: {}; {failed} failed", counted.line());
+        return if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("row") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let (from, count) = (number(1, 1), number(2, 1));

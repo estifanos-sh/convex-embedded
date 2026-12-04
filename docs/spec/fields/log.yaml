@@ -2076,9 +2076,10 @@ Unrendered:
   rule: >-
     A row's landed fields the device follows by their logs render only together, at the row's
     bound, as Convex reads a document at one snapshot (fields/merge.yaml, Cut); its held fields
-    land by their chunk answers (fields/merge.yaml, Holds), which pin no bound of it, all of them
-    at one transition, and while the row waits at a bound below a transition its held fields'
-    answers there stay untaken until the turn that renders the row. A feed answer files each page's
+    land by their chunk answers (fields/merge.yaml, Holds), all of them at one transition, and
+    while the row waits at a bound below a transition its held fields' answers there stay untaken
+    until the turn that renders the row; answers taken past the transition the row last rendered
+    through pin its next round at theirs, their views filed unrendered until the row renders. A feed answer files each page's
     rows as it comes; while every field it read ends at the bound it was read through and none of
     the row's other landed fields lags behind rows it files, the row renders with that page.
     Otherwise the row waits: its bound is pinned at that read's, the first tail answer's snapshot

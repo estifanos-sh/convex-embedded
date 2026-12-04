@@ -44,7 +44,7 @@ use value::{Object, Value};
 use super::Out;
 use super::history::Random;
 use super::paged::holds;
-use super::shown::{Answered, Note, Sent, Shape, committed, engine, rich, texted};
+use super::shown::{Answered, Note, Sent, Shape, TITLE, committed, engine, rich, texted};
 
 /// The other writer's marks, one a record; no write of the device's holds a capital.
 const MARKS: [&str; 10] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
@@ -227,6 +227,8 @@ struct World {
     behind: [bool; 2],
     pages: [usize; 2],
     wrote: Vec<[bool; 2]>,
+    /// When each of the other writer's records committed.
+    stamps: Vec<u64>,
     now: u64,
     tails: u64,
     logged: u64,
@@ -274,6 +276,7 @@ impl World {
             self.logs[field].push((self.now, row));
         }
         self.wrote.push(wrote);
+        self.stamps.push(self.now);
         Ok(())
     }
 
@@ -604,6 +607,32 @@ impl World {
         Ok(true)
     }
 
+    /// The note shows the deployment at the one transition `at` its held title was taken at:
+    /// each of the other writer's records committed by then shows in every logged field it wrote,
+    /// and none committed later shows (docs/spec/fields/merge.yaml, Holds).
+    fn joined(&self, note: &Note, read: usize, at: u64) -> Out<()> {
+        let values = [
+            note.value_of(self.shapes[0])?,
+            note.value_of(self.shapes[1])?,
+        ];
+        for (record, (wrote, stamp)) in self.wrote.iter().zip(&self.stamps).enumerate() {
+            let mark = mark_of(record);
+            for field in (0..2).filter(|field| wrote[*field]) {
+                let shown = holds(self.shapes[field], &values[field], &mark);
+                if shown != (*stamp <= at) {
+                    return Err(format!(
+                        "row held: after read {read} the title shows transition {at} and `{}` \
+                         {} the other writer's record {mark} of transition {stamp}: reads {:?}",
+                        self.shapes[field].field(),
+                        if shown { "shows" } else { "lacks" },
+                        values[field]
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The note is one state: each of the other writer's records shows in every field it wrote
     /// or in none, and only with every earlier one (`closed_one`).
     fn one(&self, note: &Note, read: usize) -> Out<()> {
@@ -903,15 +932,13 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
     };
     let mut world = World {
         shapes: [a, b],
-        models: [
-            Fold::new(a.kind(), Fold::TOP),
-            Fold::new(b.kind(), Fold::TOP),
-        ],
+        models: [a, b].map(|shape| Fold::new(shape.kind(), Fold::TOP)),
         logs: [Vec::new(), Vec::new()],
         bases: [Bases::default(), Bases::default()],
         behind: [false, false],
         pages,
         wrote: Vec::new(),
+        stamps: Vec::new(),
         now: 0,
         tails: 0,
         logged: 0,
@@ -1181,15 +1208,13 @@ fn bursted(
     let mut note = Note::new(dir, seed, a)?;
     let mut world = World {
         shapes: [a, b],
-        models: [
-            Fold::new(a.kind(), Fold::TOP),
-            Fold::new(b.kind(), Fold::TOP),
-        ],
+        models: [a, b].map(|shape| Fold::new(shape.kind(), Fold::TOP)),
         logs: [Vec::new(), Vec::new()],
         bases: [Bases::default(), Bases::default()],
         behind: [false, false],
         pages,
         wrote: Vec::new(),
+        stamps: Vec::new(),
         now: 0,
         tails: 0,
         logged: 0,
@@ -1253,4 +1278,220 @@ fn bursted(
     counted.unended += u64::from(round.is_some());
     counted.records = u64::try_from(world.wrote.len()).unwrap_or(0);
     Ok(())
+}
+
+/// What the held case drew and counted.
+#[derive(Default)]
+pub(super) struct Held {
+    pub cases: u64,
+    pub reads: u64,
+    pub rounds: u64,
+    pub records: u64,
+    pub taken: u64,
+    pub withheld: u64,
+    pub pinned: u64,
+}
+
+impl Held {
+    pub(super) fn add(&mut self, other: &Self) {
+        self.cases += other.cases;
+        self.reads += other.reads;
+        self.rounds += other.rounds;
+        self.records += other.records;
+        self.taken += other.taken;
+        self.withheld += other.withheld;
+        self.pinned += other.pinned;
+    }
+
+    pub(super) fn line(&self) -> String {
+        format!(
+            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them) (merge.yaml, Holds; log.yaml, Unrendered)",
+            self.cases,
+            self.reads,
+            self.rounds,
+            self.records,
+            self.taken,
+            self.withheld,
+            self.pinned
+        )
+    }
+}
+
+/// The transition the note's held title shows, `t<n>`.
+fn title_of(note: &Note) -> Out<Option<u64>> {
+    let (table, row, _) = note.place();
+    let Some(Value::Object(doc)) = note
+        .store
+        .doc()
+        .image(&table, &row)
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("row held: the note is gone".to_owned());
+    };
+    Ok(match doc.get(TITLE) {
+        Some(Value::String(title)) => title.strip_prefix('t').and_then(|at| at.parse().ok()),
+        _ => None,
+    })
+}
+
+/// The held title as the store first holds it, the value the row shows.
+fn seeded(note: &Note) -> Out<()> {
+    let (table, row, _) = note.place();
+    let name = storage::reference(&table, &row, TITLE);
+    note.store
+        .fields()
+        .held(std::slice::from_ref(&name), |holds| {
+            let seed = Value::String("t0".to_owned());
+            holds.fields.insert(
+                name.clone(),
+                storage::held::Field::seed(&sequence::Kind::Text, Some(&seed), &name)?,
+            );
+            holds.places.insert(
+                name.clone(),
+                storage::HeldPlace {
+                    table: table.clone(),
+                    row: row.clone(),
+                    name: TITLE.to_owned(),
+                },
+            );
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// The held title's chunk answer at the transition `at`, standing for the deployment's title
+/// then, taken as the driver takes it: left untaken while the note waits at a bound below `at`
+/// (docs/spec/fields/merge.yaml, Holds). Answers whether it was taken.
+fn take(note: &Note, at: u64) -> Out<bool> {
+    let (table, row, _) = note.place();
+    let name = storage::reference(&table, &row, TITLE);
+    let ts = i64::try_from(at).unwrap_or(i64::MAX);
+    let names = [name.clone()];
+    let fields = note.store.fields();
+    if fields
+        .waiting(&names, ts)
+        .map_err(|error| error.to_string())?
+        .contains(&name)
+    {
+        return Ok(false);
+    }
+    fields
+        .transition(&names, ts, |holds| {
+            let seed = Value::String(format!("t{at}"));
+            holds.fields.insert(
+                name.clone(),
+                storage::held::Field::seed(&sequence::Kind::Text, Some(&seed), &name)?,
+            );
+            holds.places.insert(
+                name.clone(),
+                storage::HeldPlace {
+                    table: table.clone(),
+                    row: row.clone(),
+                    name: TITLE.to_owned(),
+                },
+            );
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// docs/spec/fields/merge.yaml, Holds: a note of two logged fields and a held title, the title's
+/// chunk read answering at every transition another writer's record commits, the logged fields
+/// read as `row` reads them. After every read the note shows one transition: the title's, every
+/// record committed by it in each logged field it wrote and none later; and every answer the
+/// note left untaken is taken once the note settles (principles.Events).
+fn held_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
+    let mut random = Random::new(seed ^ 0x6865_6c64);
+    let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
+    let b = Shape::ALL[(a as usize + 1 + random.below(2)) % Shape::ALL.len()];
+    let mut note = Note::new(dir, seed, a)?;
+    note.titled("t0")?;
+    let pages = [1 + random.below(2), 1 + random.below(4)];
+    let mut world = World {
+        shapes: [a, b],
+        models: [a, b].map(|shape| Fold::new(shape.kind(), Fold::TOP)),
+        logs: [Vec::new(), Vec::new()],
+        bases: [Bases::default(), Bases::default()],
+        behind: [false, false],
+        pages,
+        wrote: Vec::new(),
+        stamps: Vec::new(),
+        now: 0,
+        tails: 0,
+        logged: 0,
+        waits: false,
+        filed: [false; 2],
+        peer: None,
+        going: None,
+    };
+    land(&mut world, &mut note, &mut random, 0)?;
+    land(&mut world, &mut note, &mut random, 1)?;
+    world.read(&mut note, &mut random, true)?;
+    seeded(&note)?;
+    let total = 4 + random.below(MARKS.len() - 3);
+    let mut shown: Option<u64> = None;
+    let mut answer = None;
+    let mut waited = false;
+    for read in 0..READS {
+        if world.wrote.len() < total && random.next() < COMMITS {
+            for _ in 0..(1 + random.below(3)).min(total - world.wrote.len()) {
+                world.commit(&mut random, false)?;
+            }
+        }
+        let waits = world.read(&mut note, &mut random, false)?;
+        counted.reads += 1;
+        counted.rounds += u64::from(waits && !waited);
+        waited = waits;
+        if shown != Some(world.now) {
+            answer = Some(world.now);
+        }
+        if let Some(at) = answer {
+            if take(&note, at)? {
+                counted.taken += 1;
+                shown = Some(at);
+                answer = None;
+                counted.pinned += u64::from(title_of(&note)? != Some(at));
+            } else {
+                counted.withheld += 1;
+            }
+        }
+        if let Some(at) = title_of(&note)?.filter(|_| shown.is_some()) {
+            world.joined(&note, read, at)?;
+        }
+        if world.wrote.len() == total
+            && world.settled(&note)?
+            && answer.is_none()
+            && title_of(&note)? == Some(world.now)
+        {
+            counted.records += u64::try_from(world.wrote.len()).unwrap_or(0);
+            counted.cases += 1;
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "row held: the note did not settle in {READS} reads: title {:?}, an answer at {answer:?} untaken, now {} (bounds {:?})",
+        title_of(&note)?,
+        world.now,
+        note.follows()?
+            .iter()
+            .map(|follow| follow.bound)
+            .collect::<Vec<_>>()
+    ))
+}
+
+/// Seed `seed`'s note of two logged fields and a held one: what it counted, and its failure.
+pub(super) fn held(seed: u32) -> (Held, Option<String>) {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("twin-held-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut counted = Held::default();
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return (counted, Some(format!("row held: threw {error}")));
+    }
+    let failed = held_case(&dir, seed, &mut counted).err();
+    std::fs::remove_dir_all(&dir).ok();
+    (counted, failed)
 }

@@ -28,6 +28,8 @@ use super::deployment::held;
 use super::history::Random;
 
 const NOTES: &str = "notes";
+/// The note's held text, which no case but `row held` writes (docs/spec/fields/merge.yaml, Holds).
+pub(super) const TITLE: &str = "title";
 const REVISIONS: &str = "__e_revisions";
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
@@ -50,7 +52,18 @@ fn schema() -> StoreSchema {
                 name: NOTES.to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
-                merge_fields: Shape::ALL.iter().map(|shape| shape.def()).collect(),
+                merge_fields: Shape::ALL
+                    .iter()
+                    .map(|shape| shape.def())
+                    .chain([MergeFieldDef {
+                        field: TITLE.to_owned(),
+                        kind: MergeFieldKind::Text,
+                        optional: true,
+                        validator: None,
+                        shape: None,
+                        member: None,
+                    }])
+                    .collect(),
                 document: None,
                 indexes: Vec::new(),
                 search_indexes: Vec::new(),
@@ -395,6 +408,45 @@ impl Note {
             bases: Bases::default(),
             cursor: 0,
         })
+    }
+
+    /// The note's row as a page answer shows it with its held title `title`, before any of its
+    /// fields lands.
+    pub(super) fn titled(&self, title: &str) -> Out<()> {
+        let mut row = Object::new();
+        row.insert("_creationTime", Value::Float64(1.0));
+        row.insert(TITLE, Value::String(title.to_owned()));
+        self.store
+            .remote()
+            .page()
+            .write(RemotePageWrite {
+                withheld: Vec::new(),
+                subscription: "s".to_owned(),
+                members: Membership::Whole(vec![RemoteMember {
+                    table: NOTES.to_owned(),
+                    server_document_id: self.id.clone(),
+                }]),
+                projections: vec![AuthoritativeRow {
+                    table: NOTES.to_owned(),
+                    local_document_id: None,
+                    server_document_id: self.id.clone(),
+                    plain_hash: "1".repeat(64),
+                    row: Some(value::Shared::from(&Value::Object(row))),
+                    logical_clock: Some(2),
+                    received_time: 2,
+                }],
+                holdings: Vec::new(),
+                files: Vec::new(),
+                received_time: 2,
+                results: Vec::new(),
+                kept: false,
+                stands: false,
+                observed: None,
+                read_at: None,
+                tails: Vec::new(),
+            })
+            .map_err(held)?;
+        Ok(())
     }
 
     /// The store loses power after an arm and opens again under a fresh writer.
