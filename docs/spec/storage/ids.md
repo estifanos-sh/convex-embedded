@@ -25,7 +25,10 @@ now rendering the hosted id by lineage. The replica's feed and snapshot install 
 settlement refiled take the hosted id as it lands, before the next answer settles, and the driver's
 held state and its reads' wire references take it before the answer of the call that carried the
 settlement is taken up, so a let-go, pin or answer of the field, a record of that same call refused,
-replaced or left unrun among them, names where the store files it and never ends the driver.
+replaced or left unrun among them, names where the store files it and never ends the driver. A
+waiting frame's gate (`docs/spec/sync/peers.yaml`, Stamp) names each held field it waits on where
+the store files it when the gate is read, under the hosted id once refiled, so the chunk read the
+driver lands or refuses under that name opens it.
 
 ## Files
 

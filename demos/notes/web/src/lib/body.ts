@@ -154,7 +154,10 @@ export class Body implements Holder {
   readonly #previews = new Map<string, string>();
   readonly #stops: (() => void)[] = [];
   #order: BlockId[] | undefined;
-  /** The blocks this device made, each watched for the id it is filed under once its insert settles. */
+  /**
+   * The blocks shown under an id this device minted, this editor's or an earlier one's (before a
+   * reload or a reopen), each watched for the id it is filed under once its insert settles.
+   */
   readonly #made = new Map<
     BlockId,
     { stop: () => void; answer: () => BlockId | null | undefined; block?: Block; left?: true }
@@ -632,8 +635,10 @@ export class Body implements Holder {
     const refiled = this.#refiled(held);
     for (const row of rows) {
       const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
-      if (block === undefined) this.#blocks.set(row._id, new Block(this, row, this.blocks));
-      else {
+      if (block === undefined) {
+        this.#blocks.set(row._id, new Block(this, row, this.blocks));
+        this.#follow(row._id);
+      } else {
         this.#blocks.set(row._id, block);
         block.read(row);
       }
@@ -649,7 +654,7 @@ export class Body implements Holder {
   }
 
   /**
-   * The blocks whose rows this device inserted and the deployment has settled: the store refiles
+   * The blocks whose rows this device minted and the deployment has settled: the store refiles
    * such a row under its hosted id in one transaction (`docs/spec/storage/ids.md, Settled`), and
    * `pages:block` answers the id a minted one is filed under now, so the block keeps its
    * input, its text and its place.
@@ -671,7 +676,7 @@ export class Body implements Holder {
     return refiled;
   }
 
-  /** Follows the block `id`, which this device made, until the id it is filed under changes. */
+  /** Follows the block `id`, minted on this device, until the id it is filed under changes. */
   #follow(id: BlockId): BlockId {
     if (!id.includes("|") || this.#made.has(id)) return id;
     const query = this.client.watchQuery(api.pages.block, { id });

@@ -1,15 +1,19 @@
 //! docs/spec/sync/peers.yaml, Stamp: what the own frames that waited on their gate cost as a send
 //! stamps them, what a send that finds the gate shut costs, and what a link's open reads of the
-//! own frames it holds, which no forwarded frame's barrier reads again.
+//! own frames it holds, which no forwarded frame's barrier reads again. The refiled case settles
+//! the push that inserted the frames' rows first, under hosted ids, and refuses the chunk reads the
+//! driver names under them: the gate names each field where the store files it
+//! (docs/spec/storage/ids.md, Settled), so the refusal opens it and a send stamps every frame.
 
 use std::path::Path;
 use storage::{
-    EmbeddedStore, MergeFieldDef, MergeFieldKind, RunEffects, RunFinish, RunPush, RunStart,
-    RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, Value,
+    EmbeddedStore, MergeFieldDef, MergeFieldKind, RemoteIdMapping, RemoteSettlementOutcome,
+    RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef,
+    TablePlacement, Value,
 };
 use value::Object;
 
-use super::notes::{Cost, NOTES, note, open_with};
+use super::notes::{Cost, NOTES, hosted, note, open_with, settle};
 use super::{ROOM, number};
 
 const COUNT: &str = "count";
@@ -38,13 +42,14 @@ fn counted() -> StoreSchema {
     }
 }
 
-/// One pushed mutation `mutation` writing `count` as `value` in each of `writes`.
+/// One pushed mutation `mutation` writing `count` as `value` in each of `writes`, and its commit
+/// sequence.
 fn mutate(
     store: &EmbeddedStore,
     mutation: &str,
     writes: &[RunWrite],
     value: usize,
-) -> Result<(), StorageError> {
+) -> Result<i64, StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
@@ -66,19 +71,19 @@ fn mutate(
             .run()
             .write(write, ROOM, &Value::Object(row).encode())?;
     }
-    store.run().finish(RunFinish::Returned {
+    let finished = store.run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,
         effects: RunEffects::default(),
         changes: false,
     })?;
-    Ok(())
+    Ok(finished.commit_seq)
 }
 
 /// A store with a session open whose `n` own frames each patched the count of a row of its own,
 /// unregistered, so every one waits on its gate.
-fn waiting(dir: &Path, n: usize) -> Result<EmbeddedStore, StorageError> {
-    let store = open_with(dir, &format!("scale-stamp-{n}"), &counted())?;
+fn waiting(dir: &Path, label: &str, n: usize) -> Result<(EmbeddedStore, i64), StorageError> {
+    let store = open_with(dir, &format!("scale-{label}-{n}"), &counted())?;
     let inserts: Vec<RunWrite> = (0..n)
         .map(|at| RunWrite::Insert {
             table: NOTES.to_owned(),
@@ -86,7 +91,7 @@ fn waiting(dir: &Path, n: usize) -> Result<EmbeddedStore, StorageError> {
             root: true,
         })
         .collect();
-    mutate(&store, "rows", &inserts, 0)?;
+    let rows = mutate(&store, "rows", &inserts, 0)?;
     store.session().open(1)?;
     for at in 0..n {
         let patch = RunWrite::Patch {
@@ -98,7 +103,7 @@ fn waiting(dir: &Path, n: usize) -> Result<EmbeddedStore, StorageError> {
         };
         mutate(&store, &format!("count{at}"), &[patch], 1)?;
     }
-    Ok(store)
+    Ok((store, rows))
 }
 
 /// What stamping `n` waiting frames cost, and what one send that found the gate shut cost, each as
@@ -106,7 +111,7 @@ fn waiting(dir: &Path, n: usize) -> Result<EmbeddedStore, StorageError> {
 type Counted = (Cost, [u64; 3]);
 
 fn stamped(dir: &Path, n: usize) -> Result<(Counted, Counted, Counted), StorageError> {
-    let store = waiting(dir, n)?;
+    let (store, _) = waiting(dir, "stamp", n)?;
     let held = counted_work(&store, &mut |store| {
         if store.session().sent()?.is_some() {
             return Err(StorageError::Invariant(
@@ -137,6 +142,56 @@ fn stamped(dir: &Path, n: usize) -> Result<(Counted, Counted, Counted), StorageE
         ));
     }
     Ok((stamping, shut, held))
+}
+
+/// docs/spec/storage/ids.md, Settled: the frames of `waiting`, their rows' insert then settled
+/// under hosted ids, the store registered at that answer and the chunk read of each frame's field
+/// refused under the name its hosted id gives it, as the driver names it: what the send that opens
+/// the gate costs, a frame's share, as `(cost, [point reads, writes, scans])`.
+fn refiled(dir: &Path, n: usize) -> Result<Counted, StorageError> {
+    let (store, rows) = waiting(dir, "stamp-refiled", n)?;
+    let ids = (0..n)
+        .map(|at| RemoteIdMapping {
+            table: NOTES.to_owned(),
+            server_document_id: hosted(at),
+            local_document_id: note(at),
+        })
+        .collect();
+    settle(
+        &store,
+        "rows",
+        rows,
+        RemoteSettlementOutcome::Applied {
+            ids,
+            dropped: Vec::new(),
+            schedules: Vec::new(),
+            projections: Vec::new(),
+            revisions: std::sync::Arc::from(Vec::new()),
+            committed_at: None,
+        },
+    )?;
+    store.session().registered(1)?;
+    let names: Vec<String> = (0..n)
+        .map(|at| storage::reference(NOTES, &hosted(at), COUNT))
+        .collect();
+    store
+        .session()
+        .refused(1, &mut names.iter().map(String::as_str))?;
+    let shut = store.session().gate()?;
+    if !shut.is_empty() {
+        return Err(StorageError::Invariant(format!(
+            "a refiled frame's gate waits on {} fields the driver names nowhere",
+            shut.len()
+        )));
+    }
+    counted_work(&store, &mut |store| {
+        if !store.session().stamped(storage::Turn::MAX, false)? {
+            return Err(StorageError::Invariant(
+                "a refiled frame waits on a gate its refused read opened".to_owned(),
+            ));
+        }
+        Ok(())
+    })
 }
 
 fn counted_work(
@@ -183,6 +238,25 @@ pub fn stamps(dir: &Path) -> Result<bool, StorageError> {
     ] {
         flat &= super::super::flat("E3", "restamp", unit, n as u64, a, b);
     }
+    let (refiled_n, refiled_m) = (refiled(dir, n)?, refiled(dir, m)?);
+    let ((opened, opened_ops), (opened_m, opened_ops_m)) =
+        (per(refiled_n, frames), per(refiled_m, frames_m));
+    for (unit, a, b) in [
+        (
+            "point reads a frame stamped",
+            opened_ops[0],
+            opened_ops_m[0],
+        ),
+        ("writes a frame stamped", opened_ops[1], opened_ops_m[1]),
+        ("scans a frame stamped", opened_ops[2], opened_ops_m[2]),
+        (
+            "allocations a frame stamped",
+            opened.blocks,
+            opened_m.blocks,
+        ),
+    ] {
+        flat &= super::super::flat("E3", "refiled restamp", unit, n as u64, a, b);
+    }
     let ((shut, shut_ops), (shut_m, shut_ops_m)) = (small_shut, large_shut);
     for (unit, a, b) in [
         ("point reads a send", shut_ops[0], shut_ops_m[0]),
@@ -218,6 +292,9 @@ pub fn stamps(dir: &Path) -> Result<bool, StorageError> {
             "heldReads": [held_ops[0], held_ops_m[0]],
             "heldScans": [held_ops[2], held_ops_m[2]],
             "heldBlocks": [held.blocks, held_m.blocks],
+            "refiledReads": [refiled_n.1[0], refiled_m.1[0]],
+            "refiledWrites": [refiled_n.1[1], refiled_m.1[1]],
+            "refiledBlocks": [refiled_n.0.blocks, refiled_m.0.blocks],
         })
     );
     Ok(flat)

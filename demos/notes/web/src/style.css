@@ -1826,6 +1826,14 @@
     gap: 1px;
   }
 
+  .paletteEmpty {
+    display: none;
+  }
+
+  .paletteResults:not(:has(.paletteGroup, .loading, .paletteMore)) > .paletteEmpty {
+    display: block;
+  }
+
   .paletteSub {
     padding: var(--space-xs) 6px 0;
     color: var(--content-tertiary);

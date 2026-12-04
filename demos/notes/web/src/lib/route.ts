@@ -47,6 +47,17 @@ export class Router {
     this.#write(route);
   }
 
+  /**
+   * The open page `from`, made on this device, now reads as its hosted id `to`
+   * (`docs/spec/storage/ids.md`, Settled): the address names it by `to` in place, so a copied
+   * address opens it on any device, while the page stays built under `from`, which still reads it.
+   */
+  settle(from: Id<"pages">, to: Id<"pages">): void {
+    const now = this.#route;
+    if (now.kind !== "page" || now.id !== from) return;
+    history.replaceState(history.state, "", encodeRoute({ kind: "page", id: to }));
+  }
+
   readonly subscribe = (listener: () => void): (() => void) => {
     if (this.#listeners.size === 0) addEventListener("hashchange", this.#changed);
     this.#listeners.add(listener);

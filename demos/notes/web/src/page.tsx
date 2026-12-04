@@ -109,18 +109,23 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
         </Empty>
       </div>
     );
-  return <Opened page={answer.page} meta={answer.meta} />;
+  return <Opened id={props.id} page={answer.page} meta={answer.meta} />;
 }
 
 type Meta = { tags: string[]; locked?: boolean } | null;
 
-/** A page whose row has landed: its bar, its canvas and its inspector. */
-function Opened(props: { page: Page; meta: Meta }): ReactElement {
-  const { page, meta } = props;
+/**
+ * A page whose row has landed: its bar, its canvas and its inspector, under the id it was opened
+ * by. A page made on this device is refiled under its hosted id once its insert settles
+ * (`docs/spec/storage/ids.md`, Settled), and the id it was minted under still reads it: keyed by
+ * the row's own id, the editor and the title would be built again mid-keystroke.
+ */
+function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElement {
+  const { id, page, meta } = props;
   const shell = useShell();
+  useEffect(() => router.settle(id, page._id), [id, page._id]);
   const space = useQuery(api.spaces.get, { id: page.space });
   const sealed = space?.space.kind === "private";
-  const id = page._id;
   const [viewing, setViewing] = useState<EmbeddedRevision | null>(null);
   const [reopen, setReopen] = useState(0);
   const [status] = useState(() => new Signal<EditorStatus | null>(null));

@@ -759,7 +759,9 @@ impl Txn<'_> {
 
     /// docs/spec/fields/conflicts.yaml, Front: the held fields of `writes`, as `(table, row,
     /// field)`, whose records can meet a mark: of every kind but a text, whose fold keeps no
-    /// floor and reads no rank.
+    /// floor and reads no rank. Each is named where the store files its field, under its row's
+    /// hosted id once a settlement refiled it (docs/spec/storage/ids.md, Settled), as the
+    /// landing or refusal of its chunk read names it.
     pub(super) fn session_marked<'w>(
         &self,
         writes: impl Iterator<Item = (&'w str, &'w str, &'w str)>,
@@ -767,7 +769,8 @@ impl Txn<'_> {
         let mut names = Vec::new();
         for (table, row, field) in writes {
             if !matches!(self.fields_kind(table, field)?, sequence::Kind::Text) {
-                names.push(super::reference(table, row, field));
+                let row = self.fields_row_now(table, row)?;
+                names.push(super::reference(table, &row, field));
             }
         }
         Ok(names)
