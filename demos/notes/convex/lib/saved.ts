@@ -44,3 +44,15 @@ export async function restore(ctx: MutationCtx, page: GenericId<"pages">, revId:
     .withIndex("by_page_and_parent", (q) => q.eq("page", page)))
     if (!orders.has(order._id)) await ctx.db.delete(order._id);
 }
+
+/** Deletes what `save` kept of `page` under `revId`, once the revision itself is removed. */
+export async function discard(ctx: MutationCtx, page: GenericId<"pages">, revId: string) {
+  for await (const row of ctx.db
+    .query("savedBlocks")
+    .withIndex("by_revId", (q) => q.eq("revId", revId)))
+    if (row.page === page) await ctx.db.delete(row._id);
+  for await (const row of ctx.db
+    .query("savedOrders")
+    .withIndex("by_revId", (q) => q.eq("revId", revId)))
+    if (row.page === page) await ctx.db.delete(row._id);
+}

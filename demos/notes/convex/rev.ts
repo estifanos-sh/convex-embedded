@@ -4,7 +4,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions, type QueryCtx } from "./_embedded/rev";
 import { member } from "./lib/access";
-import { restore as restored, save } from "./lib/saved";
+import { discard, restore as restored, save } from "./lib/saved";
 
 const history = revisions("pages");
 
@@ -42,6 +42,7 @@ export const remove = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, revId }) => {
     await reach(ctx, id, "editor");
+    await discard(ctx, id, revId);
     return await history.remove(ctx, id, revId);
   },
 });
