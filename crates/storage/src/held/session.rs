@@ -105,6 +105,13 @@ impl Members {
         self.slots.keys().map(|slot| index(*slot))
     }
 
+    /// Whether `held` is the index of a slot holding a writer of tie `tie`, at any place.
+    pub(super) fn ties(&self, held: u32, tie: Tie) -> bool {
+        held.checked_sub(MEMBER)
+            .and_then(|slot| self.slots.get(&slot))
+            .is_some_and(|(_, each)| *each == tie)
+    }
+
     /// `uv(members) (u32 u32 u64)*`
     pub fn encode(&self, out: &mut Bytes) {
         out.count(self.slots.len());

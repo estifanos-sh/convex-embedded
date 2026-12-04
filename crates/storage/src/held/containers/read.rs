@@ -488,6 +488,8 @@ impl Containers {
         let author = self.author();
         let mut offs = self.offs;
         self.fresh()?;
+        let followed = self.followed(written)?;
+        let written = followed.as_ref().unwrap_or(written);
         let windowed = self.base(version, client)?;
         self.counted(windowed);
         let mut edits = fold::diff(

@@ -778,7 +778,13 @@ Indexed:
     once the deployment folded a record of it in the field, and the member's own chunks name its
     own; from then on every record the member holds names that writer by that index, as the
     deployment's chunks do, and its view is renamed where it stands, every key and id it holds
-    and every read its index keeps put under that index, with no record folded again. A place
+    and every read its index keeps put under that index, with no record folded again. An `_id`
+    or a node's `parent` a write names under an index the device's own writers' items were held
+    under (its unindexed one, a session slot of one of their ties, a retired writer's held or
+    dictionary index) names the own item of its counter wherever the view holds that item now,
+    for one counter of the field mints every own writer's items: a read taken before a rename,
+    a retirement or a landing's re-key writes back as one taken after it, never refused for the
+    spelling it was given (`bench/store/src/twin/followed.rs`). A place
     orders by its position, then its writer's tie (the first 8 bytes of the writer's digest,
     which no naming changes), then its minter, and a key reads its names only once every other
     element of it and its length are equal, which is one writer under its two names: two

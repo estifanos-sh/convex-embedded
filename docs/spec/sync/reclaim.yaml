@@ -271,7 +271,8 @@ Owners:
     A held field's own records stand under the writer each was written under: the current one, and
     each one a rotation or a fresh writer at an open retired while the field holds a record of it, oldest first, each retired
     writer's records the counters through the one the field held when it retired, past the
-    writer's before it. A record is minted, spelled, sent and answered under its own writer, and
+    writer's before it, and its items the ids it minted below the item counter it retired at. A
+    record is minted, spelled, sent and answered under its own writer, and
     its rows renamed by that writer's entry alone; a call carries one writer's records, the queue's
     first. A retired writer's items stand in the view under the field's dictionary index of it
     where an answer named one, otherwise under a held index of its own past every dictionary and

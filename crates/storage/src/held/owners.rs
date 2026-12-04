@@ -17,14 +17,16 @@ use crate::error::StorageError;
 /// A writer a fresh one succeeded: its records run through `through`; `index` is the one the
 /// field's dictionary gives it once an answer named it, and `held` the index the view holds its
 /// items under until then, past every index the dictionary or a session gives
-/// (docs/spec/sync/peers.yaml, Indexed); `framed` whether a frame of the field was built while
-/// the field held it.
+/// (docs/spec/sync/peers.yaml, Indexed); `minted` the item counter its successor minted from,
+/// below which, and at or past the writer's before it, it minted each own item id a landing's
+/// re-key left, `i64::MIN` in a text field, which mints no item ids; `framed` whether a frame of the field was built while the field held it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retired {
     pub writer: Writer,
     pub index: Option<u32>,
     pub held: u32,
     pub through: i64,
+    pub minted: i64,
     pub framed: bool,
 }
 
@@ -83,6 +85,13 @@ impl Owners {
             .find(|retired| counter <= retired.through)
     }
 
+    /// The retired writer that minted own item id counter `counter` before it retired, none for
+    /// the current writer's.
+    #[must_use]
+    pub fn minter(&self, counter: i64) -> Option<&Retired> {
+        self.retired.iter().find(|retired| counter < retired.minted)
+    }
+
     /// The writer record `counter` was written under.
     #[must_use]
     pub fn writer_of(&self, counter: i64) -> Option<Writer> {
@@ -98,9 +107,10 @@ impl Owners {
             .find(|retired| retired.writer == writer)
     }
 
-    /// The current writer retires with its records through `through`, under the dictionary's
-    /// `index` where it gave one: the held index it takes, the highest no retired writer holds and
-    /// no session member's writer is held under (`taken`). None where there is no current writer
+    /// The current writer retires with its records through `through` and its item ids below
+    /// `minted`, under the dictionary's `index` where it gave one: the held index it takes, the
+    /// highest no retired writer holds and no session member's writer is held under (`taken`).
+    /// None where there is no current writer
     /// to retire.
     ///
     /// # Errors
@@ -111,6 +121,7 @@ impl Owners {
         &mut self,
         index: Option<u32>,
         through: i64,
+        minted: i64,
     ) -> Result<Option<Retired>, StorageError> {
         let Some(writer) = self.writer else {
             return Ok(None);
@@ -122,6 +133,7 @@ impl Owners {
             index,
             held,
             through,
+            minted,
             framed: self.framed == Some(writer),
         };
         self.retired.push(retired);
@@ -202,7 +214,7 @@ impl Owners {
         self.retired.iter().any(|retired| retired.index.is_none())
     }
 
-    /// `opt(raw 16) opt(raw 16) uv(retired) (raw 16 opt(u32) u32 zig bool)* uv(spent) (u64 u32)*`
+    /// `opt(raw 16) opt(raw 16) uv(retired) (raw 16 opt(u32) u32 zig zig bool)* uv(spent) (u64 u32)*`
     pub fn encode(&self, out: &mut Bytes) {
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.option(self.framed.as_ref(), &mut |out, writer| out.raw(&writer.0));
@@ -212,6 +224,7 @@ impl Owners {
             out.option(retired.index.as_ref(), &mut |out, index| out.u32(*index));
             out.u32(retired.held);
             out.i64(retired.through);
+            out.i64(retired.minted);
             out.bool(retired.framed);
         }
         out.count(self.spent.len());
@@ -232,6 +245,7 @@ impl Owners {
                 index: reader.option(&mut |reader| reader.u32())?,
                 held: reader.u32()?,
                 through: reader.i64()?,
+                minted: reader.i64()?,
                 framed: reader.bool()?,
             });
         }

@@ -10,7 +10,7 @@ use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
 use sequence::chunk::items::{Ids, ItemId};
-use sequence::chunk::key::{Author, Inc, Tie, Who};
+use sequence::chunk::key::{Author, Inc, Minter, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
@@ -169,7 +169,7 @@ impl Containers {
             && let Some(through) = answered
         {
             let ready = self.ready();
-            match self.owners.retire(own, through) {
+            match self.owners.retire(own, through, self.offs) {
                 Ok(Some(retired)) => {
                     if own.is_none() {
                         self.rename(ready, held, retired.held);
@@ -605,6 +605,86 @@ impl Containers {
             }
         }
         Ok(out)
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed: `written` with each own item it names, by an `_id` or a
+    /// node's `parent`, under an index this device's writers' items were held under (its
+    /// unindexed one, a session slot of one of their ties, a retired writer's held or dictionary
+    /// index), named as the view holds the own item of its counter, for one counter of the field
+    /// mints every own writer's items. The writer that minted the counter names the index without
+    /// reading the view; only a name under another index, which a rename or a landing's re-key
+    /// leaves, has the view read. None where it renames none.
+    pub(super) fn followed(&self, written: &Value) -> Result<Option<Value>, StorageError> {
+        let retired = &self.owners.retired;
+        let own = |held: u32| {
+            held == super::UNINDEXED
+                || held == self.own_index()
+                || self.members.ties(held, self.tie)
+                || retired.iter().any(|each| {
+                    each.held == held
+                        || each.index == Some(held)
+                        || self.members.ties(held, each.writer.tie())
+                })
+        };
+        let named = |text: &str| {
+            ItemId::decode(text).filter(|id| {
+                id.author.minter() == Minter::Device
+                    && matches!(id.author.who(), Who::Index(held) if own(held))
+            })
+        };
+        let mut moved = FxHashSet::default();
+        for (address, _) in self.sequences() {
+            for item in items(written, address) {
+                for key in ["_id", "parent"] {
+                    if let Some(Value::String(text)) = item.get(key)
+                        && let Some(id) = named(text)
+                        && Who::Index(
+                            self.owners
+                                .minter(id.counter)
+                                .map_or_else(|| self.own_index(), Retired::holds),
+                        ) != id.author.who()
+                    {
+                        moved.insert(id.counter);
+                    }
+                }
+            }
+        }
+        if moved.is_empty() {
+            return Ok(None);
+        }
+        let rendered =
+            fold::render(&self.kind, &self.shown(&self.view)).map_err(crate::fields::engine)?;
+        let mut held = FxHashMap::default();
+        for (address, _) in self.sequences() {
+            for item in items(&rendered, address) {
+                if let Some(Value::String(text)) = item.get("_id")
+                    && let Some(id) = named(text)
+                    && moved.contains(&id.counter)
+                {
+                    held.insert(id.counter, text.clone());
+                }
+            }
+        }
+        let mut out = written.clone();
+        for (address, _) in self.sequences() {
+            let Some(Value::Array(placed)) = reached_mut(&mut out, address) else {
+                continue;
+            };
+            for item in placed {
+                let Value::Object(fields) = item else {
+                    continue;
+                };
+                for key in ["_id", "parent"] {
+                    if let Some(Value::String(text)) = fields.get_mut(key)
+                        && let Some(id) = named(text)
+                        && let Some(now) = held.get(&id.counter)
+                    {
+                        now.clone_into(text);
+                    }
+                }
+            }
+        }
+        Ok(Some(out))
     }
 
     /// The lists and trees among the containers, by address, each whether it is a tree.

@@ -1,7 +1,8 @@
 //! `bench-store twin [count] [from] [all]` (the histories, then the growth sweep, `twin/growth.rs`),
 //! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
-//! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin sealed`: a retired writer sealed
+//! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin followed`: an `_id` a read gave
+//! written after a rename of its writer, `twin/followed.rs`; `twin sealed`: a retired writer sealed
 //! while a field log owes its row, `twin/sealed.rs`; `twin declared`: the argument a push names
 //! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
 //! refiled with its row when the row's insert settles, `twin/settled.rs`; `twin archived`: a refused
@@ -51,6 +52,7 @@ mod archived;
 mod declared;
 mod deployment;
 mod drain;
+mod followed;
 mod growth;
 mod history;
 mod ids;
@@ -2845,6 +2847,13 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("followed") {
+        return if followed::followed() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("removed") {
         return if removed::removed() {
             ExitCode::SUCCESS
@@ -3113,7 +3122,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let grown = growth::sweep(&mut model, None, None);
     let named = declared::declared();
     let refiled = settled::settled();
-    if unlisted == 0 && stale == 0 && grown && named && refiled {
+    let renamed = followed::followed();
+    if unlisted == 0 && stale == 0 && grown && named && refiled && renamed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

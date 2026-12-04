@@ -401,7 +401,7 @@ impl Chars {
                     .next_back()
                     .is_some_and(|record| self.owners.of(record.counter).is_none())
                 {
-                    self.owners.retire(self.own, self.counter)?;
+                    self.owners.retire(self.own, self.counter, i64::MIN)?;
                 }
                 self.owners.writer = Some(writer);
                 self.own = None;
@@ -429,7 +429,7 @@ impl Chars {
         if self.owners.writer != Some(fresh)
             && let Some(through) = sent
         {
-            self.owners.retire(self.own, through)?;
+            self.owners.retire(self.own, through, i64::MIN)?;
         }
         self.owners.writer = Some(fresh);
         self.own = None;
