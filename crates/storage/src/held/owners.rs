@@ -206,12 +206,24 @@ impl Owners {
         self.retired.len() != before
     }
 
-    /// Whether any retired writer's items the view holds under an index the dictionary did not
-    /// give: a record of the current writer naming one cannot go until a status or a chunk answer
-    /// names it.
+    /// Whether a writer `writer` succeeded holds its items in the view under no index the
+    /// dictionary gave: a record of `writer` can name them, so it cannot go until a status or a
+    /// chunk answer names that writer, while the oldest unnamed one's go
+    /// (docs/spec/sync/reclaim.yaml, Owners).
     #[must_use]
-    pub fn unnamed(&self) -> bool {
-        self.retired.iter().any(|retired| retired.index.is_none())
+    pub fn unnamed(&self, writer: Writer) -> bool {
+        self.retired
+            .iter()
+            .take_while(|retired| retired.writer != writer)
+            .any(|retired| retired.index.is_none())
+    }
+
+    /// The retired writers no dictionary named yet.
+    pub fn unnamed_writers(&self) -> impl Iterator<Item = Writer> + '_ {
+        self.retired
+            .iter()
+            .filter(|retired| retired.index.is_none())
+            .map(|retired| retired.writer)
     }
 
     /// `opt(raw 16) opt(raw 16) uv(retired) (raw 16 opt(u32) u32 zig zig bool)* uv(spent) (u64 u32)*`

@@ -269,24 +269,30 @@ Sealed:
 Owners:
   rule: >-
     A held field's own records stand under the writer each was written under: the current one, and
-    each one a rotation or a fresh writer at an open retired while the field holds a record of it, oldest first, each retired
+    each one a rotation or a fresh writer at an open retired while the field holds a record of it,
+    or holds its items under its own name, which no answer named, oldest first, each retired
     writer's records the counters through the one the field held when it retired, past the
     writer's before it, and its items the ids it minted below the item counter it retired at. A
     record is minted, spelled, sent and answered under its own writer, and
     its rows renamed by that writer's entry alone; a call carries one writer's records, the queue's
     first. A retired writer's items stand in the view under the field's dictionary index of it
     where an answer named one, otherwise under a held index of its own past every dictionary and
-    member index (sync/peers.yaml, Indexed), renamed where they stand once a status of it or a
-    chunk answer asked as it names its index; the current writer's records, which can name those
-    items, go only once no retired writer's items stand unnamed. A retired writer's records wait
-    on nothing but that, as any writer's first records do, and a record of its that settled leaves
-    every other record naming its items under the dictionary's index. A chunk answer asked as a
+    member index (sync/peers.yaml, Indexed), a text's under its own name told by its tie, renamed
+    where they stand once a status of it or a chunk answer asked as it names its index, or a chunk
+    answer holds a key of its tie under an index, which names it before that answer lands. A
+    writer's records, which can name those items, go only once no writer it succeeded stands
+    unnamed, the status of each such writer read for its index meanwhile, so only the oldest
+    unnamed writer of the device mints keys under its own name; a retired writer's records wait on
+    nothing else, as any writer's first records do, and a record of its that settled leaves every
+    other record naming its items under the dictionary's index. A chunk answer asked as a
     retired writer can hold its records a power cut took back, which the deployment ran and no
     record of the field holds: each record pending when it lands leaves by folding the view again
     whole over the head, never by the names it touched (fields/log.yaml, Unlanded, a foreign log
-    likewise). A retired writer leaves the field once the field holds none of its records, keeping
-    the dictionary's index of it only where a frame of the field named it (sync/peers.yaml,
-    Indexed).
+    likewise). A retired writer leaves the field once the field holds none of its records and a
+    dictionary named it, or a status of it showed the dictionary holds no index of it, so none of
+    its items stands in the view: an answered record's items stay there under its name until an
+    answer names them. It keeps the dictionary's index of it only where a frame of the field named
+    it (sync/peers.yaml, Indexed).
   from: [Rotate, sync/peers.Indexed, sync/push.Serial, principles.NoLoss]
 
 Resent:

@@ -365,6 +365,19 @@ impl Containers {
         Ok(())
     }
 
+    /// Whether the head holds a key or id under writer index `index`: one walk of its documents,
+    /// at a change of writer alone.
+    pub(super) fn heads(&self, index: u32) -> bool {
+        let rename = Rename {
+            from: Who::Index(index),
+            to: Who::Index(index),
+        };
+        self.head.iter().any(|head| {
+            head.chunks.values().any(|chunk| rename.touches(chunk))
+                || head.ids.values().any(|ids| rename.touches_ids(ids))
+        })
+    }
+
     /// docs/spec/sync/reclaim.yaml, Owners: every key and id the head holds under writer index
     /// `from` put as `to`, each changed document saved, and the view folded again over it. A bare
     /// answer folds an own record into the head (docs/spec/fields/log.yaml, Born), so the head

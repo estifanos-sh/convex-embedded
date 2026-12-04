@@ -216,8 +216,10 @@ impl Minting {
     /// docs/spec/fields/log.yaml, Unlanded: whether every held field `envelope` writes is keyed
     /// against a state the deployment holds ([`Held::keys`]), or its record was minted already and
     /// goes again as it went (docs/spec/sync/push.yaml, Lost); a record that is not waits, and
-    /// every one after it, until its field's chunk answer lands. A record of a row a pushed record
-    /// before it in the call inserts is keyed on the seed of the value that insert stored.
+    /// every one after it, until its field's chunk answer lands, and one that can name another
+    /// retired writer's items no dictionary named waits until a status names them
+    /// ([`Held::named`]). A record of a row a pushed record before it in the call inserts is
+    /// keyed on the seed of the value that insert stored.
     fn keys(
         &self,
         store: &EmbeddedStore,
@@ -239,8 +241,12 @@ impl Minting {
                 if minted {
                     return Ok(true);
                 }
-                held.keys(&mut holds.fields, &entry.held, Some(envelope.counter), born)
-                    .map_err(storage::StorageError::from)
+                Ok(held
+                    .keys(&mut holds.fields, &entry.held, Some(envelope.counter), born)
+                    .map_err(storage::StorageError::from)?
+                    && held
+                        .named(&mut holds.fields, &entry.held, entry.counter)
+                        .map_err(storage::StorageError::from)?)
             })?;
             if !keyed {
                 return Ok(false);

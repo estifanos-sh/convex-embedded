@@ -10,7 +10,9 @@
 //! runs in a process of its own the drill kills. The `granted` case types only once the watch's page
 //! handed the row's capability, then crashes; the `offline` case types offline, crashes before
 //! anything was sent, and cuts while still offline, under the fresh writer, before the retired
-//! one's records went.
+//! one's records went. The `unhanded` case crashes once the keystrokes' pushes were answered but
+//! before any page handed the capability, so no record of the retired writer remains while the
+//! view still holds its characters under its own name, and the fresh writer types beside them.
 //! The note's text is held as chunks, and no page handed its row's capability before the first
 //! keystroke, so each keystroke's chunk read goes without one and is refused `capabilityMissing`;
 //! the record then goes as it stands (docs/spec/fields/log.yaml, Unlanded), and the page that
@@ -39,15 +41,18 @@ enum Case {
     Granted,
     /// Typed offline, the core crashed before anything was sent.
     Offline,
+    /// Typed, the pushes answered, the core crashed before any page handed the capability.
+    Unhanded,
 }
 
 impl Case {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Live,
         Self::Relaunched,
         Self::Crashed,
         Self::Granted,
         Self::Offline,
+        Self::Unhanded,
     ];
 
     const fn name(self) -> &'static str {
@@ -57,6 +62,7 @@ impl Case {
             Self::Crashed => "crashed",
             Self::Granted => "granted",
             Self::Offline => "offline",
+            Self::Unhanded => "unhanded",
         }
     }
 }
@@ -171,8 +177,14 @@ fn split(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Split, Str
                 &edit(&id, at, 0, &typed.to_string()),
             )?;
         }
-        if !matches!(case, Case::Offline) {
-            socket.answer(&mut driven)?;
+        match case {
+            Case::Offline => {}
+            Case::Unhanded => {
+                socket.answering(&mut driven, &|kind| kind == "ModifyQuerySet")?;
+            }
+            _ => {
+                socket.answer(&mut driven)?;
+            }
         }
         split.heard(&mut driven);
         if !matches!(case, Case::Live) {

@@ -410,6 +410,31 @@ fn field<'f>(fields: &'f mut Fields, name: &str) -> Out<&'f mut Field> {
     fields.get_mut(name).ok_or_else(|| broken("a held field"))
 }
 
+/// How many of `chosen` go: up to the first record of a field past what its row holds.
+fn fit(
+    fields: &mut Fields,
+    counts: &BTreeMap<String, usize>,
+    chosen: &[(u64, String, i64)],
+) -> Out<usize> {
+    let mut cut = chosen.len();
+    for (name, count) in counts {
+        let fits = field(fields, name)?.size(ROW_BOUND)?.min(*count);
+        if fits < *count {
+            let mut seen = 0;
+            for (at, (_, field, _)) in chosen.iter().enumerate() {
+                if field == name {
+                    if seen == fits {
+                        cut = cut.min(at);
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+    }
+    Ok(cut)
+}
+
 /// `name`'s record `counter` refused with `code`: it leaves the view, which shows it until then;
 /// none when the field holds it no more.
 fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
@@ -483,6 +508,10 @@ struct Holding {
     /// docs/spec/fields/log.yaml, Flipped: each own record a marker refused before its push's
     /// answer landed, by counter, with the code and the marker, which its answer refuses.
     flips: BTreeMap<i64, (Code, u64)>,
+    /// docs/spec/sync/reclaim.yaml, Owners: the retired writers a record of the field waits on
+    /// to be named, whose status is read for its index until a dictionary names them or a status
+    /// shows none will.
+    naming: BTreeSet<Writer>,
 }
 
 /// docs/spec/sync/reclaim.yaml, Wait: how a chunk answer of the current writer lands, by its
@@ -821,6 +850,7 @@ impl Held {
                 deferred: None,
                 statused: Vec::new(),
                 flips: BTreeMap::new(),
+                naming: BTreeSet::new(),
             },
         );
     }
@@ -1205,7 +1235,7 @@ impl Held {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let (mut runs, mut in_run, mut total) = (1usize, 0u64, 0u64);
         let mut batch: Option<Writer> = None;
-        let mut unnamed = false;
+        let mut unnamed = None;
         for (seq, (name, counter)) in &self.order {
             if !keyed.contains(name) {
                 break;
@@ -1215,7 +1245,7 @@ impl Held {
                 break;
             }
             if !self.goes(fields, name, writer)? {
-                unnamed = true;
+                unnamed = Some(name.clone());
                 break;
             }
             batch = Some(writer);
@@ -1242,7 +1272,10 @@ impl Held {
             *counts.entry(name.clone()).or_default() += 1;
             chosen.push((*seq, name.clone(), *counter));
         }
-        self.waiting |= unnamed;
+        if let Some(name) = &unnamed {
+            self.name(fields, name)?;
+            self.waiting = true;
+        }
         let mut fence = false;
         let writer = batch.unwrap_or(self.writer);
         for (name, count) in &counts {
@@ -1255,23 +1288,7 @@ impl Held {
             let minted = held.mint(*count, writer, pair)?;
             fence |= !minted.is_empty();
         }
-        let mut cut = chosen.len();
-        for (name, count) in &counts {
-            let fits = field(fields, name)?.size(ROW_BOUND)?.min(*count);
-            if fits < *count {
-                let mut seen = 0;
-                for (at, (_, field, _)) in chosen.iter().enumerate() {
-                    if field == name {
-                        if seen == fits {
-                            cut = cut.min(at);
-                            break;
-                        }
-                        seen += 1;
-                    }
-                }
-            }
-        }
-        chosen.truncate(cut);
+        chosen.truncate(fit(fields, &counts, &chosen)?);
         if chosen.is_empty() {
             return Ok(None);
         }
@@ -1347,12 +1364,47 @@ impl Held {
             .unwrap_or(self.writer))
     }
 
-    /// Whether a record of `writer` in `name` may go: a retired writer's always, in its own
-    /// call, for it waits on nothing but its own index as any first write does; the current
-    /// writer's once the field holds no retired writer's items under an index no dictionary gave
-    /// (docs/spec/sync/reclaim.yaml, Owners).
+    /// Whether a record of `writer` in `name` may go, in its own call: once the field holds no
+    /// items of a writer it succeeded under an index no dictionary gave, for a writer waits on
+    /// nothing else of its own index as any first write does (docs/spec/sync/reclaim.yaml,
+    /// Owners).
     pub fn goes(&self, fields: &mut Fields, name: &str, writer: Writer) -> Out<bool> {
-        Ok(writer != self.writer || !field(fields, name)?.unnamed())
+        Ok(!field(fields, name)?.unnamed(writer))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners: whether the record `counter` of `name` may go
+    /// ([`Self::goes`]); one that may not waits on the retired writers no dictionary named.
+    pub fn named(&mut self, fields: &mut Fields, name: &str, counter: i64) -> Out<bool> {
+        let writer = self.writer_of(fields, name, counter)?;
+        if self.goes(fields, name, writer)? {
+            return Ok(true);
+        }
+        self.name(fields, name)?;
+        self.waiting = true;
+        Ok(false)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners: whether a record of `name` waits on a retired
+    /// writer's status read for its index.
+    #[must_use]
+    pub fn naming(&self, name: &str) -> bool {
+        self.fields
+            .get(name)
+            .is_some_and(|holding| !holding.naming.is_empty())
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners: a record of `name` waits on the retired writers no
+    /// dictionary named, whose status is read for their index.
+    fn name(&mut self, fields: &mut Fields, name: &str) -> Out<()> {
+        let unnamed: BTreeSet<Writer> = field(fields, name)?.owners().unnamed_writers().collect();
+        let Some(holding) = self.fields.get_mut(name) else {
+            return Ok(());
+        };
+        if holding.naming != unnamed {
+            holding.naming = unnamed;
+            mark(&mut self.dirty, name);
+        }
+        Ok(())
     }
 
     /// A status read admitted `writer` through `admission.ready`: kept where it is a retired
@@ -1961,6 +2013,15 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
+            if holding.naming.contains(writer) {
+                let held = field(fields, name)?;
+                match admission.index {
+                    Some(index) => held.named_as(*writer, index)?,
+                    None => held.unlisted(*writer),
+                }
+                let unnamed: BTreeSet<Writer> = held.owners().unnamed_writers().collect();
+                holding.naming.retain(|writer| unnamed.contains(writer));
+            }
             if chunked || holding.deferred.is_some() {
                 holding.statused.push((*writer, *status, *admission));
                 continue;
@@ -2081,6 +2142,10 @@ impl Held {
             if dot.owned().is_none() && pending.folded.is_none() {
                 *record = Some(record.map_or(pending.record, |at| at.min(pending.record)));
             }
+        }
+        for writer in &holding.naming {
+            let record = status.entry(*writer).or_default();
+            *record = Some(record.unwrap_or(0));
         }
         Wants { chunks, status }
     }
@@ -2613,6 +2678,7 @@ fn lay_text(
 ) -> Out<()> {
     {
         {
+            field.name_ties(chunks)?;
             field.apply(&[], maps, router.clone(), own)?;
             let mut ops = Vec::new();
             for chunk in chunks {

@@ -218,7 +218,8 @@ impl Containers {
 
     /// The writer this device writes under from now on (docs/spec/sync/reclaim.yaml, Owners): one
     /// other than the current one succeeds it, the current one retiring with every record the
-    /// field holds of it, which keep their keys, ids and tie; its items in the view go under a
+    /// field holds of it, which keep their keys, ids and tie, or, holding none, while the head
+    /// holds its items under an index no answer named; its items in the view go under a
     /// held index of their own until the dictionary names it, where they stand, and the head's
     /// documents naming its unnamed index are renamed to that held index (`rename_head`). No
     /// record moves.
@@ -230,7 +231,8 @@ impl Containers {
                     .records
                     .keys()
                     .next_back()
-                    .is_some_and(|last| self.owners.of(*last).is_none());
+                    .is_some_and(|last| self.owners.of(*last).is_none())
+                    || self.own.is_none() && self.heads(self.own_index());
                 if ours {
                     let held = self.own_index();
                     if let Some(retired) = self.owners.retire(self.own, self.counter, self.offs)?
@@ -310,11 +312,10 @@ impl Containers {
         Ok(())
     }
 
-    /// The retired writers none of whose records the field holds leave it: a status of the
-    /// writer named its index in the transition that settled its last record, or none of its
-    /// records reached the dictionary. A named one stays spent, so a member's frame naming its
-    /// items by this member's place and its tie reads them under that index
-    /// ([`Containers::member_index`]).
+    /// The retired writers none of whose records the field holds leave it once a dictionary named
+    /// them, or a status showed none will ([`crate::held::Field::unlisted`]). A named one stays
+    /// spent, so a member's frame naming its items by this member's place and its tie reads them
+    /// under that index ([`Containers::member_index`]).
     pub(super) fn retire_spent(&mut self) {
         let mut floors = Vec::with_capacity(self.owners.retired.len());
         let mut floor = i64::MIN;
@@ -325,12 +326,18 @@ impl Containers {
         let records = &self.records;
         let left = self.owners.spend(&|at, retired| {
             let from = floors.get(at).copied().unwrap_or(i64::MIN);
-            records
-                .range(from.saturating_add(1)..=retired.through)
-                .next()
-                .is_some()
+            retired.index.is_none()
+                || records
+                    .range(from.saturating_add(1)..=retired.through)
+                    .next()
+                    .is_some()
         });
         self.unsaved_owners |= left;
+    }
+
+    /// The retired writer `writer` leaves ([`crate::held::Field::unlisted`]).
+    pub(crate) fn unlist(&mut self, writer: Writer) {
+        self.unsaved_owners |= self.owners.spend(&|_, retired| retired.writer != writer);
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: each item id an unsent own record minted under the

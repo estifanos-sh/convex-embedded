@@ -404,12 +404,33 @@ impl Field {
         self.owners().writer_of(counter)
     }
 
-    /// Whether the current writer's records wait for a retired writer's index: its items stand
-    /// in the view under an index no dictionary gave, which no call of the current writer can
-    /// name (docs/spec/sync/reclaim.yaml, Owners).
+    /// Whether `writer`'s records wait for the index of a writer it succeeded: its items stand in
+    /// the view under an index no dictionary gave, which no call of `writer` can name
+    /// (docs/spec/sync/reclaim.yaml, Owners).
     #[must_use]
-    pub fn unnamed(&self) -> bool {
-        self.owners().unnamed()
+    pub fn unnamed(&self, writer: Writer) -> bool {
+        self.owners().unnamed(writer)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners: a status of the retired writer `writer` showed the
+    /// field's dictionary holds no index of it, so none of its records reached the log: where the
+    /// field holds none of them either, no item of it stands in the view and it leaves.
+    pub fn unlisted(&mut self, writer: Writer) {
+        let owners = self.owners();
+        if !owners
+            .retired
+            .iter()
+            .any(|retired| retired.writer == writer && retired.index.is_none())
+            || self
+                .recorded()
+                .any(|record| owners.writer_of(record.counter) == Some(writer))
+        {
+            return;
+        }
+        match self {
+            Self::Text(chars) => chars.unlist(writer),
+            Self::Kinds(containers) => containers.unlist(writer),
+        }
     }
 
     /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).

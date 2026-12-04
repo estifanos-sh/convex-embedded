@@ -390,7 +390,8 @@ impl Chars {
 
     /// The writer this device writes under from now on (docs/spec/sync/reclaim.yaml, Owners): one
     /// other than the current one succeeds it, the current one retiring with every record the
-    /// field holds of it, which keep their keys and tie; nothing is moved.
+    /// field holds of it, which keep their keys and tie, or, holding none, while the view holds
+    /// its chars under its name, which no answer named; nothing is moved.
     pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
         match self.owners.writer {
             Some(current) if current == writer => {}
@@ -400,6 +401,7 @@ impl Chars {
                     .values()
                     .next_back()
                     .is_some_and(|record| self.owners.of(record.counter).is_none())
+                    || self.own.is_none() && self.unnamed_chars()
                 {
                     self.owners.retire(self.own, self.counter, i64::MIN)?;
                 }
@@ -414,6 +416,20 @@ impl Chars {
         }
         self.tie = writer.tie();
         Ok(())
+    }
+
+    /// Whether the view holds a char the current writer keyed under its name (`Who::OWN`): one
+    /// walk of its pieces, at a change of writer alone.
+    fn unnamed_chars(&self) -> bool {
+        self.view.pieces().any(|piece| match &piece.cell {
+            Cell::Keyed { run, .. } => run.iter().any(|element| {
+                element
+                    .author()
+                    .is_some_and(|author| author.who() == Who::OWN)
+                    && element.tie() == Some(self.tie)
+            }),
+            Cell::Local { .. } => false,
+        })
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: a restored copy's collision moves every record its
@@ -447,7 +463,8 @@ impl Chars {
         }
     }
 
-    /// The retired writers none of whose records the field holds leave it (Containers'
+    /// The retired writers none of whose records the field holds leave it once a dictionary named
+    /// them, or a status showed none will ([`super::Field::unlisted`]) (Containers'
     /// `retire_spent`).
     pub(super) fn retire_spent(&mut self) {
         let mut floors = Vec::with_capacity(self.owners.retired.len());
@@ -459,11 +476,19 @@ impl Chars {
         let records = &self.records;
         if self.owners.spend(&|at, retired| {
             let from = floors.get(at).copied().unwrap_or(i64::MIN);
-            records
-                .range(from.saturating_add(1)..)
-                .next()
-                .is_some_and(|(counter, _)| *counter <= retired.through)
+            retired.index.is_none()
+                || records
+                    .range(from.saturating_add(1)..)
+                    .next()
+                    .is_some_and(|(counter, _)| *counter <= retired.through)
         }) {
+            self.unsaved.owned();
+        }
+    }
+
+    /// The retired writer `writer` leaves ([`Field::unlisted`]).
+    pub(super) fn unlist(&mut self, writer: Writer) {
+        if self.owners.spend(&|_, retired| retired.writer != writer) {
             self.unsaved.owned();
         }
     }
@@ -720,6 +745,36 @@ impl Chars {
         }
         for chunk in chunks {
             self.unsaved.received(chunk);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners: a retired writer no answer named yet whose chars
+    /// `chunks` hold under an index of the field's dictionary, told by its tie, holds that index,
+    /// so its chars in the view stand where the answer holds them before it lands. No walk while
+    /// every retired writer is named.
+    pub fn name_ties(&mut self, chunks: &[Chunk]) -> Result<(), StorageError> {
+        let unnamed: Vec<(Writer, Tie)> = self
+            .owners
+            .retired
+            .iter()
+            .filter(|retired| retired.index.is_none())
+            .map(|retired| (retired.writer, retired.writer.tie()))
+            .collect();
+        for (writer, tie) in unnamed {
+            let index = chunks
+                .iter()
+                .flat_map(|chunk| &chunk.text.segs)
+                .flat_map(|seg| seg.run.iter())
+                .find_map(
+                    |element| match element.author().map(|author| author.who()) {
+                        Some(Who::Index(index)) if element.tie() == Some(tie) => Some(index),
+                        _ => None,
+                    },
+                );
+            if let Some(index) = index {
+                self.named_as(writer, index)?;
+            }
         }
         Ok(())
     }

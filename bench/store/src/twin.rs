@@ -1656,7 +1656,18 @@ impl<'a> System<'a> {
                 return Ok(false);
             }
         }
-        let sendable = self.sendable(d);
+        let mut sendable = self.sendable(d);
+        if matches!(sendable, Ok(0)) && self.device(d)?.held.naming(NAME) {
+            // docs/spec/sync/reclaim.yaml, Owners: the status read a waiting record asks for is
+            // answered at the deployment's version.
+            self.say(format!(
+                "d{} waits on a retired writer's index: reads its status",
+                d + 1
+            ));
+            let landed = self.land(d);
+            self.guard(landed)?;
+            sendable = self.sendable(d);
+        }
         if self.guard(sendable)? == 0 {
             self.frames[3] += 1;
             self.say(format!(
@@ -1669,8 +1680,8 @@ impl<'a> System<'a> {
     }
 
     /// How many of the device's unsent records go: those of the writer the queue's front is,
-    /// the current writer's only once no retired writer's items wait on an index
-    /// (docs/spec/sync/reclaim.yaml, Owners), before the first that stands on a placed record its
+    /// each only once no other retired writer's items wait on an index, whose status it then
+    /// reads (docs/spec/sync/reclaim.yaml, Owners), before the first that stands on a placed record its
     /// author's push has not carried (docs/spec/sync/peers.yaml, Waited).
     fn sendable(&mut self, d: usize) -> Out<usize> {
         let commits = &self.commits;
@@ -1681,7 +1692,7 @@ impl<'a> System<'a> {
             let writer = device.field()?.writer_of(*counter).unwrap_or(device.writer);
             let goes = device
                 .held
-                .goes(&mut device.fields, NAME, writer)
+                .named(&mut device.fields, NAME, *counter)
                 .map_err(|error| error.to_string())?;
             if batch.is_some_and(|batch| batch != writer) || !goes {
                 return Ok(at);
